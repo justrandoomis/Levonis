@@ -32,6 +32,8 @@ import VariantImg from '../components/ui/VariantImg';
 import { ASSIST_CLEARED_EVENT, loadAssistContext, loadAssistState, saveAssistContext, saveAssistState } from '../lib/assistSession';
 import ChunkBoundary from '../components/ChunkBoundary';
 import type { AssistAttachment } from '../components/support/AssistAttach';
+import { AssistWaiting, FadeBox, RevealText } from '../components/support/AssistWaiting';
+import { likelyLookup } from '../lib/assistWait';
 
 /**
  * The + sheet (gallery, camera, voice note) is its own chunk, fetched the
@@ -56,8 +58,6 @@ const ATTACH_MAX = 6;
  * gave up first and blamed the connection for an answer that was coming.
  */
 const ASSIST_CLIENT_TIMEOUT_MS = 90_000;
-/** After this long the waiting line says it may take up to a minute. */
-const ASSIST_SLOW_MS = 8_000;
 /** How much of the transcript survives a reload in this tab. */
 const TRANSCRIPT_KEEP = 40;
 
@@ -142,7 +142,13 @@ interface ChatMsg {
   typed?: boolean;
   /** Photos, clips and voice notes the customer attached in this bubble. */
   attachments?: AssistAttachment[];
+  /** Arrived in this visit: typed out once (src/components/support/AssistWaiting.tsx). Never stored. */
+  fresh?: boolean;
+  /** A failed turn: what «إعادة المحاولة» sends again. Never stored. */
+  retry?: { payload: AssistPayload; label: string };
 }
+
+type AssistPayload = { intent?: string; params?: Record<string, unknown>; text?: string };
 
 interface Ticket {
   id: string;
@@ -195,8 +201,11 @@ const STRINGS = {
       'مرحبًا! وياك Levo General Support، المساعد الآلي لـ Levonis (بدون ذكاء اصطناعي — قواعد ثابتة وبيانات حسابك الحقيقية فقط). اختر موضوعًا أو اكتب سؤالك:',
     inputPlaceholder: 'اكتب سؤالك...',
     send: 'إرسال',
-    thinking: 'جارٍ البحث...',
-    thinkingLong: 'ما زلت أبحث — قد يستغرق ذلك حتى دقيقة.',
+    waitThinking: 'يفكر…',
+    waitLookup: 'يبحث في دليل الشركة المصنعة…',
+    waitWriting: 'يكتب الرد…',
+    thinkingLong: 'ما زال يشتغل على الرد — قد يستغرق ذلك حتى دقيقة.',
+    typingLabel: 'المساعد يكتب ردًا',
     netError: 'تعذر الاتصال بالخادم — حاول مرة أخرى.',
     aiNote: 'رد آلي ذكي — قد يخطئ أحيانًا. للتأكد تحدث مع الفريق.',
     openTicketCta: 'إنشاء تذكرة دعم',
@@ -297,8 +306,11 @@ const STRINGS = {
       'Hello! This is Levo General Support, the LEVONIS automated assistant (no AI — fixed rules over your real account data only). Pick a topic or type your question:',
     inputPlaceholder: 'Type your question...',
     send: 'Send',
-    thinking: 'Looking that up...',
-    thinkingLong: 'Still looking — this can take up to a minute.',
+    waitThinking: 'Thinking…',
+    waitLookup: 'Checking the printer maker’s guide…',
+    waitWriting: 'Writing the reply…',
+    thinkingLong: 'Still working on the reply — this can take up to a minute.',
+    typingLabel: 'The assistant is writing a reply',
     netError: 'Could not reach the server — please try again.',
     aiNote: 'Automatic smart reply — it can make mistakes. Talk to the team to be sure.',
     openTicketCta: 'Create a support ticket',
@@ -386,8 +398,11 @@ const STRINGS = {
       'سڵاو! ئەمە Levo General Supportە، یاریدەدەری ئۆتۆماتیکی Levonis (بەبێ زیرەکی دەستکرد — تەنها یاسا نەگۆڕەکان و داتای ڕاستەقینەی هەژمارەکەت). بابەتێک هەڵبژێرە یان پرسیارەکەت بنووسە:',
     inputPlaceholder: 'پرسیارەکەت بنووسە...',
     send: 'ناردن',
-    thinking: 'گەڕان بەردەوامە...',
-    thinkingLong: 'هێشتا دەگەڕێم — لەوانەیە تا خولەکێک بخایەنێت.',
+    waitThinking: 'بیر دەکاتەوە…',
+    waitLookup: 'لە ڕێبەری کۆمپانیای دروستکەر دەگەڕێت…',
+    waitWriting: 'وەڵام دەنووسێت…',
+    thinkingLong: 'هێشتا خەریکی وەڵامەکەیە — لەوانەیە تا خولەکێک بخایەنێت.',
+    typingLabel: 'یاریدەدەر وەڵامێک دەنووسێت',
     netError: 'پەیوەندی بە ڕاژەکار نەکرا — دووبارە هەوڵ بدەرەوە.',
     aiNote: 'وەڵامی خۆکاری زیرەک — لەوانەیە هەڵە بکات. بۆ دڵنیابوون لەگەڵ تیمەکە قسە بکە.',
     openTicketCta: 'دروستکردنی تیکێتی پشتگیری',
@@ -1674,15 +1689,10 @@ export default function Support() {
   /** Photos Claude is reading right now (DECISIONS row 349): the waiting line shows for them too. */
   const [photoReads, setPhotoReads] = useState(0);
   const waiting = busy || photoReads > 0;
-  const [slowWait, setSlowWait] = useState(false);
-  useEffect(() => {
-    if (!waiting) {
-      setSlowWait(false);
-      return;
-    }
-    const t = setTimeout(() => setSlowWait(true), ASSIST_SLOW_MS);
-    return () => clearTimeout(t);
-  }, [waiting]);
+  /** The turn being waited for names an error code: the waiting line includes the wiki lookup (src/lib/assistWait.ts). */
+  const [lookupWait, setLookupWait] = useState(false);
+  /** A new waiting bubble per turn, so its phases start again. */
+  const [waitTurn, setWaitTurn] = useState(0);
   const [showTicketForm, setShowTicketForm] = useState(false);
   const [ticketsRefresh, setTicketsRefresh] = useState(0);
   /**
@@ -1779,10 +1789,13 @@ export default function Support() {
   }, [messages, attachments, draft]);
 
   const send = useCallback(
-    async (payload: { intent?: string; params?: Record<string, unknown>; text?: string }, label: string) => {
+    async (payload: AssistPayload, label: string, again = false) => {
       if (busy) return;
       const sent: ChatMsg = { role: 'user', text: label, ...(payload.text !== undefined ? { typed: true } : {}) };
-      setMessages((prev) => [...prev, sent]);
+      // «إعادة المحاولة»: the question is already on screen; only the failed bubble goes.
+      setMessages((prev) => (again ? prev.filter((m) => !m.retry) : [...prev, sent]));
+      setLookupWait(likelyLookup(payload.text));
+      setWaitTurn((n) => n + 1);
       setBusy(true);
       // A tapped chip names its own intent, so the pending question is moot —
       // and sending it anyway would let a stale slot override a clear answer.
@@ -1812,7 +1825,7 @@ export default function Support() {
            * the open where they can read and edit them before sending. Nothing
            * from the conversation travels that the form does not show.
            */
-          const quoted = [...messagesRef.current, sent]
+          const quoted = [...messagesRef.current, ...(again ? [] : [sent])]
             .filter((m) => m.role === 'user' && m.typed && m.text.trim())
             .slice(-5)
             .map((m) => `- ${m.text.trim().slice(0, 200)}`);
@@ -1825,7 +1838,7 @@ export default function Support() {
             ...(d.reply.ticket_draft.handoff ? { handoff: d.reply.ticket_draft.handoff } : {}),
           });
         }
-        setMessages((prev) => [...prev, { role: 'assistant', text: d.reply.text, reply: d.reply }]);
+        setMessages((prev) => [...prev, { role: 'assistant', text: d.reply.text, reply: d.reply, fresh: true }]);
         if (d.reply.handoff) {
           if (isAuthenticated) setShowTicketForm(true);
         }
@@ -1834,7 +1847,7 @@ export default function Support() {
         // retry after a dropped connection still lands where it was going.
         setMessages((prev) => [
           ...prev,
-          { role: 'assistant', text: e instanceof ApiError ? e.message : s.netError, error: true },
+          { role: 'assistant', text: e instanceof ApiError ? e.message : s.netError, error: true, retry: { payload, label }, fresh: true },
         ]);
       } finally {
         setBusy(false);
@@ -1864,6 +1877,7 @@ export default function Support() {
   const photosRead = useRef(0);
   const readPhoto = async (key: string) => {
     setPhotoReads((n) => n + 1);
+    setWaitTurn((n) => n + 1);
     try {
       const d = await api.post<{ reply: AsstReply | null }>(
         '/api/support/assistant',
@@ -1877,7 +1891,7 @@ export default function Support() {
       );
       if (!d.reply) return;
       photosRead.current += 1;
-      setMessages((prev) => [...prev, { role: 'assistant', text: d.reply!.text, reply: d.reply! }]);
+      setMessages((prev) => [...prev, { role: 'assistant', text: d.reply!.text, reply: d.reply!, fresh: true }]);
     } catch {
       // The photo is still attached for the ticket; the acknowledgement says so.
     } finally {
@@ -2057,9 +2071,11 @@ export default function Support() {
           {/* conversation */}
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" data-support-conversation>
             <div className="mx-auto max-w-3xl space-y-3 p-4 pb-5">
+            {/* A chat log: a screen reader hears each new line once (a fresh reply whole, never letter by letter). */}
+            <div className="space-y-3" role="log" aria-live="polite" aria-relevant="additions">
             {messages.map((m, i) => (
               <div key={i} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-                <div className="max-w-[92%] space-y-2 sm:max-w-[82%]">
+                <FadeBox fade={!!m.fresh && m.role === 'assistant'} className="max-w-[92%] space-y-2 sm:max-w-[82%]">
                   {m.attachments && m.attachments.length > 0 && (
                     <div className="flex flex-wrap justify-end gap-2" data-assist-attachment>
                       {m.attachments.map((a) => (
@@ -2078,8 +2094,20 @@ export default function Support() {
                     }`}
                   >
                     {m.error && <AlertTriangle className="w-3.5 h-3.5 inline-block me-1 -mt-0.5" />}
-                    {m.text}
+                    {m.fresh && m.role === 'assistant' && !m.error ? <RevealText text={m.text} /> : m.text}
                   </div>
+                  )}
+                  {m.retry && (
+                    <button
+                      type="button"
+                      onClick={() => void send(m.retry!.payload, m.retry!.label, true)}
+                      disabled={busy}
+                      className="lv-button lv-button-secondary min-h-9 rounded-full px-3 py-1.5 text-xs"
+                      data-assist-retry
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                      {s.retry}
+                    </button>
                   )}
                   {m.reply?.mode === 'ai' && (
                     <p className="mt-1 text-xs text-text-muted" data-assist-ai-note>
@@ -2161,14 +2189,18 @@ export default function Support() {
                       {isAuthenticated ? s.openTicketCta : s.signIn}
                     </button>
                   )}
-                </div>
+                </FadeBox>
               </div>
             ))}
+            </div>
 
-            {(busy || photoReads > 0) && (
-              <div className="text-xs text-text-muted px-1" data-assist-waiting={slowWait ? 'long' : 'short'}>
-                {slowWait ? s.thinkingLong : s.thinking}
-              </div>
+            {waiting && (
+              <AssistWaiting
+                key={waitTurn}
+                lookup={photoReads > 0 || lookupWait}
+                label={s.typingLabel}
+                words={{ thinking: s.waitThinking, lookup: s.waitLookup, writing: s.waitWriting, slow: s.thinkingLong }}
+              />
             )}
 
             {showTicketForm && (

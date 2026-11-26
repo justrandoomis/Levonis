@@ -886,6 +886,8 @@ const T: Record<Locale, Record<string, string>> = {
     requests_open: 'طلبات الطباعة',
     warranty_general_reply:
       'ضمان الطابعة الجديدة 12 شهر يبدأ من تاريخ التسليم. إذا تشتري تمديد قبل إتمام الطلب يصير المجموع 24 أو 36 شهر. الطابعة المستعملة ضمانها مكتوب بصفحتها. وطلب الإرجاع يتقدم خلال 7 أيام من التسليم حسب سياسة الإرجاع. سجّل دخول حتى تشوف ضمان أجهزتك.',
+    delivery_general_reply:
+      'الطلب المتوفر بالمخزن نجهزه نفس اليوم، والمندوب يستلمه الساعة 7، ويوصل عادةً باليوم الثاني (تقريبًا 18 ساعة). المنشور بالموقع 2–3 أيام عمل، والأوقات تقريبية. الطلب المسبق ياخذ وقت أطول، والإدارة تبلغك بموعده. سجّل دخول حتى تشوف موعد وصول طلبك أنت.',
     pickup_map: 'موقع الاستلام على الخريطة',
     fee_free: 'مجاناً',
     // «سعر تقديري» (docs/SMART_PRICING.md §5.4–5.5): the contract's own words, never a second copy.
@@ -1056,6 +1058,8 @@ const T: Record<Locale, Record<string, string>> = {
     requests_open: 'Print requests',
     warranty_general_reply:
       'A new printer carries a 12-month warranty from the delivery date. An extension bought before the order is placed makes it 24 or 36 months in total. A used printer’s warranty is written on its page. A return request is made within 7 days of delivery, under the returns policy. Sign in to see the warranty on your own devices.',
+    delivery_general_reply:
+      'An in-stock order is prepared the same day, the courier collects it at 7, and it usually arrives the next day (about 18 hours). The published policy says 2–3 working days, and times are approximate. A pre-order takes longer; the team tells you its date. Sign in to see when your own order arrives.',
     pickup_map: 'Pickup location on the map',
     fee_free: 'Free',
     c_price_estimate: ESTIMATE_STRINGS.support.chip.en,
@@ -1225,6 +1229,8 @@ const T: Record<Locale, Record<string, string>> = {
     requests_open: 'داواکارییەکانی چاپ',
     warranty_general_reply:
       'پرینتەری نوێ گەرەنتی 12 مانگی هەیە لە ڕێکەوتی گەیاندنەوە. ئەگەر پێش تەواوکردنی داواکاری درێژکردنەوە بکڕیت، کۆی گشتی دەبێتە 24 یان 36 مانگ. گەرەنتی پرینتەری بەکارهاتوو لە پەڕەکەیدا نووسراوە. داوای گەڕاندنەوە لە ماوەی 7 ڕۆژ لە گەیاندنەوە پێشکەش دەکرێت، بەپێی سیاسەتی گەڕاندنەوە. بچۆ ژوورەوە بۆ بینینی گەرەنتی ئامێرەکانت.',
+    delivery_general_reply:
+      'داواکاریی بەردەست لە کۆگا هەمان ڕۆژ ئامادە دەکرێت، گەیەنەر کاتژمێر 7 وەری دەگرێت، و زۆرجار ڕۆژی دواتر دەگات (نزیکەی 18 کاتژمێر). سیاسەتی بڵاوکراوە 2–3 ڕۆژی کارە، و کاتەکان نزیکەیین. داواکاریی پێشوەختە کاتی زیاتر دەخایەنێت؛ تیمەکە کاتەکەیت پێ دەڵێت. بچۆ ژوورەوە بۆ بینینی کاتی گەیشتنی داواکارییەکەی خۆت.',
     pickup_map: 'شوێنی وەرگرتن لەسەر نەخشە',
     fee_free: 'بەخۆڕایی',
     c_price_estimate: ESTIMATE_STRINGS.support.chip.ckb,
@@ -2645,6 +2651,20 @@ async function handleWarrantyGeneral(c: Context<AppContext>, loc: Locale): Promi
   };
 }
 
+/**
+ * «كم يوم التوصيل لأربيل» FROM A GUEST: the shop's delivery times
+ * (docs/CUSTOMER_REPLY_GUIDE.md §6), not «this information is private to
+ * your account» — nothing private is asked. Signing in shows their own order's date.
+ */
+async function handleDeliveryGeneral(c: Context<AppContext>, loc: Locale): Promise<AssistantReply> {
+  return {
+    intent: 'delivery_estimate',
+    text: tr(loc, 'delivery_general_reply'),
+    links: [{ label: tr(loc, 'sign_in'), to: '/auth' }],
+    cards: await policyReadMore(c, 'delivery', loc),
+  };
+}
+
 /** A link is the whole answer for these three — the page is the feature. */
 function handleWallet(loc: Locale): AssistantReply {
   return {
@@ -3137,6 +3157,10 @@ supportRoutes.post('/assistant', async (c) => {
   // A guest asking about the warranty is asking about the shop's terms, not their devices.
   if (intent === 'warranty_status' && !user) {
     return send(withFollowups(await handleWarrantyGeneral(c, loc), loc));
+  }
+  // A guest asking «how long is delivery to Erbil» is asking about the shop's delivery times, not an order.
+  if (intent === 'delivery_estimate' && !user) {
+    return send(withFollowups(await handleDeliveryGeneral(c, loc), loc));
   }
 
   if (ACCOUNT_INTENTS.has(intent) && !user) {

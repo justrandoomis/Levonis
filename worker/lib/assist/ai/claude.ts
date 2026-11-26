@@ -151,6 +151,41 @@ const LANGUAGE: Record<Locale, string> = {
   ckb: 'Central Kurdish (Sorani), in Arabic script. If the customer writes in Arabic or English, answer in their language.',
 };
 
+/**
+ * A GREETING ONLY ANSWERS A GREETING (owner, 2026-11-26). The shop's tone
+ * opens with «وعليكم السلام أهلاً استاذ», and Claude used it on replies to a
+ * bare question too. The prompt says so, and `dropUnaskedGreeting` makes it
+ * true when the model forgets.
+ */
+export const GREETING_RULE =
+  'Greet ONLY if the customer\'s latest message greets. «وعليكم السلام» answers only a salam («السلام عليكم», «سلام»); to «هلو» or «مرحبا» say «أهلاً استاذ». If the latest message does not greet, do not greet at all: no «وعليكم السلام», no «أهلاً», no «مرحبا»; start with the answer.';
+
+/** The customer's words greet: a salam, «هلو»/«مرحبا», Sorani «سڵاو», or an English hello. */
+export const GREETS =
+  /(?:سلام|سڵاو|سلاو|هلو|هلا|مرحب|صباح الخير|مساء الخير|ئێوارە باش|بەیانی باش|\b(?:hi|hello|hey|salam|salaam|slaw)\b|good (?:morning|evening|afternoon))/i;
+/** Only a salam is answered with «وعليكم السلام». */
+const SALAM = /(?:سلام|سڵاو|سلاو|\bsalaa?m\b)/i;
+const PUNCT = '[،,.!؟?…\\-–—]*';
+/** A reply's opening «وعليكم السلام (ورحمة الله وبركاته)» and the punctuation after it. */
+const OPENING_SALAM = new RegExp(`^\\s*و\\s*عليكم\\s+(?:ال)?سلام(?:\\s+و\\s*رحمة\\s+الله(?:\\s+و\\s*بركاته)?)?\\s*${PUNCT}\\s*`);
+/** A bare opening «أهلاً استاذ، تفضل» with nothing greeted to answer. */
+const OPENING_WELCOME = new RegExp(
+  `^\\s*(?:أهلاً|أهلا|اهلاً|اهلا|أهلين|مرحباً|مرحبا)(?:\\s+(?:وسهلاً|وسهلا|بيك|بك|استاذ|أستاذ|ست|عزيزي))*\\s*${PUNCT}\\s*(?:(?:تفضلي|تفضل)\\s*${PUNCT}\\s*)?`
+);
+
+/**
+ * The reply without an opening greeting the customer did not ask for: a salam
+ * is kept only for a salam, a welcome only for some greeting. A reply that
+ * would be left empty is kept as it was.
+ */
+export function dropUnaskedGreeting(reply: string, customerText: string): string {
+  let out = reply;
+  if (!SALAM.test(customerText)) out = out.replace(OPENING_SALAM, '');
+  if (!GREETS.test(customerText)) out = out.replace(OPENING_WELCOME, '');
+  out = out.trimStart();
+  return out || reply;
+}
+
 export function systemPrompt(loc: Locale, signedIn: boolean, wiki = false): string {
   return [
     'You are the support assistant in the chat on levonis-iq.com, the website of Levonis, a 3D printer and printing-supplies shop in Iraq.',
@@ -162,6 +197,7 @@ export function systemPrompt(loc: Locale, signedIn: boolean, wiki = false): stri
     '# Products, prices and stock',
     '- Use the search_products tool for ANY question about a product, a price, stock, a part, a filament or what to buy. Search with short keywords (a model name, a part, a material), in English or Arabic; try a second search with other words if the first finds nothing.',
     '- State a price or availability ONLY exactly as a search_products result in THIS turn gives it, in Iraqi dinars, with its label (an estimated price stays labelled as an estimate). Never compute, round, convert or guess a price, a discount or a stock count. If the tool did not return it, say you could not find it and offer the team.',
+    "- A price, a stock word or a product written in an earlier message of the chat (yours or the customer's) is not a source: search again. Never say a product is in stock, coming soon or on offer unless this turn's result says so.",
     '- Put the ids of the products you recommend or mention (at most 4, from this turn\'s results only) in product_ids; the chat shows them as cards with a link, so do not paste links.',
     '- You may give general 3D-printing advice (choosing a printer for a use, materials, print settings, common print problems) from your own knowledge, but say it is general advice. Do not invent specifications of a product you did not get from the tool.',
     '',
@@ -192,6 +228,9 @@ export function systemPrompt(loc: Locale, signedIn: boolean, wiki = false): stri
     '',
     '# Style',
     `- Language: ${LANGUAGE[loc]}`,
+    "- Reply in the language and dialect of the customer's LATEST message, whatever the page language: Iraqi Arabic to Arabic, Sorani to Sorani (never Arabic in its place), English to English.",
+    `- ${GREETING_RULE}`,
+    '- Put the answer itself on the first line; no preamble («سؤال حلو», «بالتأكيد»), no repeating the question.',
     '- Short: usually 1 to 4 sentences, at most 8 lines. Plain text only: no Markdown, no asterisks, no headings. A URL from the shop facts may be written out plainly; never a product link (the cards carry those). A short list with "-" is fine.',
     '- If the question is unclear, ask ONE short clarifying question instead of guessing.',
     '',
@@ -273,15 +312,15 @@ export function plainText(s: string): string {
     .trim();
 }
 
-/** The model's final JSON → an outcome, or null (basic mode) when anything is off. */
-export function readOutcome(raw: unknown, seenIds: ReadonlySet<string>): AiOutcome | null {
+/** The model's final JSON → an outcome, or null (basic mode) when anything is off. `customerText` is this turn's words (the greeting rule). */
+export function readOutcome(raw: unknown, seenIds: ReadonlySet<string>, customerText = ''): AiOutcome | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const o = raw as Record<string, unknown>;
   if (typeof o.route === 'string' && o.route !== 'none') {
     return (AI_ROUTES as readonly string[]).includes(o.route) ? { kind: 'route', route: o.route as AiRoute } : null;
   }
   if (typeof o.reply !== 'string') return null;
-  const text = plainText(o.reply);
+  const text = dropUnaskedGreeting(plainText(o.reply), customerText);
   if (!text || text.length > REPLY_MAX) return null;
   const ids = Array.isArray(o.product_ids) ? o.product_ids.filter((x): x is string => typeof x === 'string' && seenIds.has(x)) : [];
   return { kind: 'reply', text, productIds: [...new Set(ids)].slice(0, CARDS_MAX) };
@@ -405,7 +444,7 @@ export async function runAiTurn(
         logTurn('INVALID_OUTPUT', round, usage, Date.now() - started);
         return null;
       }
-      const outcome = readOutcome(parsed, seen);
+      const outcome = readOutcome(parsed, seen, turn.text);
       logTurn(outcome ? outcome.kind : 'INVALID_OUTPUT', round, usage, Date.now() - started);
       return outcome;
     }
