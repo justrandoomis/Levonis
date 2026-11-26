@@ -83,7 +83,8 @@ import {
   productTypeOf,
   type CatalogIndex,
 } from '../lib/catalogPresentation';
-import { searchProducts } from '../lib/search/store';
+import { jsonStrings, searchProducts } from '../lib/search/store';
+import type { RankFacts } from '../lib/search/rank';
 import { resolveIdentifier, type IdentifierAnswer } from '../lib/search/identifiers';
 import { nlApply, nlChipKey, nlJudgesProducts, nlKeeps, parseNlQuery, type NlChip, type NlProduct, type NlQuery } from '@levonis/catalog/nlQuery';
 import { suggestCompletion } from '../lib/search/complete';
@@ -4821,6 +4822,46 @@ export async function listCatalogProducts(
       return new Set((results ?? []).map((r) => String(r.id)));
     };
     /**
+     * THE SECOND PASS (worker/lib/search/rank.ts): what each of the best 600
+     * IS — its names, a printer or not, on the shelf or not — read for the
+     * listed ones only, so it is the visibility cut as well. «a1» answered
+     * with a hundred spare parts before the A1 printer, because every one of
+     * them carries «A1» in its name. One read per search, on primary keys.
+     *
+     * ON THE SHELF is the cheap reading of the card's `direct_stock_available`
+     * (`directStockAvailable`, which needs every relation row): a direct-sale
+     * product, sellable now, with a positive remainder at any active stock
+     * level. It decides an ORDER, never what a card says.
+     */
+    const rankFacts = async (ids: string[]): Promise<ReadonlyMap<string, RankFacts>> => {
+      const shelf = (t: string, alias: string) =>
+        `EXISTS (SELECT 1 FROM ${t} ${alias} WHERE ${alias}.product_id = products.id AND ${alias}.active = 1 AND ${alias}.stock > ${alias}.reserved)`;
+      const [{ results }, idx] = await Promise.all([
+        runListed(
+          db,
+          `SELECT id, name, name_ar, name_ku, template_family, category_id, sub_category_id, selling_type, sale_types,
+                  ${optimisticSellableFlag(db)} AS sellable_now,
+                  (COALESCE(products.stock, 0) - COALESCE(products.stock_reserved, 0) > 0
+                    OR ${shelf('product_option_values', 'v')} OR ${shelf('product_colors', 'c')} OR ${shelf('product_variants', 'pv')}) AS on_shelf
+             FROM products WHERE ${listedScope} AND id IN (SELECT value FROM json_each(?))`,
+          (q) => db.prepare(q).bind(JSON.stringify(ids)).all<Record<string, unknown>>()
+        ),
+        idxPromise.catch(() => null),
+      ]);
+      const out = new Map<string, RankFacts>();
+      for (const r of results ?? []) {
+        const saleTypes = jsonStrings(r.sale_types);
+        const direct = saleTypes.includes('direct_sale') || (saleTypes.length === 0 && r.selling_type === 'direct_sale');
+        const sellable = Number(r.sellable_now) === 1;
+        out.set(String(r.id), {
+          names: [r.name, r.name_ar, r.name_ku].filter((n): n is string => typeof n === 'string'),
+          printer: idx ? productTypeOf(r, idx) === 'printer' : false,
+          stock: !sellable ? 'unavailable' : direct && Number(r.on_shelf) === 1 ? 'in_stock' : 'orderable',
+        });
+      }
+      return out;
+    };
+    /**
      * THE IDENTIFIER LANE (worker/lib/search/identifiers.ts, migration 0206),
      * beside the ranked search and in the same wave: a code typed whole —
      * «10101», «FAP035», a SKU — is answered EXACTLY. Its products head the
@@ -4833,7 +4874,7 @@ export async function listCatalogProducts(
     const [hits, ident] = await Promise.all([
       degradeIfSchemaMissing(
         'search index (migration 0089)',
-        () => searchProducts(db, search, { limit: SEARCH_RESULT_LIMIT, completeLast: typingLastWord, visible: listedIds }),
+        () => searchProducts(db, search, { limit: SEARCH_RESULT_LIMIT, completeLast: typingLastWord, visible: listedIds, facts: rankFacts }),
         null as { ids: string[]; indexReady: boolean } | null
       ),
       // A missing 0206 is answered null inside the lane without throwing; anything that reaches here

@@ -150,6 +150,12 @@ const SAFE_ALONE = new Set(['اكس', 'دبليو', 'كيو', 'جاي', 'اتش'
  * or null. One character, deliberately: the caller uses it as a PREFIX, so
  * «اكس» reaches `x2d` and `x1c` without pretending to be a word of its own.
  */
+/** The digit a word reads aloud («ون» → '1', «ثلاثه» → '3'), or null. */
+export function spelledDigit(token: string): string | null {
+  const v = SPELLED_LETTERS[token];
+  return v !== undefined && /^\d$/.test(v) ? v : null;
+}
+
 export function loneSpelledLetter(token: string): string | null {
   if (!SAFE_ALONE.has(token)) return null;
   return SPELLED_LETTERS[token] ?? null;

@@ -32,7 +32,9 @@ import { aliasReadCount, loadSearchSources } from './aliases';
 import { IDENTIFIER_STAMP, identifierRows, planSearchIdentifiers, searchIdentifiersInstalled, type IdentifierRow } from './identifiers';
 import { catalogKnowledgeInstalled, catalogKnowledgeKnown } from '../catalogKnowledge';
 import { candidatePrefix } from './match';
+import { rerankSearch, type RankFacts } from './rank';
 import {
+  answeredWords,
   buildIndexRows,
   candidatePrefixes,
   expandQuery,
@@ -639,6 +641,16 @@ export interface SearchOptions {
   visible?: (ids: string[]) => Promise<ReadonlySet<string>>;
   /** Also answer `SearchResult.strong`. No extra read: it is computed from the rows already fetched. */
   strong?: boolean;
+  /**
+   * THE SECOND PASS (./rank.ts): what each of the best `limit ×
+   * VISIBILITY_OVERFETCH` products IS — its names, whether it is a printer,
+   * whether it is on the shelf — for the products a shopper may see ONLY. When
+   * given, it is asked on every search (one read), the pool is re-ordered by
+   * `rerankSearch` and cut to `limit`, and it does `visible`'s job too: a
+   * product it does not name is not returned. A failed read falls back to
+   * `visible` and the first pass's order.
+   */
+  facts?: (ids: string[]) => Promise<ReadonlyMap<string, RankFacts>>;
 }
 
 export async function searchProducts(
@@ -795,10 +807,17 @@ export async function searchProducts(
   }
   const scored: ScoredProduct[] = scoreProducts(scoring, matched, postings ?? [], { measureExempt });
   let ids = scored.slice(0, limit).map((s) => s.product_id);
-  if (opts.visible && scored.length > limit) {
-    const pool = scored.slice(0, limit * VISIBILITY_OVERFETCH).map((s) => s.product_id);
-    const shown = await opts.visible(pool).catch(() => null);
-    if (shown) ids = pool.filter((id) => shown.has(id)).slice(0, limit);
+  const pool = scored.slice(0, limit * VISIBILITY_OVERFETCH);
+  const facts = opts.facts && pool.length > 0 ? await opts.facts(pool.map((s) => s.product_id)).catch((e: unknown) => {
+    console.warn('search: rank facts read failed, the first pass orders alone:', e instanceof Error ? e.message : String(e));
+    return null;
+  }) : null;
+  if (facts) {
+    ids = rerankSearch(pool, matched, facts, answeredWords(matched, postings ?? [])).slice(0, limit);
+  } else if (opts.visible && scored.length > limit) {
+    const poolIds = pool.map((s) => s.product_id);
+    const shown = await opts.visible(poolIds).catch(() => null);
+    if (shown) ids = poolIds.filter((id) => shown.has(id)).slice(0, limit);
   }
   if (opts.strong) {
     const strong = strongProducts(expanded, matched, postings ?? []);

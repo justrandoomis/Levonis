@@ -44,7 +44,7 @@ import { dimensionFootprint, extractMeasures, foldText, isUsefulToken, normalize
 import { bestMatches, candidatePrefix, isMeasureToken, prefixScore, SKELETON_MARK, type TokenMatch } from './match';
 
 export { SKELETON_MARK };
-import { collapseSpelledLetters, hasArabicScript, loneSpelledLetter, romanize } from './translit';
+import { collapseSpelledLetters, hasArabicScript, loneSpelledLetter, romanize, spelledDigit } from './translit';
 import { QUERY_STOPWORDS } from './vocabulary';
 
 /**
@@ -232,7 +232,22 @@ export function expandQuery(
    */
   const units = new Set<string>(measured?.units ?? []);
   const kept = all.filter((t) => !units.has(t) && !(QUERY_STOPWORDS.has(t) && !synonyms.has(t)));
-  const literal = kept.length > 0 ? kept : all;
+  /**
+   * A MODEL GLUED TO ITS VARIANT IS TWO WORDS: «a1m» and «a1mini» are what a
+   * shopper types for the A1 mini, and no product name writes either. Read as
+   * «a1 mini» — two typed words, so coverage puts the A1 mini above the A1 —
+   * while the glued form is still looked up (as the model's word) for a
+   * product that does carry it. See `GLUED_VARIANT`.
+   */
+  const glued = new Map<string, string>();
+  const unglued = (kept.length > 0 ? kept : all).flatMap((t) => {
+    const m = GLUED_VARIANT.exec(t);
+    const base = m?.[1] ?? m?.[2];
+    if (!base || synonyms.has(t)) return [t];
+    glued.set(t, base);
+    return [base, 'mini'];
+  });
+  const literal = [...new Set(unglued)];
   const lookup = new Set<string>(literal);
   const origin = new Map<string, string>(literal.map((l) => [l, l]));
   /** Look `token` up on behalf of the typed word `from`. First claim wins. */
@@ -240,6 +255,7 @@ export function expandQuery(
     lookup.add(token);
     if (!origin.has(token)) origin.set(token, from);
   };
+  for (const [t, base] of glued) serve(t, base);
 
   /**
    * A ONE-LETTER QUERY IS A QUERY, NOT DEBRIS — and this is the one place the
@@ -313,6 +329,20 @@ export function expandQuery(
   // Over EVERY word typed, stopwords included: «في» is also the letter V, and
   // a spelled run («بي في سي») must not lose its middle letter to grammar.
   if (hasArabicScript(normalized)) {
+    /**
+     * «اي 1», «ايه ون»: a spelled letter and the digit after it, which the
+     * owner's dictionary knows written together («اي1» → a1) but a shopper
+     * types with a space. The run collapser deliberately leaves a lone letter
+     * and a digit alone (tests/search.test.ts), so the pair is only read
+     * through the dictionary: joined, and looked up as one term, on behalf
+     * of the letter. A digit read aloud («ون») counts as the digit.
+     */
+    for (let i = 0; i + 1 < words.length; i++) {
+      const digit = /^\d{1,3}$/.test(words[i + 1]) ? words[i + 1] : spelledDigit(words[i + 1]);
+      if (!digit || !hasArabicScript(words[i])) continue;
+      const canonical = synonyms.get(words[i] + digit);
+      if (canonical) for (const t of tokenize(canonical)) serve(t, words[i]);
+    }
     for (const collapsed of collapseSpelledLetters(all)) {
       if (isUsefulToken(collapsed)) serve(collapsed, collapsed);
       const viaSynonym = synonyms.get(collapsed);
@@ -376,6 +406,17 @@ export function expandQuery(
   return { literal, lookup: [...lookup], origin, completing, measures };
 }
 
+/**
+ * A Latin model name with its variant glued on: «a1m», «a1mini», «p1mini».
+ * The model is a letter (or two) and a digit or two, as every printer model
+ * this shop sells is written («a1», «x1c», «h2d»); the variant is «mini», or
+ * its one-letter shorthand «m» right after a model of one letter and one
+ * digit («a1m» — never «m3m»'s or a length's «10m», which have no such
+ * shape). A term the owner's dictionary defines keeps the dictionary's
+ * meaning.
+ */
+const GLUED_VARIANT = /^([a-z]{1,2}\d{1,2}[a-z]?)mini$|^([a-z]\d)m$/;
+
 /** The distinct prefixes a candidate-vocabulary lookup needs. */
 export function candidatePrefixes(lookup: readonly string[]): string[] {
   return [...new Set(lookup.map(candidatePrefix).filter(Boolean))];
@@ -421,6 +462,16 @@ function perWordScores(
     if (value > (perWord.get(match.from) ?? 0)) perWord.set(match.from, value);
   }
   return byProduct;
+}
+
+/** Which typed words each product answers, in any field — for the second pass (./rank.ts `rerankSearch`). */
+export function answeredWords(
+  matchedTokens: ReadonlyMap<string, { score: number; from: string }>,
+  rows: readonly IndexRow[]
+): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  for (const [product_id, perWord] of perWordScores(matchedTokens, rows)) out.set(product_id, new Set(perWord.keys()));
+  return out;
 }
 
 /**
