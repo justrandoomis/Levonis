@@ -878,7 +878,8 @@ selection naming a value or colour no priced SKU carries (`namesUnpricedChoice`)
 **Order rules.** Browse lists (the listing without search, sections, home new arrivals, the finder)
 put sellable first (`sellable_now DESC` in SQL; the listing pages every candidate and prices only the sellable
 ones an order needs — `pagedListing`, 2026-10-19); search
-keeps its relevance; both price sorts put unpriced last; price ranges, «عليها عرض» and «سعر أقل
+keeps its relevance, and its second pass (`worker/lib/search/rank.ts`, DECISIONS row 367) reads `sellable_now`
+so what is on the shelf ranks above what is only orderable or not buyable; both price sorts put unpriced last; price ranges, «عليها عرض» and «سعر أقل
 للأعضاء» exclude unpriced; commercial shelves (featured, discounted, flash, best sellers, open box,
 filament) are sellable only; new arrivals take at most 5 catalog-only products, only in slots fewer
 than 20 priced ones leave empty. The edge-cache epoch and the public projection revision moved to
