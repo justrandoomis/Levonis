@@ -403,10 +403,11 @@ test('the server enforces the answers, every required photograph and the target 
 
   const sent = await json(await post(a, `/api/trade-in/requests/${id}/submit`));
   assert.equal(sent.request.status, 'submitted');
-  // S-P2: the ONE offer, fixed at submit on today's public prices (the Combo 1,150,000), rounded down to 5,000.
+  // S-P2: the ONE offer, fixed at submit on today's public prices (the Combo 1,150,000); the fair model
+  // (row 369) rounds it down to 10 IQD and never past 80% of new.
   assert.ok(wholeMonthsBetween(DELIVERED, new Date().toISOString()) >= 12);
   const offer = sent.request.offer.offer_iqd as number;
-  assert.ok(offer > 0 && offer % 5_000 === 0 && offer <= Math.floor((1_150_000 * 7_000) / 10_000), String(offer));
+  assert.ok(offer > 0 && offer % 10 === 0 && offer <= Math.floor((1_150_000 * 8_000) / 10_000), String(offer));
   assert.equal(sent.request.estimated_iqd, offer);
   assert.equal(sent.request.now_price_iqd, 1_150_000, 'today\'s Combo price, public (rule 1)');
   assert.equal(sent.request.estimate, null, 'no breakdown, no part value');

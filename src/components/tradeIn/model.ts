@@ -194,6 +194,8 @@ export interface RequestView {
     reason: string;
     valued_at: string | null;
   } | null;
+  /** «Why this price», as fixed at submit (row 369). */
+  offer_why?: OfferWhy | null;
   now_price_iqd: number | null;
   handover: 'store' | 'pickup' | null;
   pickup_fee_iqd: number;
@@ -264,6 +266,31 @@ export interface PreviewOffer {
   excess_iqd: number;
   pickup_fee_if_collected_iqd: number;
   valid_until_if_sent: string;
+  /** «Why this price» (row 369). */
+  why?: OfferWhy;
+}
+
+/** One line of «why this price»: what that group of answers moved the offer by (signed dinars). */
+export interface WhyLine {
+  group: 'age' | 'hours' | 'condition' | 'faults' | 'accessories' | 'warranty' | 'ai';
+  delta_iqd: number;
+  value?: number;
+}
+
+/** What the AI look saw (row 369): fixed trilingual issue labels and its own short reasons (ar, en). */
+export interface AiNote {
+  applied_bp: number;
+  grade: 'like_new' | 'good' | 'fair' | 'poor';
+  confidence: 'high' | 'medium' | 'low';
+  issues: Array<{ code: string; ar: string; en: string; ckb: string }>;
+  reason_ar: string;
+  reason_en: string;
+}
+
+export interface OfferWhy {
+  items: WhyLine[];
+  ai: AiNote | null;
+  ai_status: 'off' | 'checked' | 'waiting_photos' | 'confirm_at_inspection';
 }
 
 /** POST /api/trade-in/requests/:id/checkout. */

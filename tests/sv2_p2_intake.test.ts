@@ -37,7 +37,8 @@ test('match: an ASSISTANT receives the device (no money moves); the ceiling is t
   const id = await submitted(raw);
   const offer = req(raw, id).offer_iqd as number;
   // The scanner hands back what the label says: dashes and spaces normalise away.
-  const res = await intake(raw, id, ASSISTANT, { serial: 'a1-serial 0001', hours: 40, findings: 'Clean, light scuff on the bed' });
+  // The same facts as declared (0 h): since the fair model (row 369) every hour counts, so 40 h would be a lower ceiling.
+  const res = await intake(raw, id, ASSISTANT, { serial: 'a1-serial 0001', hours: 0, findings: 'Clean, light scuff on the bed' });
   const body = await json(res);
   assert.equal(res.status, 200, JSON.stringify(body));
   const r = req(raw, id);

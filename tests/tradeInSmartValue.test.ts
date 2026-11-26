@@ -5,11 +5,11 @@
  *     less a newer generation on sale;
  *   - age is not counted twice: the fall of today's price below what was paid is credited back
  *     to the age line (never above 0);
- *   - hours are judged against the months owned;
+ *   - hours: since the fair model (row 369) every hour counts — no allowance — on a smooth curve;
  *   - a model with no price on sale today is valued from what was paid (new offers only);
  *   - the owner's value table (every printer, its offer at 3–24 months) — cost-read only;
  *     a model's profile and a family's knobs — the owner's alone.
- * The 15% margin (at least 50,000 for a printer) and every cap are unchanged.
+ * The margin and the caps are the fair model's (packages/pricing/src/tradeInOffer.ts, row 369).
  *
  * Run: node --import tsx --test tests/tradeInSmartValue.test.ts
  */
@@ -107,14 +107,14 @@ test('age is not counted twice: a price that fell since purchase is credited bac
   assert.equal(young.q_bp, youngOld.q_bp);
 });
 
-test('hours are judged against the months owned: 900 h over 12 months is 420 beyond the 480 expected', () => {
+test('hours (fair model, row 369): every hour counts from the first — no allowance — and a print farm is still a print farm', () => {
   const smart = DEFAULT_SMART_PARAMS.fdm;
   const heavy = { inputs: { ...blankInputs('fdm'), hours: 900 } };
-  const old = componentOffer(fdm, p, facts(heavy));
   const now = componentOffer(fdm, p, { ...facts(heavy), smart });
-  assert.equal(now.hours_allowance, 480);
-  assert.ok(now.q_bp > old.q_bp);
-  // A print farm (5,000 h in a year) is still a print farm.
+  const fewer = componentOffer(fdm, p, { ...facts({ inputs: { ...blankInputs('fdm'), hours: 899 } }), smart });
+  assert.equal(now.hours_allowance, 0, 'the allowance no longer prices');
+  assert.ok(now.hours_loss_ppm > 0 && fewer.hours_loss_ppm < now.hours_loss_ppm);
+  assert.ok(fewer.store_cap_iqd > now.store_cap_iqd, 'one hour less is worth a little more');
   const farm = componentOffer(fdm, p, { ...facts({ inputs: { ...blankInputs('fdm'), hours: 5_000 } }), smart });
   assert.ok(farm.q_bp < now.q_bp);
 });
@@ -159,11 +159,11 @@ test('the value table: every printer model with today’s price, its share and w
   assert.deepEqual(ids, ['p_a1', 'p_p1s']);
   const p1s = body.rows.find((r: { product_id: string }) => r.product_id === 'p_p1s');
   assert.equal(p1s.now_iqd, 1_500_000);
-  assert.deepEqual([p1s.resale.source, p1s.resale.resale_bp], ['family', 8_000]);
+  assert.deepEqual([p1s.resale.source, p1s.resale.resale_bp], ['family', 8_800]);
   const offers = p1s.offers.map((o: { offer_iqd: number }) => o.offer_iqd);
   assert.equal(offers.length, 4);
   for (let i = 1; i < offers.length; i++) assert.ok(offers[i] <= offers[i - 1], `older is never worth more: ${offers}`);
-  assert.ok(offers[0] > 0 && offers[0] <= 1_500_000 * 0.7);
+  assert.ok(offers[0] > 0 && offers[0] <= 1_500_000 * 0.8, 'never past the fair model’s 80% of new (row 369)');
 });
 
 test('a model profile: the owner sets a share and a successor; staff cannot; a bad figure is refused; clearing it returns to the family', async () => {

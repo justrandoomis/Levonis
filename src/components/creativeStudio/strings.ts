@@ -1013,6 +1013,7 @@ export const TASK_TEXT: Readonly<Record<AiTask, Tri>> = {
   chat: t('محادثة', 'Chat', 'گفتوگۆ'),
   invoice: t('قراءة فاتورة شراء', 'Purchase invoice reading', 'خوێندنەوەی پسوولەی کڕین'),
   search_image: t('البحث بالصورة', 'Search by photo', 'گەڕان بە وێنە'),
+  trade_in_assess: t('تقييم جهاز الاستبدال', 'Trade-in assessment', 'هەڵسەنگاندنی ئامێری گۆڕینەوە'),
 };
 
 export const JOB_TEXT: Readonly<Record<JobStatus | 'ok' | 'error' | 'refused', Tri>> = {

@@ -78,6 +78,8 @@
 import { needsPricingIds } from './needsPricing';
 import { listing } from './listing';
 import type { Env } from './types';
+import { assessTradeIn, assessmentsOf, publicAiNote, readTradeInAi, type AiVerdict, type PublicAiNote } from './tradeInAi';
+import type { WhyLine } from './tradeInOffer';
 import { safeParse } from './types';
 import { newId, randomToken } from './crypto';
 import { notifyStatement } from './notifications';
@@ -1753,6 +1755,8 @@ export interface PreviewOffer {
   excess_iqd: number;
   pickup_fee_if_collected_iqd: number;
   valid_until_if_sent: string;
+  /** Row 369: what each answer moved the figure by, and what the AI look saw. */
+  why?: OfferWhy;
 }
 
 export async function previewDraft(
@@ -1790,11 +1794,14 @@ export async function previewDraft(
   let estimate: PublicEstimate;
   if (await tradeInV2Installed(db)) {
     const nowIso = now.toISOString();
-    const [unit, slot, policy] = await Promise.all([
+    const [unit, slot, policy, photos] = await Promise.all([
       resolveUnit(env, userId, req.order_item_id, req.unit_index, nowIso),
       slotOf(db, req.order_item_id, req.unit_index),
       getSetting(db, 'tradeInPolicy'),
+      loadPhotos(db, id),
     ]);
+    // The AI look first (row 369; stored by fingerprint, so the same answers are never looked at twice).
+    const look = await aiLook(env, req, answered, photos, book);
     const o = await offerFor(env, {
       req,
       unit,
@@ -1805,6 +1812,8 @@ export async function previewDraft(
       slotUnitIds: slot.unitIds,
       nowIso,
       lastPaidFallback: true,
+      aiAdjustBp: look.status === 'checked' ? (look.verdict?.adjust_bp ?? 0) : 0,
+      why: true,
     });
     if (o.no_offer_reason === 'scope_unavailable') throw refuse('TRADE_IN_SCOPE_UNAVAILABLE');
     const s = targetPrice && o.offer_iqd !== null ? tradeInSettlement(targetPrice, o.offer_iqd) : null;
@@ -1817,6 +1826,7 @@ export async function previewDraft(
       excess_iqd: s ? s.excess_iqd : 0,
       pickup_fee_if_collected_iqd: policy.pickup_fee_iqd,
       valid_until_if_sent: new Date(now.getTime() + policy.offer_valid_days * DAY_MS).toISOString(),
+      ...(o.offer_iqd !== null ? { why: offerWhy(o.why, look.verdict, o.ai_applied_bp, look.status) } : {}),
     };
     estimate = {
       components: [],
@@ -1961,6 +1971,52 @@ export function submitBlockers(
   return { inputs, photos: missing, target: !req.target_product_id };
 }
 
+/**
+ * THE AI LOOK (row 369, worker/lib/tradeInAi.ts) for these answers and photos — only once every
+ * required photo and proof is in (before that it has nothing fair to look at). `status` is what
+ * the customer reads: `checked` (the look moved or confirmed the formula), `waiting_photos`, or
+ * `confirm_at_inspection` (failed, capped or not sure: the formula alone), or `off` — the owner's
+ * switch is off (the default): the formula alone, and the customer is told nothing about an AI.
+ */
+export type AiStatus = 'off' | 'checked' | 'waiting_photos' | 'confirm_at_inspection';
+
+export async function aiLook(
+  env: Env,
+  req: RequestRow,
+  comps: ComponentRow[],
+  photos: PhotoRow[],
+  book: RuleBook
+): Promise<{ verdict: AiVerdict | null; status: AiStatus; code: string | null }> {
+  if (!(await readTradeInAi(env.DB)).enabled) return { verdict: null, status: 'off', code: 'AI_OFF' };
+  const blockers = submitBlockers(req, comps, photos, book);
+  if (Object.keys(blockers.inputs).length || Object.keys(blockers.photos).length) return { verdict: null, status: 'waiting_photos', code: null };
+  const components = comps.map((c) => ({ role: c.role, family: c.family, label_en: c.label_en, rules: book[c.family], inputs: storedInputs(c.inputs_json, book[c.family]) }));
+  const notes = [...components.flatMap((c) => [c.inputs.fault_notes, c.inputs.repair_notes, c.inputs.notes]), req.customer_note ?? ''];
+  const source = safeParse<{ name?: unknown; name_en?: unknown; option?: unknown }>(req.source_snapshot_json, {});
+  const modelName = [source.name_en ?? source.name, source.option].filter((x) => typeof x === 'string' && x).join(' — ') || comps[0]?.label_en || '';
+  const { verdict, code } = await assessTradeIn(env, {
+    requestId: req.id,
+    modelName: String(modelName).slice(0, 160),
+    components,
+    photos: photos
+      .filter((p) => (p.phase ?? 'customer') === 'customer')
+      .map((p) => ({ id: p.id, component_role: p.component_role, angle: p.angle, file_key: p.file_key, proves: p.proves })),
+    notes,
+  });
+  return { verdict, status: verdict && verdict.confidence !== 'low' ? 'checked' : 'confirm_at_inspection', code };
+}
+
+/** «Why this price» as the customer reads it (row 369): the lines, the AI note, and whether the look ran. */
+export interface OfferWhy {
+  items: WhyLine[];
+  ai: PublicAiNote | null;
+  ai_status: AiStatus;
+}
+
+export function offerWhy(lines: WhyLine[], verdict: AiVerdict | null, appliedBp: number, status: AiStatus): OfferWhy {
+  return { items: lines, ai: verdict && status === 'checked' ? publicAiNote(verdict, appliedBp) : null, ai_status: status };
+}
+
 export async function submitRequest(env: Env, userId: string, id: string): Promise<RequestRow> {
   const db = env.DB;
   const req = await ownRequest(db, userId, id);
@@ -2044,11 +2100,14 @@ export async function submitRequest(env: Env, userId: string, id: string): Promi
 async function submitV2(env: Env, req: RequestRow, comps: ComponentRow[], book: RuleBook, priced: PricedTarget): Promise<RequestRow> {
   const db = env.DB;
   const nowIso = new Date().toISOString();
-  const [unit, slot, policy] = await Promise.all([
+  const [unit, slot, policy, photos] = await Promise.all([
     resolveUnit(env, req.user_id, req.order_item_id, req.unit_index, nowIso),
     slotOf(db, req.order_item_id, req.unit_index),
     getSetting(db, 'tradeInPolicy'),
+    loadPhotos(db, req.id),
   ]);
+  // Row 369: the AI look (normally already on record from the offer screen — same fingerprint, no call).
+  const look = await aiLook(env, req, comps, photos, book);
   const o = await offerFor(env, {
     req,
     unit,
@@ -2059,6 +2118,8 @@ async function submitV2(env: Env, req: RequestRow, comps: ComponentRow[], book: 
     slotUnitIds: slot.unitIds,
     nowIso,
     lastPaidFallback: true,
+    aiAdjustBp: look.status === 'checked' ? (look.verdict?.adjust_bp ?? 0) : 0,
+    why: true,
   });
   if (o.no_offer_reason === 'scope_unavailable') throw refuse('TRADE_IN_SCOPE_UNAVAILABLE');
   if (await heldInShopElsewhere(db, req.id, req.order_item_id, req.unit_index, req.scope)) throw refuse('TRADE_IN_DEVICE_IN_SHOP');
@@ -2083,7 +2144,10 @@ async function submitV2(env: Env, req: RequestRow, comps: ComponentRow[], book: 
       )
       .bind(
         req.id, nowIso, token, priced.price_iqd, JSON.stringify(priced.snapshot), offer, expires,
-        o.now_price_iqd, o.now_price_channel, o.paid_net_iqd, JSON.stringify({ offer_iqd: offer, computed_at: nowIso }), JSON.stringify(o.rule_versions)
+        o.now_price_iqd, o.now_price_channel, o.paid_net_iqd,
+        // Row 369: «why this price» is kept for the customer's request page; the applied AI share for intake.
+        JSON.stringify({ offer_iqd: offer, computed_at: nowIso, why: offerWhy(o.why, look.verdict, o.ai_applied_bp, look.status), ai_applied_bp: o.ai_applied_bp }),
+        JSON.stringify(o.rule_versions)
       ),
     fence(db, req.id, token),
     serviceFence(db, req.id, slot),
@@ -3273,6 +3337,8 @@ export async function requestView(env: Env, req: RequestRow, audience: RequestAu
     // keys, which a phone still holding the old request page reads (§7.4).
     offer: v2Offer || proposal ? { ...(v2Offer ?? { offer_iqd: null, offer_at: null, valid_until: null }), ...(proposal ?? {}) } : null,
     value_proposal: proposal,
+    // Row 369: «why this price», as fixed at submit (v2) — the lines, the AI note, whether it looked.
+    offer_why: v2 && req.status !== 'draft' ? (safeParse<{ why?: OfferWhy }>(req.estimate_json, {}).why ?? null) : null,
     now_price_iqd: req.now_price_iqd ?? null,
     paid_net_iqd: req.paid_net_iqd ?? null,
     handover: req.handover ?? null,
@@ -3371,6 +3437,8 @@ export async function requestView(env: Env, req: RequestRow, audience: RequestAu
       : null,
     intake_photos: intakePhotos,
     declared_vs_intake: declaredVsIntake,
+    // Row 369: what the AI look saw, newest first — the desk checks it at intake (staff, never the customer).
+    ai_assessments: (await assessmentsOf(db, req.id)).slice(0, 3),
     device_returned_at: req.device_returned_at ?? null,
     cutover: v2 ? false : req.status !== 'draft' && !isTerminal(req.status),
   };
@@ -3383,7 +3451,7 @@ function settlementOf(req: RequestRow, value: number): TradeInSettlement {
 }
 
 /** Events the desk reads and the customer does not (failed attempts the sweep retries). */
-const INTERNAL_EVENTS: ReadonlySet<string> = new Set(['completion_failed', 'stock_failed']);
+const INTERNAL_EVENTS: ReadonlySet<string> = new Set(['completion_failed', 'stock_failed', 'ai_assessment']);
 
 function pickPublicDetail(d: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};

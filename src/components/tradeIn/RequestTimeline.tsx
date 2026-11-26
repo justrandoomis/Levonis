@@ -24,6 +24,7 @@ import { Money } from '../ui/Money';
 import Note from '../ui/Note';
 import SafeImage from '../ui/SafeImage';
 import Spinner from '../ui/Spinner';
+import WhyPrice from './WhyPrice';
 import { useT } from './useT';
 import { ErrorLine, RadioGroup, useErrText } from './parts';
 import TargetSearchSheet from './TargetSearchSheet';
@@ -233,7 +234,14 @@ export default function RequestTimeline({ id, onResume, onBack }: { id: string; 
       title: t('st.sent'),
       date: req.submitted_at,
       state: 'done',
-      body: offerIqd !== null && offerIqd !== undefined ? <p className="text-[13px] text-text-secondary">{tx('tl.offer', { x: <Money iqd={offerIqd} /> })}</p> : null,
+      body:
+        offerIqd !== null && offerIqd !== undefined ? (
+          <div className="space-y-2">
+            <p className="text-[13px] text-text-secondary">{tx('tl.offer', { x: <Money iqd={offerIqd} /> })}</p>
+            {/* Row 369: why this price, as fixed when it was sent. */}
+            <WhyPrice why={req.offer_why} />
+          </div>
+        ) : null,
     },
     {
       key: 'await',

@@ -27,6 +27,7 @@ import { chipTone } from './TradeInQueue';
 import { refreshServicesBadge } from './servicesBadge';
 import IntakeSheet from './IntakeSheet';
 import ValuePanel from './ValuePanel';
+import { AiAssessmentPanel } from './AiCheck';
 import type { AdminRequestView, DetailResponse, QueueChip } from './types';
 import { ADMIN_COPY, type AdminKey } from './copy';
 
@@ -295,6 +296,8 @@ export default function TradeInDetail({ id, onClose, onChanged }: { id: string; 
               {canIntake ? <IntakeSheet req={r} ownerScope={ownerScope} onDone={changed} /> : null}
               {canValue && money0 ? <ValuePanel req={r} ownerScope={ownerScope} onDone={changed} /> : null}
               {!r.intake && !canIntake && money0 && ['submitted', 'under_review'].includes(r.status) ? <p className={`text-[12.5px] ${T.text3}`}>{a('value.waitIntake')}</p> : null}
+
+              {r.ai_assessments?.length ? <AiAssessmentPanel list={r.ai_assessments} /> : null}
 
               {r.intake ? (
                 <section className={`${T.surface} space-y-2 p-4`} data-intake-record>

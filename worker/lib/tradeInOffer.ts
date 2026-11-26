@@ -33,7 +33,18 @@ import {
   type ComponentRole,
   type TradeInFamily,
 } from '@levonis/pricing/tradeIn';
-import { componentOffer, lastPaidNowIqd, paramsOf, requestOffer, splitPaid, type ComponentOffer, type OfferParams } from '@levonis/pricing/tradeInOffer';
+import {
+  WHY_GROUPS,
+  componentOffer,
+  lastPaidNowIqd,
+  paramsOf,
+  requestOffer,
+  splitPaid,
+  type ComponentFacts,
+  type ComponentOffer,
+  type OfferParams,
+  type WhyGroup,
+} from '@levonis/pricing/tradeInOffer';
 import { loadSmartBook, modelProfiles, modelResaleFor, type ModelResale } from './tradeInSmart';
 
 export type NowSource = 'own_sku' | 'combo_gap' | 'standalone_cap' | 'standalone' | 'owner_usd' | 'ams_reference' | 'successor' | 'combo_whole' | 'last_paid';
@@ -213,6 +224,20 @@ export interface OfferOutcome {
   /** The owner's record (never sent to a customer or a staff member). */
   owner: ValuationDraft;
   parts: ComponentOffer[];
+  /** The formula alone, rounded as the offer is (row 369) — the offer before the AI look moved it. */
+  formula_offer_iqd: number | null;
+  /** The AI adjustment the server applied, basis points of the formula (0 = none). */
+  ai_applied_bp: number;
+  /** «Why this price» (row 369), when asked: what each group of answers moved the offer by. */
+  why: WhyLine[];
+}
+
+/** One line of «why this price»: the offer with this group at its neutral answer, minus the real one (signed, dinars). */
+export interface WhyLine {
+  group: WhyGroup | 'ai';
+  delta_iqd: number;
+  /** The figure the line names: months, hours, months of warranty left. */
+  value?: number;
 }
 
 const PUBLIC_SOURCES: ReadonlySet<NowSource> = new Set(['own_sku', 'combo_gap']);
@@ -244,6 +269,10 @@ export async function offerFor(
      * made that way. Off: the 0192 rule (no price today → no offer; review F-14 at intake).
      */
     lastPaidFallback?: boolean;
+    /** Row 369: the AI look's adjustment (basis points; the pure module bounds it). */
+    aiAdjustBp?: number;
+    /** Row 369: also work out «why this price» (a few more pure runs of the formula). */
+    why?: boolean;
   }
 ): Promise<OfferOutcome> {
   const { req, unit, comps, book, nowIso } = args;
@@ -299,6 +328,9 @@ export async function offerFor(
     rule_versions: versions,
     owner: { phase: args.phase === 'preview' ? 'submit' : args.phase, offer_iqd: null, ceiling_iqd: null, store_cap_iqd: null, expected_margin_iqd: null, params_json: paramsJson, components_json: JSON.stringify({ nows }) },
     parts: [],
+    formula_offer_iqd: null,
+    ai_applied_bp: 0,
+    why: [],
   });
   if (nows.missing || !nows.device) return none('no_price_today');
   if (nows.split_unavailable && req.scope !== 'whole') return none('scope_unavailable');
@@ -307,15 +339,15 @@ export async function offerFor(
   const amsNow = nows.ams?.now_iqd ?? 0;
   const deviceNow = nows.device.now_iqd;
   const [paidAms, paidDevice] = unit.is_combo && !nows.split_unavailable ? splitPaid(unit.paid_iqd, [amsNow, deviceNow]) : [0, unit.paid_iqd];
-  const parts: ComponentOffer[] = [];
   const nowOf = (role: ComponentRole) => (role === 'ams' ? nows.ams : nows.device);
-  for (const c of comps) {
+  const facts: Array<{ rules: RuleBook[TradeInFamily]; p: OfferParams; f: ComponentFacts }> = comps.map((c) => {
     const rules = book[c.family];
-    const p = offerParamsOf(rules);
     const asked = args.inputsOf(c);
     const inputs: ComponentInputs = { ...asked, repairs_count: Math.max(asked.repairs_count, repairs) };
-    parts.push(
-      componentOffer(rules, p, {
+    return {
+      rules,
+      p: offerParamsOf(rules),
+      f: {
         role: c.role,
         family: c.family,
         now_iqd: nowOf(c.role)?.now_iqd ?? 0,
@@ -326,15 +358,33 @@ export async function offerFor(
         inputs,
         smart: smart[c.family],
         ...(c.role === 'device' && modelResale ? { resale_bp: modelResale.resale_bp } : {}),
-      })
-    );
-  }
-  const r = requestOffer(parts, {
+      },
+    };
+  });
+  const offerOpts = {
     wholeComboNowIqd: unit.is_combo && req.scope === 'whole' ? nows.combo_now : null,
     fdmParams: primaryParams,
     rounding: primaryParams.offer_rounding_iqd,
     minOffer: primaryParams.min_offer_iqd,
-  });
+  };
+  const priced = (neutral?: ReadonlySet<WhyGroup>) => facts.map((x) => componentOffer(x.rules, x.p, neutral ? { ...x.f, neutral } : x.f));
+  const parts: ComponentOffer[] = priced();
+  const r = requestOffer(parts, { ...offerOpts, aiAdjustBp: args.aiAdjustBp ?? 0 });
+  const formulaOffer = requestOffer(parts, offerOpts).offer_iqd;
+  // «Why this price»: each group at its neutral answer, the formula alone — the difference is that group's effect.
+  const why: WhyLine[] = [];
+  if (args.why && r.offer_iqd !== null) {
+    const device = facts.find((x) => x.f.role === 'device') ?? facts[0];
+    for (const g of WHY_GROUPS) {
+      if (g === 'hours' && !facts.some((x) => x.f.inputs.hours !== null)) continue;
+      const without = requestOffer(priced(new Set([g])), offerOpts).raw_iqd;
+      const delta = r.formula_raw_iqd - without;
+      const value = g === 'age' ? usage : g === 'warranty' ? left : g === 'hours' ? (device?.f.inputs.hours ?? undefined) : undefined;
+      // Age and hours are always named (the customer asked how they count); the rest only when they moved it.
+      if (delta !== 0 || g === 'hours' || g === 'age') why.push({ group: g, delta_iqd: delta, ...(value !== undefined && value !== null ? { value } : {}) });
+    }
+    if (r.raw_iqd !== r.formula_raw_iqd) why.push({ group: 'ai', delta_iqd: r.raw_iqd - r.formula_raw_iqd });
+  }
   const inScope = comps.map((c) => nowOf(c.role)).filter((x): x is PartNow => !!x);
   const allPublic = inScope.every((x) => PUBLIC_SOURCES.has(x.source));
   const splitPrivate =
@@ -360,10 +410,14 @@ export async function offerFor(
       ceiling_iqd: null,
       store_cap_iqd: r.store_cap_iqd,
       expected_margin_iqd: r.expected_margin_iqd,
-      params_json: paramsJson,
+      // Row 369: the formula alone and the AI look's applied adjustment, beside the parameters.
+      params_json: r.ai_applied_bp !== 0 ? JSON.stringify({ ...JSON.parse(paramsJson), formula_offer_iqd: formulaOffer, ai_applied_bp: r.ai_applied_bp }) : paramsJson,
       components_json: JSON.stringify(components),
     },
     parts,
+    formula_offer_iqd: formulaOffer,
+    ai_applied_bp: r.ai_applied_bp,
+    why,
   };
 }
 

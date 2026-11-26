@@ -72,6 +72,9 @@ export default {
         // The windows and fees, and the component references the offer prices from: read with the costs, written by the owner.
         'GET /policy': 'cost_read',
         'PUT /policy': 'owner',
+        // Row 369: the AI look's switch and daily cap — read with the costs, written by the owner.
+        'GET /ai': 'cost_read',
+        'PUT /ai': 'owner',
         'GET /component-refs': 'cost_read',
         'PUT /component-refs': 'owner',
         'DELETE /component-refs': 'owner',

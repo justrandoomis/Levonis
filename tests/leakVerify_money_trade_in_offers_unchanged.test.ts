@@ -95,59 +95,67 @@ async function fingerprint() {
  * Re-baselined by the smart trade-in value (owner, 2026-11-18; DECISIONS row 353): «combo» 550,000 →
  * 570,000 — its 900 hours over 12 months are 420 beyond the 480 a normal owner prints (40 a month),
  * so the hours line falls a band. Still at or below 10c6541a's 762,000; the four others are unchanged.
+ *
+ * Re-baselined by the fair model (owner, 2026-11-26: «the trade-in gives the customer very low price
+ * for their printer, fix it» and, on review, «Higher for customer»; DECISIONS row 369): resin-blank
+ * 220,000 → 317,460, resin-worn (and its P1S target) 165,000 → 259,790, combo 570,000 → 711,940,
+ * combo-p1s 470,000 → 611,820 — higher ON PURPOSE (no stacked haircuts, smooth age and hour curves,
+ * margin 10%, rounding to 10 IQD). The old «never above 10c6541a's paid-price figure» bound no longer
+ * holds exactly (resin-worn 259,790 against 255,000): the owner ruled for the customer, so the guard
+ * now allows 5% over it and still asserts every offer stays below today's new price.
  */
 const BASE_FIGURES: Record<string, unknown> | null = {
   "resin-blank": {
     "estimate": {
-      "total": 220000,
+      "total": 317460,
       "parts": [],
       "settlement": null
     },
-    "estimated_iqd": 220000
+    "estimated_iqd": 317460
   },
   "resin-worn": {
     "estimate": {
-      "total": 165000,
+      "total": 259790,
       "parts": [],
       "settlement": null
     },
-    "estimated_iqd": 165000
+    "estimated_iqd": 259790
   },
   "resin-worn-p1s": {
     "estimate": {
-      "total": 165000,
+      "total": 259790,
       "parts": [],
       "settlement": {
         "target_price_iqd": 1500000,
-        "trade_in_value_iqd": 165000,
-        "credit_iqd": 165000,
-        "difference_iqd": 1335000,
+        "trade_in_value_iqd": 259790,
+        "credit_iqd": 259790,
+        "difference_iqd": 1240210,
         "excess_iqd": 0
       }
     },
-    "estimated_iqd": 165000
+    "estimated_iqd": 259790
   },
   "combo": {
     "estimate": {
-      "total": 570000,
+      "total": 711940,
       "parts": [],
       "settlement": null
     },
-    "estimated_iqd": 570000
+    "estimated_iqd": 711940
   },
   "combo-p1s": {
     "estimate": {
-      "total": 470000,
+      "total": 611820,
       "parts": [],
       "settlement": {
         "target_price_iqd": 1500000,
-        "trade_in_value_iqd": 470000,
-        "credit_iqd": 470000,
-        "difference_iqd": 1030000,
+        "trade_in_value_iqd": 611820,
+        "credit_iqd": 611820,
+        "difference_iqd": 888180,
         "excess_iqd": 0
       }
     },
-    "estimated_iqd": 470000
+    "estimated_iqd": 611820
   }
 };
 
@@ -254,7 +262,8 @@ test('trade-in offers for the same unit, answers and target: HEAD saves the base
     console.log(`FINGERPRINT ${JSON.stringify(now)}`);
     if (BASE_FIGURES) assert.deepEqual(now, BASE_FIGURES);
     for (const [label, v] of Object.entries(now as Record<string, { estimated_iqd: number }>)) {
-      assert.ok(v.estimated_iqd <= V1_FIGURES[label].estimated_iqd, `${label}: the store-safe offer ${v.estimated_iqd} never exceeds the old ${V1_FIGURES[label].estimated_iqd}`);
+      assert.ok(v.estimated_iqd <= Math.ceil(V1_FIGURES[label].estimated_iqd * 1.05), `${label}: the fair offer ${v.estimated_iqd} stays within 5% of the old ${V1_FIGURES[label].estimated_iqd}`);
+      assert.ok(v.estimated_iqd < (label.startsWith('resin') ? 600_000 : 1_150_000), `${label}: below today's new price`);
     }
   } finally {
     mock.timers.reset();

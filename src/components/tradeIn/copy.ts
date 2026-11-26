@@ -236,6 +236,37 @@ export const COPY = {
   send: ['أرسل الطلب', 'Send request', 'داواکارییەکە بنێرە'],
   sendError: ['تعذّر الإرسال. حاول مرة أخرى.', 'Could not send. Try again.', 'نەنێردرا. دووبارە هەوڵ بدەرەوە.'],
   'offer.backToCondition': ['عُد إلى حالة الجهاز', 'Back to the condition', 'بگەڕێوە بۆ دۆخی ئامێرەکە'],
+  // ------------------------------------------------------------ why this price (row 369)
+  'why.title': ['لماذا هذا السعر؟', 'Why this price?', 'بۆچی ئەم نرخە؟'],
+  'why.intro': [
+    'كل إجابة تغيّر العرض قليلاً. هذا ما غيّره كل جزء من وصفك:',
+    'Every answer moves the offer a little. This is what each part of your description changed:',
+    'هەر وەڵامێک پێشنیارەکە کەمێک دەگۆڕێت. ئەمە ئەوەیە کە هەر بەشێکی وەسفەکەت گۆڕیویەتی:',
+  ],
+  'why.age': ['مدة الاستخدام: {n} شهر', 'Time in use: {n} months', 'ماوەی بەکارهێنان: {n} مانگ'],
+  'why.hours': ['ساعات التشغيل: {n} ساعة', 'Operating hours: {n} h', 'کاتژمێرەکانی کارکردن: {n} کاتژمێر'],
+  'why.hoursHint': [
+    'كل ساعة تُحتسب، فـ 240 ساعة أقل قليلاً من 239.',
+    'Every hour counts, so 240 h is a little less than 239 h.',
+    'هەر کاتژمێرێک حیساب دەکرێت، بۆیە 240 کاتژمێر کەمێک کەمترە لە 239.',
+  ],
+  'why.condition': ['النظافة والهيكل والخدوش', 'Cleanliness, body and scratches', 'پاکی، لاشە و ڕووشانەکان'],
+  'why.faults': ['الأعطال والإصلاحات والقطع المستبدلة', 'Faults, repairs and replaced parts', 'تێکچوون، چاککردنەوە و پارچە گۆڕدراوەکان'],
+  'why.accessories': ['الملحقات', 'Accessories', 'پاشکۆکان'],
+  'why.warranty': ['الضمان المتبقي: {n} شهر', 'Warranty left: {n} months', 'گەرەنتیی ماوە: {n} مانگ'],
+  'why.ai': ['تقييم الصور بالذكاء الاصطناعي', 'AI check of your photos', 'هەڵسەنگاندنی وێنەکانت بە زیرەکیی دەستکرد'],
+  'why.none': ['بلا أثر', 'No effect', 'بێ کاریگەری'],
+  'why.aiChecked': ['فحصنا صورك وملاحظاتك بالذكاء الاصطناعي', 'We checked your photos and notes with AI', 'وێنە و تێبینییەکانتمان بە زیرەکیی دەستکرد پشکنی'],
+  'why.aiPending': [
+    'أكمل الصور ليُفحص جهازك بالذكاء الاصطناعي.',
+    'Add every photo and your device is checked by AI.',
+    'هەموو وێنەکان زیاد بکە تا ئامێرەکەت بە زیرەکیی دەستکرد بپشکنرێت.',
+  ],
+  'why.confirm': [
+    'السعر يُؤكَّد عند فحص الجهاز في المتجر.',
+    'The price is confirmed when the device is inspected at the store.',
+    'نرخەکە کاتی پشکنینی ئامێرەکە لە فرۆشگا پشتڕاست دەکرێتەوە.',
+  ],
 
   // ------------------------------------------------------------ the request page
   'tl.title': ['مراحل الطلب', 'Where it stands', 'قۆناغەکانی داواکاری'],

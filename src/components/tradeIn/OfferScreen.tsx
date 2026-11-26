@@ -21,6 +21,10 @@ import { useT } from './useT';
 import { ErrorLine, RadioGroup, useErrText } from './parts';
 import { dateText, nameOf, withFee, type PreviewOffer, type RequestView } from './model';
 import { countText } from './copy';
+import WhyPrice from './WhyPrice';
+
+/** The offer and the send may wait on the AI look at the photos (row 369): the server's call is 40 s at most. */
+const AI_LOOK_TIMEOUT_MS = 60_000;
 
 /** Which preview limit the server answered: this request's ('request') or the customer's day ('day'). */
 export function previewLimitScope(details: unknown): 'request' | 'day' {
@@ -63,7 +67,7 @@ export default function OfferScreen({
       const d = await api.post<{
         offer?: PreviewOffer;
         previews_left?: number;
-      }>(`/api/trade-in/requests/${encodeURIComponent(req.id)}/preview`, {});
+      }>(`/api/trade-in/requests/${encodeURIComponent(req.id)}/preview`, {}, { timeoutMs: AI_LOOK_TIMEOUT_MS });
       if (d.offer) {
         setOffer(d.offer);
         setNoOffer(d.offer.offer_iqd === null);
@@ -118,7 +122,7 @@ export default function OfferScreen({
     setSendError('');
     setProofError(false);
     try {
-      await api.post(`/api/trade-in/requests/${encodeURIComponent(req.id)}/submit`);
+      await api.post(`/api/trade-in/requests/${encodeURIComponent(req.id)}/submit`, undefined, { timeoutMs: AI_LOOK_TIMEOUT_MS });
       onSent(req.id);
     } catch (e) {
       if (e instanceof ApiError && e.code === 'TRADE_IN_NO_OFFER') setNoOffer(true);
@@ -176,6 +180,9 @@ export default function OfferScreen({
           </div>
         ) : null}
       </section>
+
+      {/* WHY THIS PRICE (row 369) */}
+      {offer?.why && !noOffer && x !== null ? <WhyPrice why={offer.why} /> : null}
 
       {/* THE NEW DEVICE AND WHAT IS LEFT TO PAY */}
       {target && !noOffer ? (

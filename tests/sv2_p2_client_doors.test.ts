@@ -58,7 +58,7 @@ test('the product page\'s device: ONE listed target by id, priced for this custo
 test('the owner\'s rules read carries the offer parameters, the defaults and the ranges; staff are refused', async () => {
   const raw = seed();
   const owner = await json(await get(adminApp(raw, OWNER), '/api/admin/trade-in/rules'));
-  assert.equal(owner.offer_defaults.fdm.resale_bp, 8000);
+  assert.equal(owner.offer_defaults.fdm.resale_bp, 8800, 'the fair model’s default (row 369)');
   assert.equal(owner.offer_defaults.fdm.min_offer_iqd, 50_000);
   assert.deepEqual(owner.offer_ranges.max_offer_bp, [0, 9500]);
   assert.equal(typeof owner.rules.fdm.offer_params, 'object');

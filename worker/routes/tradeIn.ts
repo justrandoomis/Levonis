@@ -31,6 +31,7 @@
  *   GET    /rules                             OWNER (cost read) — every family's rules in force + history
  *   PUT    /rules/:family                     OWNER — saves a NEW version
  *   POST   /rules/:family/test                validate a draft rule set and price a sample
+ *   GET    /ai · PUT /ai                      the AI look's switch and daily cap (row 369; PUT the owner)
  */
 import { Hono, type Context } from 'hono';
 import type { AppContext } from '../lib/types';
@@ -82,6 +83,7 @@ import {
   submitRequest,
 } from '../lib/tradeIn';
 import { requireTradeInV2, tradeInV2Installed } from '../lib/tradeInSchema';
+import { TRADE_IN_AI_DAILY_MAX, TRADE_IN_AI_PER_REQUEST, readTradeInAi, tradeInAiUsedToday, writeTradeInAi } from '../lib/tradeInAi';
 import { requireCostRead } from '../lib/costAccess';
 import { deviceReturned, intakeRequest } from '../lib/tradeInIntake';
 import { bookTradeInStock } from '../lib/tradeInStock';
@@ -825,6 +827,38 @@ adminTradeInRoutes.put('/policy', requireMoneyAuthority('trade_in_rules'), async
   await setSetting(c.env.DB, 'tradeInPolicy', policy);
   await c.env.DB.batch((await auditStatements(c.env.DB, admin.id, 'trade_in.policy.save', 'tradeInPolicy', { policy })).statements);
   return c.json({ success: true, policy });
+});
+
+/**
+ * THE AI LOOK'S SWITCH (row 369): `admin_settings.tradeInAi` = `{ enabled, daily }` — on unless the
+ * owner turns it off, with the shop's assessments per day. Read with the costs, written by the owner.
+ * The key and the model are the shop's one Anthropic key and model («إعدادات المتجر»).
+ */
+async function tradeInAiStatus(db: D1Database) {
+  return { ai: { ...(await readTradeInAi(db)), today: await tradeInAiUsedToday(db), per_request: TRADE_IN_AI_PER_REQUEST, daily_max: TRADE_IN_AI_DAILY_MAX } };
+}
+
+adminTradeInRoutes.get('/ai', requireCostRead, async (c) => {
+  c.header('Cache-Control', 'private, no-store');
+  return c.json({ success: true, ...(await tradeInAiStatus(c.env.DB)) });
+});
+
+adminTradeInRoutes.put('/ai', requireMoneyAuthority('trade_in_rules'), async (c) => {
+  const admin = c.get('user')!;
+  await rateLimit(c, 'admin-trade-in-ai', 60, 3600);
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const current = await readTradeInAi(c.env.DB);
+  const errors: string[] = [];
+  if ('enabled' in body && typeof body.enabled !== 'boolean') errors.push('enabled');
+  if ('daily' in body && (typeof body.daily !== 'number' || !Number.isInteger(body.daily) || body.daily < 0 || body.daily > TRADE_IN_AI_DAILY_MAX)) errors.push('daily');
+  if (errors.length) throw new HttpError(400, 'Some AI settings are out of range.', 'TRADE_IN_POLICY_INVALID', { errors });
+  const next = {
+    enabled: 'enabled' in body ? body.enabled === true : current.enabled,
+    daily: 'daily' in body ? (body.daily as number) : current.daily,
+  };
+  await writeTradeInAi(c.env.DB, next);
+  await c.env.DB.batch((await auditStatements(c.env.DB, admin.id, 'trade_in.ai.save', 'tradeInAi', next)).statements);
+  return c.json({ success: true, ...(await tradeInAiStatus(c.env.DB)) });
 });
 
 /**

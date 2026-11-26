@@ -1,9 +1,9 @@
 /**
  * THE STORE-SAFE OFFER, PURE (Services S-P2 spec §4, §13.1; DECISIONS row 238).
  *
- *   worked     the plan's figures, exactly: the 9-month A1 Combo → 545,000 (margin 105,700);
- *              V1 (bought at 850,000, new today 500,000) → 300,000; a cheaper pre-order route
- *              (470,000) → 280,000
+ *   worked     the fair model's figures (row 369; the plan's were 545,000 / 300,000 / 280,000):
+ *              the 9-month A1 Combo → 668,260 (margin 78,978); V1 (bought at 850,000, new today
+ *              500,000) → 356,000; a cheaper pre-order route (470,000) → 333,140
  *   defaults   each family at its §4.4 parameters
  *   property   2,000 seeded cases per invariant: offer ≤ Σ paid, ≤ Σ now × max_offer, ≤ Σ store cap,
  *              < Σ now; a whole Combo ≤ combo_now × max_offer; integers; rounding always down
@@ -29,7 +29,7 @@ import {
 const fdm = DEFAULT_OFFER_PARAMS.fdm;
 const ams = DEFAULT_OFFER_PARAMS.ams;
 
-test('worked: the 9-month A1 Combo is offered 545,000 — the printer 404,405, the AMS 142,315, expected margin 105,700', () => {
+test('worked (fair model, row 369): the 9-month A1 Combo is offered 668,260 — the printer 496,689, the AMS 171,576, expected margin 78,978', () => {
   const combo = 1_000_000;
   const plain = 750_000;
   const amsNow = Math.min(combo - plain, 320_000);
@@ -39,48 +39,49 @@ test('worked: the 9-month A1 Combo is offered 545,000 — the printer 404,405, t
   const A = componentOffer(DEFAULT_RULE_SETS.ams, ams, { role: 'ams', family: 'ams', now_iqd: amsNow, paid_iqd: paidA, usage_months: 9, warranty_left_months: 3, product_id: 'p', inputs: blankInputs('ams') });
   assert.deepEqual(
     [P.base_iqd, P.q_bp, P.cond_iqd, P.resale_iqd, P.costs_iqd, P.margin_iqd, P.store_cap_iqd, P.offer_iqd],
-    [750_000, 8530, 637_000, 511_800, 30_625, 76_770, 404_405, 404_405]
+    [750_000, 8877, 637_500, 585_904, 30_625, 58_590, 496_689, 496_689]
   );
   assert.deepEqual(
     [A.base_iqd, A.q_bp, A.cond_iqd, A.resale_iqd, A.costs_iqd, A.margin_iqd, A.store_cap_iqd, A.offer_iqd],
-    [250_000, 9070, 200_000, 181_400, 11_875, 27_210, 142_315, 142_315]
+    [250_000, 9265, 200_000, 203_834, 11_875, 20_383, 171_576, 171_576]
   );
   const r = requestOffer([A, P], { wholeComboNowIqd: combo, fdmParams: fdm, rounding: fdm.offer_rounding_iqd, minOffer: fdm.min_offer_iqd });
-  assert.equal(r.offer_iqd, 545_000);
-  assert.equal(r.expected_margin_iqd, 105_700);
+  assert.equal(r.offer_iqd, 668_260);
+  assert.equal(r.expected_margin_iqd, 78_978);
 });
 
-test('worked V1: bought at 850,000, new today 500,000 → 300,000; a cheaper pre-order route at 470,000 → 280,000', () => {
+test('worked V1 (fair model): bought at 850,000, new today 500,000 → 356,000; a cheaper pre-order route at 470,000 → 333,140', () => {
   const offer = (now: number) => {
     const c = componentOffer(DEFAULT_RULE_SETS.fdm, fdm, { role: 'device', family: 'fdm', now_iqd: now, paid_iqd: 850_000, usage_months: 0, warranty_left_months: 12, product_id: 'p', inputs: blankInputs('fdm') });
-    return { c, r: requestOffer([c], { wholeComboNowIqd: null, fdmParams: fdm, rounding: 5_000, minOffer: 50_000 }) };
+    return { c, r: requestOffer([c], { wholeComboNowIqd: null, fdmParams: fdm, rounding: 10, minOffer: 50_000 }) };
   };
   const v1 = offer(500_000);
-  assert.deepEqual([v1.c.cond_iqd, v1.c.resale_iqd, v1.c.costs_iqd, v1.c.margin_iqd, v1.c.offer_iqd], [425_000, 400_000, 40_000, 60_000, 300_000]);
-  assert.equal(v1.r.offer_iqd, 300_000);
+  assert.deepEqual([v1.c.cond_iqd, v1.c.resale_iqd, v1.c.costs_iqd, v1.c.margin_iqd, v1.c.offer_iqd], [425_000, 440_000, 40_000, 44_000, 356_000]);
+  assert.equal(v1.r.offer_iqd, 356_000);
   assert.ok(v1.r.offer_iqd! < 500_000, 'below what the same model costs new today');
-  assert.equal(offer(470_000).r.offer_iqd, 280_000);
+  assert.equal(offer(470_000).r.offer_iqd, 333_140);
 });
 
 test('defaults: each family at its §4.4 parameters; a stored NULL is the default, a stored value wins, cap_bp is the rule set\'s', () => {
   const table: Record<TradeInFamily, [number, number, number, number, number, number, number, number]> = {
-    fdm: [8000, 25_000, 25, 1500, 50_000, 7000, 8500, 50_000],
-    resin: [7000, 25_000, 25, 1500, 50_000, 6000, 8000, 50_000],
-    laser: [7500, 30_000, 25, 1500, 50_000, 6500, 8000, 50_000],
-    ams: [8000, 10_000, 25, 1500, 20_000, 7000, 8000, 20_000],
-    accessory: [6000, 5_000, 0, 2000, 10_000, 5000, 7000, 10_000],
+    // The fair model (row 369): resale, handling, reserve, margin, margin min, max offer, cap, min offer.
+    fdm: [8800, 25_000, 25, 1000, 30_000, 8000, 8500, 50_000],
+    resin: [8000, 25_000, 25, 1100, 30_000, 7500, 8000, 50_000],
+    laser: [8400, 30_000, 25, 1100, 30_000, 7700, 8000, 50_000],
+    ams: [8800, 10_000, 25, 1000, 15_000, 8000, 8000, 20_000],
+    accessory: [7000, 5_000, 0, 1300, 10_000, 6500, 7000, 10_000],
   };
   for (const [f, t] of Object.entries(table) as Array<[TradeInFamily, typeof table.fdm]>) {
     const p = paramsOf({ family: f, cap_bp: DEFAULT_RULE_SETS[f].cap_bp, resale_bp: null });
     assert.deepEqual(
       [p.resale_bp, p.handling_iqd, p.warranty_reserve_bp, p.margin_bp, p.margin_min_iqd, p.max_offer_bp, p.cap_bp, p.min_offer_iqd, p.offer_rounding_iqd],
-      [...t, 5_000],
+      [...t, 10],
       f
     );
   }
   assert.equal(paramsOf({ family: 'fdm', cap_bp: 9000, margin_bp: 2000 }).margin_bp, 2000);
   assert.equal(paramsOf({ family: 'fdm', cap_bp: 9000 }).cap_bp, 9000);
-  assert.equal(paramsOf({ family: 'fdm', cap_bp: 8500, max_offer_bp: 9600 }).max_offer_bp, 7000, 'out of the CHECK range: the default');
+  assert.equal(paramsOf({ family: 'fdm', cap_bp: 8500, max_offer_bp: 9600 }).max_offer_bp, 8000, 'out of the CHECK range: the default');
   assert.deepEqual(validateOfferParams({ max_offer_bp: 9501 }), { ok: false, errors: ['params.max_offer_bp'] });
   assert.deepEqual(validateOfferParams({ margin_bp: null, handling_iqd: 30_000 }), { ok: true, value: { margin_bp: null, handling_iqd: 30_000 } });
 });

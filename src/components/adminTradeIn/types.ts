@@ -75,6 +75,27 @@ export interface AdminRequestView extends Omit<RequestView, 'intake' | 'componen
   device_returned_at?: string | null;
   cutover?: boolean;
   components: Array<RequestView['components'][number] & { intake_inputs?: Record<string, unknown> }>;
+  /** Row 369: what the AI look saw, newest first (staff). */
+  ai_assessments?: AiAssessment[];
+}
+
+export interface AiAssessment {
+  status: 'ok' | 'failed' | 'skipped';
+  code?: string;
+  photos?: number;
+  at: string;
+  verdict?: {
+    grade: string;
+    confidence: string;
+    model_match: string;
+    hours_seen: number | null;
+    issues: string[];
+    asked_bp: number;
+    adjust_bp: number;
+    reason_ar: string;
+    reason_en: string;
+    staff_note: string;
+  };
 }
 
 export interface DetailResponse {

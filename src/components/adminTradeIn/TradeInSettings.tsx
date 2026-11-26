@@ -16,6 +16,7 @@ import { useA } from './useA';
 import ComponentRefs from './ComponentRefs';
 import RulesEditor from './RulesEditor';
 import ValueTable from './ValueTable';
+import { AiSettingsCard } from './AiCheck';
 import { PNL_COUNT, type AdminKey } from './copy';
 import { countedText } from '../tradeIn/copy';
 
@@ -178,6 +179,8 @@ export default function TradeInSettings() {
           </p>
         ) : null}
       </section>
+
+      <AiSettingsCard />
 
       <ComponentRefs />
 
