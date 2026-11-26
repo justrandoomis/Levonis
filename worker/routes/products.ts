@@ -2533,17 +2533,40 @@ export function priceLevels(
   doc: ProductDoc,
   ctx: PricingCtx,
   offer: OfferView | null | undefined,
-  now: number
+  now: number,
+  /** The relational view, for the SKUs' option order (`lowestSkuLevels`); optional. */
+  view?: ProductRelationsView
+): PriceLevels {
+  /**
+   * A V2 PRODUCT (sku_strict) SELLS SKUs ONLY: an option or a colour alone names none, so its own
+   * resolution is the rollback ladder beneath the rung (the model's HIGHEST SKU) and no SKU's sale —
+   * a dollar sale (`fixed_usd`) is priced per SKU and never reaches it. The owner's eSUN PLA+: every
+   * SKU 27,250 on a $15.00 sale = 24,000, yet the page opened on 27,250 until a colour was tapped.
+   * So, exactly as on a partly priced product (`partialPriceLevels`, DECISIONS row 240) and on the
+   * card, each option's and colour's level is the LOWEST of the SKUs it is part of, sale included;
+   * the base (row 275) follows. One without a SKU keeps its own level. Combinations are unchanged,
+   * and a partial selection's quote on such a product is refused (VARIANT_UNAVAILABLE), so no quote
+   * ever repaints a different figure over these.
+   */
+  return levelsWith(doc, ctx, offer, now, doc.sku_strict === true ? lowestSkuLevels(doc, view, ctx, offer, now) : null);
+}
+
+/** `priceLevels` with each option's and colour's lowest SKU level already in hand (null: none used). */
+function levelsWith(
+  doc: ProductDoc,
+  ctx: PricingCtx,
+  offer: OfferView | null | undefined,
+  now: number,
+  lowest: LowestSkuLevels | null
 ): PriceLevels {
   const options = doc.options.filter((o) => o.active !== false);
   const colors = doc.colors.filter((c) => c.active !== false);
   const at = (optionId: string | null, colorId: string | null) =>
     levelPrice(doc, ctx, offer, optionId, colorId, now);
-
   const option: Record<string, PriceLevel> = {};
-  for (const o of options) option[o.id] = at(o.id, null);
+  for (const o of options) option[o.id] = lowest?.option[o.id]?.level ?? at(o.id, null);
   const color: Record<string, PriceLevel> = {};
-  for (const c of colors) color[c.id] = at(null, c.id);
+  for (const c of colors) color[c.id] = lowest?.color[c.id]?.level ?? at(null, c.id);
 
   const pairs: Array<[string, string]> = [];
   for (const o of options) {
@@ -2586,8 +2609,8 @@ export function partialPriceLevels(
   offer: OfferView | null | undefined,
   now: number
 ): PartialPriceLevels {
-  const full = priceLevels(doc, ctx, offer, now);
   const lowest = lowestSkuLevels(doc, view, ctx, offer, now);
+  const full = levelsWith(doc, ctx, offer, now, doc.sku_strict === true ? lowest : null);
   const priced = skuLevelSelections(doc, view);
   const option: Record<string, PriceLevel | null> = {};
   for (const id of Object.keys(full.option)) option[id] = lowest.option[id]?.level ?? null;
@@ -5583,7 +5606,7 @@ export async function catalogProductDetail(
     // The page paints the exact figure on the same frame as the tap, and the
     // debounced quote becomes a confirmation rather than a prerequisite.
     // Per SKU (DECISIONS row 240): an unpriced selection's level is null, never another SKU's price.
-    price_levels: unpricedKeys.length ? partialPriceLevels(doc, relations, ctx, offer, now) : priceLevels(doc, ctx, offer, now),
+    price_levels: unpricedKeys.length ? partialPriceLevels(doc, relations, ctx, offer, now) : priceLevels(doc, ctx, offer, now, relations),
     ...(unpricedKeys.length ? { unpriced_selections: unpricedKeys } : {}),
     ...(unofferedKeys.length ? { unoffered_selections: unofferedKeys } : {}),
     ...(offeredKeys.length ? { offered_selections: offeredKeys } : {}),
