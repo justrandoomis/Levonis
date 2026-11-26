@@ -226,10 +226,11 @@ async function draft(raw: DatabaseSync, note: string, hours = 240): Promise<stri
 }
 
 /** The provider stub: each call answers the next verdict (or a status), and records the body sent. */
-function provider(script: Array<Rec | number>) {
+function provider(script: Array<Rec | number>, delayMs = 0) {
   const sent: Rec[] = [];
   tradeInAiTransport.fetchImpl = (async (_url: string, init: RequestInit) => {
     sent.push(JSON.parse(String(init.body)));
+    if (delayMs) await new Promise((r) => setTimeout(r, delayMs));
     const next = script.shift();
     if (next === undefined || typeof next === 'number') return new Response('{}', { status: typeof next === 'number' ? next : 500 });
     return new Response(JSON.stringify({ stop_reason: 'end_turn', model: 'test-model-1', usage: { input_tokens: 10, output_tokens: 5 }, content: [{ type: 'text', text: JSON.stringify(next) }] }), {
@@ -286,6 +287,15 @@ test('the door: a note that tries to talk the model into +100% gets at most +10%
     const view = (await json(await get(app(raw), `/api/trade-in/requests/${id}`))).request;
     assert.equal(view.offer_why?.ai_status, 'checked');
     assert.ok(!/effect_bp|weight_bp|floor_bp|cap_bp|resale_bp|margin/.test(JSON.stringify(view.offer_why)), 'no rule, no margin');
+    // At intake the desk's inspection prices the device; the AI figure is information only: on the
+    // same facts the ceiling is the FORMULA, not the AI-raised offer.
+    raw.prepare("INSERT INTO device_serials (serial_norm, serial_raw, unit_id, assigned_by) VALUES ('A1SERIAL0001', 'A1SERIAL0001', 'unit_a1', 'staff')").run();
+    const boss: StubUser = { id: 'boss', role: 'admin', email: 'boss@x.co' };
+    const intake = await post(app(raw, boss), `/api/admin/trade-in/requests/${id}/intake`, { handover: 'store', serial: 'A1SERIAL0001', hours: 240, findings: 'as described' });
+    assert.equal(intake.status, 200, await intake.clone().text());
+    const ceiling = (raw.prepare('SELECT ceiling_iqd FROM trade_in_requests WHERE id = ?').get(id) as { ceiling_iqd: number }).ceiling_iqd;
+    assert.ok(ceiling < offer.offer_iqd && Math.abs(ceiling - (offer.offer_iqd - ai.delta_iqd)) <= 10, `ceiling ${ceiling} is the formula (offer ${offer.offer_iqd}, AI +${ai.delta_iqd}): the AI rise does not carry`);
+    assert.equal(sent.length, 1, 'intake never calls the model');
   } finally {
     done();
     raw.close();
@@ -357,6 +367,52 @@ test('the door: 239 h and 240 h answer different offers through the real preview
     const b = (await preview(raw, id)).offer_iqd;
     assert.ok(a > b, `239 h ${a} > 240 h ${b}`);
   } finally {
+    raw.close();
+  }
+});
+
+test('the cap is reserved atomically: six parallel previews with six different answers call the provider at most 3 times', async () => {
+  const raw = world();
+  const sent = provider(Array.from({ length: 10 }, () => verdict({ adjustment_pct: 0 })), 40);
+  try {
+    const id = await draft(raw, 'fine');
+    const a = app(raw);
+    const all = await Promise.all(
+      Array.from({ length: 6 }, (_, i) => post(a, `/api/trade-in/requests/${id}/preview`, { components: { device: { ...blankInputs('fdm'), hours: 300 + i, notes: 'fine' } } }))
+    );
+    for (const r of all) assert.equal(r.status, 200, await r.clone().text());
+    assert.ok(sent.length <= TRADE_IN_AI_PER_REQUEST, `provider calls ${sent.length} must stay ≤ ${TRADE_IN_AI_PER_REQUEST}`);
+    const n = raw.prepare(`SELECT COUNT(*) AS n FROM trade_in_events WHERE request_id = ? AND action = 'ai_assessment'`).get(id) as { n: number };
+    assert.ok(n.n <= TRADE_IN_AI_PER_REQUEST, `stored looks ${n.n}`);
+  } finally {
+    done();
+    raw.close();
+  }
+});
+
+test('no verdict shopping: flipping back to an older set of notes does not bring back its better verdict', async () => {
+  const raw = world();
+  const sent = provider([verdict({ adjustment_pct: 10 }), verdict({ grade: 'fair', adjustment_pct: -10, issues: ['scratches_visible'] }), verdict({ adjustment_pct: 10 })]);
+  try {
+    const id = await draft(raw, 'set A');
+    const first = await preview(raw, id);
+    const aiOf = (o: Rec) => o.why.items.find((l: Rec) => l.group === 'ai')?.delta_iqd ?? 0;
+    assert.ok(aiOf(first) > 0, 'the first look raised it');
+    await send(app(raw), 'PATCH', `/api/trade-in/requests/${id}`, { components: { device: { ...blankInputs('fdm'), hours: 240, notes: 'set B' } } });
+    const second = await preview(raw, id);
+    assert.ok(aiOf(second) < 0, 'the second look cut it');
+    await send(app(raw), 'PATCH', `/api/trade-in/requests/${id}`, { components: { device: { ...blankInputs('fdm'), hours: 240, notes: 'set A' } } });
+    const back = await preview(raw, id);
+    assert.equal(sent.length, 3, 'the old fingerprint is not reused: only the latest look applies, so it is asked again');
+    assert.ok(aiOf(back) <= 0, `no rise after an earlier cut: ${aiOf(back)}`);
+    assert.ok(back.offer_iqd < first.offer_iqd, `flipping back ${back.offer_iqd} never restores ${first.offer_iqd}`);
+    // The cap is spent: a fourth set falls back to the formula, and set A still does not come back.
+    await send(app(raw), 'PATCH', `/api/trade-in/requests/${id}`, { components: { device: { ...blankInputs('fdm'), hours: 240, notes: 'set C' } } });
+    const fourth = await preview(raw, id);
+    assert.equal(sent.length, 3);
+    assert.equal(fourth.why.ai_status, 'confirm_at_inspection');
+  } finally {
+    done();
     raw.close();
   }
 });

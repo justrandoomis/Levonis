@@ -168,9 +168,8 @@ export async function intakeRequest(env: Env, req: RequestRow, admin: { id: stri
     nowIso,
     // The same basis as the offer sent (row 353): valued from what was paid only if the offer was.
     lastPaidFallback: await offeredOnLastPaid(env.DB, req.id),
-    // Row 369: a RISE the AI look gave at submit carries to the desk's figure (the desk's answers
-    // replace the customer's, so a cut it gave is not taken a second time).
-    aiAdjustBp: Math.max(0, Math.trunc(Number(safeParse<{ ai_applied_bp?: unknown }>(req.estimate_json, {}).ai_applied_bp) || 0)),
+    // Row 369: at intake the desk's inspection prices the device; the AI figure is information only
+    // (no AI adjustment is passed here — neither a rise nor a cut carries past the inspection).
   });
   const reference = referenceOf(req);
   // NO OFFER TODAY IS NOT AN OFFER OF ZERO (review F-14): when the formula cannot price the device

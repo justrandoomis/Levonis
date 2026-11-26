@@ -80,7 +80,7 @@ export interface AdminRequestView extends Omit<RequestView, 'intake' | 'componen
 }
 
 export interface AiAssessment {
-  status: 'ok' | 'failed' | 'skipped';
+  status: 'ok' | 'failed' | 'skipped' | 'pending';
   code?: string;
   photos?: number;
   at: string;

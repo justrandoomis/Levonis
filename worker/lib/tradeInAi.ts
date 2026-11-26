@@ -21,6 +21,9 @@
  *   · EVERY FAILURE IS THE FORMULA. Switch off, no key, no vision model, the shop's daily cap,
  *     this request's own cap, a timeout, a refusal, an unreadable answer, low confidence — the
  *     offer is the formula alone and the customer reads «to be confirmed at inspection».
+ *   · NO VERDICT SHOPPING: only the request's latest look applies, each look's slot is reserved
+ *     atomically (3 per request), and a rise never beats an earlier lower look of the same request.
+ *   · AT INTAKE THE DESK'S INSPECTION PRICES THE DEVICE; the AI figure is information only.
  *   · NOTHING BUT THE VERDICT IS KEPT: one `ai_assessment` line in `trade_in_events` (no
  *     migration), never the photos' bytes, the prompt or the provider's body. Customers never
  *     read the line (INTERNAL); the desk reads it on the request (`requestView`, staff).
@@ -303,13 +306,22 @@ export async function assessFingerprint(components: ReadonlyArray<Pick<AssessCom
 
 // ============================================================ the stored line
 
-export type AssessStatus = 'ok' | 'failed' | 'skipped';
+/**
+ * pending  a slot reserved for a call in flight (it counts toward the request's cap)
+ * ok       the model answered a verdict
+ * failed   the call failed (it counts: a failing provider is not called forever)
+ * skipped  the shop's daily cap was spent after the slot was reserved (it does not count)
+ */
+export type AssessStatus = 'pending' | 'ok' | 'failed' | 'skipped';
 
 export interface StoredAssessment {
+  /** The event row's id (not stored in the detail; filled on read). */
+  id?: string;
   status: AssessStatus;
   fingerprint: string;
   /** A failure's code (never a provider body), or why it was skipped. */
   code?: string;
+  /** `adjust_bp` here is what the offer may use AFTER the no-shopping rule (`asked_bp` keeps the model's ask). */
   verdict?: AiVerdict;
   photos?: number;
   at: string;
@@ -319,22 +331,63 @@ export interface StoredAssessment {
 export async function assessmentsOf(db: D1Database, requestId: string): Promise<StoredAssessment[]> {
   try {
     const { results } = await db
-      .prepare(`SELECT detail_json FROM trade_in_events WHERE request_id = ? AND action = 'ai_assessment' ORDER BY created_at DESC, rowid DESC LIMIT 10`)
+      .prepare(`SELECT id, detail_json FROM trade_in_events WHERE request_id = ? AND action = 'ai_assessment' ORDER BY created_at DESC, rowid DESC LIMIT 20`)
       .bind(requestId)
-      .all<{ detail_json: string }>();
-    return (results ?? []).map((r) => safeParse<StoredAssessment | null>(r.detail_json, null)).filter((x): x is StoredAssessment => !!x && typeof x.fingerprint === 'string');
+      .all<{ id: string; detail_json: string }>();
+    return (results ?? [])
+      .map((r) => {
+        const a = safeParse<StoredAssessment | null>(r.detail_json, null);
+        return a && typeof a.fingerprint === 'string' ? { ...a, id: r.id } : null;
+      })
+      .filter((x): x is StoredAssessment & { id: string } => !!x);
   } catch {
     return [];
   }
 }
 
-function assessmentStatement(db: D1Database, requestId: string, a: StoredAssessment): D1PreparedStatement {
-  return db
-    .prepare(
-      `INSERT INTO trade_in_events (id, request_id, actor_id, actor_role, action, from_status, to_status, detail_json, created_at)
-       VALUES (?1, ?2, NULL, 'system', 'ai_assessment', NULL, NULL, ?3, ?4)`
-    )
-    .bind(newId('tie'), requestId, JSON.stringify(a), a.at);
+/**
+ * RESERVE ONE OF THE REQUEST'S LOOKS, ATOMICALLY: one conditional INSERT whose own subquery counts
+ * the request's looks that count (everything but `skipped`), so two parallel previews, or a preview
+ * and a submit, can never both take the last slot. The row starts `pending`; its id is returned.
+ */
+export async function reserveAssessment(db: D1Database, requestId: string, fingerprint: string, at: string): Promise<string | null> {
+  const id = newId('tie');
+  const detail: StoredAssessment = { status: 'pending', fingerprint, at };
+  try {
+    const res = await db
+      .prepare(
+        `INSERT INTO trade_in_events (id, request_id, actor_id, actor_role, action, from_status, to_status, detail_json, created_at)
+         SELECT ?1, ?2, NULL, 'system', 'ai_assessment', NULL, NULL, ?3, ?4
+          WHERE (SELECT COUNT(*) FROM trade_in_events
+                  WHERE request_id = ?2 AND action = 'ai_assessment'
+                    AND COALESCE(json_extract(detail_json, '$.status'), '') <> 'skipped') < ?5`
+      )
+      .bind(id, requestId, JSON.stringify(detail), at, TRADE_IN_AI_PER_REQUEST)
+      .run();
+    return res.meta?.changes ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+async function settleAssessment(db: D1Database, id: string, a: StoredAssessment): Promise<void> {
+  await db
+    .prepare(`UPDATE trade_in_events SET detail_json = ?2 WHERE id = ?1 AND action = 'ai_assessment'`)
+    .bind(id, JSON.stringify(a))
+    .run()
+    .catch(() => undefined);
+}
+
+/**
+ * NO SHOPPING UPWARD: a rise is used only when no earlier look at this request gave less. With an
+ * earlier lower look on record the rise is cut to that look's figure, never below 0 (a new rise
+ * against an earlier cut is simply not applied; the old cut is not carried either).
+ */
+export function noShoppingAdjust(adjustBp: number, earlier: readonly StoredAssessment[]): number {
+  if (adjustBp <= 0) return adjustBp;
+  const lows = earlier.filter((a) => a.status === 'ok' && a.verdict).map((a) => a.verdict!.adjust_bp);
+  if (!lows.length) return adjustBp;
+  return Math.min(adjustBp, Math.max(0, Math.min(...lows)));
 }
 
 /** TESTS ONLY: the provider transport (a stub `fetch`). Production leaves it empty. */
@@ -355,24 +408,33 @@ export interface AssessInput {
 }
 
 /**
- * THE VERDICT FOR THESE ANSWERS AND PHOTOS — the stored one when the same fingerprint was already
- * looked at; else one model call, if the switch, the key, a vision model and both caps allow.
- * Never throws: null (with the reason) means «the formula alone».
+ * THE VERDICT FOR THESE ANSWERS AND PHOTOS. Only the request's LATEST look is ever applied: it is
+ * reused when its fingerprint is this one; an older look with this fingerprint is NOT brought back
+ * (flipping the photos or notes back to an earlier set asks again within the cap, or falls back to
+ * the formula). A new look reserves its slot atomically (`reserveAssessment`) before the provider is
+ * called, then the shop's daily cap is taken. Never throws: null (with the reason) = the formula alone.
  */
 export async function assessTradeIn(env: Env, input: AssessInput, transport: Transport = tradeInAiTransport): Promise<{ verdict: AiVerdict | null; code: string | null; fingerprint: string }> {
   const fingerprint = await assessFingerprint(input.components, input.photos.map((p) => p.id), input.notes.join('\n'));
   try {
     const db = env.DB;
-    const past = await assessmentsOf(db, input.requestId);
-    const same = past.find((a) => a.fingerprint === fingerprint && a.status === 'ok' && a.verdict);
-    if (same?.verdict) return { verdict: same.verdict, code: null, fingerprint };
     const setting = await readTradeInAi(db);
     if (!setting.enabled) return { verdict: null, code: 'AI_OFF', fingerprint };
-    if (past.filter((a) => a.status !== 'skipped').length >= TRADE_IN_AI_PER_REQUEST) return { verdict: null, code: 'AI_REQUEST_LIMIT', fingerprint };
+    const latest = (await assessmentsOf(db, input.requestId)).find((a) => a.status !== 'skipped');
+    if (latest && latest.fingerprint === fingerprint) {
+      if (latest.status === 'ok' && latest.verdict) return { verdict: latest.verdict, code: null, fingerprint };
+      if (latest.status === 'pending') return { verdict: null, code: 'AI_IN_PROGRESS', fingerprint };
+    }
     const provider = await readProviderSettings(db);
     if (!provider.migrated || !provider.model || provider.capabilities.vision === false) return { verdict: null, code: 'AI_UNAVAILABLE', fingerprint };
     if ((await keyState(env)).source === 'none') return { verdict: null, code: 'AI_UNAVAILABLE', fingerprint };
-    if (!(await takeSlot(db, TRADE_IN_AI_DAY_KEY, setting.daily, 86_400))) return { verdict: null, code: 'AI_DAILY_LIMIT', fingerprint };
+    const at0 = new Date().toISOString();
+    const slot = await reserveAssessment(db, input.requestId, fingerprint, at0);
+    if (!slot) return { verdict: null, code: 'AI_REQUEST_LIMIT', fingerprint };
+    if (!(await takeSlot(db, TRADE_IN_AI_DAY_KEY, setting.daily, 86_400))) {
+      await settleAssessment(db, slot, { status: 'skipped', fingerprint, code: 'AI_DAILY_LIMIT', at: at0 });
+      return { verdict: null, code: 'AI_DAILY_LIMIT', fingerprint };
+    }
 
     const started = Date.now();
     const chosen = pickPhotos(input.photos);
@@ -398,26 +460,24 @@ export async function assessTradeIn(env: Env, input: AssessInput, transport: Tra
     const at = new Date().toISOString();
     if (!out.ok) {
       logAssess(out.code, sent, Date.now() - started);
-      await assessmentStatement(db, input.requestId, { status: 'failed', fingerprint, code: out.code, photos: sent, at }).run().catch(() => undefined);
+      await settleAssessment(db, slot, { status: 'failed', fingerprint, code: out.code, photos: sent, at });
       return { verdict: null, code: out.code, fingerprint };
     }
-    const verdict = validateVerdict(out.json);
-    logAssess(verdict ? 'ok' : 'INVALID_OUTPUT', sent, Date.now() - started);
-    await assessmentStatement(db, input.requestId, verdict ? { status: 'ok', fingerprint, verdict, photos: sent, at } : { status: 'failed', fingerprint, code: 'INVALID_OUTPUT', photos: sent, at })
-      .run()
-      .catch(() => undefined);
-    return { verdict, code: verdict ? null : 'INVALID_OUTPUT', fingerprint };
+    const raw = validateVerdict(out.json);
+    logAssess(raw ? 'ok' : 'INVALID_OUTPUT', sent, Date.now() - started);
+    if (!raw) {
+      await settleAssessment(db, slot, { status: 'failed', fingerprint, code: 'INVALID_OUTPUT', photos: sent, at });
+      return { verdict: null, code: 'INVALID_OUTPUT', fingerprint };
+    }
+    // The request's other looks, read now (a parallel one may have settled meanwhile).
+    const earlier = (await assessmentsOf(db, input.requestId)).filter((a) => a.id !== slot);
+    const verdict: AiVerdict = { ...raw, adjust_bp: noShoppingAdjust(raw.adjust_bp, earlier) };
+    await settleAssessment(db, slot, { status: 'ok', fingerprint, verdict, photos: sent, at });
+    return { verdict, code: null, fingerprint };
   } catch {
     logAssess('PROVIDER_ERROR', 0, 0);
     return { verdict: null, code: 'PROVIDER_ERROR', fingerprint };
   }
-}
-
-/** The newest usable verdict on record for a request (intake reads its positive part). */
-export async function latestVerdict(db: D1Database, requestId: string, fingerprint?: string): Promise<AiVerdict | null> {
-  const list = await assessmentsOf(db, requestId);
-  const hit = list.find((a) => a.status === 'ok' && a.verdict && (!fingerprint || a.fingerprint === fingerprint));
-  return hit?.verdict ?? null;
 }
 
 // ============================================================ what the customer reads

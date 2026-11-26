@@ -2145,7 +2145,8 @@ async function submitV2(env: Env, req: RequestRow, comps: ComponentRow[], book: 
       .bind(
         req.id, nowIso, token, priced.price_iqd, JSON.stringify(priced.snapshot), offer, expires,
         o.now_price_iqd, o.now_price_channel, o.paid_net_iqd,
-        // Row 369: «why this price» is kept for the customer's request page; the applied AI share for intake.
+        // Row 369: «why this price» is kept for the customer's request page; the applied AI share is a record only
+        // (at intake the desk's inspection prices the device; the AI figure is information only).
         JSON.stringify({ offer_iqd: offer, computed_at: nowIso, why: offerWhy(o.why, look.verdict, o.ai_applied_bp, look.status), ai_applied_bp: o.ai_applied_bp }),
         JSON.stringify(o.rule_versions)
       ),
@@ -3438,7 +3439,7 @@ export async function requestView(env: Env, req: RequestRow, audience: RequestAu
     intake_photos: intakePhotos,
     declared_vs_intake: declaredVsIntake,
     // Row 369: what the AI look saw, newest first — the desk checks it at intake (staff, never the customer).
-    ai_assessments: (await assessmentsOf(db, req.id)).slice(0, 3),
+    ai_assessments: (await assessmentsOf(db, req.id)).filter((a) => a.status === 'ok' || a.status === 'failed').slice(0, 3),
     device_returned_at: req.device_returned_at ?? null,
     cutover: v2 ? false : req.status !== 'draft' && !isTerminal(req.status),
   };
