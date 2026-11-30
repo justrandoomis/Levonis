@@ -76,6 +76,7 @@ import { SESSION_CACHE_CONTROL } from '../lib/edgePolicy';
 import { jsonObject } from '../lib/http';
 import { pinV2PriceFields, previewDraft } from '../lib/pricingEngine/v2/draft';
 import { holdLegacyDocMoney, holdLegacyRelationMoney, nullLegacyPricesDeep } from '../lib/pricingEngine/v2/legacyMoney';
+import { applySavedCostsAfterSave, savedCostChanged } from '../lib/financeSavedCosts';
 import { planV2ProductSave, type V2SaveOutcome } from '../lib/pricingEngine/v2/productSave';
 import {
   desiredFor,
@@ -2065,6 +2066,16 @@ adminProductsRoutes.post('/', async (c) => {
   }
   const translationWarning: string | null = null;
   const priceHistoryWarning: string | null = null;
+  // DECISIONS row 370 (owner 2026-11-30: «i write the cost of products before but they not saved»): a cost the
+  // owner saves confirms this product's delivered lines still waiting for one — in the background, never on the
+  // save's path, and a failure there never fails the save (financeSavedCosts keeps it as a posting error).
+  if (prev && canWriteCost(c.env, admin) && (savedCostChanged(prev, doc) || body.pricing_v2 !== undefined)) {
+    try {
+      c.executionCtx.waitUntil(applySavedCostsAfterSave(c.env.DB, admin.id, doc.id));
+    } catch {
+      /* no execution context (a script or a test without one): the «طبّق تكاليف المنتجات المحفوظة» button does it */
+    }
+  }
 
   // THE BASE PRICE MOVED, BUT NOT EVERYTHING MOVED WITH IT.
   //

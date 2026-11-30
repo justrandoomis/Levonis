@@ -12,9 +12,10 @@ import { auditStatements } from '../lib/audit';
 import { baghdadDay, dateValue, decimal, fence, periodOpen, requireCapability, whole } from '../lib/operations';
 import { serverMessage } from '@levonis/contracts/costRefusals';
 import { planExpenseAccounting } from '../lib/expenseAccounting';
-import { addOwnerPromotions, applyProfitAdjustment, getOrderProfitBase, getOrderProfitBases, monthlyPromotionShares, planProfitAdjustment, planWorkspaceAccounting, profitFields, profitSourceFingerprint, reverseLikeAReturn, saleReversalOf, spread, workspaceInstalled, type OrderProfitBase, type ProfitAdjustment, type ProfitField, type ProfitLine } from '../lib/orderProfit';
+import { addOwnerPromotions, getOrderProfitBase, getOrderProfitBases, monthlyPromotionShares, profitFields, reverseLikeAReturn, saleReversalOf, spread, workspaceInstalled, type OrderProfitBase, type ProfitField, type ProfitLine } from '../lib/orderProfit';
 import { investorFinanceInstalled, investorOrderSplit, investorProjectionStaleSql } from '../lib/investorFinance';
-import { reconcileFinanceOrder } from '../lib/financeReconcile';
+import { isPreorder, keptQty, missingCostCheck, reconcileWorkspace, writeAdjustment } from '../lib/financeOrderAdjustment';
+import { applySavedCosts, savedCostCandidate, savedUnitCosts } from '../lib/financeSavedCosts';
 import { enrichOrderProfitReview } from '../lib/orderProfitReview';
 import { enrichOrderCostProjections } from '../lib/orderCostProjection';
 import { reportAdjustments, type ReportAdjustments } from '../lib/financeReportOverlay';
@@ -42,6 +43,7 @@ adminFinanceWorkspaceRoutes.use('*',requireAdmin);
 // of withdrawals, payments, expenses and closing a period until the hour turned. It
 // spends its own bucket INSTEAD (registered before the door, as the staff reconcile).
 adminFinanceWorkspaceRoutes.on('POST','/missing-costs/lines',limitInstead('finance-missing-costs',600,['finance-write']));
+adminFinanceWorkspaceRoutes.on('POST','/missing-costs/apply-saved',limitInstead('finance-missing-costs',600,['finance-write']));
 // THE DOOR (owner decision 2): payroll, withdrawals and profit are cost — the
 // owner's alone, full-scope admins included. The rate limit runs before the
 // guard, so a refused caller still spends budget.
@@ -74,8 +76,6 @@ function sumRows(rows:Row[]):Row {
  * brings the actual cost), never from the list.
  */
 type MissingCostLine={order_id:string;version:number;delivered_at:string|null;customer_name:string|null;line_id:string;product_id:string|null;name:string;option:string|null;color:string|null;qty:number;restocked_qty:number;cost_qty:number;stock_qty:number;preorder:boolean;confidence:string;estimate_unit_iqd:number|null;cogs_iqd:number|null};
-const keptQty=(l:ProfitLine)=>Math.max(0,n(l.qty)-n(l.restocked_qty));
-const isPreorder=(order:Row)=>s(order.shipping_type).startsWith('preorder_');
 function missingCostLines(bases:OrderProfitBase[]):MissingCostLine[]{
   return bases.flatMap((b)=>b.lines.filter((l)=>!isConfirmedOrderCost(l.cost_confidence)).map((l)=>({order_id:b.order_id,version:b.version,delivered_at:b.order.delivered_at==null?null:s(b.order.delivered_at),customer_name:b.order.customer_name==null?null:s(b.order.customer_name),
     line_id:l.id,product_id:l.product_id??null,name:s(l.name_snapshot),option:l.option_snapshot==null?null:s(l.option_snapshot),color:l.color_snapshot==null?null:s(l.color_snapshot),qty:n(l.qty),restocked_qty:n(l.restocked_qty),cost_qty:keptQty(l),
@@ -616,7 +616,10 @@ adminFinanceWorkspaceRoutes.get('/missing-costs',async(c)=>{
   const ids=[...new Set(lines.map((l)=>l.product_id).filter((id):id is string=>!!id))];
   // A product with no stock batch cannot cost its next sale either: say so beside it.
   const stocked=ids.length?((await db.prepare('SELECT DISTINCT product_id FROM inventory_lots WHERE product_id IN (SELECT value FROM json_each(?)) AND unit_cost_iqd IS NOT NULL').bind(JSON.stringify(ids)).all<{product_id:string}>()).results??[]).map((x)=>x.product_id):[];
-  return c.json({success:true,range:r,truncated,lines,stocked});
+  // The cost saved on the product today for each line's exact selection (DECISIONS row 370): the sheet prefills it,
+  // and «طبّق تكاليف المنتجات المحفوظة» confirms it. Null for a line priced in its order (stock, pre-order) or with none saved.
+  const saved=await savedUnitCosts(db,bases.flatMap((base)=>base.lines.filter((line)=>savedCostCandidate(base,line)).map((line)=>({base,line}))));
+  return c.json({success:true,range:r,truncated,lines:lines.map((l)=>({...l,saved_unit_iqd:saved.get(l.line_id)??null})),stocked});
 });
 adminFinanceWorkspaceRoutes.get('/orders',async(c)=>{
   const r=range(c.req.query('from'),c.req.query('to')),offset=whole(c.req.query('offset')??0,'الصفحة',0,100000);
@@ -653,11 +656,6 @@ async function detail(db:D1Database,id:string,canVerify=true){
   const wages=await db.prepare("SELECT a.id,c.order_item_id line_id,'amount_iqd' field,a.before_iqd old_value_iqd,a.after_iqd new_value_iqd,a.actor_id,u.name actor_name,a.created_at,a.kind,0 version FROM finance_cost_adjustments a JOIN finance_order_costs c ON c.id=a.cost_id LEFT JOIN users u ON u.id=a.actor_id WHERE c.order_id=? ORDER BY a.created_at DESC LIMIT 200").bind(id).all<Row>();
   return {...base,history:[...(history.results??[]),...(wages.results??[])].sort((a,b)=>s(b.created_at).localeCompare(s(a.created_at))).slice(0,200)};
 }
-async function reconcileWorkspace(db:D1Database,id:string,actor:string,day:string){
-  const result=await reconcileFinanceOrder(db,id,{actor,day});
-  if(result.complete)await db.prepare('DELETE FROM finance_posting_errors WHERE event_key=?').bind(`workspace-reconciliation:${id}`).run();
-  return !result.complete;
-}
 adminFinanceWorkspaceRoutes.get('/orders/:id',async(c)=>{
   const actor=c.get('user')!,display=displayOf(c.req.query('display'));
   const permissions=(await c.env.DB.prepare("SELECT capability,allowed FROM ops_permissions WHERE user_id=? AND capability IN ('accounting','rules')").bind(actor.id).all<{capability:string;allowed:number}>()).results??[];
@@ -671,38 +669,6 @@ adminFinanceWorkspaceRoutes.get('/orders/:id',async(c)=>{
   const order=ordersInUsd([answer],steps,await lotRatesOf(c.env.DB,[answer]))?.get(answer.order_id);
   return c.json({...answer,display_usd:!order?unavailableUsd():{available:true,today_rate:steps?.today??null,usd_basis:order.usd_basis,fx_rate_snapshot:order.fx_rate_snapshot,cents:order.cents,lines:Object.fromEntries(order.lines),batch_cost_lines:order.batch_lines}});
 });
-/**
- * One per-order correction (a goods cost, a fee, …): replay-safe by operation id,
- * versioned, fenced against a source change, posted and audited. `check` sees the
- * order as it is now, before anything is planned: it may refuse, or answer 'skip'.
- */
-async function writeAdjustment(db:D1Database,actor:string,input:{id:string;field:ProfitField;value:number;lineId:string|null;operationId:string;version?:unknown;check?:(current:OrderProfitBase)=>'skip'|void}){
-  const {id,field,value,lineId,operationId}=input;
-  const old=await db.prepare('SELECT * FROM finance_order_adjustments WHERE operation_id=?').bind(operationId).first<ProfitAdjustment&{actor_id:string}>();
-  if(old){if(old.order_id!==id||old.field!==field||old.order_item_id!==lineId||old.new_value_iqd!==value||old.actor_id!==actor)throw conflict('رقم العملية مستخدم لتعديل آخر');return {already:true,skipped:false,accounting_pending:false};}
-  const source=await profitSourceFingerprint(db,id);
-  const [current,plain]=await Promise.all([getOrderProfitBase(db,id),getOrderProfitBases(db,[id],{skipAdjustments:true})]);
-  if(current.order.seller_type!=='levonis')throw notFound('Order not found');
-  if(['cancelled','returned'].includes(s(current.order.status)))throw conflict('لا يمكن تعديل طلب ملغى');
-  const expected=input.version===undefined?current.version:whole(input.version,'نسخة الحساب');
-  if(expected!==current.version)throw conflict('تغيرت نسخة الحساب؛ حدّث الطلب');
-  if(input.check?.(current)==='skip')return {already:false,skipped:true,accounting_pending:false};
-  const plan=planProfitAdjustment(current,lineId,field,value),next=current.version+1,now=new Date().toISOString(),day=baghdadDay();await periodOpen(db,day);
-  const before=JSON.stringify(current),after=JSON.parse(before) as OrderProfitBase;
-  const revision:ProfitAdjustment={order_id:id,order_item_id:lineId,field,version:next,old_value_iqd:plan.previous,new_value_iqd:value,allocations_json:JSON.stringify(plan.allocations)};
-  applyProfitAdjustment(after,revision);
-  const posting=await planWorkspaceAccounting(db,plain[0],after,{actor,day});
-  const adjustmentId=newId('profitfix');
-  try{await db.batch([
-    ...fence(db,`(${source.sql.replace(/\?1/g,'?2')})=? AND COALESCE((SELECT version FROM finance_order_versions WHERE order_id=?),0)=?`,[id,source.value,id,expected]),
-    db.prepare('INSERT INTO finance_order_versions(order_id,version) VALUES (?,?) ON CONFLICT(order_id) DO UPDATE SET version=excluded.version').bind(id,next),
-    ...posting.statements,
-    db.prepare('INSERT INTO finance_order_adjustments(id,operation_id,order_id,order_item_id,field,old_value_iqd,new_value_iqd,delta_iqd,version,actor_id,created_at,journal_id,allocations_json,before_json,after_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').bind(adjustmentId,operationId,id,lineId,field,plan.previous,value,plan.delta,next,actor,now,posting.journalIds[0]??null,revision.allocations_json,before,JSON.stringify(after)),
-    db.prepare('INSERT INTO finance_order_calculations(order_id,version,snapshot,actor_id,created_at) VALUES (?,?,?,?,?)').bind(id,next,JSON.stringify(after),actor,now),
-    ...(await auditStatements(db,actor,'finance.order_adjusted',id,{field,line_id:lineId,before:plan.previous,after:value,version:next,operation_id:operationId})).statements]);}
-  catch(e){if(/CHECK constraint|UNIQUE constraint/.test(String(e)))throw conflict('تغير الطلب أثناء الحفظ؛ حدّث الحساب وأعد المحاولة');throw e;}
-  return {already:false,skipped:false,accounting_pending:posting.pending};
-}
 adminFinanceWorkspaceRoutes.post('/orders/:id/adjustments',async(c)=>{
   const db=c.env.DB,actor=c.get('user')!,id=c.req.param('id');await requireCapability(c.env,actor,'accounting');
   const body=await c.req.json<Row>(),field=text(body.field,40) as ProfitField,value=whole(body.value_iqd,'القيمة الجديدة'),lineId=text(body.line_id,100)||null;
@@ -732,16 +698,20 @@ adminFinanceWorkspaceRoutes.post('/missing-costs/lines',async(c)=>{
   const unit=whole(body.unit_iqd,'سعر القطعة'),costQty=whole(body.cost_qty,'عدد القطع',0,1e6),value=unit*costQty;
   if(!Number.isSafeInteger(value)||value>1e12)throw badRequest('القيمة المالية غير صحيحة');
   const operationId=str(body.operation_id,'رقم العملية',{min:8,max:100});
-  const result=await writeAdjustment(db,actor.id,{id,field:'cogs_iqd',value,lineId,operationId,check:(current)=>{
-    const line=current.lines.find((l)=>l.id===lineId);if(!line)throw notFound('Order line not found');
-    if(isConfirmedOrderCost(line.cost_confidence))return 'skip';
-    if((line.allocations??[]).length>0)throw conflict('بعض قطع هذا البند من دفعة مخزون؛ ثبّت تكلفته من الطلب نفسه','MISSING_COST_HAS_STOCK');
-    // A pre-order's batch brings its actual cost («اربط بالدفعة الواصلة»); a typed price would stay over it.
-    if(isPreorder(current.order))throw conflict('هذا البند من طلب مسبق؛ اربط دفعته الواصلة من الطلب نفسه لتُحسب تكلفته الفعلية','MISSING_COST_PREORDER');
-    if(keptQty(line)!==costQty)throw conflict('تغيّرت قطع هذا البند منذ فُتحت القائمة؛ حدّثها وراجعها','MISSING_COST_LINE_CHANGED');
-  }});
+  const result=await writeAdjustment(db,actor.id,{id,field:'cogs_iqd',value,lineId,operationId,check:(current)=>missingCostCheck(current,lineId,costQty)});
   const reconciliationPending=result.skipped?false:await reconcileWorkspace(db,id,actor.id,baghdadDay());
   return c.json({success:true,already:result.already,skipped:result.skipped,reconciliation_pending:reconciliationPending,accounting_pending:result.accounting_pending});
+});
+/**
+ * «طبّق تكاليف المنتجات المحفوظة» (owner 2026-11-30, DECISIONS row 370): every waiting line of the period whose
+ * product has a cost saved today for its selection is confirmed with it, exactly as if the owner had typed that price
+ * per piece in this list (financeSavedCosts: the same check, correction and reconciliation). A few orders a call —
+ * `remaining_orders` says how many more; the sheet calls again until none is left. A line with no saved cost is left.
+ */
+adminFinanceWorkspaceRoutes.post('/missing-costs/apply-saved',async(c)=>{
+  const actor=c.get('user')!;await requireCapability(c.env,actor,'accounting');
+  const body=await c.req.json<Row>().catch(()=>({} as Row)),r=range(text(body.from,10)||undefined,text(body.to,10)||undefined);
+  return c.json({success:true,range:r,...await applySavedCosts(c.env.DB,actor.id,{from:r.from,to:r.to})});
 });
 /**
  * «التكاليف ← ترويج الشهر» (redesign step 5, DECISIONS row 317) reads, beside the month's promotion and its rate suggestion:

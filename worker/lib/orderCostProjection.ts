@@ -24,6 +24,40 @@ const terminal = new Set(['delivered', 'cancelled', 'returned', 'refunded']);
 const money = (value: unknown): number | null => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 export const hasOrderFinancialActivity = (base: OrderProfitBase) => !!base.order.delivered_at || base.costs.length > 0 || Number(base.totals.collected_iqd ?? 0) > 0 || base.lines.some(line => line.allocations.length > 0 || line.returned_qty > 0);
 
+/** The catalogue rows the line cost ladder reads (`matchOrderCostSelection`), for some products, in one round. */
+export interface CostCatalogue { products: Row[]; options: Row[]; colors: Row[]; variants: Row[]; fulfillments: Row[]; transports: Row[]; groups: Row[]; links: Row[] }
+export async function loadCostCatalogue(db: D1Database, productIds: readonly string[]): Promise<CostCatalogue> {
+  if (!productIds.length) return { products: [], options: [], colors: [], variants: [], fulfillments: [], transports: [], groups: [], links: [] };
+  const ids = JSON.stringify([...new Set(productIds)]);
+  const [products, options, colors, variants, fulfillments, transports, groups, links] = await Promise.all([
+    db.prepare('SELECT * FROM products WHERE id IN (SELECT value FROM json_each(?))').bind(ids).all<Row>(),
+    db.prepare('SELECT v.* FROM product_option_values v LEFT JOIN product_option_groups g ON g.id=v.group_id WHERE v.product_id IN (SELECT value FROM json_each(?)) ORDER BY COALESCE(g.sort,0),g.id,v.sort,v.id').bind(ids).all<Row>(),
+    db.prepare('SELECT * FROM product_colors WHERE product_id IN (SELECT value FROM json_each(?))').bind(ids).all<Row>(),
+    db.prepare('SELECT * FROM product_variants WHERE product_id IN (SELECT value FROM json_each(?))').bind(ids).all<Row>(),
+    db.prepare('SELECT f.* FROM product_option_fulfillment f JOIN product_option_values v ON v.id=f.option_id WHERE v.product_id IN (SELECT value FROM json_each(?))').bind(ids).all<Row>(),
+    db.prepare('SELECT t.* FROM product_option_transports t JOIN product_option_fulfillment f ON f.id=t.fulfillment_id WHERE f.product_id IN (SELECT value FROM json_each(?))').bind(ids).all<Row>(),
+    db.prepare('SELECT * FROM product_option_groups WHERE product_id IN (SELECT value FROM json_each(?))').bind(ids).all<Row>(),
+    db.prepare('SELECT l.* FROM product_color_option_links l JOIN product_colors c ON c.id=l.color_id WHERE c.product_id IN (SELECT value FROM json_each(?))').bind(ids).all<Row>(),
+  ]);
+  return { products: products.results ?? [], options: options.results ?? [], colors: colors.results ?? [], variants: variants.results ?? [], fulfillments: fulfillments.results ?? [], transports: transports.results ?? [], groups: groups.results ?? [], links: links.results ?? [] };
+}
+/**
+ * THE COST SAVED TODAY FOR ONE ORDER LINE'S EXACT SELECTION — the option/colour/variant
+ * rung, else the product's cost moved by the rung's adjustment, else the product's cost
+ * (the stock ladder's rule: stockReconcile COST_LADDER, inventorySelection), with its
+ * stock scope. Null for a bundle, a product gone, or a selection that no longer matches.
+ */
+export function savedCostSelection(catalogue: CostCatalogue, line: Row, shippingType: unknown) {
+  const product = catalogue.products.find(row => row.id === line.product_id);
+  if (!product || product.composition) return null;
+  const forProduct = (rows: Row[]) => rows.filter(row => row.product_id === line.product_id);
+  const options = forProduct(catalogue.options), colors = forProduct(catalogue.colors);
+  return matchOrderCostSelection(product, { ...line, order_shipping_type: shippingType }, {
+    options, colors, variants: forProduct(catalogue.variants), fulfillments: catalogue.fulfillments.filter(row => options.some(option => option.id === row.option_id)),
+    groups: forProduct(catalogue.groups), links: catalogue.links.filter(row => colors.some(color => color.id === row.color_id)), transports: catalogue.transports,
+  });
+}
+
 /** Batched read-only catalogue/lot evidence for report previews. None of these
  * fields feeds getOrderProfitBase, posting, staff wages or investor accrual.
  *
@@ -52,28 +86,14 @@ export async function enrichOrderCostProjections(db: D1Database, bases: OrderPro
   };
   if (productIds.length) {
     const ids = JSON.stringify(productIds);
-    const [products, options, colors, variants, fulfillments, transports, groups, links, lots] = await Promise.all([
-      db.prepare('SELECT * FROM products WHERE id IN (SELECT value FROM json_each(?))').bind(ids).all<Row>(),
-      db.prepare('SELECT v.* FROM product_option_values v LEFT JOIN product_option_groups g ON g.id=v.group_id WHERE v.product_id IN (SELECT value FROM json_each(?)) ORDER BY COALESCE(g.sort,0),g.id,v.sort,v.id').bind(ids).all<Row>(),
-      db.prepare('SELECT * FROM product_colors WHERE product_id IN (SELECT value FROM json_each(?))').bind(ids).all<Row>(),
-      db.prepare('SELECT * FROM product_variants WHERE product_id IN (SELECT value FROM json_each(?))').bind(ids).all<Row>(),
-      db.prepare('SELECT f.* FROM product_option_fulfillment f JOIN product_option_values v ON v.id=f.option_id WHERE v.product_id IN (SELECT value FROM json_each(?))').bind(ids).all<Row>(),
-      db.prepare('SELECT t.* FROM product_option_transports t JOIN product_option_fulfillment f ON f.id=t.fulfillment_id WHERE f.product_id IN (SELECT value FROM json_each(?))').bind(ids).all<Row>(),
-      db.prepare('SELECT * FROM product_option_groups WHERE product_id IN (SELECT value FROM json_each(?))').bind(ids).all<Row>(),
-      db.prepare('SELECT l.* FROM product_color_option_links l JOIN product_colors c ON c.id=l.color_id WHERE c.product_id IN (SELECT value FROM json_each(?))').bind(ids).all<Row>(),
+    const [catalogue, lots] = await Promise.all([
+      loadCostCatalogue(db, productIds),
       db.prepare(`SELECT l.*,CASE WHEN po.id IS NOT NULL AND po.cost_state<>'final' THEN NULL ELSE COALESCE((SELECT v.unit_cost_iqd FROM inventory_lot_cost_versions v WHERE v.lot_id=l.id ORDER BY v.version DESC LIMIT 1),l.unit_cost_iqd) END final_unit_iqd
         FROM inventory_lots l LEFT JOIN purchase_lines pl ON pl.incoming_id=l.incoming_id LEFT JOIN purchase_orders po ON po.id=pl.purchase_id
         WHERE l.product_id IN (SELECT value FROM json_each(?)) AND l.qty_remaining>0 ORDER BY l.received_at,l.created_at,l.id`).bind(ids).all<Row>(),
     ]);
     for (const { base, line } of candidates) {
-      const product = products.results?.find(row => row.id === line.product_id);
-      if (!product || product.composition) continue;
-      const forProduct = (rows: Row[] | undefined) => (rows ?? []).filter(row => row.product_id === line.product_id);
-      const productColors = forProduct(colors.results);
-      const selection = matchOrderCostSelection(product, { ...line, order_shipping_type: base.order.shipping_type }, {
-        options: forProduct(options.results), colors: productColors, variants: forProduct(variants.results), fulfillments: (fulfillments.results ?? []).filter(row => forProduct(options.results).some(option => option.id === row.option_id)),
-        groups: forProduct(groups.results), links: (links.results ?? []).filter(row => productColors.some(color => color.id === row.color_id)), transports: transports.results ?? [],
-      });
+      const selection = savedCostSelection(catalogue, line, base.order.shipping_type);
       if (!selection) continue;
       const qty = Math.max(0, line.qty - Number(line.restocked_qty ?? 0));
       const queue = String(base.order.shipping_type ?? 'direct') === 'direct' ? (lots.results ?? []).filter(lot => lot.product_id === line.product_id && lot.scope === selection.scope && lot.scope_id === selection.scope_id) : [];
