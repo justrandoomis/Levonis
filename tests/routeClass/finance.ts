@@ -92,7 +92,6 @@ export default {
         'GET /summary': 'cost_read',
         'GET /missing-costs': 'cost_read',
         'POST /missing-costs/lines': 'cost_write',
-        'POST /missing-costs/apply-saved': 'cost_write',
         'GET /accounting-checks': 'cost_read',
         'GET /activity': 'cost_read',
         'GET /export.xlsx': 'cost_read',

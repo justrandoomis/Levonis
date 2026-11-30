@@ -56,7 +56,6 @@ const TRAIL: Record<string, string[] | { none: string }> = {
   '/api/admin/finance-operations PUT /permissions': ['operations.permission_changed'],
   '/api/admin/finance-operations POST /orders/:id/retry-posting': ['finance.posting_retried'],
   '/api/admin/finance-workspace POST /missing-costs/lines': ['finance.order_adjusted'],
-  '/api/admin/finance-workspace POST /missing-costs/apply-saved': ['finance.order_adjusted'],
   '/api/admin/finance-workspace POST /orders/:id/adjustments': ['finance.order_adjusted'],
   '/api/admin/finance-workspace POST /promotions': ['finance.monthly_promotion'],
   '/api/admin/finance-workspace POST /courier/remittances': ['finance.courier_remittance_recorded', 'finance.collection_recorded'],

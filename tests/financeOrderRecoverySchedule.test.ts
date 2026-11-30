@@ -25,10 +25,11 @@ test('the minute schedule repairs historical delivered finance without an admin 
   const event = { cron: '* * * * *', scheduledTime: Date.now(), noRetry() {} } as unknown as ScheduledEvent;
 
   worker.scheduled(event, env, ctx);
-  // Financial recovery, Quick Buy finalisation (§13) and the one-time wallet
-  // rate rebase (DECISIONS row 252, a cached no-op once done): the
+  // Financial recovery, the saved product costs (DECISIONS row 370, one order a tick,
+  // a read that finds nothing once done), Quick Buy finalisation (§13) and the one-time
+  // wallet rate rebase (DECISIONS row 252, a cached no-op once done): the
   // time-critical money jobs. Nothing else rides the minute tick.
-  assert.equal(waited.length, 3, 'the minute tick schedules financial recovery, Quick Buy finalisation and the wallet rebase only');
+  assert.equal(waited.length, 4, 'the minute tick schedules financial recovery, the saved costs, Quick Buy finalisation and the wallet rebase only');
   await Promise.all(waited);
   assert.equal(count(raw, "SELECT COUNT(*) n FROM finance_posting_errors WHERE order_id='recovery-order'"), 0);
   assert.equal(count(raw, `SELECT SUM(l.debit_iqd-l.credit_iqd) n FROM accounting_lines l

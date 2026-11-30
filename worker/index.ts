@@ -37,6 +37,7 @@ import { trustedOrigin } from './lib/appOrigin';
 import { catchUpSearchIndex, runDurableJobs } from './lib/jobs';
 import { drainStaffReconciliations } from './lib/financeStaffAccrual';
 import { drainOrderFinanceRecovery } from './lib/financeOrderRecovery';
+import { drainSavedCosts } from './lib/financeSavedCosts';
 import { runFxScheduler } from './lib/fx/scheduler';
 import { quarterHourSweepBudget, sweepStaleEnginePrices, recoverReceivedPricing } from './lib/fx/reprice';
 import { statementBudget } from './lib/fx/budget';
@@ -1341,6 +1342,9 @@ export default {
           console.error('scheduled order finance recovery rejected:', error);
         })
       );
+      // DECISIONS row 370 (owner 2026-11-30: «fix them»): delivered lines still waiting for a cost that the owner
+      // has saved on the product are confirmed with it, one order a tick, until none is left.
+      ctx.waitUntil(drainSavedCosts(env));
       // «الشراء السريع» (§13): a session whose 30 minutes have ended becomes
       // its order on the next tick even if every browser is closed. Time-
       // critical like the recovery above, and bounded (10 sessions a tick).

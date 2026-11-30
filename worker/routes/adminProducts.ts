@@ -2073,7 +2073,7 @@ adminProductsRoutes.post('/', async (c) => {
     try {
       c.executionCtx.waitUntil(applySavedCostsAfterSave(c.env, admin, doc.id));
     } catch {
-      /* no execution context (a script or a test without one): the «طبّق تكاليف المنتجات المحفوظة» button does it */
+      /* no execution context (a script or a test without one): the minute tick (drainSavedCosts) does it */
     }
   }
 

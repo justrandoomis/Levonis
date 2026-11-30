@@ -23,14 +23,13 @@ import { getOrderProfitBase } from '../worker/lib/orderProfit';
 import { moveOrderStage } from '../worker/lib/orderStageOps';
 import { participantSources } from '../worker/lib/financeParticipants';
 import { baghdadDay } from '../worker/lib/operations';
-import { applySavedCosts, applySavedCostsAfterSave, savedCostChanged } from '../worker/lib/financeSavedCosts';
+import { applySavedCosts, applySavedCostsAfterSave, drainSavedCosts, savedCostChanged } from '../worker/lib/financeSavedCosts';
 import type { Env, SessionUser } from '../worker/lib/types';
 
 const month = () => baghdadDay().slice(0, 7);
 const period = () => `from=${month()}-01&to=${new Date(Date.UTC(Number(month().slice(0, 4)), Number(month().slice(5)), 0)).toISOString().slice(0, 10)}`;
 const ownerEnv = (db: D1Database) => ({ DB: db, INITIAL_ADMIN_EMAIL: 'boss@x.co' }) as unknown as Env;
 const saver = (id: string, email: string, scope = 'full') => ({ id, email, role: 'admin', admin_scope: scope, username: id, is_investor: 0, email_verified_at: '2026-01-01T00:00:00.000Z' }) as unknown as SessionUser;
-const range = () => { const [from, to] = period().split('&').map((p) => p.split('=')[1]); return { from, to }; };
 
 function world() {
   const raw = freshDb(), { db, failing } = failingD1(raw), env = { DB: db } as Env;
@@ -59,8 +58,8 @@ function world() {
   return { raw, db, failing, env, app, sell, line, adjustments };
 }
 
-test('the option rung first, then the product\'s cost moved by the rung\'s adjustment, then the product\'s cost: the sheet prefills it and «طبّق» confirms it as owner-verified (owner 2026-11-30)', async () => {
-  const { app, sell, line } = world();
+test('the option rung first, then the product’s cost moved by the rung’s adjustment, then the product’s cost: the sheet prefills it and the run confirms it as owner-verified (owner 2026-11-30)', async () => {
+  const { db, app, sell, line } = world();
   await sell('m1', [{ id: 'm1:d8', product: 'magnet', option: 'opt_d8', qty: 30, unit: 500 }, { id: 'm1:d6', product: 'magnet', option: 'opt_d6', qty: 5, unit: 500 }]);
   await sell('e1', [{ id: 'e1:a', product: 'esun', qty: 2, unit: 20000, estimate: 14791 }]);
   await sell('n1', [{ id: 'n1:a', product: 'adj', option: 'opt_04', qty: 1, unit: 30000 }]);
@@ -69,8 +68,7 @@ test('the option rung first, then the product\'s cost moved by the rung\'s adjus
   const saved = Object.fromEntries((listed.lines as Array<{ line_id: string; saved_unit_iqd: number | null }>).map((l) => [l.line_id, l.saved_unit_iqd]));
   assert.deepEqual(saved, { 'm1:d8': 14, 'm1:d6': null, 'e1:a': 13623, 'n1:a': 1500 }, 'option 14; no cost anywhere; the product 13,623 (not the 14,791 estimate); 1,000 + 500');
 
-  const res = await post(app, '/f/missing-costs/apply-saved', range()), body = await json(res);
-  assert.equal(res.status, 200, JSON.stringify(body));
+  const body = await applySavedCosts(db, 'admin', {});
   assert.deepEqual([body.applied, body.skipped, body.failed, body.remaining_orders], [3, 1, 0, 0]);
   assert.deepEqual(body.products.find((p: { product_id: string }) => p.product_id === 'magnet'), { product_id: 'magnet', applied: 1, skipped: 1, failed: 0 });
   for (const [order, id, cogs] of [['m1', 'm1:d8', 420], ['e1', 'e1:a', 27246], ['n1', 'n1:a', 1500]] as const) {
@@ -82,12 +80,12 @@ test('the option rung first, then the product\'s cost moved by the rung\'s adjus
   assert.deepEqual(after.lines.map((l: { line_id: string }) => l.line_id), ['m1:d6']);
 });
 
-test('idempotent: a second run, by the button or a product save, writes nothing; a confirmed line is never re-costed when the product\'s cost changes later', async () => {
-  const { raw, db, app, sell, line, adjustments } = world();
+test('idempotent: a second run, by the minute tick or a product save, writes nothing; a confirmed line is never re-costed when the product’s cost changes later', async () => {
+  const { raw, db, sell, line, adjustments } = world();
   await sell('i1', [{ id: 'i1:a', product: 'esun', qty: 1, unit: 20000 }]);
-  assert.equal((await json(await post(app, '/f/missing-costs/apply-saved', range()))).applied, 1);
+  assert.equal((await applySavedCosts(db, 'admin', {})).applied, 1);
   const written = adjustments(), audits = count(raw, "SELECT COUNT(*) n FROM audit_log WHERE action='finance.order_adjusted'");
-  const again = await json(await post(app, '/f/missing-costs/apply-saved', range()));
+  const again = await applySavedCosts(db, 'admin', {});
   assert.deepEqual([again.applied, again.skipped, again.failed], [0, 0, 0]);
   raw.exec("UPDATE products SET product_cost_iqd=99999 WHERE id='esun'");
   assert.equal((await applySavedCosts(db, 'admin', { productId: 'esun' })).applied, 0);
@@ -171,4 +169,23 @@ test('the background run is gated like the finance routes: a saver without the a
   assert.equal(count(raw, "SELECT COUNT(*) n FROM finance_posting_errors WHERE event_key LIKE 'saved-costs:%'"), 0, 'skipped quietly, not a failure');
   // The owner's save confirms it.
   assert.equal((await applySavedCostsAfterSave(ownerEnv(db), saver('admin', 'boss@x.co'), 'esun'))?.applied, 1);
+});
+
+test('no button (owner 2026-11-30: «do not add button in Missing cost, fix them»): the minute tick confirms the waiting lines as the owner, one order a tick, until none is left', async () => {
+  const { raw, db, sell, line, adjustments } = world();
+  for (const id of ['t1', 't2']) await sell(id, [{ id: `${id}:a`, product: 'esun', qty: 1, unit: 20000 }]);
+  // Without a verified owner account the tick does nothing (the same accounting gate as every caller).
+  assert.equal(await drainSavedCosts({ DB: db } as Env), null);
+  assert.equal(await drainSavedCosts(ownerEnv(db)), null, 'the owner\'s address is not verified yet');
+  raw.exec("UPDATE users SET email_verified_at='2026-01-01T00:00:00.000Z' WHERE id='admin'");
+  const first = await drainSavedCosts(ownerEnv(db));
+  assert.deepEqual([first?.applied, first?.remaining_orders], [1, 1]);
+  assert.equal((await drainSavedCosts(ownerEnv(db)))?.applied, 1);
+  const idle = await drainSavedCosts(ownerEnv(db));
+  assert.deepEqual([idle?.applied, idle?.skipped, adjustments()], [0, 0, 2], 'nothing left: the tick writes nothing more');
+  for (const id of ['t1', 't2']) assert.equal((await line(id, `${id}:a`)).cost_confidence, 'manual_verified');
+  assert.equal(row(raw, 'SELECT actor_id FROM finance_order_adjustments LIMIT 1')?.actor_id, 'admin', 'written as the owner');
+  // Wired on the minute tick; the sheet has no button and the route no bulk endpoint.
+  assert.match(codeOf('worker/index.ts'), /if \(jobs === 'minute'\) \{[\s\S]*ctx\.waitUntil\(drainSavedCosts\(env\)\);[\s\S]*return;\s*\}/);
+  assert.doesNotMatch(codeOf('worker/routes/adminFinanceWorkspace.ts'), /apply-saved/);
 });

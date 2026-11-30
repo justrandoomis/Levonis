@@ -17,7 +17,7 @@ import { estimateRange, rangeFigures } from './costFigures';
  * versioned, recalculated) as the line's cost itself, never as a change to its
  * estimate. A line with pieces from a stock batch is priced in its order instead. Nothing is
  * guessed: a sale-time estimate is shown as a hint only. The cost saved on a product (DECISIONS row 370) prefills
- * its price, and «طبّق تكاليف المنتجات المحفوظة» confirms every line that has one (POST /missing-costs/apply-saved).
+ * its price; with no button (owner 2026-11-30), the worker's minute tick confirms every line that has one.
  */
 type Line = { order_id: string; version: number; delivered_at: string | null; customer_name: string | null; line_id: string; product_id: string | null; name: string; option: string | null; color: string | null; qty: number;
   /** Absent from a server that predates them. */
@@ -31,8 +31,6 @@ type Group = { key: string; product_id: string | null; name: string; variant: st
 type OpenOrder = (id: string, focus?: 'cost', lineId?: string) => void;
 /** After one group: the orders still waiting, and those of the group that are now complete. */
 type Applied = { pending: string[]; cleared: string[] };
-/** One call of «طبّق تكاليف المنتجات المحفوظة»: a few orders each; `remaining_orders` more to go. */
-type SavedRun = { applied: number; skipped: number; failed: number; remaining_orders: number };
 
 const INVENTORY_PURCHASES = '/admin?tab=inventory&itab=procurement';
 /** The pieces a line's goods cost covers: the ones the customer kept. */
@@ -71,8 +69,6 @@ export default function MissingCostsSheet({ from, to, onClose, onChanged, openOr
   const [running, setRunning] = useState<string | null>(null);
   const [stale, setStale] = useState(false);
   const [pending, setPending] = useState<string[]>([]);
-  const [savedRun, setSavedRun] = useState<SavedRun | null>(null);
-  const [savedError, setSavedError] = useState('');
   useEffect(() => {
     let active = true;
     setError('');
@@ -90,22 +86,6 @@ export default function MissingCostsSheet({ from, to, onClose, onChanged, openOr
   // line saying nothing is saved before the owner confirms, a card per product and size or colour, and the way to stop it
   // happening again at the foot.
   const listed = !!data && groups.length > 0;
-  const savedReady = (data?.lines ?? []).filter((l) => l.saved_unit_iqd != null && !l.stock_qty && !l.preorder).length;
-  // «طبّق تكاليف المنتجات المحفوظة»: the server confirms a few orders a call; call again while it says more are left
-  // and the last call confirmed something (a line that keeps failing must not loop).
-  const applySaved = async () => {
-    setRunning('saved'); setSavedError(''); setSavedRun(null);
-    const total: SavedRun = { applied: 0, skipped: 0, failed: 0, remaining_orders: 0 };
-    try {
-      for (let round = 0; round < 50; round++) {
-        const r = await api.post<SavedRun>(`${WORKSPACE_API}/missing-costs/apply-saved`, { from, to });
-        total.applied += r.applied; total.failed += r.failed; total.skipped = r.skipped; total.remaining_orders = r.remaining_orders;
-        setSavedRun({ ...total });
-        if (!r.remaining_orders || !r.applied) break;
-      }
-    } catch (e) { setSavedError(e instanceof ApiError && e.code === 'RATE_LIMITED' ? loc('طلبات كثيرة خلال ساعة؛ أكمل لاحقًا — ما حُفظ يبقى محفوظًا.', 'Too many requests this hour; finish later — what was saved stays saved.', 'داواکاری زۆر لەم کاتژمێرەدا؛ دواتر تەواوی بکە — ئەوەی پاشەکەوت کراوە دەمێنێتەوە.') : e instanceof Error ? e.message : String(e)); }
-    finally { setRunning(null); setStale(true); setRevision((v) => v + 1); onChanged(); }
-  };
   const title = listed ? counted(lang, 'missingHead', data!.lines.length) : loc('التكاليف الناقصة', 'Missing costs', 'تێچووە کەمەکان');
   const subtitle = listed ? cs(loc, 'missSub') : loc('كل بند مُسلَّم لم تُثبَّت تكلفة بضاعته في هذه الفترة', 'Every delivered line in this period without a confirmed goods cost', 'هەموو بڕگەیەکی گەیەندراو لەم ماوەیەدا کە تێچووی کاڵاکەی جێگیر نەکراوە');
   const body = <>
@@ -113,12 +93,6 @@ export default function MissingCostsSheet({ from, to, onClose, onChanged, openOr
     {!data && !error && <Loading text={loc('تحميل البنود الناقصة…', 'Loading missing lines…', 'بارکردنی بڕگە کەمەکان…')} />}
     {pending.length > 0 && <p className="fw-note" role="status">{loc('حُفظ السعر، لكن حساب هذه الطلبات لم يكتمل بعد؛ افتح كل طلب لترى ما ينتظره (منتج آخر بلا تكلفة مثبتة، أو تسوية لم تكتمل):', 'Price saved, but these orders are not complete yet; open each to see what it is waiting for (another product without a confirmed cost, or a settlement not finished):', 'نرخەکە پاشەکەوت کرا، بەڵام حیسابی ئەم داواکاریانە هێشتا تەواو نەبووە؛ هەر داواکارییەک بکەرەوە بۆ ئەوەی ببینیت چاوەڕێی چییە (بەرهەمێکی تر بێ تێچووی جێگیر، یان ڕێکخستنێکی تەواونەبوو):')}{' '}
       {pending.map((id, i) => <span key={id}>{i > 0 && ' · '}<button type="button" className="fw-link" dir="ltr" onClick={() => openOrder(id, 'cost')}>{id}</button></span>)}</p>}
-    {savedReady > 0 && <div className="fw-fields" data-finance-apply-saved>
-      <p className="fw-note">{cs(loc, 'missApplySavedNote', { count: savedReady })}</p>
-      <Button variant="primary" busy={running === 'saved'} disabled={stale || running !== null} onClick={() => void applySaved()}><Check size={16} />{cs(loc, 'missApplySaved')}</Button>
-    </div>}
-    {savedRun && <p className={savedRun.failed ? 'fw-error' : 'fw-note'} role="status">{cs(loc, 'missAppliedSaved', { applied: savedRun.applied, skipped: savedRun.skipped })}{savedRun.failed > 0 && <> {cs(loc, 'missAppliedFailed', { failed: savedRun.failed })}</>}</p>}
-    {savedError && <p className="fw-error" role="alert">{savedError}</p>}
     {data && !groups.length && <p className="fw-success" role="status"><Check size={16} />{loc('كل تكاليف البضاعة في هذه الفترة مثبتة.', 'Every goods cost in this period is confirmed.', 'هەموو تێچووی کاڵاکانی ئەم ماوەیە جێگیرکراون.')}</p>}
     {groups.map((g, i) => {
       // The «no priced stock batch» note once per product, on its first size or colour.

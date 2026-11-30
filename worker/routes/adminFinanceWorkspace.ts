@@ -15,7 +15,7 @@ import { planExpenseAccounting } from '../lib/expenseAccounting';
 import { addOwnerPromotions, getOrderProfitBase, getOrderProfitBases, monthlyPromotionShares, profitFields, reverseLikeAReturn, saleReversalOf, spread, workspaceInstalled, type OrderProfitBase, type ProfitField, type ProfitLine } from '../lib/orderProfit';
 import { investorFinanceInstalled, investorOrderSplit, investorProjectionStaleSql } from '../lib/investorFinance';
 import { isPreorder, keptQty, missingCostCheck, reconcileWorkspace, writeAdjustment } from '../lib/financeOrderAdjustment';
-import { applySavedCosts, savedCostCandidate, savedUnitCosts } from '../lib/financeSavedCosts';
+import { savedCostCandidate, savedUnitCosts } from '../lib/financeSavedCosts';
 import { enrichOrderProfitReview } from '../lib/orderProfitReview';
 import { enrichOrderCostProjections } from '../lib/orderCostProjection';
 import { reportAdjustments, type ReportAdjustments } from '../lib/financeReportOverlay';
@@ -43,7 +43,6 @@ adminFinanceWorkspaceRoutes.use('*',requireAdmin);
 // of withdrawals, payments, expenses and closing a period until the hour turned. It
 // spends its own bucket INSTEAD (registered before the door, as the staff reconcile).
 adminFinanceWorkspaceRoutes.on('POST','/missing-costs/lines',limitInstead('finance-missing-costs',600,['finance-write']));
-adminFinanceWorkspaceRoutes.on('POST','/missing-costs/apply-saved',limitInstead('finance-missing-costs',600,['finance-write']));
 // THE DOOR (owner decision 2): payroll, withdrawals and profit are cost — the
 // owner's alone, full-scope admins included. The rate limit runs before the
 // guard, so a refused caller still spends budget.
@@ -617,7 +616,7 @@ adminFinanceWorkspaceRoutes.get('/missing-costs',async(c)=>{
   // A product with no stock batch cannot cost its next sale either: say so beside it.
   const stocked=ids.length?((await db.prepare('SELECT DISTINCT product_id FROM inventory_lots WHERE product_id IN (SELECT value FROM json_each(?)) AND unit_cost_iqd IS NOT NULL').bind(JSON.stringify(ids)).all<{product_id:string}>()).results??[]).map((x)=>x.product_id):[];
   // The cost saved on the product today for each line's exact selection (DECISIONS row 370): the sheet prefills it,
-  // and «طبّق تكاليف المنتجات المحفوظة» confirms it. Null for a line priced in its order (stock, pre-order) or with none saved.
+  // and the minute tick confirms it (no button, owner 2026-11-30). Null for a line priced in its order (stock, pre-order) or with none saved.
   const saved=await savedUnitCosts(db,bases.flatMap((base)=>base.lines.filter((line)=>savedCostCandidate(base,line)).map((line)=>({base,line}))));
   return c.json({success:true,range:r,truncated,lines:lines.map((l)=>({...l,saved_unit_iqd:saved.get(l.line_id)??null})),stocked});
 });
@@ -701,17 +700,6 @@ adminFinanceWorkspaceRoutes.post('/missing-costs/lines',async(c)=>{
   const result=await writeAdjustment(db,actor.id,{id,field:'cogs_iqd',value,lineId,operationId,check:(current)=>missingCostCheck(current,lineId,costQty)});
   const reconciliationPending=result.skipped?false:await reconcileWorkspace(db,id,actor.id,baghdadDay());
   return c.json({success:true,already:result.already,skipped:result.skipped,reconciliation_pending:reconciliationPending,accounting_pending:result.accounting_pending});
-});
-/**
- * «طبّق تكاليف المنتجات المحفوظة» (owner 2026-11-30, DECISIONS row 370): every waiting line of the period whose
- * product has a cost saved today for its selection is confirmed with it, exactly as if the owner had typed that price
- * per piece in this list (financeSavedCosts: the same check, correction and reconciliation). A few orders a call —
- * `remaining_orders` says how many more; the sheet calls again until none is left. A line with no saved cost is left.
- */
-adminFinanceWorkspaceRoutes.post('/missing-costs/apply-saved',async(c)=>{
-  const actor=c.get('user')!;await requireCapability(c.env,actor,'accounting');
-  const body=await c.req.json<Row>().catch(()=>({} as Row)),r=range(text(body.from,10)||undefined,text(body.to,10)||undefined);
-  return c.json({success:true,range:r,...await applySavedCosts(c.env.DB,actor.id,{from:r.from,to:r.to})});
 });
 /**
  * «التكاليف ← ترويج الشهر» (redesign step 5, DECISIONS row 317) reads, beside the month's promotion and its rate suggestion:

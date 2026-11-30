@@ -24,18 +24,24 @@ import { isPreorder, keptQty, missingCostCheck, reconcileWorkspace, writeAdjustm
  * operation id is the line's, its unit and its pieces, and a confirmed line is never taken
  * again — a later change of the product's cost does not move a confirmed sale.
  */
-export type SavedCostScope = { productId?: string; from?: string; to?: string };
+/** `rotate`: start the queue at a place that moves each minute, so an order that keeps failing never holds the tick's one slot. */
+export type SavedCostScope = { productId?: string; from?: string; to?: string; rotate?: boolean };
 export type SavedCostProduct = { product_id: string; applied: number; skipped: number; failed: number };
 export type SavedCostResult = { applied: number; skipped: number; failed: number; remaining_orders: number; products: SavedCostProduct[]; errors: Array<{ order_id: string; line_id: string; message: string }> };
 
 /** Orders confirmed per call: each one is a correction plus a wage / investor reconciliation, inside one invocation's D1 budget. */
 export const SAVED_COST_ORDERS_PER_RUN = 3;
 
-/** One query: the delivered shop orders with a line that may still wait for its cost and took no piece from a batch. */
+/** One query: the delivered shop orders with a line that may still wait for its cost, took no piece from a batch, and whose product has a cost saved somewhere (so a tick with nothing to do reads nothing more). */
 async function candidateOrderIds(db: D1Database, scope: SavedCostScope): Promise<string[]> {
   const rows = await db.prepare(`SELECT DISTINCT o.id,o.delivered_at FROM orders o JOIN order_items i ON i.order_id=o.id
      WHERE o.seller_type='levonis' AND o.status='delivered' AND o.delivered_at IS NOT NULL AND COALESCE(o.shipping_type,'') NOT LIKE 'preorder^_%' ESCAPE '^'
        AND i.product_id IS NOT NULL AND (?1 IS NULL OR i.product_id=?1)
+       AND NOT (i.cost_basis IN ('snapshot','composed') AND i.estimated_cost_iqd IS NULL)
+       AND EXISTS(SELECT 1 FROM products p WHERE p.id=i.product_id AND (p.product_cost_iqd IS NOT NULL
+         OR EXISTS(SELECT 1 FROM product_option_values x WHERE x.product_id=p.id AND (x.cost_iqd IS NOT NULL OR x.cost_adjust_iqd IS NOT NULL))
+         OR EXISTS(SELECT 1 FROM product_colors x WHERE x.product_id=p.id AND (x.cost_iqd IS NOT NULL OR x.cost_adjust_iqd IS NOT NULL))
+         OR EXISTS(SELECT 1 FROM product_variants x WHERE x.product_id=p.id AND x.cost_iqd IS NOT NULL)))
        AND (?2 IS NULL OR date(o.delivered_at,'+3 hours') BETWEEN ?2 AND ?3)
        AND NOT EXISTS(SELECT 1 FROM order_item_inventory_allocations a WHERE a.order_item_id=i.id)
        AND NOT EXISTS(SELECT 1 FROM finance_order_adjustments f WHERE f.order_item_id=i.id AND f.field='cogs_iqd')
@@ -91,7 +97,8 @@ export async function applySavedCosts(db: D1Database, actor: string, scope: Save
   const queue = [...ready.entries()];
   result.remaining_orders = Math.max(0, queue.length - maxOrders);
   const day = baghdadDay();
-  for (const [orderId, lines] of queue.slice(0, maxOrders)) {
+  const start = scope.rotate && queue.length ? Math.floor(Date.now() / 60_000) % queue.length : 0;
+  for (const [orderId, lines] of [...queue.slice(start), ...queue.slice(0, start)].slice(0, maxOrders)) {
     let wrote = false;
     for (const { line, unit } of lines) {
       const costQty = keptQty(line), value = unit * costQty, lineId = line.id;
@@ -127,7 +134,7 @@ async function recordSavedCostFailures(db: D1Database, result: SavedCostResult) 
  * After a product save that changed a cost (product, option, colour, variant or an adjustment):
  * its waiting lines, off the request path. Never throws — the product is saved either way;
  * a failure is logged and, when it can be, kept as that product's posting error.
- * GATED like /missing-costs/lines and /missing-costs/apply-saved: confirming a goods cost re-plans wages and investor
+ * GATED like /missing-costs/lines and the minute tick: confirming a goods cost re-plans wages and investor
  * shares, so a saver who may edit a product's cost but holds no 'accounting' capability confirms nothing (skipped quietly).
  */
 export async function applySavedCostsAfterSave(env: Pick<Env, 'DB'> & Partial<Env>, saver: SessionUser, productId: string): Promise<SavedCostResult | null> {
@@ -147,6 +154,28 @@ export async function applySavedCostsAfterSave(env: Pick<Env, 'DB'> & Partial<En
       if (await operationsInstalled(db)) await db.prepare(`INSERT INTO finance_posting_errors(event_key,order_id,message,last_attempt_at) VALUES (?,NULL,?,?)
         ON CONFLICT(event_key) DO UPDATE SET message=excluded.message,last_attempt_at=excluded.last_attempt_at`).bind(failureKey(productId), `تعذر تثبيت التكلفة المحفوظة لبنود هذا المنتج: ${message}`.slice(0, 500), new Date().toISOString()).run();
     } catch { /* the log above is the trail */ }
+    return null;
+  }
+}
+
+/** Orders a minute tick confirms: the tick shares its invocation's D1 budget with the order-finance recovery. */
+export const SAVED_COST_ORDERS_PER_TICK = 1;
+/**
+ * «fix them» (owner 2026-11-30: «do not add button in Missing cost, fix them and push»): the minute tick confirms the
+ * waiting lines itself, a few orders a tick until none is left — then each tick is one read that finds nothing. Trusted
+ * code acting as the owner: the run is the owner's account (INITIAL_ADMIN_EMAIL, an admin row) and passes the same
+ * 'accounting' gate as every other caller; with no such account nothing runs. Never throws.
+ */
+export async function drainSavedCosts(env: Env): Promise<SavedCostResult | null> {
+  try {
+    const email = String(env.INITIAL_ADMIN_EMAIL ?? '').trim().toLowerCase();
+    if (!email || !(await operationsInstalled(env.DB))) return null;
+    const owner = await env.DB.prepare("SELECT * FROM users WHERE lower(trim(email))=? AND role='admin' LIMIT 1").bind(email).first<SessionUser>();
+    if (!owner) return null;
+    try { await requireCapability(env, owner, 'accounting'); } catch { return null; }
+    return await applySavedCosts(env.DB, owner.id, { rotate: true }, SAVED_COST_ORDERS_PER_TICK);
+  } catch (e) {
+    console.error('saved_product_costs_tick_failed', e instanceof Error ? e.message : String(e));
     return null;
   }
 }

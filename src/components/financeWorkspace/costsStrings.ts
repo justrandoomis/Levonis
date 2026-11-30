@@ -23,11 +23,7 @@ export const CS = {
   missSnapshot: ['سعر مسجّل قديم غير مؤكد', 'An old recorded price, not confirmed', 'نرخێکی کۆنی تۆمارکراو، دڵنیانەکراو'],
   missPerPiece: ['سعر الشراء للقطعة (د.ع)', 'Purchase price per piece (IQD)', 'نرخی کڕین بۆ هەر پارچەیەک (د.ع)'],
   missReview: ['راجِع وثبّت', 'Review and confirm', 'پێداچوونەوە بکە و جێگیری بکە'],
-  // «طبّق تكاليف المنتجات المحفوظة» (owner 2026-11-30, DECISIONS row 370): the cost saved on each product confirms its lines.
-  missApplySaved: ['طبّق تكاليف المنتجات المحفوظة', 'Apply saved product costs', 'تێچووە پاشەکەوتکراوەکانی بەرهەمەکان جێبەجێ بکە'],
-  missApplySavedNote: ['لمنتجات {count} من البنود تكلفة محفوظة على المنتج نفسه: تُثبَّت بها كما لو كتبتها هنا، للقطع التي احتفظ بها الزبون فقط، ويُعاد حساب كل طلب.', '{count} lines have a cost saved on their product: they are confirmed with it as if you typed it here, for the pieces the customer kept only, and each order is recalculated.', '{count} بڕگە تێچووی پاشەکەوتکراویان لەسەر بەرهەمەکەیان هەیە: بەو تێچووە جێگیر دەکرێن وەک ئەوەی لێرە نووسیبێتت، تەنها بۆ ئەو پارچانەی کڕیار لای خۆی هێشتوونی، و هەر داواکارییەک دووبارە حیساب دەکرێتەوە.'],
-  missAppliedSaved: ['ثُبّت {applied} من البنود بتكلفة منتجها المحفوظة، وبقي {skipped} بلا تكلفة محفوظة.', 'Confirmed {applied} lines with their product’s saved cost; {skipped} have no saved cost.', '{applied} بڕگە بە تێچووی پاشەکەوتکراوی بەرهەمەکەیان جێگیر کران؛ {skipped} بڕگە تێچووی پاشەکەوتکراویان نییە.'],
-  missAppliedFailed: ['تعذّر تثبيت {failed} من البنود؛ الخطأ محفوظ في فحوص الحسابات، وتبقى في هذه القائمة.', 'Could not confirm {failed} lines; the error is kept in the accounting checks, and they stay in this list.', 'نەتوانرا {failed} بڕگە جێگیر بکرێن؛ هەڵەکە لە پشکنینەکانی ژمێریاریدا پاشەکەوت کراوە، و لەم لیستەدا دەمێننەوە.'],
+  // The cost saved on the product, beside the price field (DECISIONS row 370).
   missSavedUnit: ['المحفوظ على المنتج للقطعة: {amount} د.ع', 'Saved on the product per piece: {amount} IQD', 'پاشەکەوتکراو لەسەر بەرهەمەکە بۆ هەر پارچەیەک: {amount} د.ع'],
   missRecordStock: ['سجّل الشراء في المخزون لتُحسب المبيعات القادمة تلقائيًا', 'Record the purchase in Inventory so future sales are costed automatically', 'کڕینەکە لە کۆگا تۆمار بکە بۆ ئەوەی فرۆشتنەکانی داهاتوو خۆکارانە تێچوویان بۆ بژمێردرێت'],
 

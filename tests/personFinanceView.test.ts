@@ -156,9 +156,9 @@ test('the missing-costs sheet groups by product and size, no-price groups first,
   assert.match(sheet, /api\.post<[^>]*>\(`\$\{WORKSPACE_API\}\/missing-costs\/lines`/);
   assert.match(sheet, /unit_iqd: unit, cost_qty: costQty\(l\)/);
   assert.doesNotMatch(sheet, /value_iqd/);
-  // …and «طبّق تكاليف المنتجات المحفوظة» (DECISIONS row 370): the period only — the server reads each product's saved cost.
-  assert.equal((sheet.match(/api\.post/g) ?? []).length, 2);
-  assert.match(sheet, /api\.post<SavedRun>\(`\$\{WORKSPACE_API\}\/missing-costs\/apply-saved`, \{ from, to \}\)/);
+  // No «apply saved costs» button (owner 2026-11-30): the minute tick confirms them (DECISIONS row 370).
+  assert.equal((sheet.match(/api\.post/g) ?? []).length, 1);
+  assert.doesNotMatch(sheet, /apply-saved/);
   assert.match(sheet, /for \(const l of g\.ready\)/);
   assert.match(sheet, /onClick=\{\(\) => void apply\(\)\}/);
   assert.match(sheet, /setConfirming\(true\)/);
