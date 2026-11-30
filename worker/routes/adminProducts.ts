@@ -2071,7 +2071,7 @@ adminProductsRoutes.post('/', async (c) => {
   // save's path, and a failure there never fails the save (financeSavedCosts keeps it as a posting error).
   if (prev && canWriteCost(c.env, admin) && (savedCostChanged(prev, doc) || body.pricing_v2 !== undefined)) {
     try {
-      c.executionCtx.waitUntil(applySavedCostsAfterSave(c.env.DB, admin.id, doc.id));
+      c.executionCtx.waitUntil(applySavedCostsAfterSave(c.env, admin, doc.id));
     } catch {
       /* no execution context (a script or a test without one): the «طبّق تكاليف المنتجات المحفوظة» button does it */
     }

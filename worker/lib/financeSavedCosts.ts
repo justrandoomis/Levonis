@@ -1,6 +1,7 @@
 import { isConfirmedOrderCost } from './financeLedger';
 import { HttpError } from './http';
-import { baghdadDay, operationsInstalled } from './operations';
+import { baghdadDay, operationsInstalled, requireCapability } from './operations';
+import type { Env, SessionUser } from './types';
 import { getOrderProfitBases, type OrderProfitBase, type ProfitLine } from './orderProfit';
 import { loadCostCatalogue, savedCostSelection } from './orderCostProjection';
 import { isPreorder, keptQty, missingCostCheck, reconcileWorkspace, writeAdjustment } from './financeOrderAdjustment';
@@ -126,8 +127,17 @@ async function recordSavedCostFailures(db: D1Database, result: SavedCostResult) 
  * After a product save that changed a cost (product, option, colour, variant or an adjustment):
  * its waiting lines, off the request path. Never throws — the product is saved either way;
  * a failure is logged and, when it can be, kept as that product's posting error.
+ * GATED like /missing-costs/lines and /missing-costs/apply-saved: confirming a goods cost re-plans wages and investor
+ * shares, so a saver who may edit a product's cost but holds no 'accounting' capability confirms nothing (skipped quietly).
  */
-export async function applySavedCostsAfterSave(db: D1Database, actor: string, productId: string): Promise<SavedCostResult | null> {
+export async function applySavedCostsAfterSave(env: Pick<Env, 'DB'> & Partial<Env>, saver: SessionUser, productId: string): Promise<SavedCostResult | null> {
+  const db = env.DB;
+  try {
+    await requireCapability(env as Env, saver, 'accounting');
+  } catch {
+    return null;
+  }
+  const actor = saver.id;
   try {
     return await applySavedCosts(db, actor, { productId });
   } catch (e) {
@@ -139,23 +149,6 @@ export async function applySavedCostsAfterSave(db: D1Database, actor: string, pr
     } catch { /* the log above is the trail */ }
     return null;
   }
-}
-
-/**
- * THE SALE-TIME ESTIMATE OF A LINE THE ENGINE CANNOT ESTIMATE (DECISIONS row 370): a line sold unpriced (no recorded
- * snapshot — a snapshot is never shadowed by an estimate) with no V2 result freezes the cost saved on its exact
- * selection today (the same ladder: a product costed per option, the magnets, is no longer «unknown» on a new sale).
- * Only `estimated_cost_iqd` (0190); an estimate, never confirmed — the owner's save or «طبّق» confirms it later.
- */
-export async function savedCostEstimates(db: D1Database, lines: ReadonlyArray<{ key: string; product_id: string; option_id: string; option_value_ids: string[]; color_id: string; pricing_snapshot: string | null; transport_snapshot: string | null }>, shippingType: string): Promise<Map<string, { estimated_cost_iqd: number }>> {
-  const out = new Map<string, { estimated_cost_iqd: number }>();
-  if (!lines.length) return out;
-  const catalogue = await loadCostCatalogue(db, lines.map((l) => l.product_id));
-  for (const l of lines) {
-    const unit = savedCostSelection(catalogue, { ...l }, shippingType)?.unit_cost_iqd ?? null;
-    if (unit !== null && Number.isSafeInteger(unit) && unit >= 0) out.set(l.key, { estimated_cost_iqd: unit });
-  }
-  return out;
 }
 
 /** Did this save change a legacy cost cell? The product's own, or an option's / colour's cost or cost adjustment (no D1 read). */

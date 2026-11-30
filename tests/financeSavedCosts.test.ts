@@ -7,7 +7,7 @@
  * saved today for the line's exact selection (option rung first, then the product's cost moved by the rung's adjustment,
  * then the product's cost) is written through the very correction of «التكاليف الناقصة», a pending wage becomes due,
  * a second run writes nothing, a batch line and a pre-order are left to their order, the product save hands it to the
- * background, and a line the engine cannot estimate freezes the saved option cost at checkout.
+ * background (only for a saver holding the accounting capability).
  *
  * Every figure is invented. Run: node --import tsx --test tests/financeSavedCosts.test.ts
  */
@@ -23,11 +23,13 @@ import { getOrderProfitBase } from '../worker/lib/orderProfit';
 import { moveOrderStage } from '../worker/lib/orderStageOps';
 import { participantSources } from '../worker/lib/financeParticipants';
 import { baghdadDay } from '../worker/lib/operations';
-import { applySavedCosts, applySavedCostsAfterSave, savedCostChanged, savedCostEstimates } from '../worker/lib/financeSavedCosts';
-import type { Env } from '../worker/lib/types';
+import { applySavedCosts, applySavedCostsAfterSave, savedCostChanged } from '../worker/lib/financeSavedCosts';
+import type { Env, SessionUser } from '../worker/lib/types';
 
 const month = () => baghdadDay().slice(0, 7);
 const period = () => `from=${month()}-01&to=${new Date(Date.UTC(Number(month().slice(0, 4)), Number(month().slice(5)), 0)).toISOString().slice(0, 10)}`;
+const ownerEnv = (db: D1Database) => ({ DB: db, INITIAL_ADMIN_EMAIL: 'boss@x.co' }) as unknown as Env;
+const saver = (id: string, email: string, scope = 'full') => ({ id, email, role: 'admin', admin_scope: scope, username: id, is_investor: 0, email_verified_at: '2026-01-01T00:00:00.000Z' }) as unknown as SessionUser;
 const range = () => { const [from, to] = period().split('&').map((p) => p.split('=')[1]); return { from, to }; };
 
 function world() {
@@ -125,7 +127,7 @@ test('a profit-percent wage waiting for the cost becomes due once the saved cost
   assert.equal((await moveOrderStage(env, { orderId: 'w1', to: 'delivered', source: 'delivery_api', now: '2026-09-25T10:00:00Z', defer: (w) => { deferred.push(w); } })).moved, true);
   const wage = () => all<{ amount_iqd: number | null; state: string }>(raw, "SELECT amount_iqd,state FROM finance_order_costs WHERE order_id='w1' AND staff_id IS NOT NULL");
   assert.deepEqual(wage(), [{ amount_iqd: null, state: 'pending_cost' }], 'a wage waiting for a cost no one will ever type again');
-  const result = await applySavedCostsAfterSave(db, 'boss', 'printer');
+  const result = await applySavedCostsAfterSave(ownerEnv(db), saver('boss', 'boss@x.co'), 'printer');
   assert.equal(result?.applied, 1);
   assert.deepEqual(wage().map((w) => w.amount_iqd), [3000], '10% of 50,000 less the saved 20,000');
   assert.notEqual(wage()[0].state, 'pending_cost');
@@ -143,27 +145,30 @@ test('the product save hands it to the background: only a cost writer\'s save of
   assert.equal(savedCostChanged(null, doc), false, 'a new product has no delivered line');
   // The route: after saveProductAtomic, in waitUntil, for a cost writer only.
   const route = codeOf('worker/routes/adminProducts.ts');
-  const at = route.indexOf('applySavedCostsAfterSave(c.env.DB, admin.id, doc.id)');
+  const at = route.indexOf('applySavedCostsAfterSave(c.env, admin, doc.id)');
   assert.ok(at > 0 && route.lastIndexOf('await saveProductAtomic(c.env.DB, plan, [', at) > 0, 'after the commit');
   assert.match(route.slice(at - 400, at), /canWriteCost\(c\.env, admin\)[\s\S]*c\.executionCtx\.waitUntil\($/);
   // A failure never throws into the save, and is kept as the product's posting error (no order: it holds no wage).
   const { raw, db, failing, sell } = world();
   await sell('f1', [{ id: 'f1:a', product: 'magnet', option: 'opt_d8', qty: 2, unit: 500 }]);
   failing.failWhen = () => true;
-  assert.equal(await applySavedCostsAfterSave(db, 'admin', 'magnet'), null);
+  assert.equal(await applySavedCostsAfterSave(ownerEnv(db), saver('admin', 'boss@x.co'), 'magnet'), null);
   assert.deepEqual(row(raw, "SELECT order_id FROM finance_posting_errors WHERE event_key='saved-costs:magnet'"), { order_id: null });
   failing.failWhen = null;
-  assert.equal((await applySavedCostsAfterSave(db, 'admin', 'magnet'))?.applied, 1);
+  assert.equal((await applySavedCostsAfterSave(ownerEnv(db), saver('admin', 'boss@x.co'), 'magnet'))?.applied, 1);
   assert.equal(count(raw, "SELECT COUNT(*) n FROM finance_posting_errors WHERE event_key='saved-costs:magnet'"), 0);
 });
 
-test('at checkout, a line sold unpriced that the engine cannot estimate freezes the saved option cost; a recorded snapshot is never shadowed', async () => {
-  const { db } = world();
-  const lines = [
-    { key: 'k1', product_id: 'magnet', option_id: 'opt_d8', option_value_ids: ['opt_d8'], color_id: '', pricing_snapshot: null, transport_snapshot: null },
-    { key: 'k2', product_id: 'magnet', option_id: 'opt_d6', option_value_ids: ['opt_d6'], color_id: '', pricing_snapshot: null, transport_snapshot: null },
-  ];
-  assert.deepEqual([...(await savedCostEstimates(db, lines, 'direct'))], [['k1', { estimated_cost_iqd: 14 }]]);
-  const orders = codeOf('worker/routes/orders.ts');
-  assert.match(orders, /comp\.lines\.filter\(\(it\) => !estimates\.has\(it\.id\)[^;]*it\.cost_basis === COST_BASIS\.unpriced\)/, 'only an unpriced line with no V2 estimate');
+test('the background run is gated like the finance routes: a saver without the accounting capability confirms nothing, and the save is not touched (security review 2026-11-30)', async () => {
+  const { raw, db, sell, line, adjustments } = world();
+  raw.exec("INSERT INTO users(id,email,name,role,admin_scope) VALUES ('editor','editor@x.co','Editor','admin','full')");
+  await sell('g1', [{ id: 'g1:a', product: 'esun', qty: 1, unit: 20000 }]);
+  // A full-scope admin who is not the owner, with and without an explicit accounting row of 0: never an accounting holder.
+  assert.equal(await applySavedCostsAfterSave(ownerEnv(db), saver('editor', 'editor@x.co'), 'esun'), null);
+  raw.exec("INSERT INTO ops_permissions(user_id,capability,allowed) VALUES ('editor','accounting',0)");
+  assert.equal(await applySavedCostsAfterSave(ownerEnv(db), saver('editor', 'editor@x.co'), 'esun'), null);
+  assert.deepEqual([adjustments(), (await line('g1', 'g1:a')).cost_confidence], [0, 'unknown']);
+  assert.equal(count(raw, "SELECT COUNT(*) n FROM finance_posting_errors WHERE event_key LIKE 'saved-costs:%'"), 0, 'skipped quietly, not a failure');
+  // The owner's save confirms it.
+  assert.equal((await applySavedCostsAfterSave(ownerEnv(db), saver('admin', 'boss@x.co'), 'esun'))?.applied, 1);
 });

@@ -26,12 +26,11 @@ import { deliversToHome, getSetting, getSettings, printerNoteIqdFrom } from '../
 import { getOfficialUsdRate } from '../lib/fx/officialRate';
 import type { DeliveryMethod, CheckoutPaymentMethod, ProPriorityDeliveryConfig, GiniPolicy } from '../lib/settings';
 import { addDays, baghdadDay, baghdadDayOf, isDay } from '../lib/baghdadTime';
-import { COMPOSED_SNAPSHOT, COST_BASIS, costSnapshot, type CostBasis } from '../lib/financeLedger';
+import { COMPOSED_SNAPSHOT, costSnapshot, type CostBasis } from '../lib/financeLedger';
 import { orderInsertStatement, orderItemInsertStatement } from '../lib/orderRows';
 import { checkFilamentLimits, filamentLimitDetails, filamentLimitError, phoneKey, type FilamentLimitVerdict, type FilamentLimitsConfig } from '../lib/filamentLimits';
 import { tableColumns } from '../lib/schemaColumns';
-import { engineBasisOf, v2EstimateOf, type V2LineEstimate } from '../lib/pricingEngine/orderBasis';
-import { savedCostEstimates } from '../lib/financeSavedCosts';
+import { engineBasisOf, v2EstimateOf } from '../lib/pricingEngine/orderBasis';
 import { cleanStartInstalled } from '../lib/engineInstalled';
 import {
   MAX_DELIVERY_DAYS,
@@ -5854,10 +5853,9 @@ export async function placeOrder(
       }))
   );
 
-  const cleanStart = await cleanStartInstalled(c.env.DB);
   // V2-6 (addendum A.9 step 1): a V2 line's frozen estimate — the replacement cost of its channel's
   // V2 result — for every line bought (and every gift line), never a legacy number.
-  const estimates: Map<string, V2LineEstimate | { estimated_cost_iqd: number }> = await v2EstimateOf(
+  const estimates = await v2EstimateOf(
     c.env.DB,
     comp.lines
       .filter((it) => !it.mystery_spool && !it.bundle_parent_item_id && it.product_id)
@@ -5870,17 +5868,8 @@ export async function placeOrder(
         pricing_basis: it.pricing_basis,
         route: (safeParse<{ method?: unknown } | null>(it.transport_snapshot, null)?.method as string | undefined) ?? null,
       })),
-    cleanStart
+    await cleanStartInstalled(c.env.DB)
   );
-  // DECISIONS row 370: a line sold unpriced that the engine cannot estimate freezes the cost saved on its exact
-  // selection today (option / colour / variant rung, then the product's), so it is an estimate, not «unknown».
-  if (cleanStart) {
-    const unestimated = comp.lines.filter((it) => !estimates.has(it.id) && !it.mystery_spool && !it.bundle_parent_item_id && it.product_id && it.cost_basis === COST_BASIS.unpriced);
-    if (unestimated.length) {
-      const saved = await savedCostEstimates(c.env.DB, unestimated.map((it) => ({ key: it.id, product_id: it.product_id, option_id: it.option_id, option_value_ids: it.option_value_ids, color_id: it.color_id, pricing_snapshot: it.pricing_snapshot, transport_snapshot: it.transport_snapshot })), orderShippingType);
-      for (const [key, estimate] of saved) estimates.set(key, estimate);
-    }
-  }
 
   // 0235: each printer's ORDER line by its cart line, so its kit lines link to it.
   const orderItemByCart = new Map(comp.lines.filter((l) => !l.kit && !l.addon).map((l) => [l.cart_item_id, l.id]));
