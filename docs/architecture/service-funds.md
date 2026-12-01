@@ -140,6 +140,31 @@ refunded; earmarked = allocations of orders placed in the period.
   stage to map Pending (estimated … pending_approval) → Available (payable / partially paid) → Withdrawn (paid) →
   Cancelled / Refunded (reversed, by reason) → Adjusted (an adjustment row on its cost).
 
+## 6. The wallets (DECISIONS row 379, migration 0249)
+
+Owner rulings (2026-12-01): printer lines are withdrawable 7 days after delivery, other goods and services at once —
+work earnings and investor profit alike; work earnings (wages + commissions) also wait for the order's cash (COD
+recorded / Gini remitted), then the hold; audit corrections only with the owner's approval, an overpayment netted
+against future earnings only when the owner ticks it; a preparation wage and a service commission on one line both pay.
+
+- **One ledger.** `participantSources` still reads every earning row; it now also carries, per row,
+  `release_pending_iqd` / `release_wait` (collection | hold) / `release_day` from `finance_hold_policies` — the version
+  in force on the order's DELIVERY day (scope printer = a line under a printer catalog, an order-level wage on an order
+  with one; service = a commission; goods otherwise). The hold lowers what is available, never the net; a settled wage
+  (row 306) is never held; a reservation made before the hold stays valid. Investor profit: the result rows of sales
+  still inside the hold, except those already held by the «being redone» rule (`investorResultHeldSql`).
+- **Statuses** (`earningStatus`, per row, server-side): pending (reason + expected day) / available / withdrawn / held /
+  cancelled / refunded / adjusted (also a tag). `participantSummary.wallets.{work,investor}` = the ledgers by status.
+  «أرباحي», People, the staff card, Payroll, the withdrawal dialog and the owner's order detail (effective amounts) all
+  read these; none keeps a formula of its own.
+- **Withdrawals** carry `wallet` (work | investor, immutable). A wallet request allocates only to its own kind; a legacy
+  wallet-less request is stamped when it drew on one kind, else reads «mixed» from its allocations and pays as before.
+- **The wage audit** (`wageAudit.ts`): runs → findings (missing / wrong / duplicate / orphan / settled / unverifiable)
+  → the owner's decisions; an approval appends a `finance_cost_adjustments` row keyed `audit:<run>:<finding>` (cause
+  `audit`; kind recalculation for a wrong amount, manual for a duplicate / orphan / settled row) or the missing wage row,
+  with journal 5100/2100 and audit_log, fenced on the amount the run read; a correction row records the overpayment and
+  whether it was netted. A wage reversed by hand keeps its key: the planner no longer re-creates it (brief §C4).
+
 ## 5. Later stages (data model)
 
 - **Stage 2 — commissions & tasks.** `service_task_assignments` (task × staff, share pct | fixed, Σ ≤ pool),
