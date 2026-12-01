@@ -279,6 +279,8 @@ test('checkout evidence stays immutable; a future wage change preserves earlier 
   assert.equal(count(raw, 'SELECT COUNT(*) n FROM operating_expenses'), 1);
   const cost = row<{ id: string }>(raw, 'SELECT id FROM finance_order_costs')!;
   assert.equal((await post(app, `/f/costs/${cost.id}/approve`, {})).status, 200);
+  // Owner ruling 2026-12-01 (DECISIONS row 379): a work wage is paid once the order's cash is collected — record it.
+  raw.exec("INSERT INTO finance_collections(id,order_id,payer,amount_iqd,fee_iqd,collection_day,actor_id,created_at) SELECT 'wallet-cash',id,'courier',due_on_delivery_iqd+COALESCE(gini_paid_iqd,0),0,date('now','+3 hours'),'admin',datetime('now') FROM orders WHERE id='order'");
   const payment = { operation_id: crypto.randomUUID(), amount_iqd: 10000 };
   assert.equal((await post(app, '/f/staff/staff_sajjad/payments', payment)).status, 200);
   assert.equal((await post(app, '/f/staff/staff_sajjad/payments', payment)).status, 200);

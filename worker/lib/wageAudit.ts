@@ -230,7 +230,8 @@ async function assignmentGaps(db: D1Database, staff: EmploymentStaff, versions: 
 
 /** The owner's report: the run, every finding, and totals per class (money the corrections would move). */
 export async function readWageAudit(db: D1Database, runId: string) {
-  await requireInstalled(db);
+  // Before 0249 no run can exist: the same «not found» as on a migrated database (tests/costDeployAhead.test.ts).
+  if (!await wageAuditInstalled(db)) throw notFound('التدقيق غير موجود');
   const run = await readRun(db, runId);
   if (!run) throw notFound('التدقيق غير موجود');
   const findings = (await db.prepare(`SELECT f.*,(SELECT json_object('adjustment_id',k.adjustment_id,'delta_iqd',k.delta_iqd,'overpayment_iqd',k.overpayment_iqd,'netted',k.netted) FROM finance_wage_audit_corrections k WHERE k.finding_id=f.id) AS correction

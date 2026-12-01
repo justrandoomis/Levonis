@@ -1354,9 +1354,9 @@ export default {
       // «صناديق الخدمات» (DECISIONS row 372): serviced orders whose payment, delivery, refunds or cancel changed (and,
       // after the deploy, every one since 2026-11-22 — the backfill) get their fund allocations and collected money,
       // a few orders a tick; an idle tick is one read. Never throws.
-      ctx.waitUntil(drainServiceFunds(env));
-      // The owner's wage audit (DECISIONS row 379): a dry run whose screen was closed finishes here, a page a tick. Never throws.
-      ctx.waitUntil(drainWageAudits(env));
+      // The owner's wage audit (DECISIONS row 379) rides on the same job: a dry run whose screen was closed finishes
+      // here, a page a tick, after the funds. Neither throws.
+      ctx.waitUntil(drainServiceFunds(env).then(() => drainWageAudits(env)));
       // «الشراء السريع» (§13): a session whose 30 minutes have ended becomes
       // its order on the next tick even if every browser is closed. Time-
       // critical like the recovery above, and bounded (10 sessions a tick).

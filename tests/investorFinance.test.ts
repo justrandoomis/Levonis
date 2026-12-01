@@ -222,6 +222,9 @@ test('an investor awaiting an unrelated cost cannot stop staff reconciliation or
   assert.equal(added.status,200,JSON.stringify(await json(added)));
   await sale(s,'mixed-unknown',['lot-a'],false,5000);
   s.raw.exec("INSERT INTO order_items(id,order_id,product_id,name_snapshot,qty,unit_price_iqd,line_total_iqd,cost_basis) VALUES('unknown-line','mixed-unknown','foreign','Accessory without confirmed cost',1,100,100,'unrecorded')");
+  // Owner ruling 2026-12-01 (DECISIONS row 379): a work wage waits for the order's cash. The cash is in, so only the
+  // unrelated cost is unknown — the question this test asks.
+  s.raw.prepare("INSERT INTO finance_collections(id,order_id,payer,amount_iqd,collection_day,actor_id,created_at) VALUES ('mixed-unknown-collection','mixed-unknown','customer',5000,?,'admin',?)").run(baghdadDay(),new Date().toISOString());
   await sale(s,'z-later-known',['lot-a'],true,5000);
   const job=await continueStaffReconciliation({DB:s.db} as Env,'staff_hussein');
   assert.equal(job?.state,'complete',JSON.stringify(job));

@@ -57,6 +57,8 @@ test('pending profit cost follows reassignment immediately and keeps that employ
   assert.equal(assigned.status, 200, JSON.stringify(await json(assigned)));
   assert.deepEqual(row(raw, 'SELECT staff_id,state FROM finance_order_costs'), { staff_id: 'staff_hussein', state: 'pending_cost' });
   raw.exec('UPDATE order_item_inventory_allocations SET unit_cost_iqd=10000,cogs_iqd=20000');
+  // Owner ruling 2026-12-01 (DECISIONS row 379): a work wage is paid once the order's cash is collected — record it.
+  raw.exec("INSERT INTO finance_collections(id,order_id,payer,amount_iqd,fee_iqd,collection_day,actor_id,created_at) SELECT 'wallet-cash',id,'courier',due_on_delivery_iqd+COALESCE(gini_paid_iqd,0),0,date('now','+3 hours'),'admin',datetime('now') FROM orders WHERE id='order'");
   await runOrderFinancialEffects(env, 'order', 'delivered');
   const cost = row<{ id: string; staff_id: string; state: string; amount_iqd: number; snapshot_staff: string }>(raw,
     "SELECT id,staff_id,state,amount_iqd,json_extract(snapshot,'$.staff_id') snapshot_staff FROM finance_order_costs")!;

@@ -38,7 +38,7 @@ export const wageCostQuery=(settled:boolean,pins=false)=>`SELECT c.*,
    ?"(SELECT v FROM (SELECT after_iqd AS v,created_at AS t,id AS k FROM finance_cost_adjustments WHERE cost_id=c.id AND kind='manual' UNION ALL SELECT pinned_iqd,created_at,finding_id FROM finance_wage_audit_corrections WHERE cost_id=c.id AND pinned_iqd IS NOT NULL) ORDER BY t DESC,k DESC LIMIT 1)"
    :"(SELECT after_iqd FROM finance_cost_adjustments WHERE cost_id=c.id AND kind='manual' ORDER BY created_at DESC,id DESC LIMIT 1)"} AS manual_iqd,
  ${settledCostSql('c.id',settled)} AS settled
- FROM finance_order_costs c WHERE c.order_id=? AND c.staff_id=? AND c.state<>'reversed' ORDER BY c.order_item_id,c.id`;
+ FROM finance_order_costs c WHERE c.order_id=? AND c.staff_id=? ORDER BY c.order_item_id,c.id`;
 const key=(rule:string,line:string|null)=>JSON.stringify([rule,line]);
 export function deliveryDay(order:Record<string,unknown>):string|null {
   if(order.status!=='delivered'||!order.delivered_at)return null;
@@ -55,10 +55,12 @@ export function lostDeliveryDay(order:Record<string,unknown>):string|null {
  * order snapshots are evidence, never the authority for a later wage change. */
 export async function planStaffWages(db:D1Database,staff:EmploymentStaff,base:OrderProfitBase,versions:WageVersion[],opts:{includeSettled?:boolean}={}):Promise<WageTarget[]> {
   const installed=await settlementInstalled(db);
-  const old=(await db.prepare(wageCostQuery(installed,await auditPinsInstalled(db))).bind(base.order_id,staff.id).all<WageCost>()).results??[];
+  const rows=(await db.prepare(wageCostQuery(installed,await auditPinsInstalled(db))).bind(base.order_id,staff.id).all<WageCost>()).results??[];
   // A row the owner REVERSED by hand (/costs/:id/reverse) still holds its (order, line, rule) key: the planner never
   // re-creates it (the UNIQUE key would refuse the insert and fail the order's whole reconcile — the audit's C4).
-  const reversed=new Set(((await db.prepare("SELECT order_item_id,rule_id FROM finance_order_costs WHERE order_id=? AND staff_id=? AND state='reversed'").bind(base.order_id,staff.id).all<{order_item_id:string|null;rule_id:string}>()).results??[]).map(r=>JSON.stringify([r.rule_id,r.order_item_id])));
+  // Same read as the live rows (no extra query per order and employee).
+  const old=rows.filter(c=>c.state!=='reversed');
+  const reversed=new Set(rows.filter(c=>c.state==='reversed').map(r=>JSON.stringify([r.rule_id,r.order_item_id])));
   const managed=new Set(versions.map(v=>v.rule_id));
   const delivered=deliveryDay(base.order),day=delivered??lostDeliveryDay(base.order);
   if(!day)return [];

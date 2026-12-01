@@ -938,6 +938,9 @@ export const NON_MEDIA_COLUMNS: Readonly<Record<string, string>> = {
   'service_fund_transactions.service_key': 'a printer service code; no media',
   // 0248 — stage 2: tasks' people, reports and commissions.
   'service_commissions.service_key': 'a printer service code; no media',
+  // 0249 — the wallets and the owner's wage audit: finding keys built from ids and the audit's evidence (rule, amounts, ids).
+  'finance_wage_audit_findings.finding_key': 'an idempotency key (<class>:<order id>:<cost or rule id>); no media',
+  'finance_wage_audit_findings.evidence_json': 'the wage audit evidence (rule snapshot, line ids, amounts); no media',
   'service_inspection_reports.checklist_json': 'the inspection checklist answers (item keys and pass / fail); no media — the evidence is service_inspection_files',
   // 0234 — the warehouse's work for a printer line: codes and staff notes.
   'order_service_tasks.kind': 'a task kind code; no media',
