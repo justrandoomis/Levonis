@@ -49,7 +49,7 @@
   "compatibility_date": "2026-08-01",
   "compatibility_flags": ["nodejs_compat"],
 
-  // SMART PLACEMENT — PREPARED, NOT SWITCHED ON. THE OWNER FLIPS IT
+  // SMART PLACEMENT — ON (row 371). PREPARED EARLIER; THE OWNER FLIPPED IT
   // (docs/MERCHANT_PLATFORM_V2.md §B.2, §B.3; docs/DECISIONS.md row 171).
   //
   // What is far from an Iraqi visitor is not the Worker — it already runs in
@@ -72,7 +72,12 @@
   // TOP LEVEL ON PURPOSE: `placement` inherits into env.staging and env.dark;
   // scripts/prepare-deploy-config.mjs also folds it, so declaring it inside
   // one environment works too. Uncomment ONE line to switch it on:
-  // "placement": { "mode": "smart" },
+  // SWITCHED ON 2026-12-01 by the owner («every action … the loading take too
+  // long», DECISIONS row 371). Measured before: a warm request from Iraq is
+  // answered by the SOF colo in 0.07 s for a file and 0.24 s for /api/health,
+  // whose only work is ONE D1 query — so every sequential D1 wait cost ~0.17 s
+  // and an order stage move, which waits dozens of times, cost seconds.
+  "placement": { "mode": "smart" },
 
   // Built Vite frontend served as static assets with SPA fallback.
   //
