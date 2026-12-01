@@ -131,12 +131,33 @@ export function sellIqdFor(feedIqd: number, discountIqd: number): number | null 
   return Number.isSafeInteger(t) && t >= MIN_SELL_IQD ? t : null;
 }
 
+/** The engine's default largest automatic drop (pricing_engine_control.max_drop_pct, 0181). */
+export const DEFAULT_MAX_DROP_PCT = 30;
+
+/** The engine's max_drop_pct as read (a whole 1..100), else the default. */
+export const maxDropPctOf = (v: unknown): number => {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && /^[0-9]{1,3}$/.test(v) ? Number(v) : NaN;
+  return Number.isSafeInteger(n) && n >= 1 && n <= 100 ? n : DEFAULT_MAX_DROP_PCT;
+};
+
 /**
- * A supplier price that fell below half of the last one seen is not followed automatically (a typo
- * on the supplier's side would otherwise sell at a loss): the old price stays until the owner looks.
+ * The lowest supplier price followed automatically: the owner-approved ANCHOR less `maxDropPct`
+ * percent of it (anchor 439,000 at 30% → 307,300). Measured against the anchor, never against the
+ * last price seen, so a walk down in small steps (100 → 80 → 64 → …) stops at the same floor
+ * (security review follow-up, 2026-12-01; DECISIONS row 378; migration 0250).
  */
-export function priceDropHeld(feedIqd: number, lastFeedIqd: number | null): boolean {
-  return lastFeedIqd !== null && lastFeedIqd > 0 && feedIqd * 2 < lastFeedIqd;
+export function followFloorIqd(anchorIqd: number, maxDropPct: number): number {
+  return anchorIqd - Math.floor((anchorIqd * maxDropPct) / 100);
+}
+
+/**
+ * A supplier price more than `maxDropPct` percent below the owner-approved anchor is not followed (a
+ * typo or a tampered page on the supplier's side would otherwise sell at a loss): the old price stays
+ * until the owner approves the new level by re-linking with it. Rises and smaller drops are followed.
+ * Exactly: held ⇔ feed < followFloorIqd(anchor, maxDropPct).
+ */
+export function anchorDropHeld(feedIqd: number, anchorIqd: number, maxDropPct: number): boolean {
+  return (anchorIqd - feedIqd) * 100 > anchorIqd * maxDropPct;
 }
 
 /**

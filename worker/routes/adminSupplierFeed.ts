@@ -2,9 +2,17 @@
  * «متابعة المورّد» — THE OWNER'S SUPPLIER FEED LINKS (owner 2026-12-01; DECISIONS row 378;
  * migration 0247; worker/lib/supplierFeed/).
  *
- *   GET    /                         every link with what the last sync saw and the product's free units
+ *   GET    /                         every link with what the last sync saw, the product's free units and its
+ *                                    price guard (`guard`: the anchor, the lowest price followed, held or not and why)
  *   PUT    /links/:product_id        link (or re-link) a product: {source, handle, collection?, feed_product_id?,
- *                                    feed_variant_id?, discount_iqd?, in_stock_units?, enabled?}
+ *                                    feed_variant_id?, discount_iqd?, in_stock_units?, enabled?, anchor_iqd?}
+ *
+ * THE ANCHOR (security review follow-up, 2026-12-01; migration 0250): `anchor_iqd` is the supplier price
+ * (whole IQD, before the discount) the owner approves; the sync follows the supplier down to
+ * max_drop_pct (default 30) below it and holds anything deeper. Sending it is how the owner approves a
+ * new level after a hold. Absent: an existing anchor stays; a link without one takes the product's
+ * published price + the discount when a person set that price, else none (no price written until
+ * the owner gives one, or until a person prices the product — the first sync then adopts it).
  *   DELETE /links/:product_id        the product stops following; its price and stock stay as they are
  *   POST   /run                      sync now: {product_id?} (all enabled links when absent)
  *
@@ -22,7 +30,8 @@ import { auditStatements } from '../lib/audit';
 import { inputInvalid } from '../lib/pricingEngine/whatIf';
 import { isProductId, strictBody } from '../lib/supplierPrices/store';
 import { isCollectionHandle, isFeedSource } from '../lib/supplierFeed/feed';
-import { loadFeedLinks, runSupplierFeedSync } from '../lib/supplierFeed/sync';
+import { followFloorIqd } from '../lib/supplierFeed/feed';
+import { MAX_ANCHOR_IQD, anchorOf, loadFeedLinks, loadMaxDropPct, publishedAnchor, runSupplierFeedSync, type FeedLinkRow } from '../lib/supplierFeed/sync';
 
 export const adminSupplierFeedRoutes = new Hono<AppContext>();
 
@@ -38,9 +47,46 @@ const isMissingTable = (e: unknown) => /no such table: supplier_feed_links/i.tes
 const wholeIn = (v: unknown, min: number, max: number): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= min && v <= max;
 const digitsId = (v: unknown): v is string => typeof v === 'string' && /^[0-9]{1,20}$/.test(v);
 
+/**
+ * The price guard as the owner reads it. `state`:
+ *   following      the supplier's last price is at or above the lowest price followed;
+ *   held           it fell more than max_drop_pct below the anchor: the old price stays; approve the new
+ *                  level by re-linking with `anchor_iqd` = `feed_price_iqd` (`approve_anchor_iqd`);
+ *   needs_anchor   no approved level yet: no price is written (stock only) until the owner re-links with
+ *                  `anchor_iqd`, or a person prices the product (the next sync adopts that price);
+ *   not_seen       no supplier price read yet.
+ */
+function guardOf(l: FeedLinkRow, maxDropPct: number) {
+  const anchor = anchorOf(l);
+  const feed = typeof l.last_feed_price_iqd === 'number' && l.last_feed_price_iqd > 0 ? l.last_feed_price_iqd : null;
+  const floor = anchor === null ? null : followFloorIqd(anchor, maxDropPct);
+  const state: 'following' | 'held' | 'needs_anchor' | 'not_seen' =
+    anchor === null ? 'needs_anchor' : feed === null ? 'not_seen' : floor !== null && feed < floor ? 'held' : 'following';
+  const reason =
+    state === 'held'
+      ? `supplier price ${feed} IQD is more than ${maxDropPct}% below the approved ${anchor} IQD (lowest followed ${floor} IQD): the old price stays until the owner re-links with anchor_iqd`
+      : state === 'needs_anchor'
+        ? 'no approved supplier price (anchor): no price is written until the owner re-links with anchor_iqd'
+        : null;
+  return {
+    state,
+    reason,
+    anchor_iqd: anchor,
+    anchor_source: l.anchor_source ?? null,
+    anchor_set_by: l.anchor_set_by ?? null,
+    anchor_set_at: l.anchor_set_at ?? null,
+    max_drop_pct: maxDropPct,
+    lowest_followed_iqd: floor,
+    feed_price_iqd: feed,
+    drop_pct: anchor !== null && feed !== null ? Math.round(((anchor - feed) * 1000) / anchor) / 10 : null,
+    approve_anchor_iqd: state === 'held' || state === 'needs_anchor' ? feed : null,
+  };
+}
+
 adminSupplierFeedRoutes.get('/', async (c) => {
   const links = await loadFeedLinks(c.env.DB);
   if (links === null) return c.json({ success: true, installed: false, links: [] });
+  const maxDropPct = await loadMaxDropPct(c.env.DB);
   const ids = links.map((l) => l.product_id);
   const products = new Map<string, Record<string, unknown>>();
   if (ids.length) {
@@ -57,7 +103,11 @@ adminSupplierFeedRoutes.get('/', async (c) => {
     links: links.map((l) => {
       const p = products.get(l.product_id);
       const free = p && p.stock !== null && p.stock !== undefined ? Math.max(0, Number(p.stock) - Number(p.stock_reserved ?? 0)) : null;
-      return { ...l, product: p ? { slug: p.slug ?? null, name: p.name ?? null, name_ar: p.name_ar ?? null, status: p.status ?? null, free_units: free } : null };
+      return {
+        ...l,
+        guard: guardOf(l, maxDropPct),
+        product: p ? { slug: p.slug ?? null, name: p.name ?? null, name_ar: p.name_ar ?? null, status: p.status ?? null, free_units: free } : null,
+      };
     }),
   });
 });
@@ -67,7 +117,7 @@ adminSupplierFeedRoutes.put('/links/:product_id', async (c) => {
   const productId = c.req.param('product_id');
   if (!isProductId(productId)) throw inputInvalid('product_id');
   const body = await jsonObject(c);
-  strictBody(body, ['source', 'handle', 'collection', 'feed_product_id', 'feed_variant_id', 'discount_iqd', 'in_stock_units', 'enabled']);
+  strictBody(body, ['source', 'handle', 'collection', 'feed_product_id', 'feed_variant_id', 'discount_iqd', 'in_stock_units', 'enabled', 'anchor_iqd']);
   if (!isFeedSource(body.source)) throw inputInvalid('source');
   const handle = typeof body.handle === 'string' ? body.handle.trim().toLowerCase() : '';
   if (!/^[a-z0-9-]{1,255}$/.test(handle)) throw inputInvalid('handle');
@@ -78,6 +128,7 @@ adminSupplierFeedRoutes.put('/links/:product_id', async (c) => {
   if (body.discount_iqd !== undefined && !wholeIn(body.discount_iqd, 0, 10_000_000)) throw inputInvalid('discount_iqd');
   if (body.in_stock_units !== undefined && !wholeIn(body.in_stock_units, 1, 1000)) throw inputInvalid('in_stock_units');
   if (body.enabled !== undefined && typeof body.enabled !== 'boolean') throw inputInvalid('enabled');
+  if (body.anchor_iqd !== undefined && !wholeIn(body.anchor_iqd, 1000, MAX_ANCHOR_IQD)) throw inputInvalid('anchor_iqd');
   const db = c.env.DB;
   const product = await db.prepare('SELECT id FROM products WHERE id = ?').bind(productId).first<{ id: string }>();
   if (!product) throw notFound('Product not found');
@@ -93,29 +144,80 @@ adminSupplierFeedRoutes.put('/links/:product_id', async (c) => {
     in_stock_units: (body.in_stock_units as number | undefined) ?? 20,
     enabled: body.enabled === false ? 0 : 1,
   };
-  const audit = await auditStatements(db, actor, 'supplier_feed.link', productId, { ...fields });
+  // The anchor: the owner's own figure; else the one in force; else the person-set published price + the discount.
+  let existing: FeedLinkRow | undefined;
+  try {
+    [existing] = (await loadFeedLinks(db, { productId })) ?? [];
+  } catch {
+    existing = undefined;
+  }
+  type AnchorFields = { anchor_feed_price_iqd: number | null; anchor_source: string | null; anchor_set_by: string | null; anchor_set_at: string | null };
+  let anchor: AnchorFields;
+  if (body.anchor_iqd !== undefined) anchor = { anchor_feed_price_iqd: body.anchor_iqd as number, anchor_source: 'owner', anchor_set_by: actor, anchor_set_at: now };
+  else if (existing && anchorOf(existing) !== null)
+    anchor = {
+      anchor_feed_price_iqd: anchorOf(existing),
+      anchor_source: existing.anchor_source ?? null,
+      anchor_set_by: existing.anchor_set_by ?? null,
+      anchor_set_at: existing.anchor_set_at ?? null,
+    };
+  else {
+    const pub = await publishedAnchor(db, productId, fields.discount_iqd);
+    anchor =
+      pub.kind === 'anchor'
+        ? { anchor_feed_price_iqd: pub.anchor_iqd, anchor_source: 'published', anchor_set_by: actor, anchor_set_at: now }
+        : { anchor_feed_price_iqd: null, anchor_source: null, anchor_set_by: null, anchor_set_at: null };
+  }
+  const anchorChanged = anchor.anchor_feed_price_iqd !== (existing ? anchorOf(existing) : null);
+  const audit = await auditStatements(db, actor, 'supplier_feed.link', productId, {
+    ...fields,
+    anchor_iqd: anchor.anchor_feed_price_iqd,
+    anchor_source: anchor.anchor_source,
+    anchor_changed: anchorChanged,
+    previous_anchor_iqd: existing ? anchorOf(existing) : null,
+  });
   try {
     await db.batch([
       db
         .prepare(
-          `INSERT INTO supplier_feed_links (product_id, source, handle, collection, feed_product_id, feed_variant_id, discount_iqd, in_stock_units, enabled, created_by, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO supplier_feed_links (product_id, source, handle, collection, feed_product_id, feed_variant_id, discount_iqd, in_stock_units, enabled,
+                                            anchor_feed_price_iqd, anchor_source, anchor_set_by, anchor_set_at, created_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(product_id) DO UPDATE SET source = excluded.source, handle = excluded.handle, collection = excluded.collection,
              feed_product_id = excluded.feed_product_id, feed_variant_id = excluded.feed_variant_id,
              discount_iqd = excluded.discount_iqd, in_stock_units = excluded.in_stock_units, enabled = excluded.enabled,
+             anchor_feed_price_iqd = excluded.anchor_feed_price_iqd, anchor_source = excluded.anchor_source,
+             anchor_set_by = excluded.anchor_set_by, anchor_set_at = excluded.anchor_set_at,
              updated_at = excluded.updated_at`
         )
-        .bind(productId, fields.source, handle, fields.collection, fields.feed_product_id, fields.feed_variant_id, fields.discount_iqd, fields.in_stock_units, fields.enabled, actor, now, now),
+        .bind(
+          productId,
+          fields.source,
+          handle,
+          fields.collection,
+          fields.feed_product_id,
+          fields.feed_variant_id,
+          fields.discount_iqd,
+          fields.in_stock_units,
+          fields.enabled,
+          anchor.anchor_feed_price_iqd,
+          anchor.anchor_source,
+          anchor.anchor_set_by,
+          anchor.anchor_set_at,
+          actor,
+          now,
+          now
+        ),
       // The supplier states in / out only: the card says «متوفر الآن» without a count.
       db.prepare('UPDATE products SET stock_count_hidden = 1 WHERE id = ?').bind(productId),
       ...audit.statements,
     ]);
   } catch (e) {
-    if (isMissingTable(e) || /no such column: stock_count_hidden/i.test(e instanceof Error ? e.message : String(e))) throw notInstalled();
+    if (isMissingTable(e) || /no such column: (stock_count_hidden|anchor_)/i.test(e instanceof Error ? e.message : String(e))) throw notInstalled();
     throw e;
   }
   const [link] = (await loadFeedLinks(db, { productId })) ?? [];
-  return c.json({ success: true, link: link ?? null });
+  return c.json({ success: true, link: link ? { ...link, guard: guardOf(link, await loadMaxDropPct(db)) } : null });
 });
 
 adminSupplierFeedRoutes.delete('/links/:product_id', async (c) => {
