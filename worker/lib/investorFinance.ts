@@ -106,6 +106,7 @@ export async function investorOrderSplit(db: D1Database, orderId: string, previe
   const financial = await db.prepare(`SELECT (SELECT COALESCE(SUM(amount_iqd),0) FROM finance_collections WHERE order_id=?1) AS collected,
     (SELECT COALESCE(SUM(refund_iqd),0) FROM finance_refund_facts WHERE order_id=?1 AND channel='gini') AS refunded`).bind(orderId).first<{ collected: number; refunded: number }>();
   const required = Math.max(0, Number(base.order.due_on_delivery_iqd ?? 0) + Number(base.order.gini_paid_iqd ?? 0) - (financial?.refunded ?? 0));
+  // The same «collected» as earningWallets.ts `orderCollectedSql` (the work wallet and the held-sales list read that one).
   const collected = (financial?.collected ?? 0) >= required;
   const delivered = base.order.status === 'delivered';
   const posting=await db.prepare(`SELECT EXISTS(SELECT 1 FROM accounting_entries WHERE event_key=?1 AND state='posted') AS sale,

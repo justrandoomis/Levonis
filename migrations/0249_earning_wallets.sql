@@ -22,7 +22,8 @@
 --                               is credited or debited until the owner approves a finding; an approval only APPENDS a
 --                               finance_cost_adjustments row (recalculation_key audit:<run>:<finding>, unique) or a
 --                               missing wage row, with its journal and audit entries, and a correction row. An
---                               overpayment is netted against future earnings only when the owner ticks it.
+--                               overpayment is netted against future earnings only when the owner ticks it; otherwise
+--                               the row is pinned at what was paid (pinned_iqd), which the planner keeps.
 --
 -- IQD integers. Additive; every reader tolerates the tables' and columns' absence (worker/lib/earningWallets.ts,
 -- worker/lib/wageAudit.ts). Comments use `--` only.
@@ -87,6 +88,9 @@ CREATE TABLE IF NOT EXISTS finance_wage_audit_findings (
   paid_iqd INTEGER NOT NULL DEFAULT 0,
   held_iqd INTEGER NOT NULL DEFAULT 0,
   delivered_day TEXT,
+  -- The order's sale inputs (status, delivery, lines, refunds, returns, task assignments) when the run read it: an
+  -- approval is refused once they changed (worker/lib/wageAudit.ts saleFingerprintSql).
+  sale_fingerprint TEXT,
   evidence_json TEXT NOT NULL DEFAULT '{}',
   state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'approved', 'dismissed')),
   decided_by TEXT,
@@ -109,6 +113,9 @@ CREATE TABLE IF NOT EXISTS finance_wage_audit_corrections (
   adjustment_id TEXT,
   delta_iqd INTEGER NOT NULL,
   overpayment_iqd INTEGER NOT NULL DEFAULT 0 CHECK (overpayment_iqd >= 0),
+  -- The amount the owner fixed this row at (a duplicate, an orphan, a settled row, or a cut held at what was already
+  -- paid because the owner did not net the overpayment): the wage planner keeps it as it keeps a manual amount.
+  pinned_iqd INTEGER CHECK (pinned_iqd IS NULL OR pinned_iqd >= 0),
   netted INTEGER NOT NULL DEFAULT 0 CHECK (netted IN (0, 1)),
   operation_id TEXT NOT NULL,
   actor_id TEXT NOT NULL,

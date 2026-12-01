@@ -25,7 +25,7 @@ export interface HoldPolicy { id: string; wallet: Wallet; scope: HoldScope; hold
 export interface ReleaseFacts {
   /** Baghdad day the order was delivered; null when it is not delivered now. */
   delivered_day: string | null;
-  /** COD recorded and the Gini part remitted (worker/lib/serviceFunds.ts `isPaid`). */
+  /** The order's cash collected (`orderCollectedSql`). */
   collected: boolean;
   /** The last collection's day. */
   collected_day: string | null;
@@ -39,6 +39,14 @@ export async function holdPoliciesInstalled(db: D1Database): Promise<boolean> {
   if (tableKnown.has(db)) return true;
   const row = await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='finance_hold_policies'").first();
   if (row) tableKnown.set(db, true);
+  return !!row;
+}
+const pinsKnown = new WeakMap<object, true>();
+/** Is 0249's wage-audit correction table there (its pins are manual amounts for the wage planner)? Remembered once true. */
+export async function auditPinsInstalled(db: D1Database): Promise<boolean> {
+  if (pinsKnown.has(db)) return true;
+  const row = await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='finance_wage_audit_corrections'").first();
+  if (row) pinsKnown.set(db, true);
   return !!row;
 }
 export async function holdPolicies(db: D1Database): Promise<HoldPolicy[]> {
@@ -75,16 +83,20 @@ export function releaseOf(policies: HoldPolicy[], wallet: Wallet, facts: Release
   return day <= today ? { ...none, release_day: day, hold_days: p.hold_days, policy_id: p.id } : { released: false, wait: 'hold', release_day: day, hold_days: p.hold_days, policy_id: p.id };
 }
 
+/**
+ * «The order's cash is collected» — ONE expression for the work wallet, the investor's held sales (personFinance.ts)
+ * and investor eligibility (investorFinance.ts, the same arithmetic in its batch read): every collection recorded on
+ * the order covers what was due on delivery plus the Gini part, less Gini refunds. `o` is the orders alias.
+ */
+export const orderCollectedSql = (o: string) => `((SELECT COALESCE(SUM(fc.amount_iqd),0) FROM finance_collections fc WHERE fc.order_id=${o}.id)>=MAX(0,COALESCE(${o}.due_on_delivery_iqd,0)+COALESCE(${o}.gini_paid_iqd,0)
+    -(SELECT COALESCE(SUM(rf.refund_iqd),0) FROM finance_refund_facts rf WHERE rf.order_id=${o}.id AND rf.channel='gini')))`;
 /** The per-order facts the release reads, for the orders delivered on or after `fromDay`. One query for all. */
 export interface OrderFacts { delivered_day: string | null; collected: boolean; collected_day: string | null; printer_lines: Set<string> }
 export async function orderReleaseFacts(db: D1Database, orderIds: string[], fromDay: string): Promise<Map<string, OrderFacts>> {
   const out = new Map<string, OrderFacts>();
   const ids = [...new Set(orderIds.filter(Boolean))];
   for (let i = 0; i < ids.length; i += 400) {
-    const rows = (await db.prepare(`SELECT o.id,date(o.delivered_at,'+3 hours') AS delivered_day,
-        (SELECT COALESCE(SUM(fc.amount_iqd),0) FROM finance_collections fc WHERE fc.order_id=o.id AND fc.payer<>'bank')>=MAX(0,COALESCE(o.due_on_delivery_iqd,0))
-          AND (SELECT COALESCE(SUM(fc.amount_iqd),0) FROM finance_collections fc WHERE fc.order_id=o.id AND fc.payer='bank')
-            >=MAX(0,COALESCE(o.gini_paid_iqd,0)-(SELECT COALESCE(SUM(rf.refund_iqd),0) FROM finance_refund_facts rf WHERE rf.order_id=o.id AND rf.channel='gini')) AS collected,
+    const rows = (await db.prepare(`SELECT o.id,date(o.delivered_at,'+3 hours') AS delivered_day,${orderCollectedSql('o')} AS collected,
         (SELECT MAX(fc.collection_day) FROM finance_collections fc WHERE fc.order_id=o.id) AS collected_day,
         (SELECT json_group_array(oi.id) FROM order_items oi WHERE oi.order_id=o.id AND EXISTS(SELECT 1 FROM product_catalogs pc JOIN catalogs k ON k.id=pc.catalog_id AND k.is_printer_catalog=1 WHERE pc.product_id=oi.product_id)) AS printer_lines
       FROM orders o WHERE o.id IN (SELECT value FROM json_each(?1)) AND o.status='delivered' AND o.delivered_at IS NOT NULL AND date(o.delivered_at,'+3 hours')>=?2`)

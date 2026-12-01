@@ -74,16 +74,29 @@ test('pure: a settled row is reported as settled, a planner-less row on an order
   const orphan = compareTargets('o', null, [], [cost({ id: 'co', rule_id: 'legacy' })], new Set(), false);
   assert.deepEqual(orphan.map((f) => [f.class, f.expected_iqd]), [['orphan', 0]]);
   assert.deepEqual(compareTargets('o', '2026-11-01', [], [cost({ id: 'co', rule_id: 'legacy' })], new Set(), true), [], 'delivered: the legacy writer’s row is not an orphan');
+  // A missing wage on an order inside a closed settlement is «settled», not «missing» (review fix 6).
+  const none = { cost: null, rule, line_id: null, amount: 2500, qty: 1, base_iqd: 0, manual: false, line_ids: [] } as WageTarget;
+  assert.deepEqual(compareTargets('o', '2026-11-01', [none], [], new Set(['r1']), true, '2026-11-10').map((f) => f.class), ['settled']);
+  assert.deepEqual(compareTargets('o', '2026-11-10', [none], [], new Set(['r1']), true, '2026-11-10').map((f) => f.class), ['missing'], 'delivered on the through day: after the settlement, as the planner reads it');
+  // A row still waiting for its cost (amount NULL) is never «wrong» with a recorded 0 (review fix 4).
+  const pendingRow = cost({ id: 'cp', state: 'pending_cost', effective_iqd: 0, amount_null: 1 });
+  assert.deepEqual(compareTargets('o', '2026-11-01', [{ ...none, cost: { id: 'cp' } as WageTarget['cost'] }], [pendingRow], new Set(['r1']), true), []);
+});
+
+test('pure: the row a duplicate keeps does not depend on which record is audited (review fix 3)', () => {
+  const linked = cost({ id: 'z-linked', staff_id: 's-linked', linked: 1 }), loose = cost({ id: 'a-loose', staff_id: 's-loose', linked: 0 });
+  assert.deepEqual(duplicateFindings('o', null, [linked, loose]).map((f) => f.cost_id), ['a-loose'], 'the account-linked record keeps it, whatever the ids');
+  assert.deepEqual(duplicateFindings('o', null, [loose, linked]).map((f) => f.cost_id), ['a-loose']);
 });
 
 test('pure: one task paid through two staff records is a duplicate; a wage and a commission on one line are not (ruling 4)', () => {
   const wage = cost({ id: 'w', order_item_id: 'l1', group_key: 'prep' });
   const commission = cost({ id: 'svc', order_item_id: 'l1', group_key: 'service_commission', rule_id: 'svc_commission:packaging:s1' });
-  assert.deepEqual(duplicateFindings('o', null, [wage, commission], 's1'), [], 'preparation wage + packaging commission both pay');
+  assert.deepEqual(duplicateFindings('o', null, [wage, commission]), [], 'preparation wage + packaging commission both pay');
   const twin = cost({ id: 'w2', staff_id: 's2', order_item_id: 'l1', group_key: 'prep' });
-  assert.deepEqual(duplicateFindings('o', null, [wage, commission, twin], 's1').map((f) => [f.class, f.cost_id, f.expected_iqd]), [['duplicate', 'w2', 0]]);
+  assert.deepEqual(duplicateFindings('o', null, [wage, commission, twin]).map((f) => [f.class, f.cost_id, f.expected_iqd]), [['duplicate', 'w2', 0]]);
   const twinCommission = cost({ id: 'svc2', staff_id: 's2', order_item_id: 'l1', group_key: 'service_commission', rule_id: 'svc_commission:packaging:s2' });
-  assert.deepEqual(duplicateFindings('o', null, [commission, twinCommission], 's1').map((f) => f.cost_id), ['svc2'], 'the same commission twice is a duplicate');
+  assert.deepEqual(duplicateFindings('o', null, [commission, twinCommission]).map((f) => f.cost_id), ['svc2'], 'the same commission twice is a duplicate');
 });
 
 // ═══════════════════════════════════════════════ the dry run
@@ -159,7 +172,44 @@ test('a cut below what was paid: clamped to the paid amount unless the owner tic
   const r = await json(await post(x.boss, `/people/audit/${report.run.id}/apply`, { operation_id: 'apply-run-4', items: [{ finding_id: p.id }, { finding_id: q.id, net_overpayment: true }] }));
   assert.deepEqual(r.results.map((x: { delta_iqd: number; overpayment_iqd: number }) => [x.delta_iqd, x.overpayment_iqd]), [[0, 1000], [-1000, 0]]);
   assert.deepEqual([x.wage('ORD-P')!.effective, x.wage('ORD-Q')!.effective], [3500, 2500], 'not ticked: nothing becomes debt; ticked: the 1,000 is netted against future earnings');
-  assert.deepEqual(all(x.raw, 'SELECT overpayment_iqd,netted FROM finance_wage_audit_corrections ORDER BY netted').map((c) => [c.overpayment_iqd, c.netted]), [[1000, 0], [1000, 1]]);
+  assert.deepEqual(all(x.raw, 'SELECT overpayment_iqd,netted,pinned_iqd FROM finance_wage_audit_corrections ORDER BY netted').map((c) => [c.overpayment_iqd, c.netted, c.pinned_iqd]), [[1000, 0, 3500], [1000, 1, null]]);
+  // The next reconcile (the cron, a return elsewhere on the order, a rule change) keeps the owner's decision (review fix 1).
+  await reconcileFinanceOrder(x.db, 'ORD-P'); await reconcileFinanceOrder(x.db, 'ORD-Q');
+  assert.deepEqual([x.wage('ORD-P')!.effective, x.wage('ORD-Q')!.effective], [3500, 2500], 'not ticked: still held at what was paid after a reconcile');
+  assert.equal(count(x.raw, "SELECT COUNT(*) n FROM finance_cost_adjustments a JOIN finance_order_costs c ON c.id=a.cost_id WHERE c.order_id='ORD-P' AND a.recalculation_key NOT LIKE 'audit:%' AND a.id NOT LIKE 'nudge:%'"), 0, 'no recalculation cut it to 2,500');
+  const second = await x.audit('audit-run-4b');
+  assert.deepEqual(second.findings.filter((f) => f.class === 'wrong').map((f) => f.order_id), [], 'the pinned row is the planner’s amount now');
+});
+
+test('a missing wage approved after the order was cancelled is refused; nothing is written (review fix 2)', async () => {
+  const x = await setup();
+  x.insertOrder('ORD-M');
+  const report = await x.audit('audit-run-6');
+  const missing = report.findings.find((f) => f.class === 'missing' && f.expected_iqd !== null)!;
+  x.raw.exec("UPDATE orders SET status='cancelled' WHERE id='ORD-M'");
+  const before = x.money();
+  const r = await json(await post(x.boss, `/people/audit/${report.run.id}/apply`, { operation_id: 'apply-run-6', items: [{ finding_id: missing.id }] }));
+  assert.deepEqual(r.results.map((x: { result: string; message?: string }) => [x.result, x.message]), [['refused', 'changed']]);
+  assert.deepEqual(x.money(), before);
+  assert.equal(row<{ state: string }>(x.raw, 'SELECT state FROM finance_wage_audit_findings WHERE id=?', missing.id)!.state, 'open');
+});
+
+test('approving the duplicate from both records’ audits cuts it once; the task keeps one wage (review fix 3)', async () => {
+  const x = await setup();
+  await x.delivered('ORD-D');
+  x.raw.exec(`INSERT INTO finance_staff(id,name,role,active) VALUES ('staff_hussein_old','حسين','',0);
+    INSERT INTO finance_order_costs(id,order_id,order_item_id,rule_id,rule_version,rule_name,group_key,staff_id,category_id,milestone,base_iqd,qty,amount_iqd,cost_day,state,snapshot)
+      SELECT 'dup',order_id,NULL,'rule:dup',1,rule_name,group_key,'staff_hussein_old',category_id,milestone,0,1,2500,'2026-10-16','due','{}' FROM finance_order_costs WHERE order_id='ORD-D' AND group_key='replies'`);
+  const a = await x.audit('audit-run-7a');
+  let b = await json(await post(x.boss, '/people/staff/staff_hussein_old/audit', { operation_id: 'audit-run-7b' }));
+  let run = b.run; for (let i = 0; i < 30 && run.state !== 'complete'; i++) run = (await json(await post(x.boss, `/people/audit/${run.id}/continue`, {}))).run;
+  b = await json(await get(x.boss, `/people/audit/${run.id}`));
+  const da = a.findings.find((f) => f.class === 'duplicate')!, db2 = (b.findings as typeof a.findings).find((f) => f.class === 'duplicate')!;
+  assert.deepEqual([da.cost_id, db2.cost_id], ['dup', 'dup'], 'both audits name the same row to cut');
+  const r1 = await json(await post(x.boss, `/people/audit/${a.run.id}/apply`, { operation_id: 'apply-run-7a', items: [{ finding_id: da.id }] }));
+  const r2 = await json(await post(x.boss, `/people/audit/${run.id}/apply`, { operation_id: 'apply-run-7b', items: [{ finding_id: db2.id }] }));
+  assert.deepEqual([r1.results[0].result, r2.results[0].result], ['applied', 'refused']);
+  assert.equal(x.wage('ORD-D')!.effective, 2500, 'the linked record keeps the task’s one wage');
 });
 
 test('a duplicate on the empty second record is cut to 0 as an owner correction; a dismissed finding stays decided', async () => {

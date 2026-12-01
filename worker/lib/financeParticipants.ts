@@ -158,7 +158,8 @@ async function applyReleases(db: D1Database, userId: string, sources: Participan
   for (const p of parts) {
     const f = facts.get(p.order_id);
     if (!f) continue;
-    const r = releaseOf(policies, 'investor', { ...f, scope: holdScope(f, p.order_item_id, false) }, today);
+    // An eligible investor result is collected by definition (investorFinance.ts): only the hold days can still wait.
+    const r = releaseOf(policies, 'investor', { ...f, collected: true, scope: holdScope(f, p.order_item_id, false) }, today);
     if (r.released) continue;
     const w = waiting.get(p.contract_id) ?? { amount: 0, day: null };
     w.amount += p.profit; if (r.release_day && (!w.day || r.release_day > w.day)) w.day = r.release_day;

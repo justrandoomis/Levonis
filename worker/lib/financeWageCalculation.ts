@@ -14,6 +14,7 @@ import { serverMessage } from '../../packages/contracts/src/costRefusals';
 import { participantNetProfit } from './participantProfit';
 import { financialCostLines } from './financeCostScope';
 import { servicesOutOfShares } from './printerPart';
+import { auditPinsInstalled } from './earningWallets';
 
 export interface WageCost {
   id:string;order_item_id:string|null;rule_id:string;staff_id:string;state:string;snapshot:string;
@@ -28,11 +29,14 @@ export interface WageTarget {
   /** Phase 8 (ruling R1): a percentage wage whose base left a serviced printer's services to the shop. */
   printer_part?:boolean;
 }
-export const wageCostQuery=(settled:boolean)=>`SELECT c.*,
+export const wageCostQuery=(settled:boolean,pins=false)=>`SELECT c.*,
  c.amount_iqd+COALESCE((SELECT SUM(delta_iqd) FROM finance_cost_adjustments WHERE cost_id=c.id),0) AS effective_iqd,
  (SELECT COALESCE(SUM(amount_iqd),0) FROM finance_payment_allocations WHERE cost_id=c.id) AS paid_iqd,
  (SELECT COALESCE(SUM(a.amount_iqd-a.paid_iqd),0) FROM finance_withdrawal_allocations a JOIN finance_withdrawals w ON w.id=a.withdrawal_id WHERE a.source_kind='staff' AND a.source_id=c.id AND w.state IN('requested','approved','part_paid')) AS held_iqd,
- (SELECT after_iqd FROM finance_cost_adjustments WHERE cost_id=c.id AND kind='manual' ORDER BY created_at DESC,id DESC LIMIT 1) AS manual_iqd,
+ ${pins
+   // An owner's wage-audit pin (0249; wageAudit.ts) is a manual amount too: the latest of the two wins.
+   ?"(SELECT v FROM (SELECT after_iqd AS v,created_at AS t,id AS k FROM finance_cost_adjustments WHERE cost_id=c.id AND kind='manual' UNION ALL SELECT pinned_iqd,created_at,finding_id FROM finance_wage_audit_corrections WHERE cost_id=c.id AND pinned_iqd IS NOT NULL) ORDER BY t DESC,k DESC LIMIT 1)"
+   :"(SELECT after_iqd FROM finance_cost_adjustments WHERE cost_id=c.id AND kind='manual' ORDER BY created_at DESC,id DESC LIMIT 1)"} AS manual_iqd,
  ${settledCostSql('c.id',settled)} AS settled
  FROM finance_order_costs c WHERE c.order_id=? AND c.staff_id=? AND c.state<>'reversed' ORDER BY c.order_item_id,c.id`;
 const key=(rule:string,line:string|null)=>JSON.stringify([rule,line]);
@@ -51,7 +55,7 @@ export function lostDeliveryDay(order:Record<string,unknown>):string|null {
  * order snapshots are evidence, never the authority for a later wage change. */
 export async function planStaffWages(db:D1Database,staff:EmploymentStaff,base:OrderProfitBase,versions:WageVersion[],opts:{includeSettled?:boolean}={}):Promise<WageTarget[]> {
   const installed=await settlementInstalled(db);
-  const old=(await db.prepare(wageCostQuery(installed)).bind(base.order_id,staff.id).all<WageCost>()).results??[];
+  const old=(await db.prepare(wageCostQuery(installed,await auditPinsInstalled(db))).bind(base.order_id,staff.id).all<WageCost>()).results??[];
   // A row the owner REVERSED by hand (/costs/:id/reverse) still holds its (order, line, rule) key: the planner never
   // re-creates it (the UNIQUE key would refuse the insert and fail the order's whole reconcile — the audit's C4).
   const reversed=new Set(((await db.prepare("SELECT order_item_id,rule_id FROM finance_order_costs WHERE order_id=? AND staff_id=? AND state='reversed'").bind(base.order_id,staff.id).all<{order_item_id:string|null;rule_id:string}>()).results??[]).map(r=>JSON.stringify([r.rule_id,r.order_item_id])));

@@ -1,3 +1,4 @@
+import { orderCollectedSql } from './earningWallets';
 import { participantAdvanceState, participantSources, participantSummary, participantWithdrawableSources, type ParticipantSource } from './financeParticipants';
 import { inactiveAt, type EmploymentInterval } from './financeEmploymentIntervals';
 import { PENDING_SURPLUS_SQL, SURPLUS_PREFIX, surplusInstalled } from './investorSurplus';
@@ -184,8 +185,7 @@ async function investorPart(db: D1Database, userId: string, sources: Participant
     // A sale already taken back after losing its delivery holds nothing (DECISIONS row 308).
     db.prepare(`SELECT r.contract_id,a.order_id,o.status,date(o.delivered_at,'+3 hours') AS day,
         SUM(CASE WHEN r.pending=1 THEN 0 ELSE r.profit_iqd END) AS profit,SUM(r.capital_iqd) AS capital,MAX(r.pending) AS pending,MIN(r.eligible) AS eligible,
-        (SELECT COALESCE(SUM(fc.amount_iqd),0) FROM finance_collections fc WHERE fc.order_id=a.order_id)>=MAX(0,COALESCE(o.due_on_delivery_iqd,0)+COALESCE(o.gini_paid_iqd,0)
-          -(SELECT COALESCE(SUM(rf.refund_iqd),0) FROM finance_refund_facts rf WHERE rf.order_id=a.order_id AND rf.channel='gini')) AS collected,
+        ${orderCollectedSql('o')} AS collected,
         EXISTS(SELECT 1 FROM finance_posting_errors pe WHERE pe.order_id=a.order_id AND (pe.event_key LIKE 'cogs:%' OR pe.event_key LIKE 'investor-pending:%')) AS cost_error,
         EXISTS(SELECT 1 FROM finance_posting_errors pe WHERE pe.order_id=a.order_id AND pe.event_key NOT LIKE 'cogs:%' AND pe.event_key NOT LIKE 'investor-pending:%') AS other_error
       FROM investor_allocation_results r JOIN investment_contracts c ON c.id=r.contract_id
