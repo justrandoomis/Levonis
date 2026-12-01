@@ -38,8 +38,9 @@ import { latestSettlements } from './staffSettlement';
  *   agreement     the sale is settled, but its agreement's capital shares losses and waits
  *                 as a whole for another unresolved sale (the one whole hold left, DECISIONS row 305)
  */
-export type HoldReason = 'collection' | 'cost' | 'recalculation' | 'cancelled' | 'funding' | 'agreement';
-const REASON_ORDER: HoldReason[] = ['cost', 'cancelled', 'recalculation', 'funding', 'collection', 'agreement'];
+/** 'hold_period' (DECISIONS row 379): delivered and paid for, inside the hold days of its policy (printer 7 days). */
+export type HoldReason = 'collection' | 'cost' | 'recalculation' | 'cancelled' | 'funding' | 'agreement' | 'hold_period';
+const REASON_ORDER: HoldReason[] = ['cost', 'cancelled', 'recalculation', 'funding', 'collection', 'hold_period', 'agreement'];
 const sortReasons = (reasons: Iterable<HoldReason>) => [...new Set(reasons)].sort((a, b) => REASON_ORDER.indexOf(a) - REASON_ORDER.indexOf(b));
 /** Owner view: at most this many held sales are listed per agreement; the rest are counted. */
 const HELD_SALES_LISTED = 30;
@@ -246,7 +247,7 @@ async function investorPart(db: D1Database, userId: string, sources: Participant
     // loss-sharing capital hold, or else a sale being redone (a stale
     // projection or a wage job, which no sale row names).
     const restReason: HoldReason | null = restProfit > 0 || restCapital > 0
-      ? (c.funded_iqd < c.principal_iqd ? 'funding' : heldWhole ? 'agreement' : 'recalculation') : null;
+      ? (c.funded_iqd < c.principal_iqd ? 'funding' : heldWhole ? 'agreement' : restProfit > 0 && (profitSource?.release_pending_iqd ?? 0) > 0 ? 'hold_period' : 'recalculation') : null;
     const listed = own.map((r, i) => ({ order_id: r.order_id, day: r.day, reasons: r.reasons, profit_iqd: ownProfit[i], capital_iqd: ownCapital[i], profit_unknown: r.pending === 1 }))
       .filter((h) => h.profit_iqd > 0 || h.capital_iqd > 0 || h.profit_unknown || h.reasons.includes('cancelled'));
     agreements.push({
@@ -345,6 +346,13 @@ async function workPart(db: D1Database, staffRows: StaffRow[], sources: Particip
       x.entries++; x.amount += s.accrued_iqd - s.paid_iqd; raw.set(reason, x);
     }
   }
+  // WALLETS (DECISIONS row 379): a wage waiting for its order's cash, or for its hold days, says so.
+  for (const s of sources) {
+    if (s.kind !== 'staff' || s.blocked || !s.release_wait || s.accrued_iqd - s.paid_iqd - s.held_iqd <= 0 || held <= 0) continue;
+    const reason: HoldReason = s.release_wait === 'collection' ? 'collection' : 'hold_period';
+    const x = raw.get(reason) ?? { entries: 0, amount: 0 };
+    x.entries++; x.amount += s.accrued_iqd - s.paid_iqd - s.held_iqd; raw.set(reason, x);
+  }
   // What is held is the ledger's unpaid remainder, spread over the reasons in order.
   const order = sortReasons(raw.keys());
   const takes = spread(order, (r) => raw.get(r)!.amount, held);
@@ -414,7 +422,12 @@ export async function peopleFinance(db: D1Database, range?: FinanceRange) {
   const people: Array<PersonFinance & { staff_id?: string }> = [];
   for (const u of users) people.push(await personFinance(db, u.id, { owner: true, name: u.name, range, wages, profitByUser }));
   // A staff member with no linked account: work only. Removed ones keep their history elsewhere.
-  const unlinked = (await db.prepare('SELECT id,name,role,user_id,active,start_work_date,archived_at,inactive_periods_json FROM finance_staff WHERE user_id IS NULL AND archived_at IS NULL ORDER BY name,id').all<StaffRow>()).results ?? [];
+  // An inactive record with nothing on it — no wage, no payment, no active rule — is an empty duplicate (the second
+  // «سجاد», DECISIONS row 379): it is not a person the owner pays, so it is not listed.
+  const unlinked = (await db.prepare(`SELECT s.id,s.name,s.role,s.user_id,s.active,s.start_work_date,s.archived_at,s.inactive_periods_json FROM finance_staff s
+    WHERE s.user_id IS NULL AND s.archived_at IS NULL AND NOT (s.active=0 AND NOT EXISTS(SELECT 1 FROM finance_order_costs c WHERE c.staff_id=s.id)
+      AND NOT EXISTS(SELECT 1 FROM finance_staff_payments p WHERE p.staff_id=s.id) AND NOT EXISTS(SELECT 1 FROM finance_cost_rules r WHERE r.staff_id=s.id AND r.active=1))
+    ORDER BY s.name,s.id`).all<StaffRow>()).results ?? [];
   for (const s of unlinked) {
     const [sources, advance] = await Promise.all([participantSources(db, s.id, 'staff'), participantAdvanceState(db, s.id, 'staff')]);
     const work = await workPart(db, [s], sources, participantSummary(sources, advance.balance), true);

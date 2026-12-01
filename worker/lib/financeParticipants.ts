@@ -2,7 +2,7 @@ import { servicesOutOfShares } from './printerPart';
 import { investorAccountProgress } from './financeInvestorAccount';
 import { hasUnknownRefund, isConfirmedOrderCost } from './financeLedger';
 import { lostDeliveryDay, printerPartMark, reconcileEffectiveWages } from './financeWageCalculation';
-import { investorHeldPartSql, investorWholeHoldSql } from './investorFinance';
+import { investorHeldPartSql, investorResultHeldSql, investorWholeHoldSql } from './investorFinance';
 import { getOrderProfitBase } from './orderProfit';
 import { participantNetFingerprintSql, participantNetProfit } from './participantProfit';
 import { serverMessage } from '../../packages/contracts/src/costRefusals';
@@ -19,6 +19,17 @@ import { employmentInstalled, nextEmploymentDay, staffCanAccrue, type Employment
 import { inactiveAtSql } from './financeEmploymentIntervals';
 import { settledCostSql, settlementInstalled } from './staffSettledSql';
 import { SURPLUS_PREFIX, SURPLUS_ROWS_SQL, surplusInstalled } from './investorSurplus';
+import { earningStatus, firstPolicyDay, holdPolicies, holdScope, orderReleaseFacts, releaseOf, withdrawalWallet, type EarningStatus, type PendingReason, type ReleaseWait, type Wallet } from './earningWallets';
+/** The kinds a withdrawal reserved, comma-separated — how a legacy (wallet-less) request reads its wallet. `w` is the withdrawal. */
+export const WITHDRAWAL_KINDS_SQL = `(SELECT group_concat(DISTINCT wk.source_kind) FROM finance_withdrawal_allocations wk WHERE wk.withdrawal_id=w.id)`;
+const walletColumn = new WeakMap<object, true>();
+/** Is migration 0249's `finance_withdrawals.wallet` there? Remembered once true. */
+export async function withdrawalWalletInstalled(db: D1Database): Promise<boolean> {
+  if (walletColumn.has(db)) return true;
+  const yes = ((await db.prepare('PRAGMA table_info(finance_withdrawals)').all<{ name: string }>()).results ?? []).some((c) => c.name === 'wallet');
+  if (yes) walletColumn.set(db, true);
+  return yes;
+}
 
 export type BalanceType = 'earnings' | 'capital' | 'all';
 export type EarningKind = 'staff' | 'investor_profit' | 'investor_capital';
@@ -28,11 +39,21 @@ export interface ParticipantSource {
   state: string; eligible: boolean; version: number; staff_id?: string; blocked?: number; pending_cost?:number; pending_payment_cover_iqd?:number;
   /** The wage rule's basis; 'profit_percent' rows are folded per day before they reach the participant. */
   basis?: string | null;
+  /** WALLETS (DECISIONS row 379; earningWallets.ts): the part of `amount_iqd` not yet released by the hold policy —
+   * the whole row while a work earning waits for its order's cash or its hold days; an investor's profit of sales
+   * still inside the hold. Never withdrawable; never changes the net. */
+  release_pending_iqd?: number; release_wait?: ReleaseWait | null; release_day?: string | null;
+  /** Status inputs: the recorded amount before adjustments, the order's status, a resolved refund on the line, an
+   * owner/audit correction, a settled wage. Stripped before a participant reads a row (participantEntries). */
+  recorded_iqd?: number | null; order_status?: string | null; refunded?: number; adjusted?: number; settled?: number;
+  order_item_id?: string | null; group_key?: string | null; contract_id?: string | null;
 }
 export interface WithdrawalRow {
   id: string; user_id: string; amount_iqd: number; paid_iqd: number;
   state: 'requested' | 'approved' | 'part_paid' | 'paid' | 'rejected' | 'cancelled';
   balance_type: BalanceType; version: number; created_at: string; updated_at: string; note: string; reference: string; receipt_url: string;
+  /** 0249: the wallet an earnings withdrawal was taken from; NULL on older rows (read from the allocations). */
+  wallet?: Wallet | null;
 }
 export const effectiveStaffCostSql = (alias = 'c') => `(${alias}.amount_iqd+COALESCE((SELECT SUM(ca.delta_iqd) FROM finance_cost_adjustments ca WHERE ca.cost_id=${alias}.id),0))`;
 export const staffPaidSql = (id = 'c.id') => `(SELECT COALESCE(SUM(pa.amount_iqd),0) FROM finance_payment_allocations pa WHERE pa.cost_id=${id})`;
@@ -80,7 +101,7 @@ const participantSurplusSql = `SELECT s.*,${paidSourceSql("'investor_capital'", 
 const fenceSurplusSql = `SELECT s.id,s.kind,s.amount_iqd AS amount,0 AS cover,${paidSourceSql("'investor_capital'", 's.id')} AS paid,${heldSourceSql("'investor_capital'", 's.id')} AS held,s.state,0 AS blocked,s.version FROM (${SURPLUS_ROWS_SQL}) s`;
 
 /** Only the participant's payable amounts. No customer, margin, cost base or other people's accounts. */
-export async function participantSources(db: D1Database, userId: string, scope: 'account' | 'staff' = 'account'): Promise<ParticipantSource[]> {
+export async function participantSources(db: D1Database, userId: string, scope: 'account' | 'staff' = 'account', opts: { today?: string } = {}): Promise<ParticipantSource[]> {
   const installed = await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='finance_investor_earnings'").first();
   const settled = await settlementInstalled(db);
   const staff = await db.prepare(`SELECT c.id,'staff' AS kind,c.rule_name AS title,c.order_id,c.cost_day AS day,
@@ -88,14 +109,18 @@ export async function participantSources(db: D1Database, userId: string, scope: 
     ${pendingPaymentCoverSql()} AS pending_payment_cover_iqd,${staffPaidSql()} AS paid_iqd,${heldSourceSql("'staff'", 'c.id')} AS held_iqd,c.state,c.staff_id,(NOT ${settledCostSql('c.id',settled)} AND EXISTS(SELECT 1 FROM finance_wage_targets wt WHERE wt.cost_id=c.id AND wt.amount_iqd IS NULL)) AS pending_cost,${staffReconciliationBlockedSql('c.order_id','c.id',!!installed,settled)} AS blocked,
     CASE WHEN c.state IN ('due','approved') THEN 1 ELSE 0 END AS eligible,
     (SELECT COUNT(*) FROM finance_cost_adjustments ca WHERE ca.cost_id=c.id) AS version,
-    CASE WHEN json_valid(c.snapshot) THEN json_extract(c.snapshot,'$.rule.basis') END AS basis
+    CASE WHEN json_valid(c.snapshot) THEN json_extract(c.snapshot,'$.rule.basis') END AS basis,
+    c.order_item_id,c.group_key,c.amount_iqd AS recorded_iqd,(SELECT o.status FROM orders o WHERE o.id=c.order_id) AS order_status,
+    EXISTS(SELECT 1 FROM return_cases rr WHERE rr.order_id=c.order_id AND (c.order_item_id IS NULL OR rr.order_item_id=c.order_item_id) AND rr.state='resolved' AND rr.resolution='refund') AS refunded,
+    (SELECT COUNT(*) FROM finance_cost_adjustments ca WHERE ca.cost_id=c.id AND (ca.kind='manual' OR ca.recalculation_key LIKE 'audit:%')) AS adjusted,
+    ${settledCostSql('c.id',settled)} AS settled
     FROM finance_order_costs c JOIN finance_staff s ON s.id=c.staff_id WHERE ${scope==='staff'?'s.id':'s.user_id'}=? AND c.state<>'reversed'
     ORDER BY c.cost_day,c.id`).bind(userId).all<ParticipantSource>();
   let sources = staff.results ?? [];
   if (installed && scope === 'account') {
     const investor = await db.prepare(`SELECT e.id,e.kind,e.title,e.order_id,e.day,${investorAmountSql} AS amount_iqd,e.accrued_iqd,
       ${paidSourceSql('e.kind', 'e.id')} AS paid_iqd,${heldSourceSql('e.kind', 'e.id')} AS held_iqd,e.state,e.version,${investorBlockedSql} AS blocked,
-      CASE WHEN e.state='available' THEN 1 ELSE 0 END AS eligible
+      CASE WHEN e.state='available' THEN 1 ELSE 0 END AS eligible,e.contract_id
       FROM finance_investor_earnings e WHERE e.user_id=? ORDER BY e.day,e.id`).bind(userId).all<ParticipantSource>();
     sources = [...sources, ...(investor.results ?? [])];
   }
@@ -103,7 +128,46 @@ export async function participantSources(db: D1Database, userId: string, scope: 
     const surplus = await db.prepare(participantSurplusSql).bind(userId).all<ParticipantSource>();
     sources = [...sources, ...(surplus.results ?? [])];
   }
-  return sources.map((s) => ({ ...s, eligible: !!s.eligible&&!s.blocked, available_iqd: s.eligible&&!s.blocked ? Math.max(0, s.amount_iqd-s.paid_iqd-s.held_iqd) : 0 }));
+  await applyReleases(db, userId, sources, scope === 'account' && !!installed, opts.today ?? baghdadDay());
+  return sources.map((s) => ({ ...s, eligible: !!s.eligible&&!s.blocked, available_iqd: s.eligible&&!s.blocked ? Math.max(0, s.amount_iqd-(s.release_pending_iqd??0)-s.paid_iqd-s.held_iqd) : 0 }));
+}
+/**
+ * THE HOLD (owner rulings 2026-12-01; earningWallets.ts). A work earning waits for its order's cash and then the hold
+ * days of the policy in force on its delivery day (printer 7, other goods and services 0); an investor's profit of a
+ * sale still inside the hold waits too (investors already wait for the cash). A settled wage (row 306) is agreed and
+ * never held. Only orders delivered on or after the first policy are read: older ones keep the old rule.
+ */
+async function applyReleases(db: D1Database, userId: string, sources: ParticipantSource[], investors: boolean, today: string) {
+  const policies = await holdPolicies(db), first = firstPolicyDay(policies);
+  if (!first) return;
+  const staff = sources.filter((s) => s.kind === 'staff' && !s.settled && s.order_id && s.amount_iqd > 0);
+  const parts = investors ? (await db.prepare(`SELECT r.contract_id,a.order_id,a.order_item_id,SUM(r.profit_iqd) AS profit
+      FROM investor_allocation_results r JOIN order_item_inventory_allocations a ON a.id=r.allocation_id JOIN investment_contracts k ON k.id=r.contract_id JOIN orders o ON o.id=a.order_id
+      WHERE k.user_id=? AND r.eligible=1 AND r.pending=0 AND r.profit_iqd>0 AND o.status='delivered' AND date(o.delivered_at,'+3 hours')>=?
+        AND NOT ${investorResultHeldSql('r','a',"'investor_profit'",'r.contract_id')}
+      GROUP BY r.contract_id,a.order_id,a.order_item_id`).bind(userId, first).all<{ contract_id: string; order_id: string; order_item_id: string; profit: number }>()).results ?? [] : [];
+  if (!staff.length && !parts.length) return;
+  const facts = await orderReleaseFacts(db, [...staff.map((s) => s.order_id!), ...parts.map((p) => p.order_id)], first);
+  for (const s of staff) {
+    const f = facts.get(s.order_id!);
+    if (!f) continue;
+    const r = releaseOf(policies, 'work', { ...f, scope: holdScope(f, s.order_item_id ?? null, s.group_key === 'service_commission') }, today);
+    if (!r.released) Object.assign(s, { release_pending_iqd: s.amount_iqd, release_wait: r.wait, release_day: r.release_day });
+  }
+  const waiting = new Map<string, { amount: number; day: string | null }>();
+  for (const p of parts) {
+    const f = facts.get(p.order_id);
+    if (!f) continue;
+    const r = releaseOf(policies, 'investor', { ...f, scope: holdScope(f, p.order_item_id, false) }, today);
+    if (r.released) continue;
+    const w = waiting.get(p.contract_id) ?? { amount: 0, day: null };
+    w.amount += p.profit; if (r.release_day && (!w.day || r.release_day > w.day)) w.day = r.release_day;
+    waiting.set(p.contract_id, w);
+  }
+  for (const s of sources) {
+    const w = s.kind === 'investor_profit' && s.contract_id ? waiting.get(s.contract_id) : undefined;
+    if (w && s.amount_iqd > 0) Object.assign(s, { release_pending_iqd: Math.min(s.amount_iqd, w.amount), release_wait: 'hold' as const, release_day: w.day });
+  }
 }
 const participantAdvanceSql=(scope: 'account' | 'staff' = 'account')=>`SELECT p.id,p.amount_iqd,COALESCE((SELECT SUM(a.amount_iqd) FROM finance_payment_allocations a WHERE a.payment_id=p.id),0) AS allocated
   FROM finance_staff_payments p JOIN finance_staff s ON s.id=p.staff_id WHERE ${scope==='staff'?'s.id':'s.user_id'}=? AND p.kind='advance' ORDER BY p.id`;
@@ -120,7 +184,8 @@ export function participantSummary(entries: ParticipantSource[],advanceBalance=0
     const total=(f:(s:ParticipantSource)=>number)=>rows.reduce((v,s)=>v+f(s),0);
     const net=total(s=>s.accrued_iqd-s.paid_iqd)-advance;
     const held=total(s=>s.held_iqd);
-    const spendable=total(s=>(s.eligible?s.amount_iqd:Math.min(s.paid_iqd,s.pending_payment_cover_iqd??0))-s.paid_iqd)-advance;
+    // A row still inside its hold is not spendable; a reservation made on it before the hold existed stays valid.
+    const spendable=total(s=>(s.eligible?Math.max(s.amount_iqd-(s.release_pending_iqd??0),Math.min(s.amount_iqd,s.paid_iqd+s.held_iqd)):Math.min(s.paid_iqd,s.pending_payment_cover_iqd??0))-s.paid_iqd)-advance;
     return {net_iqd:net,available_iqd:Math.max(0,spendable-held),held_iqd:held,
       paid_iqd:total(s=>s.paid_iqd),debt_iqd:Math.max(0,-net),
       historical_overpayment_iqd:total(s=>Math.max(0,s.paid_iqd-s.accrued_iqd)),
@@ -130,11 +195,22 @@ export function participantSummary(entries: ParticipantSource[],advanceBalance=0
   // A past payment also covers pending accrual after eligibility decreases.
   // Subtract it once before separating available from pending; otherwise a
   // partially paid source can show more pending money than it still owes.
-  const pending=(s:ParticipantSource)=>Math.max(0,s.accrued_iqd-Math.max(s.paid_iqd,s.eligible?s.amount_iqd:0));
+  const pending=(s:ParticipantSource)=>Math.max(0,s.accrued_iqd-Math.max(s.paid_iqd,s.eligible?s.amount_iqd-(s.release_pending_iqd??0):0));
   const staff=ledger('staff'),profit=ledger('investor_profit'),capital=ledger('investor_capital');
+  // THE TWO WALLETS (DECISIONS row 379): the same ledgers, shown by status. Pending = owed but not yet withdrawable
+  // (a hold, the order's cash, a cost or a recalculation), with the next day a hold ends.
+  const wallet=(l:typeof staff,kind:EarningKind)=>{
+    const rows=entries.filter(s=>s.kind===kind);
+    const waiting=(wait:ReleaseWait)=>rows.reduce((v,s)=>v+(s.release_wait===wait?Math.max(0,Math.min(s.release_pending_iqd??0,s.accrued_iqd-s.paid_iqd-s.held_iqd)):0),0);
+    return {earned_iqd:rows.reduce((v,s)=>v+s.accrued_iqd,0),net_iqd:l.net_iqd,available_iqd:l.available_iqd,held_iqd:l.held_iqd,withdrawn_iqd:l.paid_iqd,debt_iqd:l.debt_iqd,
+      pending_iqd:Math.max(0,l.net_iqd-l.available_iqd-l.held_iqd),waiting_collection_iqd:waiting('collection'),waiting_hold_iqd:waiting('hold'),
+      next_release_day:rows.filter(s=>s.release_wait==='hold'&&s.release_day).map(s=>s.release_day!).sort()[0]??null};
+  };
   const earningsAvailable=staff.available_iqd+profit.available_iqd;
   return {
     ledgers:{staff,investor_profit:profit,investor_capital:capital},
+    wallets:{work:{...wallet(staff,'staff'),advance_iqd:advanceBalance},
+      investor:{...wallet(profit,'investor_profit'),capital_available_iqd:capital.available_iqd,capital_net_iqd:capital.net_iqd,capital_held_iqd:capital.held_iqd}},
     net_balance_iqd:staff.net_iqd+profit.net_iqd,staff_net_iqd:staff.net_iqd,
     staff_available_iqd:staff.available_iqd,investor_profit_available_iqd:profit.available_iqd,
     staff_paid_iqd:staff.paid_iqd+advanceBalance,staff_held_iqd:staff.held_iqd,
@@ -171,7 +247,7 @@ export async function participantOverview(db: D1Database, userId: string, opts: 
   const fold = opts.foldProfitShare !== false;
   const advance=await participantAdvanceState(db,userId);
   const entries = await participantSources(db, userId);
-  const withdrawals = await db.prepare('SELECT * FROM finance_withdrawals WHERE user_id=? ORDER BY created_at DESC LIMIT 200').bind(userId).all<WithdrawalRow>();
+  const withdrawals = await db.prepare(`SELECT w.*,${WITHDRAWAL_KINDS_SQL} AS source_kinds FROM finance_withdrawals w WHERE w.user_id=? ORDER BY w.created_at DESC LIMIT 200`).bind(userId).all<WithdrawalRow&{source_kinds:string|null}>();
   // Own setup/progress is useful even before the first cost exists. Never
   // expose rule snapshots, raw failures, account identifiers or other staff.
   const employmentRows = (await db.prepare(`SELECT s.start_work_date,CASE WHEN s.archived_at IS NOT NULL THEN 0 WHEN json_array_length(s.inactive_periods_json)>0 THEN NOT ${inactiveAtSql('s.inactive_periods_json',"'now'")} ELSE s.active END AS active,
@@ -195,7 +271,7 @@ export async function participantOverview(db: D1Database, userId: string, opts: 
   catch(e){console.error('personFinance',userId,e instanceof Error?e.message:e);}
   // No movements log («سجل الحركات»): the owner removed it from «أرباحي» on
   // 2026-10-10. Balances come from the same sources; no ledger row changed.
-  return { summary, employment, investment, person, entries: participantEntries(entries, fold, advance.balance), withdrawals: (withdrawals.results ?? []).map((w)=>({id:w.id,amount_iqd:w.amount_iqd,paid_iqd:w.paid_iqd,state:w.state,balance_type:w.balance_type,created_at:w.created_at,reference:w.reference,receipt_url:w.receipt_url,note:w.note})) };
+  return { summary, employment, investment, person, entries: participantEntries(entries, fold, advance.balance), withdrawals: (withdrawals.results ?? []).map((w)=>({id:w.id,amount_iqd:w.amount_iqd,paid_iqd:w.paid_iqd,state:w.state,balance_type:w.balance_type,wallet:withdrawalWallet(w,String(w.source_kinds??'').split(',').filter(Boolean)),created_at:w.created_at,reference:w.reference,receipt_url:w.receipt_url,note:w.note})) };
 }
 /**
  * What the participant reads of their own sources (DECISIONS row 220). A
@@ -215,13 +291,19 @@ export async function participantOverview(db: D1Database, userId: string, opts: 
  * the owner's ruling.)
  */
 export function participantEntries(entries: ParticipantSource[], fold = true, advanceBalance = 0) {
-  type Out = Omit<ParticipantSource, 'eligible' | 'version' | 'staff_id' | 'blocked' | 'basis'>;
+  type Internal = 'eligible' | 'version' | 'staff_id' | 'blocked' | 'basis' | 'recorded_iqd' | 'order_status' | 'refunded' | 'adjusted' | 'settled' | 'order_item_id' | 'group_key' | 'contract_id' | 'release_pending_iqd' | 'release_wait';
+  /** WALLETS (DECISIONS row 379): every row carries its status, its pending reason and the expected release day. */
+  type Out = Omit<ParticipantSource, Internal> & { status: EarningStatus; status_reason: PendingReason | null; tags: EarningStatus[] };
   const out: Out[] = [];
   const folded = new Map<string, Out>();
   const budgets = participantWithdrawableSources(entries, advanceBalance);
-  for (const { eligible: _e, version: _v, staff_id: _s, blocked, basis, ...e } of entries) {
-    const row: Out = { ...e, available_iqd: budgets.get(e.id) ?? 0, state: blocked ? 'pending_reconciliation' : e.state };
+  for (const source of entries) {
+    const { eligible: _e, version: _v, staff_id: _s, blocked, basis, recorded_iqd: _r, order_status: _o, refunded: _f, adjusted: _a, settled: _t, order_item_id: _i, group_key: _g, contract_id: _c, release_pending_iqd: _p, release_wait: _w, ...e } = source;
+    const available = budgets.get(e.id) ?? 0;
+    const st = earningStatus({ ...source, available_iqd: available });
+    const row: Out = { ...e, available_iqd: available, state: blocked ? 'pending_reconciliation' : e.state, status: st.status, status_reason: st.reason, release_day: st.release_day, tags: st.tags };
     if (!fold || e.kind !== 'staff' || basis !== 'profit_percent') { out.push(row); continue; }
+    // Folded as before (title + state; row 220): one running line, never one order's; it reads «pending» while any part waits.
     const key = `${e.title}\u0000${row.state}`;
     const into = folded.get(key);
     if (!into) {
@@ -235,6 +317,10 @@ export function participantEntries(entries: ParticipantSource[], fold = true, ad
     into.held_iqd += e.held_iqd; into.available_iqd += row.available_iqd;
     if (e.pending_payment_cover_iqd !== undefined) into.pending_payment_cover_iqd = (into.pending_payment_cover_iqd ?? 0) + e.pending_payment_cover_iqd;
     if (e.pending_cost) into.pending_cost = 1;
+    if (row.release_day && (!into.release_day || row.release_day > into.release_day)) into.release_day = row.release_day;
+    const rank = (x: EarningStatus) => ['pending', 'held', 'available', 'withdrawn'].indexOf(x);
+    if (rank(row.status) >= 0 && (rank(into.status) < 0 || rank(row.status) < rank(into.status))) { into.status = row.status; into.status_reason = row.status_reason; }
+    for (const t of row.tags) if (!into.tags.includes(t)) into.tags.push(t);
   }
   return out;
 }
@@ -306,28 +392,43 @@ async function adminNotices(env: Env, id: string, amount: number) {
       meta: { title_ckb: 'داواکارییەکی نوێی کێشانەوەی قازانج', body_ckb: `داواکارییەکی کێشانەوە بە بڕی ${shown} دینار ئامادەیە بۆ پێداچوونەوە` },
     }).stmt);
 }
-export async function requestWithdrawal(env: Env, userId: string, id: string, amount: number, balanceType:BalanceType='earnings') {
+/**
+ * A withdrawal request. WALLETS (DECISIONS row 379): an earnings request names its wallet — 'work' draws only on
+ * wages and commissions, 'investor' only on investment profit — and never crosses into the other. A request without
+ * a wallet (an older client) keeps the legacy behaviour, and is stamped with the one wallet it drew on when it drew on
+ * one only; a legacy mixed request stays wallet-less and reads «mixed» from its allocations.
+ */
+export async function requestWithdrawal(env: Env, userId: string, id: string, amount: number, balanceType:BalanceType='earnings', wallet?: Wallet) {
   const db = env.DB;
+  if (wallet && balanceType!=='earnings') throw badRequest('المحفظة تخص سحب الأرباح فقط');
+  const walletInstalled = await withdrawalWalletInstalled(db);
   const prior = await db.prepare('SELECT * FROM finance_withdrawals WHERE id=?').bind(id).first<WithdrawalRow>();
   if (prior) {
-    if (prior.user_id!==userId || prior.amount_iqd!==amount || prior.balance_type!==balanceType) throw conflict('رقم العملية مستخدم لطلب آخر');
+    if (prior.user_id!==userId || prior.amount_iqd!==amount || prior.balance_type!==balanceType || (walletInstalled && wallet && prior.wallet!==wallet)) throw conflict('رقم العملية مستخدم لطلب آخر');
     return { id, already: true };
   }
   const advance=await participantAdvanceState(db,userId);
   const sources = await participantSources(db,userId), summary = participantSummary(sources,advance.balance);
-  const available=balanceType==='earnings'?summary.available_earnings_iqd:balanceType==='capital'?summary.available_capital_iqd:summary.available_iqd;
-  if (available<amount || amount<1) throw badRequest('المبلغ أكبر من الأرباح المتاحة للسحب');
+  const walletKind = wallet==='work'?'staff':wallet==='investor'?'investor_profit':null;
+  const available=walletKind?summary.ledgers[walletKind].available_iqd:balanceType==='earnings'?summary.available_earnings_iqd:balanceType==='capital'?summary.available_capital_iqd:summary.available_iqd;
+  if (available<amount || amount<1) throw badRequest(walletKind?'المبلغ أكبر من المتاح في هذه المحفظة':'المبلغ أكبر من الأرباح المتاحة للسحب');
   const now = new Date().toISOString();
   const statements: D1PreparedStatement[] = await sourceSetFence(db,userId,sources,advance.snapshot);
-  statements.push(db.prepare('INSERT INTO finance_withdrawals(id,user_id,amount_iqd,balance_type,created_at,updated_at) VALUES (?,?,?,?,?,?)').bind(id,userId,amount,balanceType,now,now));
   let left=amount;
   const sourceBudgets=participantWithdrawableSources(sources,advance.balance);
-  for (const s of sources.filter((s)=>balanceType==='all'||(balanceType==='capital'?s.kind==='investor_capital':s.kind!=='investor_capital'))) {
+  const allocations:Array<{kind:EarningKind;id:string;take:number}>=[];
+  for (const s of sources.filter((s)=>walletKind?s.kind===walletKind:balanceType==='all'||(balanceType==='capital'?s.kind==='investor_capital':s.kind!=='investor_capital'))) {
     const take=Math.min(left,sourceBudgets.get(s.id)??0); if (take<=0) continue;
-    statements.push(db.prepare('INSERT INTO finance_withdrawal_allocations(withdrawal_id,source_kind,source_id,amount_iqd) VALUES (?,?,?,?)').bind(id,s.kind,s.id,take));
+    allocations.push({kind:s.kind,id:s.id,take});
     left-=take; if (!left) break;
   }
-  statements.push(...await adminNotices(env,id,amount), ...(await auditStatements(db,userId,'finance.withdrawal_requested',id,{amount_iqd:amount,balance_type:balanceType})).statements);
+  const kinds=new Set(allocations.map(a=>a.kind));
+  const stamped:Wallet|null=wallet??(balanceType==='earnings'&&kinds.size===1?(kinds.has('staff')?'work':'investor'):null);
+  statements.push(walletInstalled&&stamped
+    ?db.prepare('INSERT INTO finance_withdrawals(id,user_id,amount_iqd,balance_type,wallet,created_at,updated_at) VALUES (?,?,?,?,?,?,?)').bind(id,userId,amount,balanceType,stamped,now,now)
+    :db.prepare('INSERT INTO finance_withdrawals(id,user_id,amount_iqd,balance_type,created_at,updated_at) VALUES (?,?,?,?,?,?)').bind(id,userId,amount,balanceType,now,now));
+  for(const a of allocations)statements.push(db.prepare('INSERT INTO finance_withdrawal_allocations(withdrawal_id,source_kind,source_id,amount_iqd) VALUES (?,?,?,?)').bind(id,a.kind,a.id,a.take));
+  statements.push(...await adminNotices(env,id,amount), ...(await auditStatements(db,userId,'finance.withdrawal_requested',id,{amount_iqd:amount,balance_type:balanceType,...(stamped?{wallet:stamped}:{})})).statements);
   await commitParticipantStatements(db,statements);
   return { id, already:false };
 }

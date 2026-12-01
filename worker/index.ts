@@ -39,6 +39,7 @@ import { drainStaffReconciliations } from './lib/financeStaffAccrual';
 import { drainOrderFinanceRecovery } from './lib/financeOrderRecovery';
 import { drainSavedCosts } from './lib/financeSavedCosts';
 import { drainServiceFunds } from './lib/serviceFunds';
+import { drainWageAudits } from './lib/wageAudit';
 import { runFxScheduler } from './lib/fx/scheduler';
 import { runSupplierFeedSync } from './lib/supplierFeed/sync';
 import { quarterHourSweepBudget, sweepStaleEnginePrices, recoverReceivedPricing } from './lib/fx/reprice';
@@ -1354,6 +1355,8 @@ export default {
       // after the deploy, every one since 2026-11-22 — the backfill) get their fund allocations and collected money,
       // a few orders a tick; an idle tick is one read. Never throws.
       ctx.waitUntil(drainServiceFunds(env));
+      // The owner's wage audit (DECISIONS row 379): a dry run whose screen was closed finishes here, a page a tick. Never throws.
+      ctx.waitUntil(drainWageAudits(env));
       // «الشراء السريع» (§13): a session whose 30 minutes have ended becomes
       // its order on the next tick even if every browser is closed. Time-
       // critical like the recovery above, and bounded (10 sessions a tick).

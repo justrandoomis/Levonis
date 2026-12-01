@@ -19,7 +19,7 @@ import {
 } from '../lib/operations';
 import { settleAdvance } from '../lib/payrollAdvance';
 import { validateRuleScope, readRuleScope } from '../lib/financeRuleScopes';
-import { commitParticipantStatements, effectiveStaffCostSql, heldSourceSql, participantAdvanceState, participantSources, participantSummary, staffAdvanceSql, staffPaymentBudget, staffReconciliationBlockedSql } from '../lib/financeParticipants';
+import { commitParticipantStatements, effectiveStaffCostSql, heldSourceSql, participantAdvanceState, participantSources, participantSummary, staffAdvanceSql, staffPaidSql, staffPaymentBudget, staffReconciliationBlockedSql } from '../lib/financeParticipants';
 import { reconcileFinanceOrder } from '../lib/financeReconcile';
 import { COURIER_HELD_EXPENSE, courierHeldExpense, planCollection } from '../lib/courierCollections';
 import { orderGoods, postStoredRefund, runOrderFinancialEffects, type CostRule } from '../lib/orderFinance';
@@ -372,13 +372,9 @@ adminFinanceOperationsRoutes.get('/payroll', async (c) => {
     offset = whole(c.req.query('offset') ?? 0, 'offset', 0, 100000);
   const { results } = await db
     .prepare(
-      `SELECT s.*,
-    (SELECT COALESCE(SUM(${effectiveStaffCostSql()}),0) FROM finance_order_costs c WHERE c.staff_id=s.id AND c.state IN ('due','approved')) AS due_iqd,
-    (SELECT COALESCE(SUM(${effectiveStaffCostSql()}),0) FROM finance_order_costs c WHERE c.staff_id=s.id AND c.state='approved') AS approved_iqd,
-    (SELECT COALESCE(SUM(a.amount_iqd),0) FROM finance_payment_allocations a JOIN finance_order_costs c ON c.id=a.cost_id WHERE c.staff_id=s.id) AS paid_iqd,
-    (SELECT COALESCE(SUM(amount_iqd),0) FROM finance_staff_payments WHERE staff_id=s.id AND kind='advance')-
-    (SELECT COALESCE(SUM(a.amount_iqd),0) FROM finance_payment_allocations a JOIN finance_staff_payments p ON p.id=a.payment_id WHERE p.staff_id=s.id AND p.kind='advance') AS advance_balance_iqd,
-    (SELECT COUNT(*) FROM finance_order_costs WHERE staff_id=s.id AND state='pending_cost') AS pending_costs FROM finance_staff s ORDER BY name`,
+      // WALLETS (DECISIONS row 379): payroll has no formula of its own — every figure below comes from the one
+      // ledger (participantSources / participantSummary) that People, «أرباحي» and the withdrawal dialog read.
+      `SELECT s.* FROM finance_staff s ORDER BY name`,
     )
     .all();
   const payments = await db
@@ -401,8 +397,12 @@ adminFinanceOperationsRoutes.get('/payroll', async (c) => {
   const staff = await Promise.all((results ?? []).map(async person => {
     const [sources,advance] = await Promise.all([participantSources(db,String(person.id),'staff'),participantAdvanceState(db,String(person.id),'staff')]);
     const balance = participantSummary(sources,advance.balance);
-    return {...person,net_iqd:balance.staff_net_iqd,available_iqd:balance.staff_available_iqd,held_iqd:balance.staff_held_iqd,
-      debt_iqd:balance.staff_debt_iqd,cash_paid_iqd:balance.staff_paid_iqd,pending_costs:balance.pending_costs};
+    const staffRows = sources.filter((s) => s.kind === 'staff');
+    return {...person,due_iqd:balance.staff_iqd,approved_iqd:staffRows.reduce((n,s)=>n+(s.state==='approved'?s.accrued_iqd:0),0),
+      paid_iqd:balance.ledgers.staff.paid_iqd,advance_balance_iqd:advance.balance,
+      net_iqd:balance.staff_net_iqd,available_iqd:balance.staff_available_iqd,held_iqd:balance.staff_held_iqd,
+      debt_iqd:balance.staff_debt_iqd,cash_paid_iqd:balance.staff_paid_iqd,pending_costs:balance.pending_costs,
+      pending_iqd:balance.wallets.work.pending_iqd,next_release_day:balance.wallets.work.next_release_day};
   }));
   return c.json({ success: true, staff, payments: payments.results ?? [], costs: costs.results ?? [], offset });
 });
@@ -814,7 +814,12 @@ adminFinanceOperationsRoutes.get('/orders/:id/profit', async (c) => {
   await requireCapability(c.env, c.get('user')!, 'rules');
   const goods = await orderGoods(c.env.DB, c.req.param('id'));
   if (!goods) throw notFound('Order not found');
-  const costs = await c.env.DB.prepare('SELECT * FROM finance_order_costs WHERE order_id=?')
+  // WALLETS (DECISIONS row 379): the same effective amount the ledger reads (recorded + every adjustment); a reversed
+  // row counts 0. `recorded_iqd` keeps the first amount for the record.
+  const costs = await c.env.DB.prepare(
+    `SELECT c.*,c.amount_iqd AS recorded_iqd,CASE WHEN c.state='reversed' THEN 0 ELSE COALESCE(${effectiveStaffCostSql('c')},0) END AS amount_iqd,
+      ${staffPaidSql()} AS paid_iqd FROM finance_order_costs c WHERE c.order_id=? ORDER BY c.state='reversed',c.id`,
+  )
     .bind(c.req.param('id'))
     .all();
   return c.json({ success: true, ...goods, costs: costs.results ?? [] });

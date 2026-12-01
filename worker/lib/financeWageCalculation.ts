@@ -49,9 +49,12 @@ export function lostDeliveryDay(order:Record<string,unknown>):string|null {
 }
 /** This plan is shared by the read-only preview and the posting job. Original
  * order snapshots are evidence, never the authority for a later wage change. */
-export async function planStaffWages(db:D1Database,staff:EmploymentStaff,base:OrderProfitBase,versions:WageVersion[]):Promise<WageTarget[]> {
+export async function planStaffWages(db:D1Database,staff:EmploymentStaff,base:OrderProfitBase,versions:WageVersion[],opts:{includeSettled?:boolean}={}):Promise<WageTarget[]> {
   const installed=await settlementInstalled(db);
   const old=(await db.prepare(wageCostQuery(installed)).bind(base.order_id,staff.id).all<WageCost>()).results??[];
+  // A row the owner REVERSED by hand (/costs/:id/reverse) still holds its (order, line, rule) key: the planner never
+  // re-creates it (the UNIQUE key would refuse the insert and fail the order's whole reconcile — the audit's C4).
+  const reversed=new Set(((await db.prepare("SELECT order_item_id,rule_id FROM finance_order_costs WHERE order_id=? AND staff_id=? AND state='reversed'").bind(base.order_id,staff.id).all<{order_item_id:string|null;rule_id:string}>()).results??[]).map(r=>JSON.stringify([r.rule_id,r.order_item_id])));
   const managed=new Set(versions.map(v=>v.rule_id));
   const delivered=deliveryDay(base.order),day=delivered??lostDeliveryDay(base.order);
   if(!day)return [];
@@ -131,6 +134,7 @@ export async function planStaffWages(db:D1Database,staff:EmploymentStaff,base:Or
   }
   for(const {rule,ids} of groups.values()){
     const lineId=rule.basis==='order'?null:ids[0];
+    if(reversed.has(key(rule.id,lineId))&&!old.some(c=>key(c.rule_id,c.order_item_id)===key(rule.id,lineId)))continue;
     if(manual.some(c=>c.group_key===rule.group_key&&c.milestone===rule.milestone&&(c.order_item_id===null||lineId===null||c.order_item_id===lineId)))continue;
     const lines=base.lines.filter(l=>ids.includes(l.id));
     const qty=lines.reduce((n,l)=>n+Math.max(0,l.qty-l.returned_qty),0);
@@ -152,7 +156,8 @@ export async function planStaffWages(db:D1Database,staff:EmploymentStaff,base:Or
   }
   // A settled row keeps its agreed amount even if its order later moves out of
   // the settled period; its target is dropped, so no duplicate row is created.
-  return result.filter(t=>!t.cost?.settled);
+  // The owner's audit (wageAudit.ts) asks for them too, read-only, to compare a settlement with today's rules.
+  return result.filter(t=>opts.includeSettled||!t.cost?.settled);
 }
 
 /** A wage cost whose base left a serviced printer's services to the shop says so in its snapshot (the statement's « * »). No fingerprint reads this key. */

@@ -1,5 +1,5 @@
 import { staffActiveAt } from '../lib/financeEmploymentIntervals';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import type { AppContext } from '../lib/types';
 import { badRequest, conflict, forbidden, notFound, requireAdmin, str } from '../lib/http';
 import { isOwner } from '../lib/adminScope';
@@ -10,7 +10,9 @@ import { staffPeriodReport } from '../lib/financeParticipantReports';
 import { financeRange, financeRangeArgs, inFinanceRangeSql } from '../lib/financeRange';
 import { newId } from '../lib/crypto';
 import { baghdadDay, dateValue, fence, journalPlan, periodOpen, requireCapability, whole } from '../lib/operations';
-import { changeWithdrawalState, effectiveStaffCostSql, heldSourceSql, participantOverview, participantSources, participantSummary, participantAdvanceState, participantEntries, payWithdrawal, staffPaidSql } from '../lib/financeParticipants';
+import { changeWithdrawalState, effectiveStaffCostSql, heldSourceSql, participantOverview, participantSources, participantSummary, participantAdvanceState, participantEntries, payWithdrawal, staffPaidSql, WITHDRAWAL_KINDS_SQL } from '../lib/financeParticipants';
+import { withdrawalWallet } from '../lib/earningWallets';
+import { applyWageAudit, continueWageAudit, readWageAudit, startWageAudit, wageAuditInstalled } from '../lib/wageAudit';
 import { reconcileFinanceOrder } from '../lib/financeReconcile';
 import { readRuleScope, type ScopedCostRule } from '../lib/financeRuleScopes';
 import { employmentDate, publicReconciliation, queueStaffReconciliation, readStaff, readStaffReconciliation, staffDateEligible, updateStaffEmployment } from '../lib/financeEmployment';
@@ -34,7 +36,7 @@ adminFinancePeopleRoutes.use('*',requireAdmin);
 // `finance-write` (registered before the door, so the door finds the write
 // bucket already charged). A runner that still hits this limit stops quietly
 // and leaves the rest to the cron (drainStaffReconciliations).
-adminFinancePeopleRoutes.on('POST', ['/staff/:id/reconcile', '/staff/:id/recheck'], limitInstead('finance-reconcile', 3600, ['finance-write']));
+adminFinancePeopleRoutes.on('POST', ['/staff/:id/reconcile', '/staff/:id/recheck', '/audit/:run/continue'], limitInstead('finance-reconcile', 3600, ['finance-write']));
 adminFinancePeopleRoutes.use('*', limitByMethod(['finance-read', 600], ['finance-write', 120]), requireCostRead);
 const text=(v:unknown,max=200)=>str(v,'النص',{max,required:false})??'';
 for(const action of ['preview','apply'] as const)adminFinancePeopleRoutes.post(`/rules/:id/${action}`,async c=>{
@@ -147,6 +149,29 @@ adminFinancePeopleRoutes.post('/staff/:id/recheck',async(c)=>{
     return c.json({success:true,already:false,reconciliation});
   }catch(e){if(/CHECK constraint|UNIQUE constraint/.test(String(e)))throw conflict('تغير حساب الموظف أثناء بدء الفحص؛ حدّث البيانات');throw e;}
 });
+/** THE WAGE AUDIT (owner ruling 3, 2026-12-01; DECISIONS row 379; worker/lib/wageAudit.ts): a dry run first, page by
+ * page; the owner approves each correction (or dismisses it); nothing moves money before that. Owner only. */
+const ownerOnly=(c:Context<AppContext>)=>{if(!isOwner(c.env,c.get('user')!))throw forbidden('تدقيق الأجور للأدمن الرئيسي فقط');};
+adminFinancePeopleRoutes.post('/staff/:id/audit',async c=>{
+  ownerOnly(c);
+  const b=await c.req.json<Record<string,unknown>>();
+  return c.json({success:true,...await startWageAudit(c.env.DB,c.req.param('id'),str(b.operation_id,'رقم العملية',{min:8,max:80}),c.get('user')!.id)});
+});
+adminFinancePeopleRoutes.get('/staff/:id/audits',async c=>{
+  ownerOnly(c);
+  if(!await wageAuditInstalled(c.env.DB))return c.json({success:true,runs:[]});
+  const runs=await c.env.DB.prepare('SELECT * FROM finance_wage_audit_runs WHERE staff_id=? ORDER BY created_at DESC LIMIT 20').bind(c.req.param('id')).all();
+  return c.json({success:true,runs:runs.results??[]});
+});
+adminFinancePeopleRoutes.post('/audit/:run/continue',async c=>{ownerOnly(c);return c.json({success:true,run:await continueWageAudit(c.env.DB,c.req.param('run'))});});
+adminFinancePeopleRoutes.get('/audit/:run',async c=>{ownerOnly(c);return c.json({success:true,...await readWageAudit(c.env.DB,c.req.param('run'))});});
+adminFinancePeopleRoutes.post('/audit/:run/apply',async c=>{
+  ownerOnly(c);
+  const b=await c.req.json<Record<string,unknown>>();
+  if(!Array.isArray(b.items)||b.items.length>200)throw badRequest('قائمة الملاحظات غير صحيحة');
+  const items=b.items.map((x:Record<string,unknown>)=>({finding_id:str(x?.finding_id,'الملاحظة',{max:80}),action:x?.action==='dismiss'?'dismiss' as const:'approve' as const,net_overpayment:x?.net_overpayment===true}));
+  return c.json({success:true,...await applyWageAudit(c.env.DB,c.req.param('run'),str(b.operation_id,'رقم العملية',{min:8,max:80}),items,c.get('user')!.id)});
+});
 /** WAGE SETTLEMENT (owner 2026-11-10; DECISIONS row 306): one agreed amount still
  * owed for every order an employee earned on before `through_day`
  * (worker/lib/staffSettlement.ts). `preview: true` answers what would change
@@ -180,9 +205,11 @@ adminFinancePeopleRoutes.get('/withdrawals',async(c)=>{
   const reportRange=financeRange(c.req.query()),args=[state,state,state,...financeRangeArgs(reportRange)];
   const filter=`(?='' OR (?='open' AND w.state IN('requested','approved','part_paid')) OR w.state=?) AND ${inFinanceRangeSql("date(w.created_at,'+3 hours')")}`;
   const [rows,totals]=await Promise.all([
-    c.env.DB.prepare(`SELECT w.*,u.name AS user_name,u.email AS email FROM finance_withdrawals w JOIN users u ON u.id=w.user_id WHERE ${filter} ORDER BY CASE WHEN w.state IN ('requested','approved','part_paid') THEN 0 ELSE 1 END,w.created_at DESC,w.id LIMIT 100 OFFSET ?`).bind(...args,offset).all(),
+    c.env.DB.prepare(`SELECT w.*,u.name AS user_name,u.email AS email,${WITHDRAWAL_KINDS_SQL} AS source_kinds FROM finance_withdrawals w JOIN users u ON u.id=w.user_id WHERE ${filter} ORDER BY CASE WHEN w.state IN ('requested','approved','part_paid') THEN 0 ELSE 1 END,w.created_at DESC,w.id LIMIT 100 OFFSET ?`).bind(...args,offset).all<Record<string,unknown>>(),
     c.env.DB.prepare(`SELECT COUNT(*) AS count,COALESCE(SUM(w.amount_iqd),0) AS requested_iqd,COALESCE(SUM(w.paid_iqd),0) AS paid_iqd,COALESCE(SUM(CASE WHEN w.state IN('requested','approved','part_paid') THEN w.amount_iqd-w.paid_iqd ELSE 0 END),0) AS held_iqd FROM finance_withdrawals w WHERE ${filter}`).bind(...args).first()]);
-  return c.json({success:true,withdrawals:rows.results??[],totals,offset,range:reportRange});
+  // WALLETS (DECISIONS row 379): each request says which wallet it draws on; a legacy one reads it from its allocations.
+  const withdrawals=(rows.results??[]).map(({source_kinds,...w})=>({...w,wallet:withdrawalWallet(w as {wallet?:string|null;balance_type?:string},String(source_kinds??'').split(',').filter(Boolean))}));
+  return c.json({success:true,withdrawals,totals,offset,range:reportRange});
 });
 for(const action of ['approve','reject'] as const)adminFinancePeopleRoutes.post(`/withdrawals/:id/${action}`,async(c)=>{
   const actor=c.get('user')!;await requireCapability(c.env,actor,'pay');

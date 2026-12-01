@@ -48,6 +48,8 @@ const legacyFingerprintSql = `json_array(
  (SELECT json_group_array(json_array(s.adjustment_id,s.allocation_id,s.unit_delta_iqd)) FROM lot_cost_adjustment_shares s JOIN order_item_inventory_allocations a ON a.id=s.allocation_id WHERE a.order_id=?1),
  (SELECT json_group_array(json_array(e.return_case_id,e.allocation_id,e.qty,r.state)) FROM stock_return_lot_evidence e JOIN return_cases r ON r.id=e.return_case_id WHERE r.order_id=?1))`;
 const fingerprintSql = participantNetFingerprintSql(legacyFingerprintSql,'?1');
+/** The order's investor source fingerprint (`?1` = the order id); tests freeze it into a result's snapshot. */
+export const investorFingerprintSql = fingerprintSql;
 async function fingerprint(db: D1Database, orderId: string) { return (await db.prepare(`SELECT ${fingerprintSql} AS value`).bind(orderId).first<{ value: string }>())!.value; }
 /** A sale taken back after losing its delivery (DECISIONS row 308): its zero is
  * settled for as long as the order stays undelivered, whatever else changes. */
@@ -222,10 +224,14 @@ export function planInvestorSources(db: D1Database, contract: InvestmentContract
 export function investorHeldPartSql(kindSql = 'e.kind', contractSql = 'e.contract_id') {
   return `COALESCE((SELECT SUM(CASE WHEN ${kindSql}='investor_profit' THEN hr.profit_iqd ELSE hr.capital_iqd END)
     FROM investor_allocation_results hr JOIN order_item_inventory_allocations ha ON ha.id=hr.allocation_id
-    WHERE hr.contract_id=${contractSql} AND hr.eligible=1 AND hr.pending=0 AND (
-      json_extract(hr.snapshot,'$.source_fingerprint') IS NOT (${fingerprintSql.replace(/\?1/g, 'ha.order_id')})
-      OR EXISTS(SELECT 1 FROM finance_posting_errors hpe WHERE hpe.order_id=ha.order_id)
-      OR ${investorEmploymentPendingSql(contractSql, kindSql, 'ha.order_id')})),0)`;
+    WHERE hr.contract_id=${contractSql} AND hr.eligible=1 AND hr.pending=0 AND ${investorResultHeldSql('hr', 'ha', kindSql, contractSql)}),0)`;
+}
+/** One settled allocation result whose order is being redone (the condition above). The wallets' hold
+ * (financeParticipants.ts) skips these so a sale is never held twice. */
+export function investorResultHeldSql(hr: string, ha: string, kindSql: string, contractSql: string) {
+  return `(json_extract(${hr}.snapshot,'$.source_fingerprint') IS NOT (${fingerprintSql.replace(/\?1/g, `${ha}.order_id`)})
+      OR EXISTS(SELECT 1 FROM finance_posting_errors hpe WHERE hpe.order_id=${ha}.order_id)
+      OR ${investorEmploymentPendingSql(contractSql, kindSql, `${ha}.order_id`)})`;
 }
 /** A loss-sharing contract's capital waits as a whole while anything in it is unresolved. */
 export function investorWholeHoldSql(kindSql = 'e.kind', contractSql = 'e.contract_id') {

@@ -26,8 +26,12 @@ financeEarningsRoutes.post('/withdrawals', async (c) => {
   const b=await c.req.json<Record<string,unknown>>();
   const type=b.balance_type??'earnings';
   if(type!=='earnings'&&type!=='capital'&&type!=='all')throw badRequest('اختر أرباحًا أو رأس مال مستردًا');
+  // WALLETS (DECISIONS row 379): the work wallet or the investor wallet, never both in one request.
+  let wallet:'work'|'investor'|undefined;
+  if(b.wallet==='work'||b.wallet==='investor')wallet=b.wallet;
+  else if(b.wallet!==undefined&&b.wallet!==null)throw badRequest('اختر محفظة العمل أو محفظة الاستثمار');
   return c.json({success:true,...await requestWithdrawal(c.env,c.get('user')!.id,
-    str(b.operation_id,'رقم العملية',{min:8,max:80}),whole(b.amount_iqd,'مبلغ السحب',1),type)});
+    str(b.operation_id,'رقم العملية',{min:8,max:80}),whole(b.amount_iqd,'مبلغ السحب',1),type,wallet)});
 });
 financeEarningsRoutes.post('/withdrawals/:id/cancel',async(c)=>{
   await rateLimit(c,'finance-earnings-cancel',30,3600);
