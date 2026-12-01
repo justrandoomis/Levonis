@@ -36,7 +36,7 @@
  * Never throws to the cron: every failure is a result on its link or a console line.
  */
 import type { Env } from '../types';
-import { guardedFetchBytes } from '../fetchGuard';
+import { guardedFetchBytes, GuardedFetchError } from '../fetchGuard';
 import { applyInventory } from '../inventory';
 import { purgeCatalogueFromJob } from '../edgePolicy';
 import { desiredFor, evaluateDesired, loadV2Read, parseV2Wire, storedMethodOf, v2PriceKey } from '../pricingEngine/v2/api';
@@ -196,6 +196,8 @@ export interface SyncReport {
   links: number;
   /** Per source (and collection): 'ok' (read to its last page), 'partial' (stopped at the page cap), or 'unreadable'. */
   feeds: Record<string, 'ok' | 'partial' | 'unreadable'>;
+  /** Why a feed was unreadable, per key: a fetch-guard code with the HTTP status when there is one (HTTP_ERROR_429, FETCH_TIMEOUT, BAD_REDIRECT, …), or `parse:<content-type>`. Diagnosis only — no body, no URL. */
+  feed_errors?: Record<string, string>;
   results: Array<{ product_id: string; result: LinkResult; feed_price_iqd: number | null; available: boolean | null; price_iqd: number | null; price_written: boolean; stock_moved: number }>;
 }
 
@@ -225,7 +227,8 @@ export async function loadFeedLinks(db: D1Database, opts: { enabledOnly?: boolea
  * One supplier's catalogue (or one collection of it), or null when any page could not be read. A page
  * shorter than the page size is the last one, so a small collection costs one request.
  */
-export async function readFeed(source: FeedSource, fetcher?: typeof fetch, collection: string | null = null): Promise<FeedIndex | null> {
+/** `why`, when given, receives the reason a page could not be read (see SyncReport.feed_errors). */
+export async function readFeed(source: FeedSource, fetcher?: typeof fetch, collection: string | null = null, why?: { reason?: string }): Promise<FeedIndex | null> {
   const host = FEED_SOURCES[source];
   const pages: FeedProduct[][] = [];
   for (let page = 1; page <= FEED_MAX_PAGES; page++) {
@@ -240,13 +243,19 @@ export async function readFeed(source: FeedSource, fetcher?: typeof fetch, colle
         allowHost: (h) => h.toLowerCase() === host,
         allowUrl: (u) => u.protocol === 'https:' && !u.port,
       });
-      if (!got.response.ok) return null;
+      if (!got.response.ok) {
+        if (why) why.reason = `http_${got.response.status}`;
+        return null;
+      }
       text = new TextDecoder().decode(got.bytes);
-    } catch {
+      if (why) why.reason = `parse:${(got.response.headers.get('content-type') ?? 'none').split(';')[0]!.trim().slice(0, 40)}`;
+    } catch (e) {
+      if (why) why.reason = e instanceof GuardedFetchError ? `${e.code}${e.status ? `_${e.status}` : ''}` : e instanceof Error ? e.name : 'error';
       return null;
     }
     const products = parseFeedPage(text);
     if (!products) return null;
+    if (why) why.reason = undefined;
     if (!products.length) return indexFeed(pages, true);
     pages.push(products);
     if (products.length < FEED_PAGE_LIMIT) return indexFeed(pages, true);
@@ -323,9 +332,14 @@ export async function runSupplierFeedSync(env: Env, opts: { fetcher?: typeof fet
   for (const link of links) {
     const key = feedKey(link);
     if (feeds.has(key) || !isFeedSource(link.source)) continue;
-    const feed = await readFeed(link.source, opts.fetcher, link.collection ?? null);
+    const why: { reason?: string } = {};
+    const feed = await readFeed(link.source, opts.fetcher, link.collection ?? null, why);
     feeds.set(key, feed);
     report.feeds[key] = feed === null ? 'unreadable' : feed.complete ? 'ok' : 'partial';
+    if (feed === null) {
+      (report.feed_errors ??= {})[key] = why.reason ?? 'unknown';
+      console.error('supplier feed: unreadable:', key, why.reason ?? 'unknown');
+    }
   }
 
   const nowIso = (opts.now ?? new Date()).toISOString();

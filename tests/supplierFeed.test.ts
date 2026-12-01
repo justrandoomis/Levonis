@@ -197,6 +197,7 @@ test('a feed that cannot be read changes nothing; a product gone from a COMPLETE
   assert.equal(freeOf(raw), 20);
   const refused = await runSupplierFeedSync(env, { fetcher: shop([], { fail: true }).fetcher });
   assert.deepEqual(refused.feeds, { 'alnashir/ups_getx': 'unreadable' });
+  assert.deepEqual(refused.feed_errors, { 'alnashir/ups_getx': 'HTTP_ERROR_429' }, 'the run report says why the feed was unreadable');
   assert.equal(refused.results.length, 0);
   assert.equal(freeOf(raw), 20, 'a refused read is not a sold-out product');
   const gone = await runSupplierFeedSync(env, { fetcher: shop([{ id: 9, handle: 'something-else', price: '1000', available: true }]).fetcher });
