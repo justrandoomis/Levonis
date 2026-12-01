@@ -142,6 +142,14 @@ export default {
       writes: 'a task status and a staff note on order_service_tasks; no money, no cost',
       routes: {
         'POST /:id/done': { cls: 'op', noBody: 'needs a real task id; the empty body is refused 404 for an unknown one' },
+        // Stage 2 (0248; DECISIONS row 373): who does a task and the inspection report — names and shares, no money.
+        // Approving work and releasing a failed inspection are refused inside for anyone but the owner (canManageServiceWork).
+        'GET /staff': 'op',
+        'POST /:id/assign': { cls: 'op', noBody: 'needs a real task id; the empty body is refused 404 for an unknown one' },
+        'POST /:id/claim': { cls: 'op', noBody: 'needs a real task id; the empty body is refused 404 for an unknown one' },
+        'POST /:id/start': { cls: 'op', noBody: 'needs a real task id; the empty body is refused 404 for an unknown one' },
+        'POST /:id/inspection': { cls: 'op', noBody: 'needs a real task id; the empty body is refused 404 for an unknown one' },
+        'POST /:id/override': { cls: 'op', noBody: 'needs a real task id; the empty body is refused 404 for an unknown one' },
       },
     },
     {

@@ -319,7 +319,7 @@ export async function reviewTasks(env: Env, actor: SessionUser, taskIds: string[
     try {
       await db.batch([
         db.prepare('INSERT INTO service_task_reviews(id,task_id,order_id,decision,note,actor_id,created_at) VALUES (?,?,?,?,?,?,?)').bind(newId('srev'), id, String(t.order_id), decision, note, actor.id, new Date().toISOString()),
-        ...(await auditStatements(db, actor.id, `order_service_task.${decision}`, String(t.order_id), { task_id: id, note })).statements,
+        ...(await auditStatements(db, actor.id, decision === 'approved' ? 'order_service_task.approved' : 'order_service_task.rejected', String(t.order_id), { task_id: id, note })).statements,
       ]);
       out.push({ task_id: id, ok: true });
       orders.add(String(t.order_id));

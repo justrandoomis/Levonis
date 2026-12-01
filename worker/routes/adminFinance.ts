@@ -120,7 +120,7 @@ const nowIso = () => new Date().toISOString();
  */
 async function ensureDefaultCategories(c: Context<AppContext>): Promise<void> {
   const existing = await c.env.DB.prepare(
-    "SELECT COUNT(*) AS n FROM expense_categories WHERE id NOT IN ('exp_owner_marketing','finance_staff_wages','exp_warranty_claims','exp_care_claims')"
+    "SELECT COUNT(*) AS n FROM expense_categories WHERE id NOT IN ('exp_owner_marketing','finance_staff_wages','exp_warranty_claims','exp_care_claims','exp_service_commissions')"
   ).first<{ n: number }>();
   if ((existing?.n ?? 0) > 0) return;
   if (await c.env.DB.prepare("SELECT 1 FROM audit_log WHERE action='finance.expense_category.seed' AND target='expense_categories' LIMIT 1").first()) return;

@@ -181,6 +181,13 @@ export default {
         'GET /settings': 'cost_read',
         'POST /funds': 'cost_write',
         'POST /funds/:id/rules': 'cost_write',
+        // Stage 2 (0248; DECISIONS row 373): employee commissions, their approvals, payouts and statements.
+        'GET /commissions': 'cost_read',
+        'GET /commissions/approvals': 'cost_read',
+        'POST /commissions/approve': 'cost_write',
+        'POST /commissions/payouts': 'cost_write',
+        'GET /commissions/statement.xlsx': 'cost_read',
+        'GET /commissions/statement/print': 'cost_read',
       },
     },
   ],

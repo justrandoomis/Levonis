@@ -86,6 +86,8 @@ const TRAIL: Record<string, string[] | { none: string }> = {
   '/api/finance-earnings POST /withdrawals': ['finance.withdrawal_requested'],
   '/api/admin/service-funds POST /funds': ['service_funds.fund_created'],
   '/api/admin/service-funds POST /funds/:id/rules': ['service_funds.rule_versioned'],
+  '/api/admin/service-funds POST /commissions/approve': ['order_service_task.approved', 'order_service_task.rejected'],
+  '/api/admin/service-funds POST /commissions/payouts': ['service_commission.paid'],
   '/api/finance-earnings POST /withdrawals/:id/cancel': ['finance.withdrawal_cancelled'],
 };
 

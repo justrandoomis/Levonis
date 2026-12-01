@@ -265,6 +265,8 @@ export const TABLE_OWNER_ENTRIES: ReadonlyArray<readonly [string, Owner]> = [
     // per-order fingerprint — a sub-ledger of the revenue the journal already holds.
     'service_funds', 'service_definitions', 'service_fund_rule_versions', 'order_service_allocations',
     'service_fund_transactions', 'service_fund_order_state',
+    // 0248 (stage 2): task people, reviews, inspection reports and evidence, employee commissions.
+    'service_task_assignments', 'service_task_reviews', 'service_inspection_reports', 'service_inspection_files', 'service_commissions',
     // Investor defaults are separate from immutable funded-purchase agreements.
     'investment_profiles', 'investment_profile_history', 'investment_legacy_links',
     'purchase_investor_agreements', 'purchase_investor_allocations', 'purchase_investor_receipts', 'purchase_investor_lot_capital',
