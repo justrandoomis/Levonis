@@ -69,6 +69,8 @@ const ALLOWED_RAW: Record<string, Record<string, string>> = {
   'src/components/reviews/ReviewSection.tsx': { 'p.url': "the reviewer's own unpublished photos (private until published)", 'igShot.url': 'private evidence of an Instagram post' },
   'src/components/tradeIn/parts.tsx': { 'photo.url': 'private trade-in photographs being uploaded' },
   'src/components/warranty/ClaimForms.tsx': { 'a.url': 'a private warranty-claim attachment' },
+  // 0248 (stage 2): the customer's pre-shipping inspection photos — private claims-door files, served whole after the access check.
+  'src/components/orders/InspectionReport.tsx': { 'p.url': 'a private inspection photo of the customer’s own order' },
   'src/components/warranty/ClaimThreadOverlay.tsx': { 'ev.url': 'private warranty evidence', 'msg.file_url': 'a private claim-thread file' },
   'src/pages/Chat.tsx': { fileUrl: 'a private chat attachment' },
   'src/pages/Support.tsx': { 'm.file_url': 'a private support attachment', 'a.url': 'a private support-assistant attachment (assist/<uid>/…, 0209)' },
