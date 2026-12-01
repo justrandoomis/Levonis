@@ -270,6 +270,8 @@ export const TABLE_OWNER_ENTRIES: ReadonlyArray<readonly [string, Owner]> = [
     'service_fund_transactions', 'service_fund_order_state',
     // 0248 (stage 2): task people, reviews, inspection reports and evidence, employee commissions.
     'service_task_assignments', 'service_task_reviews', 'service_inspection_reports', 'service_inspection_files', 'service_commissions',
+    // 0249 (DECISIONS row 379): the wallets' hold policies and the owner's wage audit (runs, findings, approved corrections).
+    'finance_hold_policies', 'finance_wage_audit_runs', 'finance_wage_audit_findings', 'finance_wage_audit_corrections',
     // Investor defaults are separate from immutable funded-purchase agreements.
     'investment_profiles', 'investment_profile_history', 'investment_legacy_links',
     'purchase_investor_agreements', 'purchase_investor_allocations', 'purchase_investor_receipts', 'purchase_investor_lot_capital',

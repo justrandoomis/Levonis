@@ -136,6 +136,12 @@ export default {
         'POST /staff/:id/reconcile': 'cost_write',
         'POST /staff/:id/recheck': 'cost_write',
         'POST /staff/:id/settle': 'cost_write',
+        // The owner's wage audit (DECISIONS row 379): a dry run, its pages, its report, the owner's decisions.
+        'POST /staff/:id/audit': 'cost_write',
+        'GET /staff/:id/audits': 'cost_read',
+        'POST /audit/:run/continue': 'cost_write',
+        'GET /audit/:run': 'cost_read',
+        'POST /audit/:run/apply': 'cost_write',
         'GET /people': 'cost_read',
         'GET /accounts/:id/earnings': 'cost_read',
         'GET /withdrawals': 'cost_read',
