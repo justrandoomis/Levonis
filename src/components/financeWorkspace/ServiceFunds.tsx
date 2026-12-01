@@ -43,14 +43,15 @@ const errorText = (e: unknown) => e instanceof ApiError || e instanceof Error ? 
 export type TxnFilter = { fund?: string; kind?: string; order?: string };
 
 function useRead<T>(path: string | null, revision: number) {
-  const [state, setState] = useState<{ data: T | null; error: string | null; busy: boolean }>({ data: null, error: null, busy: !!path });
+  // `path`: the read the data answers — a page that pages (the movements) takes only the answer to what it asked.
+  const [state, setState] = useState<{ data: T | null; error: string | null; busy: boolean; path: string | null }>({ data: null, error: null, busy: !!path, path: null });
   useEffect(() => {
     if (!path) return;
     const controller = new AbortController();
     setState((s) => ({ ...s, busy: true, error: null }));
     api.get<T>(path, { signal: controller.signal })
-      .then((data) => { if (!controller.signal.aborted) setState({ data, error: null, busy: false }); })
-      .catch((e) => { if (!controller.signal.aborted) setState({ data: null, error: errorText(e), busy: false }); });
+      .then((data) => { if (!controller.signal.aborted) setState({ data, error: null, busy: false, path }); })
+      .catch((e) => { if (!controller.signal.aborted) setState({ data: null, error: errorText(e), busy: false, path }); });
     return () => controller.abort();
   }, [path, revision]);
   return state;
@@ -183,8 +184,11 @@ function Transactions({ from, to, revision, filter, onFilter, openOrder, loading
   const overview = useRead<Overview>(`${FUNDS_API}/overview?from=${from}&to=${to}`, revision);
   const query = `from=${from}&to=${to}${filter.fund ? `&fund=${encodeURIComponent(filter.fund)}` : ''}${filter.kind ? `&kind=${filter.kind}` : ''}${filter.order ? `&order=${encodeURIComponent(filter.order)}` : ''}`;
   useEffect(() => { setOffset(0); setRows([]); }, [query, revision]);
-  const read = useRead<TxnPage>(`${FUNDS_API}/transactions?${query}&offset=${offset}`, revision);
-  useEffect(() => { if (read.data) setRows((prev) => offset === 0 ? read.data!.rows : [...prev, ...read.data!.rows.filter((r) => !prev.some((p) => p.id === r.id))]); }, [read.data, offset]);
+  const path = `${FUNDS_API}/transactions?${query}&offset=${offset}`;
+  const read = useRead<TxnPage>(path, revision);
+  // Only the answer to this filter and this page: an older answer never shows as the new filter's first page.
+  const current = read.path === path && !read.busy;
+  useEffect(() => { if (current && read.data) setRows((prev) => offset === 0 ? read.data!.rows : [...prev, ...read.data!.rows.filter((r) => !prev.some((p) => p.id === r.id))]); }, [current, read.data, offset]);
   const funds = useMemo(() => overview.data?.funds ?? [], [overview.data]);
   const nameOf = useMemo(() => new Map(funds.map((f) => [f.id, fundName(f, lang as L)])), [funds, lang]);
   const kinds = ['collection', 'refunds', 'refund', 'reversal', 'expense', 'release', 'transfer', 'adjustment'];
@@ -200,7 +204,7 @@ function Transactions({ from, to, revision, filter, onFilter, openOrder, loading
         <input className="fw-input" dir="ltr" placeholder={sf(loc, 'orderSearch')} aria-label={sf(loc, 'orderSearch')} value={orderDraft} onChange={(e) => setOrderDraft(e.target.value)} />
       </form>
     </div>
-    {read.error ? <Failed error={read.error} /> : !read.data && !rows.length ? loading : !rows.length ? <Empty title={sf(loc, 'noMoves')} text={sf(loc, 'noMovesText')} /> : <>
+    {read.error ? <Failed error={read.error} /> : !current && !rows.length ? loading : !rows.length ? <Empty title={sf(loc, 'noMoves')} text={sf(loc, 'noMovesText')} /> : <>
       <div className="fw-table-wrap"><table className="fw-table fw-report" data-funds-txns>
         <thead><tr><th>{sf(loc, 'colDay')}</th><th className="fw-start">{sf(loc, 'colFund')}</th><th className="fw-start">{sf(loc, 'colKind')}</th><th className="fw-start">{sf(loc, 'colOrder')}</th><th className="fw-start">{sf(loc, 'colService')}</th><th>{sf(loc, 'colAmount')}</th></tr></thead>
         <tbody>{rows.map((r) => <tr key={r.id}>

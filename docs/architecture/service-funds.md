@@ -79,7 +79,7 @@ deleted only with a cancelled order that never collected (`orderDeletion.ts`, tr
 **Collected** = the order is `delivered` and its collections cover it: non-bank collections ≥ `due_on_delivery_iqd`
 and bank collections ≥ `gini_paid_iqd − gini refunds` (wallet / points are paid at checkout). Then each allocation's
 target = the services' share of what the line RETAINS (`splitServicedLine` arithmetic: after coupons, points, price
-changes and refunds), else 0. The sync appends `target − current` under `sf:<allocation>:<n>`, fenced on the balance it
+changes and refunds), else 0. The sync appends `target − current` under `sf:<line>:<service>:<n>`, fenced on the balance it
 was computed from — re-runs, duplicate webhooks and concurrent ticks write nothing twice. Days: a collection is dated
 the day the order became paid (latest of delivery and last collection), a refund its refund day, a reversal today.
 

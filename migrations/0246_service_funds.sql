@@ -165,6 +165,9 @@ END;
 -- The minute tick's discovery: the serviced lines only (a few hundred among every order line), so an idle tick reads
 -- an index, not the whole order_items table.
 CREATE INDEX IF NOT EXISTS idx_order_items_serviced ON order_items(order_id) WHERE services_snapshot IS NOT NULL;
+-- The fingerprint and the paid test read an order's collections and refund facts; neither table had an order index.
+CREATE INDEX IF NOT EXISTS idx_finance_collections_order ON finance_collections(order_id);
+CREATE INDEX IF NOT EXISTS idx_finance_refund_facts_order ON finance_refund_facts(order_id);
 
 CREATE TABLE IF NOT EXISTS service_fund_order_state (
   order_id TEXT PRIMARY KEY REFERENCES orders(id),

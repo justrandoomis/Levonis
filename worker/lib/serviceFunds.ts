@@ -212,7 +212,10 @@ export async function syncOrderServiceFunds(db: D1Database, orderId: string, opt
   // The fingerprint is read BEFORE the order, so a change landing in between is seen by the next tick.
   const fp = ownRead ? (await db.prepare(`SELECT ${fundFingerprintSql('o')} fp FROM orders o WHERE o.id=?`).bind(orderId).first<{ fp: string }>())?.fp ?? null : null;
   const remember = (statements: D1PreparedStatement[]) => {
-    if (ownRead && fp !== null) statements.push(db.prepare(`INSERT INTO service_fund_order_state(order_id,fingerprint,synced_at) VALUES (?,?,?)
+    // A run on the caller's read (it may be older than a change that landed since) forgets the fingerprint, so the
+    // minute tick always checks the order once more with a read of its own.
+    if (!ownRead) statements.push(db.prepare('DELETE FROM service_fund_order_state WHERE order_id=?').bind(orderId));
+    else if (fp !== null) statements.push(db.prepare(`INSERT INTO service_fund_order_state(order_id,fingerprint,synced_at) VALUES (?,?,?)
       ON CONFLICT(order_id) DO UPDATE SET fingerprint=excluded.fingerprint,synced_at=excluded.synced_at`).bind(orderId, fp, new Date().toISOString()));
     return statements;
   };
@@ -259,15 +262,19 @@ export async function syncOrderServiceFunds(db: D1Database, orderId: string, opt
     if (!delta) continue;
     const [itemId, service] = key.split('|');
     const kind: FundTxnKind = delta > 0 ? 'collection' : cancelled || !result.paid ? 'reversal' : 'refund';
-    const day = kind === 'collection' ? paidDay : kind === 'refund' ? state.last_refund_day ?? today : today;
+    // The first collection is dated the day the order became paid; every later change the day it is seen.
+    const day = kind === 'collection' && a.moves === 0 ? paidDay : today;
     const note = kind === 'collection' ? 'order paid' : kind === 'refund' ? 'line refunded' : cancelled ? 'order cancelled' : 'collection undone';
     // Fenced on the balance the delta was computed from; the event key is the allocation's next movement.
     statements.push(db.prepare(`INSERT OR IGNORE INTO service_fund_transactions(id,fund_id,kind,amount_iqd,order_id,order_item_id,allocation_id,service_key,event_key,reversal_of,txn_day,note,actor_id,created_at)
-      SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,
-        CASE WHEN ?3='reversal' THEN (SELECT id FROM service_fund_transactions WHERE allocation_id=?7 AND kind='collection' ORDER BY created_at DESC,id DESC LIMIT 1) END,
+      SELECT ?1,x.fund_id,?3,?4,?5,?6,x.id,?8,?9,
+        CASE WHEN ?3='reversal' THEN (SELECT id FROM service_fund_transactions WHERE allocation_id=x.id AND kind='collection' ORDER BY created_at DESC,id DESC LIMIT 1) END,
         ?10,?11,?12,?13
-      WHERE COALESCE((SELECT SUM(amount_iqd) FROM service_fund_transactions WHERE allocation_id=?7 AND kind IN ('collection','refund','reversal')),0)=?14`)
-      .bind(newId('sftx'), a.fund_id, kind, delta, orderId, itemId, a.id, service, `sf:${a.id}:${a.moves + 1}`, day, note, opts.actor ?? null, now, a.collected));
+      FROM order_service_allocations x WHERE x.order_item_id=?6 AND x.service_key=?8
+        AND COALESCE((SELECT SUM(amount_iqd) FROM service_fund_transactions WHERE allocation_id=x.id AND kind IN ('collection','refund','reversal')),0)=?14`)
+      // The allocation is found by (line, service), never by the id this run planned: a run that lost the race to
+      // write it still moves the one that exists. The key is the line's service and its next movement.
+      .bind(newId('sftx'), a.fund_id, kind, delta, orderId, itemId, a.id, service, `sf:${itemId}:${service}:${a.moves + 1}`, day, note, opts.actor ?? null, now, a.collected));
     result.movements++;
   }
   remember(statements);

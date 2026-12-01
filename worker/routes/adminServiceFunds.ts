@@ -16,7 +16,7 @@
  */
 import { Hono } from 'hono';
 import type { AppContext } from '../lib/types';
-import { badRequest, notFound, requireAdmin } from '../lib/http';
+import { badRequest, conflict, notFound, requireAdmin } from '../lib/http';
 import { requireCostRead } from '../lib/costAccess';
 import { limitByMethod } from '../lib/ratelimit';
 import { auditStatements } from '../lib/audit';
@@ -44,10 +44,9 @@ const RULE_COLUMNS = 'r.id,r.fund_id,r.version,r.employee_pct,r.levonis_pct,r.re
 /** The latest version of each fund's rule: what a new order takes. */
 const CURRENT_RULES_SQL = `SELECT ${RULE_COLUMNS} FROM service_fund_rule_versions r
   WHERE r.version=(SELECT MAX(x.version) FROM service_fund_rule_versions x WHERE x.fund_id=r.fund_id)`;
-/** An allocation still EXPECTED: its order is not cancelled, nothing is collected on it now, and it was never refunded. */
-const EXPECTED_SQL = `o.status<>'cancelled'
-  AND COALESCE((SELECT SUM(t.amount_iqd) FROM service_fund_transactions t WHERE t.allocation_id=a.id AND t.kind IN ('collection','refund','reversal')),0)=0
-  AND NOT EXISTS (SELECT 1 FROM service_fund_transactions t WHERE t.allocation_id=a.id AND t.kind='refund')`;
+/** An allocation still EXPECTED: it earmarks money, its order is not cancelled, and no money ever moved on it. */
+const EXPECTED_SQL = `a.allocated_iqd>0 AND o.status<>'cancelled'
+  AND NOT EXISTS (SELECT 1 FROM service_fund_transactions t WHERE t.allocation_id=a.id)`;
 
 interface FundFigures {
   collected_iqd: number; refunds_iqd: number; expenses_iqd: number; other_iqd: number; net_iqd: number; movements: number;
@@ -214,12 +213,17 @@ adminServiceFundsRoutes.post('/funds', async (c) => {
   const rule = parseRule({ employee_pct: 0, levonis_pct: 100, reserve_pct: 0, basis: 'gross', note: 'custom fund' });
   const sort = n((await db.prepare('SELECT COALESCE(MAX(sort),100) m FROM service_funds').first<Row>())?.m) + 10;
   const audit = await auditStatements(db, actor.id, 'service_funds.fund_created', id, { code, names, rule });
+  const already = (e: unknown) => /UNIQUE|PRIMARY KEY|constraint/i.test(e instanceof Error ? e.message : String(e));
+  // Two taps at the same instant: the second meets the first's row and is the same fund.
   await db.batch([
     db.prepare(`INSERT INTO service_funds(id,code,kind,name_ar,name_en,name_ckb,active,sort,created_by,created_at) VALUES (?,?,'custom',?,?,?,1,?,?,?)`)
       .bind(id, code, names.ar, names.en, names.ckb, sort, actor.id, now),
     ruleInsert(db, `sfrule_c${request}_1`, id, rule, actor.id, now),
     ...audit.statements,
-  ]);
+  ]).catch(async (e) => {
+    if (already(e) && await db.prepare('SELECT 1 FROM service_funds WHERE id=?').bind(id).first()) return null;
+    throw e;
+  });
   return c.json({ success: true, already: false, id });
 });
 
@@ -238,7 +242,12 @@ adminServiceFundsRoutes.post('/funds/:id/rules', async (c) => {
     return c.json({ success: true, already: true, version: n(current.version) });
   const id = `sfrule_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`, now = new Date().toISOString();
   const audit = await auditStatements(db, actor.id, 'service_funds.rule_versioned', fundId, { from_version: current ? n(current.version) : null, rule });
-  await db.batch([ruleInsert(db, id, fundId, rule, actor.id, now), ...audit.statements]);
+  try { await db.batch([ruleInsert(db, id, fundId, rule, actor.id, now), ...audit.statements]); }
+  catch (e) {
+    // Two saves at once both took the next version number: the second is refused, the first stands.
+    if (/UNIQUE/i.test(e instanceof Error ? e.message : String(e))) throw conflict('حُفظ إصدار آخر للتو؛ أعد فتح القاعدة', 'FUND_RULE_RACE');
+    throw e;
+  }
   const saved = await db.prepare('SELECT version FROM service_fund_rule_versions WHERE id=?').bind(id).first<Row>();
   return c.json({ success: true, already: false, id, version: n(saved?.version) });
 });

@@ -240,6 +240,7 @@ test('the backfill: the minute tick allocates every serviced order since 2026-11
   // A change of an order (its cash collected) reopens just that order.
   await post(w.app, '/f/collections', { operation_id: crypto.randomUUID(), order_id: 'cod', payer: 'courier', amount_iqd: 1_007_000 });
   assert.equal(w.held('cod'), 7_000);
+  assert.equal(count(w.raw, "SELECT COUNT(*) n FROM service_fund_order_state WHERE order_id='cod'"), 0, 'the hook ran on its caller’s read: the tick checks again with its own');
   const tick = await drainServiceFunds(w.env, 10);
   assert.deepEqual(tick.map((r) => [r.order_id, r.movements]), [['cod', 0]], 'the tick confirms the order the hook already moved');
 });

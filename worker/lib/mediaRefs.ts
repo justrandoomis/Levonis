@@ -931,7 +931,7 @@ export const NON_MEDIA_COLUMNS: Readonly<Record<string, string>> = {
   // 0246 — the service funds sub-ledger: service codes and an idempotency key built from ids.
   'order_service_allocations.service_key': 'a printer service code (warranty / care / packaging / inspection / academy); no media',
   'service_definitions.service_key': 'a printer service code; no media',
-  'service_fund_transactions.event_key': 'an idempotency key (sf:<allocation id>:<n>); no media',
+  'service_fund_transactions.event_key': 'an idempotency key (sf:<order line id>:<service>:<n>); no media',
   'service_fund_transactions.service_key': 'a printer service code; no media',
   // 0234 — the warehouse's work for a printer line: codes and staff notes.
   'order_service_tasks.kind': 'a task kind code; no media',
