@@ -3050,6 +3050,9 @@ export function publicWithDisplayPrice(
     coarseStock
   );
   if (directStock !== null) out.direct_stock_available = directStock;
+  // DECISIONS row 378 (migration 0247): a product following a supplier that states in / out only — the
+  // count is the sync's stand-in, so the card says «متوفر الآن» without it. Absent column = 0.
+  if (directStock !== null && Number(row.stock_count_hidden ?? 0) === 1) out.stock_count_hidden = true;
   const levels: Array<{ optionId?: string; colorId?: string; sku?: SkuLevelSelection; twin?: true }> = [{}];
   const skuLevels = skuLevelSelections(doc, view);
   /**
@@ -3563,6 +3566,8 @@ const CARD_FIELDS = [
   // level. Cards render it only when positive; zero remains a truthful API
   // answer for a configured but exhausted shelf.
   'direct_stock_available',
+  // DECISIONS row 378: `true` when the count above is a supplier-feed stand-in (the card hides the number).
+  'stock_count_hidden',
   // Set alongside `offer` when a live window has a PLUS rung.
   'display_plus_iqd',
   // A live offer's struck before price and its «−N٪» (docs/ux/PRODUCT-DISCOUNT.md §8.1).

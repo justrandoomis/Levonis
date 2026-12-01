@@ -39,8 +39,15 @@ export const CRON_EVERY_FIFTEEN_MINUTES = '*/15 * * * *';
  */
 export const CRON_EVERY_SIX_HOURS = '0 */6 * * *';
 
+/**
+ * Twice an hour, off the quarter-hour marks (DECISIONS row 378): the supplier feed sync — a linked
+ * product's price and stock follow the supplier's public catalogue (worker/lib/supplierFeed/sync.ts).
+ * Its own invocation, so its D1 statements never share the fifteen-minute budget.
+ */
+export const CRON_SUPPLIER_FEED = '10,40 * * * *';
+
 /** The job sets scheduled() runs, one per known cron string. */
-export type CronJobs = 'minute' | 'quarter_hour' | 'fx';
+export type CronJobs = 'minute' | 'quarter_hour' | 'fx' | 'supplier_feed';
 
 /**
  * The exact-match dispatch table. A Map, not an object literal: a cron string
@@ -50,6 +57,7 @@ export const CRON_DISPATCH: ReadonlyMap<string, CronJobs> = new Map<string, Cron
   [CRON_EVERY_MINUTE, 'minute'],
   [CRON_EVERY_FIFTEEN_MINUTES, 'quarter_hour'],
   [CRON_EVERY_SIX_HOURS, 'fx'],
+  [CRON_SUPPLIER_FEED, 'supplier_feed'],
 ]);
 
 /**

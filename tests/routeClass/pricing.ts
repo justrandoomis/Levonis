@@ -333,6 +333,15 @@ export default {
           cls: 'cost_write',
           why: 'removes the estimate label (the whole product, or firm SKUs); refused while a type-default measure prices a SKU',
         },
+        // «متابعة المورّد» (DECISIONS row 378; worker/routes/adminSupplierFeed.ts): products that follow a supplier.
+        'GET /supplier-feed': { cls: 'cost_read', why: 'every supplier feed link: the supplier, its last price and availability, the discount and the free units' },
+        'PUT /supplier-feed/links/:product_id': {
+          cls: 'cost_write',
+          body: { source: 'alnashir', handle: 'rm-no-such-handle' },
+          why: 'links a product to a supplier product (handle, discount, stand-in units); the sync then follows its price and stock',
+        },
+        'DELETE /supplier-feed/links/:product_id': { cls: 'cost_write', why: 'the product stops following its supplier' },
+        'POST /supplier-feed/run': { cls: 'cost_write', why: 'syncs now: reads the supplier catalogue and writes the linked products’ prices and stock' },
       },
     },
   ],

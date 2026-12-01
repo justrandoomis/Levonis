@@ -225,6 +225,9 @@ export const OWNED_TABLES: OwnedTable[] = [
   // other sites, worthless without the product (the FK cascades too). Never a media column: an external
   // URL is not ours to delete.
   { table: 'product_supplier_links', by: { column: 'product_id' } },
+  // 0247 (DECISIONS row 378): the supplier feed link a product follows — the supplier's handle, its last
+  // price and availability; worthless without the product (the FK cascades too). No media column.
+  { table: 'supplier_feed_links', by: { column: 'product_id' } },
   // 0192: the owner's private component reference for a Combo / device (trade-in B.4 rules 2–4) —
   // worthless without the product it values.
   { table: 'trade_in_component_refs', by: { column: 'product_id' } },
@@ -1203,6 +1206,8 @@ const ENGINE_PRIVATE_TABLES: ReadonlySet<string> = new Set([
   'supplier_price_matches', 'supplier_price_manual', 'product_price_estimates', 'price_estimate_lines',
   // 0223: the owner's own supplier links — whether a product had any is supplier data too.
   'product_supplier_links',
+  // 0247: the supplier feed link (the supplier's price is the owner's cost, invariant I6).
+  'supplier_feed_links',
 ]);
 
 /**

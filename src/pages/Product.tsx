@@ -638,6 +638,8 @@ interface ProductDetail {
   description_images?: string[]; description_videos?: string[];
   how_to_use?: string; how_to_use_ar?: string; how_to_use_ckb?: string;
   brand?: string; stock?: number | null;
+  /** DECISIONS row 378: the product follows a supplier that states in / out only — no count is shown. */
+  stock_count_hidden?: boolean;
   spec_fields?: Record<string, string>;
   usage_guide?: {
     official_url: string;
@@ -3332,7 +3334,8 @@ export default function Product() {
     if (selectionPending) return !hasSelection ? s.inStock : ''; // No count from an unchosen SKU.
     if (!availability.stock.tracked) return s.untracked;
     const left = availability.stock.available ?? 0;
-    if (left > 0 && left <= 5) return s.lowStock.replace('{n}', String(left));
+    // DECISIONS row 378: a supplier-feed product has no real count — «متوفر» only, never «بقي N».
+    if (left > 0 && left <= 5 && !product?.stock_count_hidden) return s.lowStock.replace('{n}', String(left));
     // A tracked shelf at zero is not «متوفر». This branch was unreachable
     // while the note was gated on the raw server `mode` — the server never
     // resolves direct_sale at zero stock — and widening the gate to

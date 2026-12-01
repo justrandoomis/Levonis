@@ -14,6 +14,9 @@ import { cardAvailability, type CardProduct } from '../../lib/productCard';
  *   ○ طلب مسبق                   warning, hollow dot
  *   ● غير متوفر                  muted, grey dot
  *
+ * A product that follows a supplier stating in / out only (`stock_count_hidden`, DECISIONS row 378)
+ * shows «متوفر الآن» with no count.
+ *
  * It is plain text inside the card's link, so a screen reader hears it as part
  * of the link («…، متوفر الآن، 5 قطع»). The row is always drawn — empty when
  * the card was not told the product's sale types — so every card in a grid
@@ -41,7 +44,8 @@ export default function AvailabilityLine({ product, className = '' }: { product:
   }
 
   let qty = '';
-  if (a.state === 'available' && a.qty !== null) {
+  // DECISIONS row 378: a supplier that states in / out only — no count is shown, only «متوفر الآن».
+  if (a.state === 'available' && a.qty !== null && !product.stock_count_hidden) {
     const n = a.qty;
     // The same digits the price beside it is written in (formatIqd uses the
     // runtime's locale), so one card never mixes ٥ and 5.

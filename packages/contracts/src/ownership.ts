@@ -120,6 +120,9 @@ export const TABLE_OWNER_ENTRIES: ReadonlyArray<readonly [string, Owner]> = [
     // 0223 (docs/SMART_PRICING.md §3.10; DECISIONS row 293): the owner's own supplier links of a
     // product — written beside the supplier catalogue, by the same owner-only router.
     'product_supplier_links',
+    // 0247 (DECISIONS row 378): the supplier feed link a product follows — written by the same owner-only
+    // pricing router and by the supplier feed sync, which follows the supplier's price and stock.
+    'supplier_feed_links',
     // 0184 (owner brief 2026-10-10) — each catalogue product's verdict against
     // the one central list of required fields, and the owner's «hide
     // incomplete» hold. Derived from the product row and its pricing data, and

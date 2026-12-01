@@ -135,6 +135,7 @@ import { v2PublicationCounts } from '../lib/pricingEngine/v2/queue';
 import { procurementLinePricing } from '../lib/pricingEngine/v2/procurementLine';
 import { adminSupplierPricesRoutes } from './adminSupplierPrices';
 import { adminPriceEstimatesRoutes } from './adminPriceEstimates';
+import { adminSupplierFeedRoutes } from './adminSupplierFeed';
 
 export const adminPricingRoutes = new Hono<AppContext>();
 
@@ -157,6 +158,9 @@ adminPricingRoutes.use('*', completenessAfterWrite);
 // its own requireCostRead, and every write its assertCostWrite). Classified in tests/routeClass/pricing.ts.
 adminPricingRoutes.route('/supplier-prices', adminSupplierPricesRoutes);
 adminPricingRoutes.route('/estimates', adminPriceEstimatesRoutes);
+// «متابعة المورّد» (DECISIONS row 378; migration 0247): a product whose price and stock follow a supplier's
+// public catalogue — behind the same door (worker/routes/adminSupplierFeed.ts keeps its own requireCostRead too).
+adminPricingRoutes.route('/supplier-feed', adminSupplierFeedRoutes);
 
 /** 409 PRICING_V2_MANAGED {section}: an old pricing door is closed (codes and the section only; see «the legacy doors» below). */
 const refuseLegacyPricing = (section: 3 | 5) => () => {

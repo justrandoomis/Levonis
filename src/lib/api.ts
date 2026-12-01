@@ -572,6 +572,9 @@ export interface ApiProduct {
    *  option/colour combinations. Omitted when the count is intentionally
    *  hidden; cards render the edge only when this is greater than zero. */
   direct_stock_available?: number;
+  /** DECISIONS row 378: the product follows a supplier that states in / out only (migration 0247):
+   *  the card says «متوفر الآن» without the unit count. Present (true) only then. */
+  stock_count_hidden?: boolean;
   /** The owner's catalog flag (catalogs.is_printer_catalog) — the printer
    *  home-delivery note keys off this, never off a fee mapping. */
   is_printer?: boolean;

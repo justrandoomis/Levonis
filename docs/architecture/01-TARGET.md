@@ -167,6 +167,11 @@ ownership: the addresses the owner keeps for a product at any supplier site,
 written beside the supplier catalogue by the same owner-only router and read
 by no customer or staff route.
 
+Migration 0247 (the supplier feed, DECISIONS row 378) adds `supplier_feed_links`
+to **Catalog** ownership: the supplier product a catalogue product follows,
+written by the owner-only pricing router and by the supplier feed sync (the
+cron that writes the product's price and stock from the supplier's catalogue).
+
 ### 2.2 Column-level ownership on the rows several services write
 
 One writer service per table; other domains issue commands. Column groups keep their semantic owner, but only the table owner executes SQL.

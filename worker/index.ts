@@ -40,6 +40,7 @@ import { drainOrderFinanceRecovery } from './lib/financeOrderRecovery';
 import { drainSavedCosts } from './lib/financeSavedCosts';
 import { drainServiceFunds } from './lib/serviceFunds';
 import { runFxScheduler } from './lib/fx/scheduler';
+import { runSupplierFeedSync } from './lib/supplierFeed/sync';
 import { quarterHourSweepBudget, sweepStaleEnginePrices, recoverReceivedPricing } from './lib/fx/reprice';
 import { statementBudget } from './lib/fx/budget';
 import { countingD1 } from './lib/d1Count';
@@ -1382,6 +1383,16 @@ export default {
       ctx.waitUntil(
         runFxScheduler(env, { now: new Date(), scheduledTime: new Date(_event.scheduledTime) }, { trigger: 'cron' }).catch((error) => {
           console.error('scheduled fx rejected:', error instanceof Error ? error.name : 'unknown');
+        })
+      );
+      return;
+    }
+    // The supplier feed (DECISIONS row 378): linked products follow the supplier's price and stock.
+    // Its own invocation and its own D1 budget; never throws.
+    if (jobs === 'supplier_feed') {
+      ctx.waitUntil(
+        runSupplierFeedSync(env).catch((error) => {
+          console.error('scheduled supplier feed rejected:', error instanceof Error ? error.name : 'unknown');
         })
       );
       return;

@@ -495,6 +495,18 @@ test('the storefront never recomputes: only the owner pricing router, the engine
       '../lib/pricingEngine/estimate/control',
     ],
   };
+  // «متابعة المورّد» (DECISIONS row 378): the owner's feed-link router takes the 400 builder; the sync — run by
+  // its own cron and the owner's «زامن الآن», never a customer path — writes the followed price through the V2
+  // writer an admin save uses (evaluateDesired → v2WriteStatements), exactly as the automatic repricing does.
+  const SUPPLIER_FEED_DOORS: Readonly<Record<string, readonly string[]>> = {
+    'worker/routes/adminSupplierFeed.ts': ['../lib/pricingEngine/whatIf'],
+    'worker/lib/supplierFeed/sync.ts': ['../pricingEngine/v2/api', '../pricingEngine/v2/write'],
+  };
+  for (const [f, modules] of Object.entries(SUPPLIER_FEED_DOORS)) {
+    const src = files.find((x) => x.f === f)!.src;
+    const engine = [...src.matchAll(/from\s+['"]([^'"]*(?:\/pricingEngine\/[^'"]+|\/costToPrice|\/fxChain))['"]/g)].map((m) => m[1]).sort();
+    assert.deepEqual(engine, [...modules].sort(), f);
+  }
   for (const [f, modules] of Object.entries(SMART_PRICING_DOORS)) {
     const src = files.find((x) => x.f === f)!.src;
     const engine = [...src.matchAll(/from\s+['"]([^'"]*(?:\/pricingEngine\/[^'"]+|\/costToPrice|\/fxChain))['"]/g)].map((m) => m[1]).sort();
@@ -510,9 +522,9 @@ test('the storefront never recomputes: only the owner pricing router, the engine
   assert.ok(smartReachers.includes('worker/routes/adminPricing.ts'), 'not vacuous: the owner pricing router mounts them');
   for (const f of smartReachers) {
     assert.ok(
-      f === 'worker/routes/adminPricing.ts' || f in SMART_PRICING_DOORS || f.startsWith('worker/lib/pricingEngine/estimate/'),
+      f === 'worker/routes/adminPricing.ts' || f in SMART_PRICING_DOORS || f in SUPPLIER_FEED_DOORS || f.startsWith('worker/lib/pricingEngine/estimate/'),
       `${f} reaches the owner's supplier prices or the estimator`
     );
   }
-  assert.deepEqual(importers.filter((f) => !allowed(f) && !(f in DECISION6) && !(f in V2_PRODUCT_SAVE) && !(f in CLEAN_START_DOORS) && !(f in PURCHASE_RATE) && !(f in TRADE_IN_RATE) && !(f in CATALOG_ONLY_STRUCTURE) && !(f in PRODUCT_DISCOUNT) && !(f in COMPOSITION_DOORS) && !(f in SMART_PRICING_DOORS) && !OWNER_TOOLS.includes(f)), []);
+  assert.deepEqual(importers.filter((f) => !allowed(f) && !(f in DECISION6) && !(f in V2_PRODUCT_SAVE) && !(f in CLEAN_START_DOORS) && !(f in PURCHASE_RATE) && !(f in TRADE_IN_RATE) && !(f in CATALOG_ONLY_STRUCTURE) && !(f in PRODUCT_DISCOUNT) && !(f in COMPOSITION_DOORS) && !(f in SMART_PRICING_DOORS) && !(f in SUPPLIER_FEED_DOORS) && !OWNER_TOOLS.includes(f)), []);
 });

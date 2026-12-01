@@ -43,6 +43,7 @@ const KNOWN: Readonly<Record<string, number>> = {
   '* * * * *': 5, // order finance recovery, the saved product costs (DECISIONS row 370), the service funds (DECISIONS row 372), Quick Buy finalisation, the one-time wallet rate rebase (a no-op once done)
   '*/15 * * * *': 5, // staff reconciliation, durable jobs, upload-session sweep, the image copy sweep (no D1), the engine repricing sweep (FX-5)
   '0 */6 * * *': 1, // the FX scheduler (FX-1), alone (tests/fxCron.test.ts pins what it runs)
+  '10,40 * * * *': 1, // the supplier feed sync (DECISIONS row 378), alone; with no link it fetches nothing
 };
 
 /** Every `triggers.crons` array of wrangler.jsonc (default, staging, dark). */
@@ -65,6 +66,7 @@ test('the dispatch table scheduled() reads is exactly the strings this file know
   assert.equal(cronJobs('* * * * *'), 'minute');
   assert.equal(cronJobs('*/15 * * * *'), 'quarter_hour');
   assert.equal(cronJobs('0 */6 * * *'), 'fx');
+  assert.equal(cronJobs('10,40 * * * *'), 'supplier_feed');
   // A Map, not an object: an inherited property name is not a cron it knows.
   for (const name of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) assert.equal(cronJobs(name), null, name);
 });

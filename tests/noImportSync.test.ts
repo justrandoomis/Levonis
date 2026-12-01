@@ -2,7 +2,8 @@
  * NOTHING SCHEDULED FOR THE CATALOGUE IMPORT (Bambu import spec §A.9, R11:
  * "no cron, trigger, webhook or Worker binding"; DECISIONS row 241).
  *
- *   1. The wrangler.jsonc crons are the three the Worker already had, in every
+ *   1. The wrangler.jsonc crons are the three the Worker already had (plus the supplier feed sync,
+ *      DECISIONS row 378 — not the import: it follows a supplier's price and stock), in every
  *      environment, and no environment declares a queue, a workflow or a
  *      Durable Object for the import.
  *   2. The `scheduled()` handler of worker/index.ts names nothing of the import,
@@ -27,7 +28,7 @@ import { join, relative, sep } from 'node:path';
 import { ROOT } from './fixtures/d1';
 
 const IMPORT = /catalog[_-]?import/i;
-const CRONS = ['*/15 * * * *', '* * * * *', '0 */6 * * *'];
+const CRONS = ['*/15 * * * *', '* * * * *', '0 */6 * * *', '10,40 * * * *'];
 
 /** wrangler.jsonc without its comments (JSONC → JSON). */
 function wrangler(): Record<string, unknown> {
