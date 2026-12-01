@@ -96,7 +96,8 @@
  *  * NO `new Date(day)`. `new Date('2026-09-23')` is UTC midnight, which a
  *    browser west of Baghdad renders as the 22nd. The server sends the label.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { createKeyedQueue } from '../../lib/keyedQueue';
 import { Archive, RefreshCw, Tag } from 'lucide-react';
 import { loc as locOutside, useLanguage } from '../../LanguageContext';
 import {
@@ -190,7 +191,19 @@ export default function OrdersBoard() {
    */
   const [journey, setJourney] = useState<Journey>('direct');
   /** The one-tap move in flight, so the row can spin and nothing double-fires. */
-  const [advancing, setAdvancing] = useState<string | null>(null);
+  /**
+   * THE ORDERS BEING MOVED RIGHT NOW (owner, 2026-12-01: «do confirm on
+   * multiple button, no need to reply before go to another», DECISIONS row
+   * 377). Each row moves on its own: a tap never waits for another order's
+   * answer, and only the tapped row shows its spinner. The ref is the truth
+   * (a second tap in the same frame reads it), the state draws the spinners.
+   */
+  const [advancing, setAdvancing] = useState<ReadonlySet<string>>(() => new Set());
+  const advancingRef = useRef<Set<string>>(new Set());
+  /** Moves of ONE order are sent strictly one after another, in tap order. */
+  const orderQueue = useRef(createKeyedQueue());
+  /** Only the newest board read may draw: an older, slower answer is dropped. */
+  const loadSeq = useRef(0);
   const [status, setStatus] = useState<'' | OrderStatus>('');
   const [archive, setArchive] = useState(false);
   /** «بانتظار موافقة الزبون على السعر» (0140) — narrows whatever else is chosen. */
@@ -248,9 +261,10 @@ export default function OrdersBoard() {
   }, []);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
-  const loadOrders = useCallback(async () => {
+  const loadOrders = useCallback(async (keepMessages = false) => {
+    const seq = ++loadSeq.current;
     setLoading(true);
-    setError(null);
+    if (!keepMessages) setError(null);
     /**
      * `lang` IS SENT, AND IT IS NOT DECORATION. Three strings on this payload
      * are rendered by the SERVER — `due_label` («اليوم» / «الأربعاء ٢٣ أيلول»),
@@ -301,15 +315,17 @@ export default function OrdersBoard() {
     if (priceEstimate && !archive) params.set('price_estimate', '1');
     if (service) params.set('service', service);
     try {
-      setData(await api.get<BoardResponse>(`/api/admin/orders?${params}`));
+      const answer = await api.get<BoardResponse>(`/api/admin/orders?${params}`);
+      if (seq === loadSeq.current) setData(answer);
     } catch (e) {
+      if (seq !== loadSeq.current) return;
       // The STANDALONE `loc`, which LanguageContext documents for exactly this:
       // the context's own is a fresh closure on every provider render, and a
       // fetch callback that depends on it re-fires whenever anything above this
       // panel re-renders.
       setError(e instanceof ApiError ? e.message : locOutside('تعذّر تحميل الطلبات', 'Failed to load orders', 'داواکارییەکان بار نەبوون'));
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
   }, [archive, archiveScope, archiveSort, journey, status, query, page, lang, priceHold, priceEstimate, service]);
 
@@ -356,37 +372,46 @@ export default function OrdersBoard() {
    * while this board was open — each has its own sentence, and «تعذّر» in
    * place of any of them sends an admin hunting the wrong problem.
    */
-  const advance = async (order: AdminOrderRow) => {
+  const advance = (order: AdminOrderRow) => {
     const next = order.quick_next;
-    if (!next || advancing) return;
-    setAdvancing(order.id);
+    if (!next || advancingRef.current.has(order.id)) return;
+    advancingRef.current.add(order.id);
+    setAdvancing(new Set(advancingRef.current));
     setError(null);
     setNotice(null);
-    try {
-      await api.patch(`/api/admin/orders/${order.id}/stage`, { stage: next.stage });
-      setNotice(loc(`تم النقل إلى: ${next.label}`, `Moved to: ${next.label}`, `گوازرایەوە بۆ: ${next.label}`));
-      await loadOrders();
-    } catch (e) {
-      // §19 (0178): the serial gate's refusal reads in the admin's language
-      // and says how many units still need a serial; the order's own window
-      // names them and leads to each one.
-      const l = lang === 'en' || lang === 'ckb' ? lang : 'ar';
-      const gate = gateRefusalOf(e);
-      if (gate) {
-        const n = gate.missing.length;
-        setError(`${refusalText('SERIALS_REQUIRED', l, e instanceof Error ? e.message : '')}${n ? ` (${n})` : ''}`);
-        return;
+    const run = async () => {
+      try {
+        await api.patch(`/api/admin/orders/${order.id}/stage`, { stage: next.stage });
+        setNotice(loc(`تم النقل إلى: ${next.label}`, `Moved to: ${next.label}`, `گوازرایەوە بۆ: ${next.label}`));
+      } catch (e) {
+        // §19 (0178): the serial gate's refusal reads in the admin's language
+        // and says how many units still need a serial; the order's own window
+        // names them and leads to each one. With several moves in flight the
+        // refusal names ITS order, so it is never read as another row's.
+        const l = lang === 'en' || lang === 'ckb' ? lang : 'ar';
+        const gate = gateRefusalOf(e);
+        let text: string;
+        if (gate) {
+          const n = gate.missing.length;
+          text = `${refusalText('SERIALS_REQUIRED', l, e instanceof Error ? e.message : '')}${n ? ` (${n})` : ''}`;
+        } else {
+          // An estimate gate's refusal (0218: PRICE_ESTIMATE_UNCONFIRMED …) reads in the
+          // admin's language from the contract; the shop's table covers the rest.
+          text =
+            e instanceof ApiError
+              ? (estimateRefusalText(e, l) ?? apiRefusal(e, l, e.message))
+              : loc('تعذّر تحديث الحالة', 'Failed to update the status', 'دۆخ نوێ نەکرایەوە');
+        }
+        setError(`#${order.id}: ${text}`);
+      } finally {
+        advancingRef.current.delete(order.id);
+        setAdvancing(new Set(advancingRef.current));
+        // ONE quiet re-read when the last move lands, not one per tap: the
+        // board keeps answering taps while the server catches up.
+        if (advancingRef.current.size === 0) void loadOrders(true);
       }
-      // An estimate gate's refusal (0218: PRICE_ESTIMATE_UNCONFIRMED …) reads in the
-      // admin's language from the contract; the shop's table covers the rest.
-      setError(
-        e instanceof ApiError
-          ? (estimateRefusalText(e, l) ?? apiRefusal(e, l, e.message))
-          : loc('تعذّر تحديث الحالة', 'Failed to update the status', 'دۆخ نوێ نەکرایەوە')
-      );
-    } finally {
-      setAdvancing(null);
-    }
+    };
+    void orderQueue.current.run(order.id, run);
   };
 
   const deleteCancelled = async (order: AdminOrderRow) => {
@@ -421,7 +446,7 @@ export default function OrdersBoard() {
       onOpen={setOpenOrderId}
       onDelete={deleteCancelled}
       onAdvance={advance}
-      advancing={advancing === o.id}
+      advancing={advancing.has(o.id)}
       deleting={deletingId === o.id}
       latin={latin}
       flat={flat}
@@ -461,7 +486,7 @@ export default function OrdersBoard() {
           </a>
           <button
             type="button"
-            onClick={loadOrders}
+            onClick={() => void loadOrders()}
             aria-label={loc('تحديث', 'Refresh', 'نوێکردنەوە')}
             title={loc('تحديث', 'Refresh', 'نوێکردنەوە')}
             className="lv-button lv-button-secondary press-scale w-11 px-0"
