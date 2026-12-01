@@ -35,6 +35,22 @@ import { MAX_ANCHOR_IQD, anchorOf, loadFeedLinks, loadMaxDropPct, publishedAncho
 
 export const adminSupplierFeedRoutes = new Hono<AppContext>();
 
+/** Whether a stored link and a new PUT name the same supplier item (its anchor only holds for that item): same source, handle and collection, and no conflicting id. */
+export function sameFeedItem(
+  a: Pick<FeedLinkRow, 'source' | 'handle' | 'collection' | 'feed_product_id' | 'feed_variant_id'>,
+  b: { source: unknown; handle: string; collection: string | null; feed_product_id: string | null; feed_variant_id: string | null },
+): boolean {
+  return (
+    a.source === b.source &&
+    a.handle === b.handle &&
+    (a.collection ?? null) === (b.collection ?? null) &&
+    // The sync fills the ids in on its first match, so an id the PUT leaves out is no change; a named
+    // one must be the stored one (or fill an empty slot).
+    (b.feed_product_id === null || a.feed_product_id === null || a.feed_product_id === b.feed_product_id) &&
+    (b.feed_variant_id === null || a.feed_variant_id === null || a.feed_variant_id === b.feed_variant_id)
+  );
+}
+
 adminSupplierFeedRoutes.use('*', async (c, next) => {
   await next();
   c.header('Cache-Control', SESSION_CACHE_CONTROL);
@@ -154,7 +170,10 @@ adminSupplierFeedRoutes.put('/links/:product_id', async (c) => {
   type AnchorFields = { anchor_feed_price_iqd: number | null; anchor_source: string | null; anchor_set_by: string | null; anchor_set_at: string | null };
   let anchor: AnchorFields;
   if (body.anchor_iqd !== undefined) anchor = { anchor_feed_price_iqd: body.anchor_iqd as number, anchor_source: 'owner', anchor_set_by: actor, anchor_set_at: now };
-  else if (existing && anchorOf(existing) !== null)
+  // An anchor belongs to the supplier item it was approved for: a link moved to another item (source,
+  // handle, collection or ids) without a new anchor_iqd does not carry it — it is derived again from the
+  // person-set published price, or the link waits for the owner (security review, 2026-12-02).
+  else if (existing && anchorOf(existing) !== null && sameFeedItem(existing, fields))
     anchor = {
       anchor_feed_price_iqd: anchorOf(existing),
       anchor_source: existing.anchor_source ?? null,

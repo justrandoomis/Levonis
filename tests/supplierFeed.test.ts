@@ -329,6 +329,20 @@ test('the owner re-links with anchor_iqd to approve a held level; a re-link with
   assert.equal(d.anchor_iqd, 300_000);
   assert.equal(d.previous_anchor_iqd, 485_000);
   assert.equal(d.anchor_changed, true);
+
+  // Moved to ANOTHER supplier item without anchor_iqd: the approved 300,000 belonged to the old item.
+  // The price in force was written by the sync, not a person, so nothing is adopted: the link waits.
+  const moved = await w.app.request(`/api/admin/pricing/supplier-feed/links/${PID}`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ source: 'alnashir', handle: 'ups-6kv-online-getx', collection: 'ups_getx' }),
+  });
+  assert.equal(moved.status, 200, await moved.clone().text());
+  assert.equal(linkOf(raw).anchor_feed_price_iqd, null, 'an anchor does not follow the link to another item');
+  assert.equal((await list()).state, 'needs_anchor');
+  const r2 = await runSupplierFeedSync(env, { fetcher: shop([{ id: 1600, handle: 'ups-6kv-online-getx', price: '1500000', available: true }]).fetcher });
+  assert.equal(r2.results[0]?.result, 'needs_anchor');
+  assert.equal(priceOf(raw), 295_000, 'no price follows the new item until the owner approves one');
 });
 
 test('a new link takes the person-set published price + the discount as its anchor; an unpriced product has none', async () => {
