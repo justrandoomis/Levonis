@@ -101,18 +101,20 @@ export function parseAssignees(raw: unknown): AssigneeInput[] {
   return out;
 }
 
-/** Replace a task's assignees (before its completion is approved). */
+/** Replace a task's assignees — the manager only (the owner today), and only before its commission accrued or its
+ *  completion was approved. An employee takes an unassigned task by claiming it; he never moves anyone's share. */
 export async function assignTask(env: Env, actor: SessionUser, taskId: string, assignees: AssigneeInput[]) {
   const db = env.DB;
   await ready(db);
   const t = await loadTask(db, taskId);
   if (t.status === 'cancelled' || t.order_status === null || ENDED_ORDER_STATUSES.has(t.order_status)) throw conflict('This order was cancelled or returned; its service tasks cannot be completed.', 'ORDER_SERVICE_TASK_ORDER_ENDED');
+  // Who earns a task's commission is the manager's to say (§13): an employee claims an unassigned task, never sets or
+  // moves a share — his own or anyone's.
+  if (!canManageServiceWork(env, actor)) throw forbidden('Only the manager assigns service tasks — claim an unassigned task instead.');
   if (await approvedTask(db, taskId)) throw conflict('This task’s completion is approved; its people are fixed.', 'SERVICE_TASK_APPROVED');
+  // Once a commission accrued (it is money owed on the staff ledger) its people are fixed too.
+  if (await db.prepare('SELECT 1 FROM service_commissions WHERE task_id=? AND cost_id IS NOT NULL LIMIT 1').bind(taskId).first()) throw conflict('This task’s commission is already accrued; its people are fixed.', 'SERVICE_TASK_APPROVED');
   if (t.status === 'done' && !assignees.length) throw badRequest('A completed task keeps at least one employee.', 'BAD_ASSIGNEES');
-  const manager = canManageServiceWork(env, actor);
-  const own = await staffOfUser(db, actor.id);
-  // Employees never set their own share (§13): an employee takes an unassigned task by claiming it.
-  if (!manager && own && assignees.some((a) => a.staff_id === own.id)) throw forbidden('You cannot set your own share — claim the task instead, or ask the manager.');
   if (assignees.length) {
     const known = (await db.prepare('SELECT id FROM finance_staff WHERE id IN (SELECT value FROM json_each(?)) AND active=1').bind(JSON.stringify(assignees.map((a) => a.staff_id))).all<{ id: string }>()).results ?? [];
     if (known.length !== assignees.length) throw badRequest('Unknown or inactive employee.', 'BAD_ASSIGNEES');

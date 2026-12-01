@@ -134,19 +134,22 @@ CREATE INDEX IF NOT EXISTS idx_service_commissions_staff ON service_commissions(
 CREATE INDEX IF NOT EXISTS idx_service_commissions_order ON service_commissions(order_id);
 CREATE INDEX IF NOT EXISTS idx_service_commissions_status ON service_commissions(status);
 
--- A task whose completion was approved keeps its people.
+-- A task whose completion was approved, or whose commission accrued, keeps its people.
 CREATE TRIGGER IF NOT EXISTS trg_service_task_assignment_frozen_insert BEFORE INSERT ON service_task_assignments
 WHEN EXISTS (SELECT 1 FROM service_task_reviews r WHERE r.task_id = NEW.task_id AND r.decision = 'approved')
+  OR EXISTS (SELECT 1 FROM service_commissions c WHERE c.task_id = NEW.task_id AND c.cost_id IS NOT NULL)
 BEGIN
   SELECT RAISE(ABORT, 'SERVICE_TASK_APPROVED');
 END;
 CREATE TRIGGER IF NOT EXISTS trg_service_task_assignment_frozen_update BEFORE UPDATE ON service_task_assignments
 WHEN EXISTS (SELECT 1 FROM service_task_reviews r WHERE r.task_id = OLD.task_id AND r.decision = 'approved')
+  OR EXISTS (SELECT 1 FROM service_commissions c WHERE c.task_id = OLD.task_id AND c.cost_id IS NOT NULL)
 BEGIN
   SELECT RAISE(ABORT, 'SERVICE_TASK_APPROVED');
 END;
 CREATE TRIGGER IF NOT EXISTS trg_service_task_assignment_frozen_delete BEFORE DELETE ON service_task_assignments
-WHEN EXISTS (SELECT 1 FROM service_task_reviews r WHERE r.task_id = OLD.task_id AND r.decision = 'approved')
+WHEN (EXISTS (SELECT 1 FROM service_task_reviews r WHERE r.task_id = OLD.task_id AND r.decision = 'approved')
+    OR EXISTS (SELECT 1 FROM service_commissions c WHERE c.task_id = OLD.task_id AND c.cost_id IS NOT NULL))
   AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.id = OLD.order_id AND o.status = 'cancelled')
 BEGIN
   SELECT RAISE(ABORT, 'SERVICE_TASK_APPROVED');

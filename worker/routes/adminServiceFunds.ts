@@ -32,7 +32,7 @@ import { baghdadDay, dateValue, requireCapability } from '../lib/operations';
 import { FUND_TXN_KINDS, FUNDS_FROM_DAY, serviceFundsInstalled } from '../lib/serviceFunds';
 import { COMMISSION_STATUSES, commissionRows, commissionsInstalled, fundCommissionFigures, PAYOUT_METHODS, payCommissions, staffCommissionSummaries, type PayoutMethod } from '../lib/serviceCommissions';
 import { reviewTasks } from '../lib/serviceTasks';
-import { commissionStatementHtml, commissionStatementSheet } from '../lib/financeStatements';
+import { commissionStatementHtml, commissionStatementSheet, type CommissionAudience } from '../lib/financeStatements';
 import { xlsxResponse, xlsxWorkbook } from '../lib/xlsx';
 import { asDocument } from '../lib/securityPolicy';
 import type { ReportLang } from '../lib/financeOrdersReport';
@@ -356,15 +356,15 @@ async function commissionStatement(db: D1Database, staffId: string, from: string
     summary: { earned_iqd: sum?.earned_iqd ?? 0, payable_iqd: sum?.payable_iqd ?? 0, pending_iqd: sum?.pending_iqd ?? 0, paid_iqd: sum?.paid_iqd ?? 0, reversed_iqd: sum?.reversed_iqd ?? 0 } };
 }
 /** An employee's commission statement as a workbook or a page to print (the owner: anyone's; /api/finance-earnings: his own). */
-export async function commissionStatementFile(c: Context<AppContext>, staffId: string, kind: 'xlsx' | 'print') {
+export async function commissionStatementFile(c: Context<AppContext>, staffId: string, kind: 'xlsx' | 'print', audience: CommissionAudience = 'owner') {
   const lang: ReportLang = c.req.query('lang') === 'en' ? 'en' : c.req.query('lang') === 'ckb' ? 'ckb' : 'ar';
   const from = dateValue(c.req.query('from'), FUNDS_FROM_DAY), to = dateValue(c.req.query('to'), baghdadDay());
   if (to < from) throw badRequest('الفترة غير صحيحة');
   if (!staffId || !(await commissionsInstalled(c.env.DB))) throw notFound('لا عمولات بعد');
   const st = await commissionStatement(c.env.DB, staffId, from, to), at = new Date();
-  if (kind === 'xlsx') return xlsxResponse(xlsxWorkbook([commissionStatementSheet(st, lang, at)]), `commissions-${staffId}-${from}-${to}`);
+  if (kind === 'xlsx') return xlsxResponse(xlsxWorkbook([commissionStatementSheet(st, lang, at, audience)]), `commissions-${staffId}-${from}-${to}`);
   asDocument(c);
-  return c.html(commissionStatementHtml(st, lang, at));
+  return c.html(commissionStatementHtml(st, lang, at, audience));
 }
 adminServiceFundsRoutes.get('/commissions/statement.xlsx', (c) => commissionStatementFile(c, staffArg(c.req.query('staff')) ?? '', 'xlsx'));
 adminServiceFundsRoutes.get('/commissions/statement/print', (c) => commissionStatementFile(c, staffArg(c.req.query('staff')) ?? '', 'print'));

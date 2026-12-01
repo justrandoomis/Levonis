@@ -463,22 +463,27 @@ const commissionRowsFor = (st: CommissionStatementInput, lang: ReportLang) => st
     still_due: accrued === null ? 0 : Math.max(0, accrued - paid),
   };
 });
-export function commissionStatementSheet(st: CommissionStatementInput, lang: ReportLang, at: Date): XlsxSheet {
+/** `employee`: the employee's own copy — the same reduced projection as GET /api/finance-earnings/commissions (his share
+ *  and its money; never the task's base or the employees' pool, which are the shop's figures). */
+export type CommissionAudience = 'owner' | 'employee';
+const EMPLOYEE_HIDDEN = new Set(['base', 'pool']);
+export function commissionStatementSheet(st: CommissionStatementInput, lang: ReportLang, at: Date, audience: CommissionAudience = 'owner'): XlsxSheet {
   const s = st.summary;
+  const cols = COMMISSION_STATEMENT_COLUMNS.filter((c) => audience === 'owner' || !EMPLOYEE_HIDDEN.has(c.key));
   return {
     name: pick(lang, CW.sheet), rtl: lang !== 'en',
     heading: [pick(lang, CW.title), fill(pick(lang, CW.staff), { name: st.staff_name }), fill(pick(lang, CW.period), { from: st.from, to: st.to }),
       `${pick(lang, CW.fEarned)}: ${money(s.earned_iqd)} · ${pick(lang, CW.fPayable)}: ${money(s.payable_iqd)} · ${pick(lang, CW.fPending)}: ${money(s.pending_iqd)} · ${pick(lang, CW.fPaid)}: ${money(s.paid_iqd)} · ${pick(lang, CW.fReversed)}: ${money(s.reversed_iqd)}`,
       fill(pick(lang, W.made), { at: baghdadClock(at) }), ...(st.rows.length ? [] : [pick(lang, CW.none)])],
     totalLabel: pick(lang, W.total),
-    columns: COMMISSION_STATEMENT_COLUMNS.map((c) => ({ key: c.key, kind: c.kind, header: pick(lang, c.header), ...(c.key === 'base' || c.key === 'pool' ? { total: false } : {}), ...(c.key === 'product' ? { width: 32 } : {}) })),
-    rows: commissionRowsFor(st, lang),
-    groups: [{ label: pick(lang, CW.gOrder), span: 5 }, { label: pick(lang, CW.gMoney), span: 6 }],
+    columns: cols.map((c) => ({ key: c.key, kind: c.kind, header: pick(lang, c.header), ...(c.key === 'base' || c.key === 'pool' ? { total: false } : {}), ...(c.key === 'product' ? { width: 32 } : {}) })),
+    rows: commissionRowsFor(st, lang).map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => audience === 'owner' || !EMPLOYEE_HIDDEN.has(k)))),
+    groups: [{ label: pick(lang, CW.gOrder), span: 5 }, { label: pick(lang, CW.gMoney), span: cols.length - 5 }],
     strong: ['amount'],
   };
 }
-export function commissionStatementHtml(st: CommissionStatementInput, lang: ReportLang, at: Date): string {
-  const sheet = commissionStatementSheet(st, lang, at);
+export function commissionStatementHtml(st: CommissionStatementInput, lang: ReportLang, at: Date, audience: CommissionAudience = 'owner'): string {
+  const sheet = commissionStatementSheet(st, lang, at, audience);
   return financeDocumentHtml({
     lang, title: pick(lang, CW.title),
     meta: [fill(pick(lang, CW.staff), { name: st.staff_name }), fill(pick(lang, CW.period), { from: st.from, to: st.to }), fill(pick(lang, W.made), { at: baghdadClock(at) })],

@@ -86,7 +86,7 @@ export default function ServiceTaskWork({ task, staff, reviewer, open, onChanged
         <div className="flex flex-wrap gap-2">
           {!w.assignees.length && me && <button type="button" className="lv-button lv-button-secondary" disabled={busy} onClick={() => void call('claim')} data-service-task-claim><UserPlus className="w-4 h-4" aria-hidden="true" />{cm(loc, 'claim')}</button>}
           {(mine || reviewer) && w.work_status !== 'in_progress' && w.work_status !== 'failed' && w.assignees.length > 0 && <button type="button" className="lv-button lv-button-secondary" disabled={busy} onClick={() => void call('start')} data-service-task-start><Play className="w-4 h-4" aria-hidden="true" />{cm(loc, 'start')}</button>}
-          {staff.length > 0 && <button type="button" className="lv-button lv-button-secondary" disabled={busy} onClick={() => setMode('assign')} data-service-task-assign><Users className="w-4 h-4" aria-hidden="true" />{cm(loc, 'assign')}</button>}
+          {reviewer && staff.length > 0 && <button type="button" className="lv-button lv-button-secondary" disabled={busy} onClick={() => setMode('assign')} data-service-task-assign><Users className="w-4 h-4" aria-hidden="true" />{cm(loc, 'assign')}</button>}
           {task.kind === 'inspection' && (mine || reviewer || !w.assignees.length) && <button type="button" className="lv-button lv-button-primary" disabled={busy} onClick={() => setMode('inspect')} data-service-task-inspect><Camera className="w-4 h-4" aria-hidden="true" />{cm(loc, 'inspect')}</button>}
           {task.kind === 'inspection' && w.work_status === 'failed' && reviewer && <button type="button" className="lv-button lv-button-secondary" disabled={busy} onClick={() => setMode('override')} data-service-task-override>{cm(loc, 'override')}</button>}
         </div>
@@ -95,7 +95,7 @@ export default function ServiceTaskWork({ task, staff, reviewer, open, onChanged
       {open && task.status === 'done' && mode === 'none' && w.review?.decision !== 'approved' && reviewer && staff.length > 0 && (
         <button type="button" className="lv-button lv-button-secondary" disabled={busy} onClick={() => setMode('assign')}><Users className="w-4 h-4" aria-hidden="true" />{cm(loc, 'assign')}</button>
       )}
-      {mode === 'assign' && <AssignEditor task={task} staff={staff} reviewer={reviewer} busy={busy} onCancel={() => setMode('none')} onSave={(assignees) => void call('assign', { assignees })} />}
+      {mode === 'assign' && <AssignEditor task={task} staff={staff} busy={busy} onCancel={() => setMode('none')} onSave={(assignees) => void call('assign', { assignees })} />}
       {mode === 'inspect' && <InspectionForm multi={w.multi_material} busy={busy} setBusy={setBusy} setError={setError} onCancel={() => setMode('none')} onSubmit={(body) => call('inspection', body)} />}
       {mode === 'override' && <OverrideForm busy={busy} onCancel={() => setMode('none')} onSubmit={(reason) => void call('override', { reason })} />}
       {error && <p role="alert" className="text-[12px] font-bold text-danger">{error}</p>}
@@ -107,14 +107,14 @@ function fileWord(loc: (a: string, e: string, c?: string) => string, kind: strin
   return kind === 'test_print' ? cm(loc, 'photoTest') : kind === 'video' ? cm(loc, 'video') : kind === 'defect' ? cm(loc, 'photosDefect') : cm(loc, 'photosPrinter');
 }
 
-function AssignEditor({ task, staff, reviewer, busy, onCancel, onSave }: {
-  task: AdminServiceTask & { work: AdminTaskWork }; staff: TaskStaff[]; reviewer: boolean; busy: boolean; onCancel: () => void;
+function AssignEditor({ task, staff, busy, onCancel, onSave }: {
+  task: AdminServiceTask & { work: AdminTaskWork }; staff: TaskStaff[]; busy: boolean; onCancel: () => void;
   onSave: (a: Array<{ staff_id: string; share_kind: 'pct' | 'fixed'; share_value: number }>) => void;
 }) {
   const { loc } = useLanguage();
   const [rows, setRows] = useState(() => task.work.assignees.map((a) => ({ staff_id: a.staff_id, share_kind: (a.share_kind === 'fixed' ? 'fixed' : 'pct') as 'pct' | 'fixed', share_value: String(a.share_value) })));
-  // Nobody sets his own share (§13): an employee assigns others; he takes a task by claiming it.
-  const choosable = staff.filter((s) => reviewer || !s.me);
+  // Only the manager assigns (§13); an employee takes an unassigned task by claiming it.
+  const choosable = staff;
   const pctSum = rows.filter((r) => r.share_kind === 'pct').reduce((t, r) => t + (Number(r.share_value) || 0), 0);
   const valid = rows.every((r) => r.staff_id && Number.isInteger(Number(r.share_value)) && Number(r.share_value) >= 0) && pctSum <= 100 && new Set(rows.map((r) => r.staff_id)).size === rows.length;
   const set = (i: number, patch: Partial<(typeof rows)[number]>) => setRows((v) => v.map((r, j) => (j === i ? { ...r, ...patch } : r)));

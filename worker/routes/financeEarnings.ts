@@ -54,10 +54,10 @@ financeEarningsRoutes.get('/commissions', async (c) => {
 financeEarningsRoutes.get('/commissions/statement.xlsx', async (c) => {
   const me = await ownStaff(c.env.DB, c.get('user')!.id);
   if (!me) throw badRequest('هذا الحساب غير مرتبط بموظف');
-  return commissionStatementFile(c, me.id, 'xlsx');
+  return commissionStatementFile(c, me.id, 'xlsx', 'employee');
 });
 financeEarningsRoutes.get('/commissions/statement/print', async (c) => {
   const me = await ownStaff(c.env.DB, c.get('user')!.id);
   if (!me) throw badRequest('هذا الحساب غير مرتبط بموظف');
-  return commissionStatementFile(c, me.id, 'print');
+  return commissionStatementFile(c, me.id, 'print', 'employee');
 });

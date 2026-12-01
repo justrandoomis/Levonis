@@ -205,7 +205,11 @@ test('§16: settlement + partial payouts settle the payable only — never above
   assert.match(xlsx.headers.get('content-type') ?? '', /spreadsheet/);
   const page = await (await get(w.owner, '/sf/commissions/statement/print?staff=staff_sajjad&lang=ckb')).text();
   assert.match(page, /کەشفی کۆمیسیۆنی خزمەتگوزارییەکان/);
-  assert.equal((await get(w.sajjad, '/e/commissions/statement/print?lang=en')).status, 200);
+  const ownPage = await get(w.sajjad, '/e/commissions/statement/print?lang=en');
+  assert.equal(ownPage.status, 200);
+  const ownText = await ownPage.text();
+  assert.doesNotMatch(ownText, /Employees’ pool|>Base</, 'his copy carries his share and its money, never the shop’s base or pool');
+  assert.match(page, /بەشی کارمەندان/, 'the owner’s copy has the pool');
   // The wallet: his own money, and only his.
   const mine = await json(await get(w.sajjad, '/e/commissions'));
   assert.equal(mine.summary.earned_iqd, 7_000);
@@ -227,6 +231,8 @@ test('§16: an inspection inside a discounted Smart Package earns on its allocat
   assert.equal(count(w.raw, "SELECT allocated_iqd n FROM order_service_allocations WHERE order_id='pk' AND service_key='inspection'"), 9_000);
   const self = await post(w.sajjad, '/t/pk_inspection/assign', { assignees: [{ staff_id: 'staff_sajjad', share_kind: 'pct', share_value: 100 }] });
   assert.equal(self.status, 403, 'an employee never sets his own share');
+  const other = await post(w.hussein, '/t/pk_inspection/assign', { assignees: [{ staff_id: 'staff_sajjad', share_kind: 'pct', share_value: 100 }] });
+  assert.equal(other.status, 403, 'nor moves anyone’s: only the manager assigns');
   const over = await post(w.owner, '/t/pk_inspection/assign', { assignees: [{ staff_id: 'staff_sajjad', share_kind: 'pct', share_value: 70 }, { staff_id: 'staff_hussein', share_kind: 'pct', share_value: 40 }] });
   assert.equal((await json(over)).code, 'SERVICE_TASK_SHARES_OVER_100');
   const above = await post(w.owner, '/t/pk_inspection/assign', { assignees: [{ staff_id: 'staff_sajjad', share_kind: 'fixed', share_value: 7_000 }] });
@@ -357,6 +363,8 @@ test('§16: the backfill — tasks completed since 2026-11-22 are given to whoev
   assert.equal(w.comm('bf_packaging').status, 'pending_completion', 'approved, but packaging never becomes payable before stage 3');
   assert.equal(count(w.raw, "SELECT COUNT(*) n FROM finance_order_costs WHERE order_id='bf' AND group_key='service_commission'"), 1);
   assert.equal(count(w.raw, "SELECT COUNT(*) n FROM service_commissions WHERE order_id='bf'"), 2);
+  // An accrued commission keeps its people, even before an approval would (approval_required 0 is not the seed, so use the trigger).
+  assert.throws(() => w.raw.exec("DELETE FROM service_task_assignments WHERE task_id='bf_inspection'"), /SERVICE_TASK_APPROVED/);
   // An approved task keeps its people.
   assert.equal((await json(await post(w.owner, '/t/bf_inspection/assign', { assignees: [{ staff_id: 'staff_hussein', share_kind: 'pct', share_value: 100 }] }))).code, 'SERVICE_TASK_APPROVED');
 });
