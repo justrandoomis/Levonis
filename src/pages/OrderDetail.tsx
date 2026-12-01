@@ -53,6 +53,8 @@ const EstimateLineChip = React.lazy(() => import('../components/orders/EstimateS
  * order that holds a serviced printer.
  */
 const OrderServicesBlock = React.lazy(() => import('../components/orders/OrderServicesBlock'));
+/** Stage 2 (DECISIONS row 373): the printer's pre-shipping inspection report — its own chunk, only for an inspected printer. */
+const InspectionReport = React.lazy(() => import('../components/orders/InspectionReport'));
 
 /**
  * ONE order, everything the customer can know or do about it.
@@ -854,6 +856,15 @@ export default function OrderDetail() {
                                   />
                                 </React.Suspense>
                               </ChunkBoundary>
+                              {(order.inspection_reports ?? []).filter((r) => r.order_item_id === it.id).map((r) => (
+                                <div className="mt-3" key={`${r.order_item_id}:${r.inspected_at}`}>
+                                  <ChunkBoundary compact renderFallback={() => null}>
+                                    <React.Suspense fallback={null}>
+                                      <InspectionReport report={r} loc={loc} formatDay={(iso) => formatDate(iso, lang)} />
+                                    </React.Suspense>
+                                  </ChunkBoundary>
+                                </div>
+                              ))}
                             </div>
                           ) : null}
 

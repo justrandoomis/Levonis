@@ -28,6 +28,7 @@ import { createUnitsOnDelivery, recomputeUnitWindow, type UnitRow } from '../wor
 import { moveOrderStage } from '../worker/lib/orderStageOps';
 import { addMonths } from '../worker/lib/membershipOps';
 import { acceptedPolicies } from './lib/policies';
+import { inspectionChecklistFor } from '../packages/contracts/src/inspectionChecklist';
 import { PRINTER_STANDARD_DELIVERY_POLICY } from '../packages/shipping/src/printerDeliveryPolicy';
 import { resetPolicyCorpusMemo } from '../worker/lib/policySync';
 import { autoPublishFromEnv } from './fixtures/autoPublish';
@@ -265,7 +266,7 @@ test('a printer whose delivery was never chosen is refused at checkout with its 
   assert.equal((await json(res)).code, 'SERVICES_DELIVERY_REQUIRED');
 });
 
-test('an inspection blocks the hand-over until a staff member completes it with a note', async () => {
+test('an inspection blocks the hand-over until a staff member completes it with its report (stage 2: the evidence)', async () => {
   const { db, raw } = setup();
   const a = appAs(db, 'buyer');
   assert.equal((await post(a, '/api/cart/items', { productId: 'p_a1', qty: 1, services: complete('economy') })).status, 200);
@@ -279,11 +280,18 @@ test('an inspection blocks the hand-over until a staff member completes it with 
 
   const staff = appAs(db, 'staff', 'admin');
   const inspection = tasks.find((t) => t.kind === 'inspection')!;
-  const empty = await post(staff, `/api/admin/order-service-tasks/${inspection.id}/done`, { result_note: '' });
-  assert.equal((await json(empty)).code, 'ORDER_SERVICE_TASK_NOTE_REQUIRED');
-  const done = await post(staff, `/api/admin/order-service-tasks/${inspection.id}/done`, { result_note: 'طباعة اختبار ناجحة، المعايرة سليمة' });
+  // Stage 2 (0248; DECISIONS row 373): the inspection is completed by its report — the checklist, the evidence, the serial.
+  const quick = await post(staff, `/api/admin/order-service-tasks/${inspection.id}/done`, { result_note: 'طباعة اختبار ناجحة، المعايرة سليمة' });
+  assert.equal((await json(quick)).code, 'INSPECTION_REPORT_REQUIRED');
+  const report = (files: unknown[]) => ({
+    checklist: inspectionChecklistFor(true).map((key) => ({ key, result: 'pass' })), serial: '01S00C123456', notes: 'طباعة اختبار ناجحة، المعايرة سليمة', test_object_included: true, files,
+  });
+  const empty = await post(staff, `/api/admin/order-service-tasks/${inspection.id}/inspection`, report([]));
+  assert.equal((await json(empty)).code, 'INSPECTION_EVIDENCE_REQUIRED');
+  const evidence = [{ kind: 'printer_photo', key: 'claims/staff/photos/front0001.jpg' }, { kind: 'test_print', key: 'claims/staff/photos/bench0001.jpg' }];
+  const done = await post(staff, `/api/admin/order-service-tasks/${inspection.id}/inspection`, report(evidence));
   assert.equal(done.status, 200);
-  const twice = await post(staff, `/api/admin/order-service-tasks/${inspection.id}/done`, { result_note: 'again' });
+  const twice = await post(staff, `/api/admin/order-service-tasks/${inspection.id}/inspection`, report(evidence));
   assert.equal((await json(twice)).code, 'ORDER_SERVICE_TASK_CLOSED');
   const moved = await moveOrderStage(env, { orderId: order.id, to: 'out_for_delivery', source: 'manual', changedBy: 'staff' });
   assert.notEqual(moved.reason, 'INSPECTION_NOT_DONE');

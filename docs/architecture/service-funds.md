@@ -110,6 +110,36 @@ refunded; earmarked = allocations of orders placed in the period.
   (completed, approved, paid by the customer); payment Dr 2100 / Cr 1000 settles the payable only and does not reduce
   profit again. A reversal reverses the accrual. Payouts above the payable balance are refused.
 
+## 5a. Stage 2 as built (DECISIONS row 373, migration 0248)
+
+- **Tasks.** `order_service_tasks` keeps `status` (open / done / cancelled) as the dispatch truth and the done-final
+  trigger; it gains `work_status` (open / assigned / in_progress / failed / completed / overridden), `started_at`,
+  `override_reason`. A failed inspection stays `open`, so `trg_orders_inspection_gate` keeps blocking until a passing
+  re-inspection or the owner's override (status done, work overridden, a `service_task_reviews` row 'override' with the
+  reason, audited). `service_task_assignments` (task × finance_staff, pct | fixed; Σ pct ≤ 100 by trigger; Σ fixed ≤ the
+  pool by the route; frozen once the completion is approved). Reviews are append-only, one approval per task.
+- **Inspection.** `service_inspection_reports` (one per attempt: checklist JSON from
+  `packages/contracts/src/inspectionChecklist.ts`, AMS item only for multi-material lines, serial + `device_serials`
+  check, notes, defects, test object) and `service_inspection_files` (claims/<inspector>/… keys from
+  `POST /api/devices/claims/upload`; a media source in mediaRefs). The customer sees the passing report
+  (`GET /api/orders/:id` → `inspection_reports`) and may open its printer / test-print / video files only.
+- **Commissions.** `service_commissions` (task × staff): base = the allocation's collected money (or its earmark before
+  payment, 0 once the order ended); pool = rule (frozen on the allocation) fixed-first then percent, of gross or of net
+  (net, or expenses charged to the pool, subtract the fund's `expense` movements of the allocation); split by the
+  assignments. Status per `commissionStatus`. On payable it accrues ONCE into `finance_order_costs` (id `oc_<commission>`,
+  `rule_id svc_commission:<service>:<staff>`, `group_key service_commission`, state approved, operating expense in
+  `exp_service_commissions`, Dr 5100 / Cr 2100 under `order-cost:<id>`); later changes are `finance_cost_adjustments`
+  (kind recalculation, key `svc:<cost>:<n>`) with the journal `svc-commission-adjust:<id>`. Participant / investor profit
+  and their fingerprints skip `group_key='service_commission'`. Payouts: `finance_staff_payments` (+ `method`,
+  `reference`) allocated only to commission costs, Dr 2100 / Cr 1000, never above payable. Sync: the minute tick's own
+  read (`syncOrderServiceFunds` → `syncOrderCommissions`) and every task / review / payout route; the reconcile hook does
+  not accrue (it forgets the fingerprint, so the tick comes within a minute).
+- **The work wallet.** Commissions ARE work-earnings rows (`finance_order_costs`, staff side): «أرباحي», the people
+  screens, withdrawals and statements read them as wages; `/api/finance-earnings/commissions` adds the commission view
+  (own rows only). Each commission row exposes `accrued_at` / `available_at` (the day it became payable) for the wallets
+  stage to map Pending (estimated … pending_approval) → Available (payable / partially paid) → Withdrawn (paid) →
+  Cancelled / Refunded (reversed, by reason) → Adjusted (an adjustment row on its cost).
+
 ## 5. Later stages (data model)
 
 - **Stage 2 — commissions & tasks.** `service_task_assignments` (task × staff, share pct | fixed, Σ ≤ pool),

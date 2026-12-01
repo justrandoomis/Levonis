@@ -376,6 +376,9 @@ export const MEDIA_REFERENCE_SOURCES: readonly MediaRefSource[] = [
   // sent with; the conversation keeps showing it after the product is gone.
   { table: 'chat_messages', column: 'card_snapshot', kind: 'json', why: 'a chat card as it was sent — its picture paths (0150)' },
   { table: 'claim_messages', column: 'file_key', kind: 'text', why: 'a warranty-claim attachment' },
+  // 0248 — the pre-shipping inspection's evidence (printer photos, the test print, a video, defect photos), uploaded
+  // through the claims door (claims/<inspector>/…); the customer's report shows the passing ones for good.
+  { table: 'service_inspection_files', column: 'file_key', kind: 'text', why: 'a pre-shipping inspection evidence file (0248)' },
   { table: 'community_complaint_messages', column: 'file_key', kind: 'text', why: 'a complaint attachment' },
   // Migration 0107. Registered IN THE SAME COMMIT as the column, because
   // `verifyMediaCoverage` refuses the whole sweep while ANY key-bearing
@@ -933,6 +936,9 @@ export const NON_MEDIA_COLUMNS: Readonly<Record<string, string>> = {
   'service_definitions.service_key': 'a printer service code; no media',
   'service_fund_transactions.event_key': 'an idempotency key (sf:<order line id>:<service>:<n>); no media',
   'service_fund_transactions.service_key': 'a printer service code; no media',
+  // 0248 — stage 2: tasks' people, reports and commissions.
+  'service_commissions.service_key': 'a printer service code; no media',
+  'service_inspection_reports.checklist_json': 'the inspection checklist answers (item keys and pass / fail); no media — the evidence is service_inspection_files',
   // 0234 — the warehouse's work for a printer line: codes and staff notes.
   'order_service_tasks.kind': 'a task kind code; no media',
   'order_service_tasks.choice': 'a service choice code; no media',

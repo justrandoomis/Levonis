@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { customerInspectionReports } from '../lib/serviceTasks';
 import { listing } from '../lib/listing';
 import { announceStoreOrder } from '../lib/chatCards';
 import { notifyOrderCreditAvailable } from '../lib/merchantNotify';
@@ -6650,6 +6651,9 @@ orderRoutes.get('/:id', async (c) => {
       invoice: invoice ?? null,
       // 0235: the membership bought with this order — pending until it is delivered AND fully paid, then active (final).
       membership_purchases: (await orderMembershipPurchases(c.env.DB, id)).map(orderMembershipPublic),
+      // 0248 (stage 2): the passing pre-shipping inspection report of each inspected printer — checklist, photos, serial,
+      // notes, «test object in your shipment». [] for every other order.
+      inspection_reports: await customerInspectionReports(c.env.DB, id),
       maintenance_parts: maintenanceModels.map((m) => ({
         printer_slug: m.slug,
         name: m.name_en,

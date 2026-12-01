@@ -10,6 +10,7 @@
  *
  * Run: node --import tsx --test tests/orderServiceBoard.test.ts
  */
+import { inspectionChecklistFor } from '../packages/contracts/src/inspectionChecklist';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -94,7 +95,11 @@ test('the board: flags per order, no one-tap hand-over while the inspection is o
   assert.equal(detail.service_tasks_open, true);
   assert.deepEqual(detail.service_tasks.map((t: Json) => t.kind).sort(), ['academy', 'inspection', 'packaging']);
   const inspection = detail.service_tasks.find((t: Json) => t.kind === 'inspection') as Json;
-  const closed = await appJson(await appPost(admin, `/api/admin/order-service-tasks/${inspection.id}/done`, { result_note: 'checked the bed and the nozzle' }));
+  // Stage 2 (0248): the inspection closes with its report and evidence.
+  const closed = await appJson(await appPost(admin, `/api/admin/order-service-tasks/${inspection.id}/inspection`, {
+    checklist: inspectionChecklistFor(true).map((key) => ({ key, result: 'pass' })), serial: 'SN-001', notes: 'checked the bed and the nozzle', test_object_included: true,
+    files: [{ kind: 'printer_photo', key: 'claims/owner/photos/front0001.jpg' }, { kind: 'test_print', key: 'claims/owner/photos/bench0001.jpg' }],
+  }));
   const after = closed.tasks.find((t: Json) => t.id === inspection.id) as Json;
   assert.deepEqual([after.status, after.done_by_name, !!after.text?.ckb], ['done', 'Owner', true], 'the answer is the same view: words and the closer\'s name');
   assert.ok((await board(db)).orders.find((o: Json) => o.id === complete).quick_next, 'the hand-over is offered again');

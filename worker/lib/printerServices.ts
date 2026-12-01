@@ -16,6 +16,7 @@
  * packages/pricing/src/printerServices.ts; nothing here prices anything.
  */
 
+import { orderTaskWork, type TaskWork } from './serviceTasks';
 import {
   DEFAULT_PRINTER_SERVICES,
   canonicalConfig,
@@ -838,6 +839,8 @@ export async function orderServiceTasks(db: D1Database, orderId: string): Promis
 export interface ServiceTaskView extends ServiceTaskRow {
   text: { ar: string; en: string; ckb: string } | null;
   done_by_name: string | null;
+  /** Stage 2 (0248): who does it, its work status, the review and the inspection reports; absent before 0248. */
+  work?: TaskWork;
 }
 
 /**
@@ -867,10 +870,13 @@ export async function orderServiceTasksView(db: D1Database, orderId: string): Pr
       for (const u of results ?? []) names.set(String(u.id), String(u.name || u.username || '').trim());
     } catch { /* names are an enrichment */ }
   }
+  // Stage 2 (0248): the work of each task — never a money figure; a failure leaves the plain rows.
+  const work = await orderTaskWork(db, orderId).catch(() => new Map<string, TaskWork>());
   return rows.map((r) => ({
     ...r,
     text: serviceTaskText(r, snapshots.get(r.order_item_id) ?? null),
     done_by_name: r.done_by ? names.get(r.done_by) || null : null,
+    ...(work.has(r.id) ? { work: work.get(r.id) } : {}),
   }));
 }
 

@@ -90,6 +90,7 @@ import { chunk } from '../lib/inventory';
 import { announceAfterResponse } from '../lib/adminTopicRouting';
 import { notifyClaimReply, notifyClaimStage } from '../lib/engagementNotify';
 import { sniff } from './uploads';
+import { customerMayViewInspectionFile } from '../lib/serviceTasks';
 import { getMediaObject, storeMedia } from '../lib/mediaStorage';
 import {
   coverageState,
@@ -1455,7 +1456,8 @@ deviceRoutes.get('/claim-files/*', async (c) => {
     )
       .bind(key, user.id)
       .first();
-    if (!viaMessage) throw forbidden('Not your file');
+    // Stage 2 (0248): a printer photo / test print of the PASSING inspection report on the customer's own order.
+    if (!viaMessage && !(await customerMayViewInspectionFile(c.env.DB, key, user.id))) throw forbidden('Not your file');
   }
 
   const obj = await getMediaObject(c.env, 'private', key);

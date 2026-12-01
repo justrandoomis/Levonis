@@ -36,8 +36,8 @@ export async function planInvestorCapitalLoss(db:D1Database,contract:InvestmentC
 const legacyFingerprintSql = `json_array(
  (SELECT json_array(status,price_adjustment_iqd,due_on_delivery_iqd,gini_paid_iqd,shipping_iqd,cod_tax_iqd) FROM orders WHERE id=?1),
  (SELECT COALESCE(MAX(version),0) FROM finance_order_adjustments WHERE order_id=?1),
- (SELECT json_group_array(json_array(id,amount_iqd,state)) FROM (SELECT * FROM finance_order_costs WHERE order_id=?1 ORDER BY id)),
- (SELECT json_group_array(json_array(a.id,a.delta_iqd)) FROM finance_cost_adjustments a JOIN finance_order_costs c ON c.id=a.cost_id WHERE c.order_id=?1),
+ (SELECT json_group_array(json_array(id,amount_iqd,state)) FROM (SELECT * FROM finance_order_costs WHERE order_id=?1 AND group_key<>'service_commission' ORDER BY id)),
+ (SELECT json_group_array(json_array(a.id,a.delta_iqd)) FROM finance_cost_adjustments a JOIN finance_order_costs c ON c.id=a.cost_id WHERE c.order_id=?1 AND c.group_key<>'service_commission'),
  (SELECT json_group_array(json_array(e.id,e.amount_iqd,e.voided_at)) FROM finance_expense_links l JOIN operating_expenses e ON e.id=l.expense_id WHERE l.order_id=?1),
  (SELECT json_group_array(json_array(id,qty,line_total_iqd,cost_iqd,component_alloc_iqd,coupon_discount_iqd,membership_discount_iqd)) FROM (SELECT * FROM order_items WHERE order_id=?1 ORDER BY id)),
  (SELECT json_group_array(json_array(case_id,refund_iqd,qty,disposition,cogs_iqd)) FROM (SELECT * FROM finance_refund_facts WHERE order_id=?1 ORDER BY case_id)),

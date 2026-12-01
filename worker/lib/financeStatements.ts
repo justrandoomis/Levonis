@@ -45,6 +45,8 @@ export const STATEMENT_WORDS = {
   order: ['{amount} للطلب', '{amount} per order', '{amount} بۆ هەر داواکارییەک'],
   profit: ['{pct}% من الربح', '{pct}% of the profit', '{pct}% لە قازانج'],
   revenue: ['{pct}% من المبيعات', '{pct}% of the sales', '{pct}% لە فرۆشتن'],
+  // Stage 2 (DECISIONS row 373): a service commission row (its share is on the commission statement).
+  serviceCommission: ['عمولة خدمة', 'Service commission', 'کۆمیسیۆنی خزمەتگوزاری'],
   print: ['طباعة أو حفظ PDF من نافذة الطباعة', 'Print, or save as PDF from the print window', 'چاپ بکە، یان لە پەنجەرەی چاپ وەک PDF پاشەکەوت بکە'],
   // The arrangement (DECISIONS row 334).
   gWage: ['الأجر', 'The wage', 'کرێکە'],
@@ -78,6 +80,7 @@ export const STAFF_STATEMENT_COLUMNS: Array<{ key: string; kind: XlsxColumn['kin
 
 /** How a wage is counted, in words: the rule's own basis and amount (basis points for a percentage). */
 export function howCounted(lang: ReportLang, basis: unknown, amount: unknown, qty: unknown): string {
+  if (basis === 'service_commission') return pick(lang, W.serviceCommission);
   if (amount === null || amount === undefined || amount === '') return '';
   const n = isNum(amount) ? amount : Number(amount);
   if (!Number.isFinite(n)) return '';
@@ -391,3 +394,104 @@ export function withdrawalStatementHtml(st: WithdrawalStatement, lang: ReportLan
   });
 }
 
+
+// ─────────────────────────────────────────────────────────────── an employee's service commissions (stage 2)
+
+/**
+ * AN EMPLOYEE'S COMMISSION STATEMENT (owner spec «Service Funds … V1.0» §7, 2026-12-01; DECISIONS row 373): every
+ * service commission of one employee on the orders of a period — the order, the printer, the service, his share, the
+ * base and the pool, his commission, its status, what was paid of it and what is still due — with the totals and his
+ * summary (earned, payable now, pending, paid, reversed). The same document as a workbook and as a page to print or
+ * save as PDF, in Arabic, English and Sorani. The owner opens anyone's; an employee only his own.
+ */
+export const COMMISSION_WORDS = {
+  title: ['كشف عمولات الخدمات', 'Service commission statement', 'کەشفی کۆمیسیۆنی خزمەتگوزارییەکان'],
+  staff: ['الموظف: {name}', 'Employee: {name}', 'کارمەند: {name}'],
+  period: ['الفترة: {from} — {to}', 'Period: {from} — {to}', 'ماوە: {from} — {to}'],
+  sheet: ['العمولات', 'Commissions', 'کۆمیسیۆنەکان'],
+  none: ['لا عمولات في هذه الفترة', 'No commissions in this period', 'هیچ کۆمیسیۆنێک لەم ماوەیەدا نییە'],
+  gOrder: ['الطلب والخدمة', 'Order and service', 'داواکاری و خزمەتگوزاری'],
+  gMoney: ['العمولة', 'The commission', 'کۆمیسیۆنەکە'],
+  fEarned: ['المستحق (مثبت)', 'Earned (accrued)', 'شایستە (تۆمارکراو)'],
+  fPayable: ['المستحق للدفع الآن', 'Payable now', 'شایستەی پارەدان ئێستا'],
+  fPending: ['قيد الانتظار', 'Pending', 'چاوەڕوان'],
+  fPaid: ['المدفوع', 'Paid', 'دراوە'],
+  fReversed: ['المعكوس', 'Reversed', 'هەڵوەشاوە'],
+  pctShare: ['{v}% من الحصة', '{v}% of the pool', '{v}% لە بەشەکە'],
+  fixedShare: ['{v} د.ع ثابت', '{v} IQD fixed', '{v} د.ع جێگیر'],
+  svc_packaging: ['التغليف الإضافي', 'Extra packaging', 'پێچانەوەی زیادە'],
+  svc_inspection: ['فحص الطابعة قبل الشحن', 'Pre-shipping inspection', 'پشکنینی پێش ناردن'],
+  svc_academy: ['ليفو أكاديمي', 'Levo Academy', 'لیڤۆ ئەکادیمی'],
+  st_estimated: ['تقديرية', 'Estimated', 'خەمڵێنراو'],
+  st_pending_completion: ['بانتظار إكمال المهمة', 'Pending completion', 'چاوەڕێی تەواوبوون'],
+  st_pending_payment: ['بانتظار دفع الزبون', 'Pending customer payment', 'چاوەڕێی پارەدانی کڕیار'],
+  st_pending_approval: ['بانتظار الموافقة', 'Pending approval', 'چاوەڕێی پەسەندکردن'],
+  st_payable: ['مستحقة الدفع', 'Payable', 'شایستەی پارەدان'],
+  st_partially_paid: ['مدفوعة جزئيًا', 'Partially paid', 'بەشێکی دراوە'],
+  st_paid: ['مدفوعة', 'Paid', 'دراوە'],
+  st_reversed: ['معكوسة', 'Reversed', 'هەڵوەشاوە'],
+} as const satisfies Record<string, Tri>;
+const CW = COMMISSION_WORDS;
+export const COMMISSION_STATEMENT_COLUMNS: Array<{ key: string; kind: XlsxColumn['kind']; header: Tri }> = [
+  { key: 'day', kind: 'date', header: ['يوم الطلب', 'Order day', 'ڕۆژی داواکاری'] },
+  { key: 'order_id', kind: 'text', header: ['الطلب', 'Order', 'داواکاری'] },
+  { key: 'product', kind: 'text', header: ['الطابعة', 'Printer', 'پرینتەر'] },
+  { key: 'service', kind: 'text', header: ['الخدمة', 'Service', 'خزمەتگوزاری'] },
+  { key: 'share', kind: 'text', header: ['الحصة', 'Share', 'بەش'] },
+  { key: 'base', kind: 'money', header: ['الأساس', 'Base', 'بنەما'] },
+  { key: 'pool', kind: 'money', header: ['حصة الموظفين', 'Employees’ pool', 'بەشی کارمەندان'] },
+  { key: 'amount', kind: 'money', header: ['العمولة', 'Commission', 'کۆمیسیۆن'] },
+  { key: 'status', kind: 'text', header: ['الحالة', 'Status', 'دۆخ'] },
+  { key: 'paid', kind: 'money', header: ['المدفوع', 'Paid', 'دراوە'] },
+  { key: 'still_due', kind: 'money', header: ['الباقي', 'Still due', 'ماوە'] },
+];
+export interface CommissionStatementInput {
+  staff_name: string; from: string; to: string;
+  rows: Row[];
+  summary: { earned_iqd: number; payable_iqd: number; pending_iqd: number; paid_iqd: number; reversed_iqd: number };
+}
+const commissionRowsFor = (st: CommissionStatementInput, lang: ReportLang) => st.rows.map((r) => {
+  const accrued = r.accrued_iqd === null || r.accrued_iqd === undefined ? null : Number(r.accrued_iqd);
+  const paid = Number(r.paid_iqd ?? 0);
+  const svc = CW[`svc_${String(r.service_key)}` as keyof typeof CW] as Tri | undefined;
+  const stw = CW[`st_${String(r.status)}` as keyof typeof CW] as Tri | undefined;
+  return {
+    day: String(r.order_created_at ?? '').slice(0, 10), order_id: r.order_id, product: r.product ?? '',
+    service: svc ? pick(lang, svc) : String(r.service_key), status: stw ? pick(lang, stw) : String(r.status),
+    share: fill(pick(lang, r.share_kind === 'fixed' ? CW.fixedShare : CW.pctShare), { v: Number(r.share_value ?? 0).toLocaleString('en-US') }),
+    base: Number(r.base_iqd ?? 0), pool: Number(r.pool_iqd ?? 0), amount: accrued ?? Number(r.amount_iqd ?? 0), paid,
+    still_due: accrued === null ? 0 : Math.max(0, accrued - paid),
+  };
+});
+export function commissionStatementSheet(st: CommissionStatementInput, lang: ReportLang, at: Date): XlsxSheet {
+  const s = st.summary;
+  return {
+    name: pick(lang, CW.sheet), rtl: lang !== 'en',
+    heading: [pick(lang, CW.title), fill(pick(lang, CW.staff), { name: st.staff_name }), fill(pick(lang, CW.period), { from: st.from, to: st.to }),
+      `${pick(lang, CW.fEarned)}: ${money(s.earned_iqd)} · ${pick(lang, CW.fPayable)}: ${money(s.payable_iqd)} · ${pick(lang, CW.fPending)}: ${money(s.pending_iqd)} · ${pick(lang, CW.fPaid)}: ${money(s.paid_iqd)} · ${pick(lang, CW.fReversed)}: ${money(s.reversed_iqd)}`,
+      fill(pick(lang, W.made), { at: baghdadClock(at) }), ...(st.rows.length ? [] : [pick(lang, CW.none)])],
+    totalLabel: pick(lang, W.total),
+    columns: COMMISSION_STATEMENT_COLUMNS.map((c) => ({ key: c.key, kind: c.kind, header: pick(lang, c.header), ...(c.key === 'base' || c.key === 'pool' ? { total: false } : {}), ...(c.key === 'product' ? { width: 32 } : {}) })),
+    rows: commissionRowsFor(st, lang),
+    groups: [{ label: pick(lang, CW.gOrder), span: 5 }, { label: pick(lang, CW.gMoney), span: 6 }],
+    strong: ['amount'],
+  };
+}
+export function commissionStatementHtml(st: CommissionStatementInput, lang: ReportLang, at: Date): string {
+  const sheet = commissionStatementSheet(st, lang, at);
+  return financeDocumentHtml({
+    lang, title: pick(lang, CW.title),
+    meta: [fill(pick(lang, CW.staff), { name: st.staff_name }), fill(pick(lang, CW.period), { from: st.from, to: st.to }), fill(pick(lang, W.made), { at: baghdadClock(at) })],
+    figures: [
+      { label: pick(lang, CW.fPayable), value: st.summary.payable_iqd, kind: 'money', tone: 'key' },
+      { label: pick(lang, CW.fEarned), value: st.summary.earned_iqd, kind: 'money' },
+      { label: pick(lang, CW.fPending), value: st.summary.pending_iqd, kind: 'money' },
+      { label: pick(lang, CW.fPaid), value: st.summary.paid_iqd, kind: 'money' },
+      { label: pick(lang, CW.fReversed), value: st.summary.reversed_iqd, kind: 'money' },
+    ],
+    tables: [{ sheet }],
+    notes: st.rows.length ? [] : [pick(lang, CW.none)],
+    signatures: [pick(lang, W.signReceiver), pick(lang, W.signOwner), pick(lang, W.signDate)],
+    printHint: pick(lang, W.print),
+  });
+}

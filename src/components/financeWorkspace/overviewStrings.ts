@@ -22,6 +22,7 @@ export const FW = {
   funds: ['صناديق الخدمات', 'Service funds', 'سندووقەکانی خزمەتگوزاری'],
   fundsOverview: ['نظرة عامة', 'Overview', 'تێڕوانینی گشتی'],
   fundsTxns: ['الحركات', 'Transactions', 'جووڵەکان'],
+  fundsCommissions: ['عمولات الموظفين', 'Employee commissions', 'کۆمیسیۆنی کارمەندان'],
   fundsSettings: ['الإعدادات وقواعد التوزيع', 'Settings & distribution rules', 'ڕێکخستن و یاساکانی دابەشکردن'],
   orders: ['الطلبات', 'Orders', 'داواکارییەکان'],
   products: ['المنتجات', 'Products', 'بەرهەمەکان'],

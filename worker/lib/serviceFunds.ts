@@ -29,6 +29,7 @@ import { newId } from './crypto';
 import { getOrderProfitBase, type OrderProfitBase } from './orderProfit';
 import { PRINTER_PART_FROM_DAY, servicesShareOf, servicesSnapshotOf } from './printerPart';
 import type { Env } from './types';
+import { syncOrderCommissions } from './serviceCommissions';
 
 type Row = Record<string, unknown>;
 const num = (v: unknown) => {
@@ -44,8 +45,9 @@ export const FUND_TXN_KINDS = ['allocation', 'collection', 'refund', 'reversal',
 export type FundTxnKind = (typeof FUND_TXN_KINDS)[number];
 /** The kinds that carry an order's revenue (always with an allocation). */
 export const REVENUE_KINDS = ['collection', 'refund', 'reversal'] as const;
-/** Bumped when the sync's arithmetic changes, so every serviced order is looked at once more. */
-export const SYNC_VERSION = 'sf1';
+/** Bumped when the sync's arithmetic changes, so every serviced order is looked at once more. sf2 (stage 2, 0248): each
+ *  order's commissions — the backfill of completed tasks since 2026-11-22 — on the minute tick's next pass. */
+export const SYNC_VERSION = 'sf2';
 /** Orders the minute tick looks at: each one is a profit read and one batch. */
 export const SERVICE_FUND_ORDERS_PER_TICK = 5;
 
@@ -282,6 +284,13 @@ export async function syncOrderServiceFunds(db: D1Database, orderId: string, opt
   }
   remember(statements);
   if (statements.length) await db.batch(statements);
+  // Stage 2 (0248): the employees' commissions follow the money and the work — on the order's own read only (the minute
+  // tick, a direct call): a run on reconcileFinanceOrder's read forgot the fingerprint above, so the tick comes back
+  // within a minute and accrues outside the reconcile's projections.
+  if (ownRead) {
+    try { await syncOrderCommissions(db, orderId, { actor: opts.actor ?? null, day: opts.day }); }
+    catch (e) { console.error('service_commission_sync_failed', orderId, e instanceof Error ? e.message : String(e)); }
+  }
   return result;
 }
 

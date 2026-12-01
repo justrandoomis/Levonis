@@ -70,6 +70,14 @@ export const ORDER_OWNED_TABLES: Owned[] = [
   // 0234 «خصص طابعتك»: the warehouse tasks of a serviced printer line (packing, inspection, Academy) name the
   // order LINE (order_item_id REFERENCES order_items), so they go before it — else every cancelled printer
   // order with services fails the purge on its foreign key and the sweep stalls on it.
+  // 0248 (stage 2): a task's evidence, reports, reviews, people and commissions name the task (and the line), so they go
+  // first. Only a cancelled order reaches here; an ACCRUED commission (its order collected) is financial history and its
+  // delete trigger refuses, as finance_collections already protects such an order.
+  { table: 'service_inspection_files' },
+  { table: 'service_inspection_reports' },
+  { table: 'service_task_reviews' },
+  { table: 'service_commissions' },
+  { table: 'service_task_assignments' },
   { table: 'order_service_tasks' },
   // 0246 «صناديق الخدمات»: a serviced line's earmarked revenue and the sync's fingerprint. Only a cancelled order that
   // never collected reaches here (a fund movement is financial history, protected below), and the allocation's delete

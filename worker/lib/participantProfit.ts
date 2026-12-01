@@ -45,7 +45,8 @@ export async function participantNetProfit(db: D1Database, base: OrderProfitBase
   values.servicesOut = servicesOut;
   const costs = new Map(base.lines.map(line => [line.id, { amount: 0, pending: false }]));
   for (const cost of base.costs) {
-    if (cost.state === 'reversed' || (forStaff && isProfitShare(cost))) continue;
+    // Stage 2 (DECISIONS row 373): an employee's service commission is the SHOP's cost, as the services' income is (R1).
+    if (cost.state === 'reversed' || cost.group_key === 'service_commission' || (forStaff && isProfitShare(cost))) continue;
     const targets = financialCostLines(cost,base.lines);
     const shares = spread(n(cost.effective_amount_iqd), targets.map(line => line.net_goods_iqd || line.qty));
     targets.forEach((line, index) => {
@@ -105,7 +106,7 @@ export function participantNetFingerprintSql(baseSql: string, order: string, sta
       (SELECT * FROM price_protection_claims WHERE order_id=${order} ORDER BY id)),
     json('[]'),
     (SELECT json_group_array(json_array(pc.id,CASE WHEN json_valid(pc.snapshot) THEN json_extract(pc.snapshot,'$.line_ids') END,${wageTargets?'wt.wage_version_id,wt.basis,wt.employment_version,wt.updated_at':'NULL,NULL,NULL,NULL'}))
-      FROM (SELECT * FROM finance_order_costs WHERE order_id=${order} ORDER BY id) pc
+      FROM (SELECT * FROM finance_order_costs WHERE order_id=${order} AND group_key<>'service_commission' ORDER BY id) pc
       ${wageTargets?'LEFT JOIN finance_wage_targets wt ON wt.cost_id=pc.id':''}
       ${staffCosts?"WHERE pc.staff_id IS NULL OR COALESCE(wt.basis,json_extract(pc.snapshot,'$.rule.basis'),'')<>'profit_percent'":''}),
     (SELECT json_group_array(json_array(e.id,e.amount_iqd,e.expense_day)) FROM
@@ -118,7 +119,7 @@ export function participantNetFingerprintSql(baseSql: string, order: string, sta
     ${staffCosts ? `,
     (SELECT json_group_array(json_array(pn_cost.id,CASE WHEN pn_cost.state IN ('pending_cost','reversed') THEN pn_cost.state ELSE 'cost' END,pn_cost.amount_iqd,
       (SELECT SUM(delta_iqd) FROM finance_cost_adjustments a WHERE a.cost_id=pn_cost.id)))
-      FROM (SELECT * FROM finance_order_costs WHERE order_id=${order} ORDER BY id) pn_cost
+      FROM (SELECT * FROM finance_order_costs WHERE order_id=${order} AND group_key<>'service_commission' ORDER BY id) pn_cost
       WHERE pn_cost.staff_id IS NULL OR COALESCE((SELECT basis FROM finance_wage_targets WHERE cost_id=pn_cost.id),json_extract(pn_cost.snapshot,'$.rule.basis'),'')<>'profit_percent'),
     (SELECT json_group_array(json_array(e.id,e.amount_iqd,e.voided_at)) FROM finance_expense_links l
       JOIN operating_expenses e ON e.id=l.expense_id WHERE l.order_id=${order}),

@@ -11,10 +11,18 @@
  *   POST /funds                     a custom fund (three names) with its first rule (Levonis 100%)
  *   POST /funds/:id/rules           a NEW version of a fund's rule (versions are immutable; new orders take it)
  *
+ * STAGE 2 (DECISIONS row 373; migration 0248; worker/lib/serviceCommissions.ts, serviceTasks.ts):
+ *   GET  /commissions?staff&status&fund&from&to&offset   the commission rows and every employee's summary
+ *   GET  /commissions/approvals                          completed tasks waiting for the owner's approval
+ *   POST /commissions/approve                            { task_ids, decision: approved|rejected, note } (bulk)
+ *   POST /commissions/payouts                            { operation_id, staff_id, amount_iqd, method, reference, payment_day, note }
+ *   GET  /commissions/statement.xlsx | /statement/print  ?staff&from&to&lang  an employee's commission statement
+ *   The overview's funds and totals carry commissions earned / pending / paid and what Levonis retains.
+ *
  * Owner-only for now (roles come in stage 5): the cost door, as every finance router. A database without 0246 answers
  * `installed: false` and empty figures.
  */
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import type { AppContext } from '../lib/types';
 import { badRequest, conflict, notFound, requireAdmin } from '../lib/http';
 import { requireCostRead } from '../lib/costAccess';
@@ -22,6 +30,12 @@ import { limitByMethod } from '../lib/ratelimit';
 import { auditStatements } from '../lib/audit';
 import { baghdadDay, dateValue, requireCapability } from '../lib/operations';
 import { FUND_TXN_KINDS, FUNDS_FROM_DAY, serviceFundsInstalled } from '../lib/serviceFunds';
+import { COMMISSION_STATUSES, commissionRows, commissionsInstalled, fundCommissionFigures, PAYOUT_METHODS, payCommissions, staffCommissionSummaries, type PayoutMethod } from '../lib/serviceCommissions';
+import { reviewTasks } from '../lib/serviceTasks';
+import { commissionStatementHtml, commissionStatementSheet } from '../lib/financeStatements';
+import { xlsxResponse, xlsxWorkbook } from '../lib/xlsx';
+import { asDocument } from '../lib/securityPolicy';
+import type { ReportLang } from '../lib/financeOrdersReport';
 
 type Row = Record<string, unknown>;
 const n = (v: unknown) => Number(v ?? 0) || 0, s = (v: unknown) => String(v ?? '');
@@ -51,22 +65,27 @@ const EXPECTED_SQL = `a.allocated_iqd>0 AND o.status<>'cancelled'
 interface FundFigures {
   collected_iqd: number; refunds_iqd: number; expenses_iqd: number; other_iqd: number; net_iqd: number; movements: number;
   balance_iqd: number; expected_iqd: number; expected_orders: number; earmarked_iqd: number; earmarked_gross_iqd: number; earmarked_lines: number;
+  /** Stage 2: the employees' commissions on the period's orders — accrued, still pending, paid — and what Levonis keeps. */
+  commissions_earned_iqd: number; commissions_pending_iqd: number; commissions_paid_iqd: number; retained_iqd: number;
 }
 const emptyFigures = (): FundFigures => ({ collected_iqd: 0, refunds_iqd: 0, expenses_iqd: 0, other_iqd: 0, net_iqd: 0, movements: 0,
-  balance_iqd: 0, expected_iqd: 0, expected_orders: 0, earmarked_iqd: 0, earmarked_gross_iqd: 0, earmarked_lines: 0 });
+  balance_iqd: 0, expected_iqd: 0, expected_orders: 0, earmarked_iqd: 0, earmarked_gross_iqd: 0, earmarked_lines: 0,
+  commissions_earned_iqd: 0, commissions_pending_iqd: 0, commissions_paid_iqd: 0, retained_iqd: 0 });
 
 /** Every fund's figures for a period, in five grouped reads. `fundId` narrows them to one fund. */
 async function fundFigures(db: D1Database, from: string, to: string, fundId?: string) {
   const only = fundId ? ' AND fund_id=?3' : '';
   const onlyA = fundId ? ' AND a.fund_id=?3' : '';
   const args = fundId ? [from, to, fundId] : [from, to];
-  const [period, balance, expected, earmarked] = await Promise.all([
+  const [period, balance, expected, earmarked, commissions, kinds] = await Promise.all([
     db.prepare(`SELECT fund_id,kind,SUM(amount_iqd) amount,COUNT(*) moves FROM service_fund_transactions WHERE txn_day BETWEEN ?1 AND ?2 AND kind<>'allocation'${only} GROUP BY fund_id,kind`).bind(...args).all<Row>(),
     db.prepare(`SELECT fund_id,SUM(amount_iqd) amount FROM service_fund_transactions WHERE txn_day<=?2 AND kind<>'allocation' AND ?1=?1${only} GROUP BY fund_id`).bind(...args).all<Row>(),
     db.prepare(`SELECT a.fund_id,SUM(a.allocated_iqd) amount,COUNT(DISTINCT a.order_id) orders FROM order_service_allocations a JOIN orders o ON o.id=a.order_id
       WHERE ${EXPECTED_SQL} AND ?1=?1 AND ?2=?2${onlyA} GROUP BY a.fund_id`).bind(...args).all<Row>(),
     db.prepare(`SELECT a.fund_id,SUM(a.allocated_iqd) amount,SUM(a.gross_iqd) gross,COUNT(*) lines FROM order_service_allocations a JOIN orders o ON o.id=a.order_id
       WHERE a.order_day BETWEEN ?1 AND ?2 AND o.status<>'cancelled'${onlyA} GROUP BY a.fund_id`).bind(...args).all<Row>(),
+    fundCommissionFigures(db, from, to),
+    db.prepare('SELECT id,kind FROM service_funds').all<Row>(),
   ]);
   const out = new Map<string, FundFigures>();
   const of = (id: unknown) => { const k = s(id); if (!out.has(k)) out.set(k, emptyFigures()); return out.get(k)!; };
@@ -81,6 +100,14 @@ async function fundFigures(db: D1Database, from: string, to: string, fundId?: st
   for (const r of balance.results ?? []) of(r.fund_id).balance_iqd = n(r.amount);
   for (const r of expected.results ?? []) { const f = of(r.fund_id); f.expected_iqd = n(r.amount); f.expected_orders = n(r.orders); }
   for (const r of earmarked.results ?? []) { const f = of(r.fund_id); f.earmarked_iqd = n(r.amount); f.earmarked_gross_iqd = n(r.gross); f.earmarked_lines = n(r.lines); }
+  for (const [id, cm] of commissions) {
+    if (fundId && id !== fundId) continue;
+    const f = of(id); f.commissions_earned_iqd = cm.earned_iqd; f.commissions_pending_iqd = cm.pending_iqd; f.commissions_paid_iqd = cm.paid_iqd;
+  }
+  // What Levonis keeps of a service fund's net: after the commissions earned and still pending. A reserve keeps nothing
+  // as profit — its money is held for claims (§4).
+  const reserve = new Set((kinds.results ?? []).filter((k) => k.kind === 'reserve').map((k) => s(k.id)));
+  for (const [id, f] of out) f.retained_iqd = reserve.has(id) ? 0 : f.net_iqd - f.commissions_earned_iqd - f.commissions_pending_iqd;
   return out;
 }
 const total = (list: FundFigures[]) => list.reduce((t, f) => {
@@ -252,3 +279,92 @@ adminServiceFundsRoutes.post('/funds/:id/rules', async (c) => {
   const saved = await db.prepare('SELECT version FROM service_fund_rule_versions WHERE id=?').bind(id).first<Row>();
   return c.json({ success: true, already: false, id, version: n(saved?.version) });
 });
+
+// ═══════════════════════════════════════════════════════════════ stage 2: employee commissions
+
+const commissionsOff = (extra: Row = {}) => ({ success: true, installed: false, ...extra });
+const staffArg = (v: unknown) => { const t = typeof v === 'string' ? v.trim().slice(0, 60) : ''; return t || null; };
+
+adminServiceFundsRoutes.get('/commissions', async (c) => {
+  const db = c.env.DB;
+  if (!(await commissionsInstalled(db))) return c.json(commissionsOff({ rows: [], total: 0, summaries: [], staff: [] }));
+  const status = c.req.query('status') || null;
+  if (status && status !== 'pending' && !(COMMISSION_STATUSES as readonly string[]).includes(status)) throw badRequest('حالة غير معروفة');
+  const fromQ = c.req.query('from'), toQ = c.req.query('to');
+  const r = fromQ || toQ ? range(fromQ, toQ) : null;
+  const staff = staffArg(c.req.query('staff'));
+  const [list, summaries, people] = await Promise.all([
+    commissionRows(db, { staff_id: staff, status, fund_id: c.req.query('fund') || null, from: r?.from ?? null, to: r?.to ?? null, offset: Math.max(0, Math.min(100_000, Math.trunc(n(c.req.query('offset'))))) }),
+    staffCommissionSummaries(db),
+    db.prepare('SELECT id,name,active FROM finance_staff ORDER BY name').all<Row>(),
+  ]);
+  return c.json({ success: true, installed: true, from_day: FUNDS_FROM_DAY, rows: list.rows, total: list.total, summaries, staff: people.results ?? [], methods: PAYOUT_METHODS });
+});
+
+adminServiceFundsRoutes.get('/commissions/approvals', async (c) => {
+  const db = c.env.DB;
+  if (!(await commissionsInstalled(db))) return c.json(commissionsOff({ tasks: [] }));
+  // Completed tasks of a bought service, on a live order, with no approval yet: the owner's queue.
+  const tasks = (await db.prepare(`SELECT t.id,t.order_id,t.order_item_id,t.kind,t.done_at,t.result_note,i.name_snapshot product,o.status order_status,o.created_at order_created_at,
+      a.allocated_iqd,(SELECT COUNT(*) FROM service_inspection_reports r WHERE r.task_id=t.id AND r.result='pass') pass_reports,
+      (SELECT decision FROM service_task_reviews v WHERE v.task_id=t.id ORDER BY v.created_at DESC LIMIT 1) last_decision
+    FROM order_service_tasks t JOIN order_service_allocations a ON a.order_item_id=t.order_item_id AND a.service_key=t.kind
+      JOIN orders o ON o.id=t.order_id LEFT JOIN order_items i ON i.id=t.order_item_id
+    WHERE t.status='done' AND t.work_status<>'overridden' AND o.status NOT IN ('cancelled','returned','refunded')
+      AND NOT EXISTS (SELECT 1 FROM service_task_reviews v WHERE v.task_id=t.id AND v.decision='approved')
+    ORDER BY t.done_at LIMIT 300`).all<Row>()).results ?? [];
+  const ids = JSON.stringify(tasks.map((t) => t.id));
+  const comms = (await db.prepare(`SELECT c.task_id,c.staff_id,s.name staff_name,c.share_kind,c.share_value,c.amount_iqd,c.pool_iqd,c.status FROM service_commissions c
+      LEFT JOIN finance_staff s ON s.id=c.staff_id WHERE c.task_id IN (SELECT value FROM json_each(?)) AND c.status<>'reversed'`).bind(ids).all<Row>()).results ?? [];
+  return c.json({ success: true, installed: true, tasks: tasks.map((t) => ({ ...t, commissions: comms.filter((x) => x.task_id === t.id) })) });
+});
+
+adminServiceFundsRoutes.post('/commissions/approve', async (c) => {
+  const raw = await body(c);
+  const ids = Array.isArray(raw.task_ids) ? raw.task_ids.filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= 80) : [];
+  if (!ids.length) throw badRequest('اختر مهمة واحدة على الأقل', 'NO_TASKS');
+  const decision = raw.decision === 'rejected' ? 'rejected' : 'approved';
+  const note = typeof raw.note === 'string' ? raw.note.trim().slice(0, 500) : '';
+  return c.json({ success: true, results: await reviewTasks(c.env, c.get('user')!, ids, decision, note) });
+});
+
+adminServiceFundsRoutes.post('/commissions/payouts', async (c) => {
+  const actor = c.get('user')!;
+  await requireCapability(c.env, actor, 'pay');
+  const raw = await body(c);
+  const opId = typeof raw.operation_id === 'string' && /^[A-Za-z0-9_-]{8,40}$/.test(raw.operation_id) ? raw.operation_id : null;
+  if (!opId) throw badRequest('operation_id مطلوب', 'BAD_OPERATION_ID');
+  const amount = Number(raw.amount_iqd);
+  if (!Number.isSafeInteger(amount) || amount < 1) throw badRequest('المبلغ: عدد صحيح موجب', 'BAD_AMOUNT');
+  const method = (PAYOUT_METHODS as readonly unknown[]).includes(raw.method) ? (raw.method as PayoutMethod) : null;
+  if (!method) throw badRequest('طريقة الدفع مطلوبة', 'BAD_METHOD');
+  const reference = typeof raw.reference === 'string' ? raw.reference.trim().slice(0, 120) : '';
+  if (method !== 'cash' && reference.length < 2) throw badRequest('اكتب مرجع التحويل', 'REFERENCE_REQUIRED');
+  const staffId = staffArg(raw.staff_id);
+  if (!staffId) throw badRequest('اختر الموظف', 'STAFF_REQUIRED');
+  const day = dateValue(raw.payment_day, baghdadDay());
+  const note = typeof raw.note === 'string' ? raw.note.trim().slice(0, 300) : '';
+  return c.json({ success: true, ...(await payCommissions(c.env.DB, actor.id, { operation_id: opId, staff_id: staffId, amount_iqd: amount, method, reference, payment_day: day, note })) });
+});
+
+async function commissionStatement(db: D1Database, staffId: string, from: string, to: string) {
+  const staff = await db.prepare('SELECT id,name FROM finance_staff WHERE id=?').bind(staffId).first<Row>();
+  if (!staff) throw notFound('الموظف غير موجود');
+  const [list, summaries] = await Promise.all([commissionRows(db, { staff_id: staffId, from, to, limit: 500 }), staffCommissionSummaries(db, staffId)]);
+  const sum = summaries[0];
+  return { staff_name: s(staff.name), from, to, rows: list.rows,
+    summary: { earned_iqd: sum?.earned_iqd ?? 0, payable_iqd: sum?.payable_iqd ?? 0, pending_iqd: sum?.pending_iqd ?? 0, paid_iqd: sum?.paid_iqd ?? 0, reversed_iqd: sum?.reversed_iqd ?? 0 } };
+}
+/** An employee's commission statement as a workbook or a page to print (the owner: anyone's; /api/finance-earnings: his own). */
+export async function commissionStatementFile(c: Context<AppContext>, staffId: string, kind: 'xlsx' | 'print') {
+  const lang: ReportLang = c.req.query('lang') === 'en' ? 'en' : c.req.query('lang') === 'ckb' ? 'ckb' : 'ar';
+  const from = dateValue(c.req.query('from'), FUNDS_FROM_DAY), to = dateValue(c.req.query('to'), baghdadDay());
+  if (to < from) throw badRequest('الفترة غير صحيحة');
+  if (!staffId || !(await commissionsInstalled(c.env.DB))) throw notFound('لا عمولات بعد');
+  const st = await commissionStatement(c.env.DB, staffId, from, to), at = new Date();
+  if (kind === 'xlsx') return xlsxResponse(xlsxWorkbook([commissionStatementSheet(st, lang, at)]), `commissions-${staffId}-${from}-${to}`);
+  asDocument(c);
+  return c.html(commissionStatementHtml(st, lang, at));
+}
+adminServiceFundsRoutes.get('/commissions/statement.xlsx', (c) => commissionStatementFile(c, staffArg(c.req.query('staff')) ?? '', 'xlsx'));
+adminServiceFundsRoutes.get('/commissions/statement/print', (c) => commissionStatementFile(c, staffArg(c.req.query('staff')) ?? '', 'print'));

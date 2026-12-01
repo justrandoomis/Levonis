@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ArrowLeft, ArrowRight, Plus } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import { useLanguage } from '../../LanguageContext';
 import { Button, Empty, Field, Loading, Money, Row, Status, Surface } from './ui';
 import { dayText } from './overviewStrings';
 import { sf, type SfKey } from './serviceFundsStrings';
+import { cm } from '../../lib/commissionStrings';
 
 /**
  * «صناديق الخدمات» — THE SERVICE FUNDS PAGES (stage 1, owner spec 2026-12-01; DECISIONS row 372). Lazy: its code and
@@ -18,13 +19,16 @@ import { sf, type SfKey } from './serviceFundsStrings';
  * Every figure is the server's (GET /api/admin/service-funds/*); the screen only formats it. Dinars only.
  */
 export const FUNDS_API = '/api/admin/service-funds';
-export type FundsPage = 'funds' | 'fundTxns' | 'fundSettings';
+export type FundsPage = 'funds' | 'fundTxns' | 'fundCommissions' | 'fundSettings';
+/** Stage 2 (DECISIONS row 373): the Employee Commissions page, its own chunk. */
+const ServiceCommissions = lazy(() => import('./ServiceCommissions'));
 type L = 'ar' | 'en' | 'ckb';
 
 export interface FundRule { id: string; fund_id: string; version: number; employee_pct: number; levonis_pct: number; reserve_pct: number; employee_fixed_iqd: number | null;
   basis: 'gross' | 'net'; expenses_from: 'pool' | 'levonis_share'; approval_required: number; note: string; effective_from: string }
 export interface FundFigures { collected_iqd: number; refunds_iqd: number; expenses_iqd: number; other_iqd: number; net_iqd: number; movements: number;
-  balance_iqd: number; expected_iqd: number; expected_orders: number; earmarked_iqd: number; earmarked_gross_iqd: number; earmarked_lines: number }
+  balance_iqd: number; expected_iqd: number; expected_orders: number; earmarked_iqd: number; earmarked_gross_iqd: number; earmarked_lines: number;
+  commissions_earned_iqd?: number; commissions_pending_iqd?: number; commissions_paid_iqd?: number; retained_iqd?: number }
 export interface Fund { id: string; code: string; kind: 'reserve' | 'service' | 'custom'; name_ar: string; name_en: string; name_ckb: string; active: boolean;
   services: string[]; rule: FundRule | null; figures?: FundFigures }
 interface Overview { installed: boolean; from_day: string; funds: Fund[]; totals: FundFigures }
@@ -42,7 +46,7 @@ const errorText = (e: unknown) => e instanceof ApiError || e instanceof Error ? 
 /** The movements a figure opens on: its fund and the kind it adds up. */
 export type TxnFilter = { fund?: string; kind?: string; order?: string };
 
-function useRead<T>(path: string | null, revision: number) {
+export function useRead<T>(path: string | null, revision: number) {
   // `path`: the read the data answers — a page that pages (the movements) takes only the answer to what it asked.
   const [state, setState] = useState<{ data: T | null; error: string | null; busy: boolean; path: string | null }>({ data: null, error: null, busy: !!path, path: null });
   useEffect(() => {
@@ -68,6 +72,7 @@ export default function ServiceFunds({ page, from, to, revision, filter, onFilte
   const openTxns = (f: TxnFilter) => { onFilter(f); onPage('fundTxns'); };
   const loading = <Loading text={loc('جارٍ التحميل…', 'Loading…', 'بارکردن…')} />;
   if (page === 'fundTxns') return <Transactions from={from} to={to} revision={revision + own} filter={filter} onFilter={onFilter} openOrder={openOrder} loading={loading} />;
+  if (page === 'fundCommissions') return <Suspense fallback={loading}><ServiceCommissions revision={revision + own} openOrder={openOrder} loading={loading} /></Suspense>;
   if (page === 'fundSettings') return <SettingsPage revision={revision + own} onChanged={() => setOwn((v) => v + 1)} loading={loading} />;
   return fundId
     ? <FundPage id={fundId} from={from} to={to} revision={revision + own} onBack={() => setFundId(null)} openTxns={openTxns} loading={loading} />
@@ -95,6 +100,11 @@ function Figures({ f, fund, to, openTxns, reserve }: { f: FundFigures; fund?: st
     {metric(sf(loc, reserve ? 'reserved' : 'balance'), f.balance_iqd, undefined, sf(loc, 'balanceAt', { d: dayText(lang as L, to) }), true)}
     {metric(sf(loc, 'expected'), f.expected_iqd, undefined, sf(loc, 'ordersN', { n: f.expected_orders }))}
     {metric(sf(loc, 'earmarked'), f.earmarked_iqd, undefined, sf(loc, 'linesN', { n: f.earmarked_lines }))}
+    {/* Stage 2 (DECISIONS row 373): the employees' commissions and what Levonis keeps. */}
+    {!reserve && metric(cm(loc, 'earned'), f.commissions_earned_iqd ?? 0, undefined, cm(loc, 'pageTitle'))}
+    {!reserve && metric(cm(loc, 'pending'), f.commissions_pending_iqd ?? 0, undefined, cm(loc, 'pageTitle'))}
+    {!reserve && metric(cm(loc, 'paid'), f.commissions_paid_iqd ?? 0, undefined, cm(loc, 'pageTitle'))}
+    {!reserve && metric(loc('ما تحتفظ به Levonis', 'Levonis retains', 'ئەوەی Levonis دەیهێڵێتەوە'), f.retained_iqd ?? 0)}
   </div>;
 }
 

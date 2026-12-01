@@ -60,10 +60,10 @@ const ServiceFunds = lazy(() => import('./ServiceFunds'));
  */
 type Main = 'overview' | 'reports' | 'costs' | 'people' | 'funds' | 'accounting';
 const MAIN_OF: Record<FinanceSection, Main> = { overview: 'overview', orders: 'reports', products: 'reports', sections: 'reports', days: 'reports', missing: 'costs', monthly: 'costs', expenses: 'costs',
-  staff: 'people', investors: 'people', settlements: 'people', statements: 'people', funds: 'funds', fundTxns: 'funds', fundSettings: 'funds', accounting: 'accounting', courier: 'accounting' };
+  staff: 'people', investors: 'people', settlements: 'people', statements: 'people', funds: 'funds', fundTxns: 'funds', fundCommissions: 'funds', fundSettings: 'funds', accounting: 'accounting', courier: 'accounting' };
 const PAGES: Record<Main, FinanceSection[]> = { overview: ['overview'], reports: ['orders', 'products', 'sections', 'days'], costs: ['missing', 'monthly', 'expenses'],
-  people: ['staff', 'investors', 'settlements', 'statements'], funds: ['funds', 'fundTxns', 'fundSettings'], accounting: ['accounting', 'courier'] };
-const LABEL: Record<FinanceSection | Main, FwKey> = { overview: 'overview', reports: 'reports', costs: 'costs', people: 'people', accounting: 'accounting', funds: 'funds', fundTxns: 'fundsTxns', fundSettings: 'fundsSettings',
+  people: ['staff', 'investors', 'settlements', 'statements'], funds: ['funds', 'fundTxns', 'fundCommissions', 'fundSettings'], accounting: ['accounting', 'courier'] };
+const LABEL: Record<FinanceSection | Main, FwKey> = { overview: 'overview', reports: 'reports', costs: 'costs', people: 'people', accounting: 'accounting', funds: 'funds', fundTxns: 'fundsTxns', fundCommissions: 'fundsCommissions', fundSettings: 'fundsSettings',
   orders: 'orders', products: 'products', sections: 'sectionsPage', days: 'daysPage', missing: 'missing', monthly: 'promotion', expenses: 'expenses', staff: 'staff', investors: 'investors', settlements: 'withdrawals', statements: 'statementsPage', courier: 'courier' };
 /** A page's own name among its tab's pages, where it differs from the tab's: the books under «المحاسبة». */
 const PILL: Partial<Record<FinanceSection, FwKey>> = { accounting: 'books', funds: 'fundsOverview' };
@@ -280,7 +280,7 @@ export default function FinanceWorkspace({ legacy }: { legacy?: ReactNode }) {
         <PeriodCharts from={range.from} to={range.to} revision={revision} /></Suspense>)}
       {page('settlements', () => <Suspense fallback={loading}><WithdrawalPanel from={range.from} to={range.to} onChanged={refresh} /></Suspense>)}
       {page('statements', () => <PayoutStatements from={range.from} to={range.to} />)}
-      {(['funds', 'fundTxns', 'fundSettings'] as const).map((p) => <Fragment key={p}>{page(p, () => <Suspense fallback={loading}><ServiceFunds page={p} from={range.from} to={range.to} revision={revision} filter={fundFilter} onFilter={setFundFilter} onPage={setSection} openOrder={(id) => openOrderAt(id)} /></Suspense>)}</Fragment>)}
+      {(['funds', 'fundTxns', 'fundCommissions', 'fundSettings'] as const).map((p) => <Fragment key={p}>{page(p, () => <Suspense fallback={loading}><ServiceFunds page={p} from={range.from} to={range.to} revision={revision} filter={fundFilter} onFilter={setFundFilter} onPage={setSection} openOrder={(id) => openOrderAt(id)} /></Suspense>)}</Fragment>)}
       {section === 'accounting' && <Suspense fallback={loading}>
         <AccountingChecks onOpenOrder={(id) => openOrderAt(id)} />
         <AccountingActivity from={range.from} to={range.to} onOpenOrder={(id) => openOrderAt(id)} />

@@ -1,4 +1,5 @@
 import LegacyInvestmentHistory from './LegacyInvestmentHistory';
+import MyCommissions from './MyCommissions';
 import { useRef, useState } from 'react';
 import { ArrowDownToLine, RefreshCw, Wallet } from 'lucide-react';
 import { NumberInput } from '../ui/NumberInput';
@@ -100,6 +101,8 @@ export default function MyEarnings() {
       {!!s.advance_balance_iqd && <p className="fp-note">{loc('حُسمت السلف غير المسواة من المبلغ المتاح: ', 'Unsettled advances deducted from available earnings: ')}<Money value={s.advance_balance_iqd} /></p>}
       {!!s.pending_costs && !person?.work && <p className="fp-note">{loc(`يوجد ${s.pending_costs} استحقاق لم يكتمل حسابه. إن كانت له قيمة سابقة فهي ضمن الرصيد المحسوب، لكنها غير متاحة للسحب حتى تثبيت الحساب.`, `${s.pending_costs} earnings have incomplete calculations. Any previously recorded amount remains in the calculated balance but is unavailable until verified.`, `${s.pending_costs} شایستە ژمێریارییەکەی تەواو نەبووە. ئەگەر بڕێکی پێشوو تۆمار کرابێت لە باڵانسی ژمێردراودایە، بەڵام تا پشتڕاستکردنەوە بەردەست نییە بۆ ڕاکێشان.`)}</p>}
       {!!s.debt_iqd && <p className="fp-note">{loc('الدين المتبقي الآن: ', 'Remaining debt now: ')}<Money value={s.debt_iqd} /> · {loc('ينخفض تلقائيًا من الأرباح الجديدة في الحساب نفسه، دون خصم إضافي أو مساس برأس المال.', 'Covered by future earnings in the same account, without another deduction or use of investment principal.')}</p>}
+      {/* Stage 2 (DECISIONS row 373): the service commissions — part of the work earnings above, shown on their own. */}
+      <MyCommissions />
       <Surface title={loc('طلبات السحب', 'Withdrawal requests')} hint={loc('طلب السحب يحجز الرصيد إلى أن تسدده الإدارة.', 'A withdrawal reserves your balance until the administrator pays it.')}>
         {!data.withdrawals.length ? <Empty>{loc('لا توجد طلبات سحب بعد.', 'No withdrawal requests yet.')}</Empty> : <div className="fp-rows">{data.withdrawals.map((w) => <div className="fp-row" key={w.id}><div className="min-w-0"><StateBadge state={w.state} /><div className="fp-row-meta">{dateLabel(w.created_at, lang)}</div>{w.reference && <div className="fp-row-meta">{loc('مرجع التسديد: ', 'Payment reference: ')}<bdi>{w.reference}</bdi></div>}{w.state === 'requested' && <Button size="sm" variant="ghost" loading={op.busy} onClick={() => op.run(async () => { await api.post(`${EARNINGS}/withdrawals/${encodeURIComponent(w.id)}/cancel`, {}); await remote.load(); }, loc('ألغي الطلب وأعيد المبلغ إلى المتاح.', 'Request cancelled and funds released.'))}>{loc('إلغاء الطلب', 'Cancel request')}</Button>}</div><div className="text-end"><Money value={w.amount_iqd} />{w.paid_iqd > 0 && w.state !== 'paid' && <p className="fp-row-meta">{loc('المسدد: ', 'Paid: ')}<Money value={w.paid_iqd} /></p>}</div></div>)}</div>}
       </Surface>

@@ -11,12 +11,13 @@
  * no «تم» on an order that is cancelled or returned (the server refuses it:
  * ORDER_SERVICE_TASK_ORDER_ENDED).
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CirclePlay, Check, Package, ClipboardCheck } from 'lucide-react';
 import { useLanguage } from '../../LanguageContext';
 import { api, ApiError, type AdminServiceTask } from '../../lib/api';
 import { apiRefusal } from '../../lib/refusalStrings';
 import { formatDateTime } from '../orders/format';
+import ServiceTaskWork, { type TaskStaff } from './ServiceTaskWork';
 
 export type ServiceTask = AdminServiceTask;
 
@@ -37,6 +38,15 @@ export default function ServiceTasksSection({
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Stage 2 (DECISIONS row 373): the employees a task can be given to, and whether this admin reviews the work.
+  const [people, setPeople] = useState<{ staff: TaskStaff[]; reviewer: boolean }>({ staff: [], reviewer: false });
+  const hasWork = tasks.some((t) => t.work);
+  useEffect(() => {
+    if (!hasWork) return;
+    let live = true;
+    api.get<{ staff: TaskStaff[]; reviewer: boolean }>('/api/admin/order-service-tasks/staff').then((d) => { if (live) setPeople({ staff: d.staff ?? [], reviewer: !!d.reviewer }); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [hasWork]);
   if (!tasks.length) return null;
 
   const done = async (t: ServiceTask) => {
@@ -103,7 +113,9 @@ export default function ServiceTasksSection({
                   </p>
                   {t.result_note ? <p className="mt-0.5 text-[12px] text-text-secondary whitespace-pre-wrap break-words">{t.result_note}</p> : null}
                 </div>
-              ) : open && t.status === 'open' ? (
+              ) : null}
+              {t.work ? <ServiceTaskWork task={{ ...t, work: t.work }} staff={people.staff} reviewer={people.reviewer} open={open} onChanged={onChanged} /> : null}
+              {open && t.status === 'open' && !(t.work && t.kind === 'inspection') ? (
                 <div className="mt-2 flex flex-wrap items-center gap-2 ps-6">
                   {needsNote(t.kind) ? (
                     <input

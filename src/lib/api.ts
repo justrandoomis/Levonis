@@ -1336,6 +1336,21 @@ export interface OrderBreakdown {
 }
 
 /** A service task as the admin order window draws it (worker/lib/printerServices.ts `orderServiceTasksView`). */
+/** The customer's inspection report (worker/lib/serviceTasks.ts customerInspectionReports). */
+export interface CustomerInspectionReport {
+  order_item_id: string; result: 'pass'; checklist: Array<{ key: string; result: string }>; serial: string; notes: string;
+  test_object_included: boolean; inspected_at: string; photos: Array<{ kind: string; url: string }>;
+}
+/** A task's work (0248; worker/lib/serviceTasks.ts orderTaskWork): who, the status, the review, the reports. Never money. */
+export interface AdminTaskWork {
+  work_status: 'open' | 'assigned' | 'in_progress' | 'failed' | 'completed' | 'overridden' | 'cancelled';
+  started_at: string | null; override_reason: string | null;
+  assignees: Array<{ staff_id: string; name: string; share_kind: 'pct' | 'fixed' | string; share_value: number }>;
+  review: { decision: string; note: string; at: string } | null;
+  multi_material: boolean;
+  reports: Array<{ id: string; attempt: number; result: 'pass' | 'fail' | string; checklist: Array<{ key: string; result: string; note?: string }>; serial: string; serial_check: string;
+    notes: string; defects: string; test_object_included: boolean; created_at: string; files: Array<{ kind: string; url: string }> }>;
+}
 export interface AdminServiceTask {
   id: string;
   order_item_id: string;
@@ -1351,6 +1366,8 @@ export interface AdminServiceTask {
   done_by: string | null;
   done_by_name?: string | null;
   done_at: string | null;
+  /** Stage 2 (0248): absent on a database before it. */
+  work?: AdminTaskWork;
 }
 
 /** What a board row says of the order's printer services (worker/lib/orderServiceBoard.ts). */
@@ -1539,6 +1556,8 @@ export interface ApiOrder {
    * «مواد الصيانة لطابعتك» (0148) — each printer on this order that has
    * maintenance parts, read as its model; [] when none. GET /api/orders/:id only.
    */
+  /** 0248 (stage 2): the passing pre-shipping inspection report of each inspected printer; [] otherwise. */
+  inspection_reports?: CustomerInspectionReport[];
   maintenance_parts?: Array<{
     printer_slug: string;
     name: string;

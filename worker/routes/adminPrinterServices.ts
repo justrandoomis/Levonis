@@ -29,6 +29,8 @@ import {
   unpublish,
 } from '../lib/printerServices';
 import { ENDED_ORDER_STATUSES } from '../lib/orderServiceBoard';
+import { commissionsInstalled, syncOrderCommissions } from '../lib/serviceCommissions';
+import { assignTask, canManageServiceWork, claimTask, overrideInspection, parseAssignees, startTask, submitInspection } from '../lib/serviceTasks';
 
 export const adminPrinterServiceRoutes = new Hono<AppContext>();
 adminPrinterServiceRoutes.use('*', requireAdmin);
@@ -96,6 +98,16 @@ adminPrinterServiceRoutes.post('/unpublish', requireMoneyAuthority('printer_serv
  * the inspection: what was checked and found; for Academy: the agreed time).
  *
  *   POST /api/admin/order-service-tasks/:id/done   { result_note }
+ *
+ * SERVICE FUNDS STAGE 2 (DECISIONS row 373; migration 0248; worker/lib/serviceTasks.ts):
+ *   GET  /api/admin/order-service-tasks/staff             the employees a task can be given to (names only)
+ *   POST /api/admin/order-service-tasks/:id/assign        { assignees: [{ staff_id, share_kind: pct|fixed, share_value }] }
+ *   POST /api/admin/order-service-tasks/:id/claim         an employee takes an unassigned task
+ *   POST /api/admin/order-service-tasks/:id/start         in progress
+ *   POST /api/admin/order-service-tasks/:id/inspection    the pre-shipping report (checklist, serial, evidence files)
+ *   POST /api/admin/order-service-tasks/:id/override      { reason } the owner releases a failed inspection
+ * Once 0248 is on the database an inspection is completed only by a passing report (its evidence required); /done
+ * answers it INSPECTION_REPORT_REQUIRED.
  */
 export const adminOrderServiceTaskRoutes = new Hono<AppContext>();
 /** An order in one of these states has no warehouse work left: its tasks cannot be completed. */
@@ -115,6 +127,10 @@ adminOrderServiceTaskRoutes.post('/:id/done', async (c) => {
   if (task.status !== 'open') throw conflict('This task is already closed.', 'ORDER_SERVICE_TASK_CLOSED');
   if (task.order_status === null || ENDED_ORDER.has(task.order_status)) {
     throw conflict('This order was cancelled or returned; its service tasks cannot be completed.', 'ORDER_SERVICE_TASK_ORDER_ENDED');
+  }
+  // Stage 2: an inspection is completed by its report, with the evidence (§6).
+  if (task.kind === 'inspection' && (await commissionsInstalled(c.env.DB))) {
+    throw conflict('Complete the inspection with its report: the checklist, photos, test print and serial.', 'INSPECTION_REPORT_REQUIRED');
   }
   if ((task.kind === 'inspection' || task.kind === 'academy') && note.length < 3) {
     throw badRequest(task.kind === 'inspection' ? 'Write what was checked and found.' : 'Write the agreed time and how the session is held.', 'ORDER_SERVICE_TASK_NOTE_REQUIRED');
@@ -138,6 +154,36 @@ adminOrderServiceTaskRoutes.post('/:id/done', async (c) => {
     ).bind(actor, task.order_id, JSON.stringify({ task_id: id, kind: task.kind }), id, actor, nowIso),
   ]);
   if (!res?.meta?.changes) throw conflict('This task or its order changed while you were editing — reload.', 'ORDER_SERVICE_TASK_CLOSED');
+  // Its commission (the completer is assigned when nobody was): never fatal to the warehouse's tap.
+  await syncOrderCommissions(c.env.DB, task.order_id, { actor }).catch((e) => console.error('service_commission_sync_failed', task.order_id, e instanceof Error ? e.message : String(e)));
   // The same view the order window loaded (words in three languages, who closed each task).
   return c.json({ success: true, tasks: await orderServiceTasksView(c.env.DB, task.order_id) });
+});
+
+const taskBody = async (c: { req: { json: <T>() => Promise<T> } }): Promise<Record<string, unknown>> => {
+  try { const v = await c.req.json<Record<string, unknown>>(); return v && typeof v === 'object' ? v : {}; } catch { return {}; }
+};
+const tasksOf = async (db: D1Database, orderId: string) => ({ success: true, tasks: await orderServiceTasksView(db, orderId) });
+
+adminOrderServiceTaskRoutes.get('/staff', async (c) => {
+  if (!(await commissionsInstalled(c.env.DB))) return c.json({ success: true, staff: [], reviewer: false });
+  const rows = await c.env.DB.prepare('SELECT id,name,user_id FROM finance_staff WHERE active=1 ORDER BY name').all<{ id: string; name: string; user_id: string | null }>();
+  const me = c.get('user')!;
+  return c.json({ success: true, reviewer: canManageServiceWork(c.env, me),
+    staff: (rows.results ?? []).map((r) => ({ id: r.id, name: r.name, me: !!r.user_id && r.user_id === me.id })) });
+});
+adminOrderServiceTaskRoutes.post('/:id/assign', async (c) => {
+  const b = await taskBody(c);
+  return c.json(await tasksOf(c.env.DB, await assignTask(c.env, c.get('user')!, c.req.param('id'), parseAssignees(b.assignees))));
+});
+adminOrderServiceTaskRoutes.post('/:id/claim', async (c) => c.json(await tasksOf(c.env.DB, await claimTask(c.env, c.get('user')!, c.req.param('id')))));
+adminOrderServiceTaskRoutes.post('/:id/start', async (c) => c.json(await tasksOf(c.env.DB, await startTask(c.env, c.get('user')!, c.req.param('id')))));
+adminOrderServiceTaskRoutes.post('/:id/inspection', async (c) => {
+  const r = await submitInspection(c.env, c.get('user')!, c.req.param('id'), await taskBody(c));
+  return c.json({ ...(await tasksOf(c.env.DB, r.order_id)), result: r.result, serial_check: r.serial_check });
+});
+adminOrderServiceTaskRoutes.post('/:id/override', async (c) => {
+  const b = await taskBody(c);
+  const reason = typeof b.reason === 'string' ? b.reason.trim().slice(0, 500) : '';
+  return c.json(await tasksOf(c.env.DB, await overrideInspection(c.env, c.get('user')!, c.req.param('id'), reason)));
 });
