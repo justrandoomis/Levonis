@@ -29,6 +29,8 @@ export type Account = { id: string; name: string; email: string; role: string; a
 export type Withdrawal = {
   id: string; amount_iqd: number; paid_iqd: number; state: string; created_at: string;
   balance_type?: 'earnings' | 'capital' | 'all'; reference?: string; receipt_url?: string; user_name?: string; email?: string; note?: string;
+  /** DECISIONS row 379: the wallet it draws on; a legacy request reads «mixed» from its allocations. */
+  wallet?: 'work' | 'investor' | 'capital' | 'mixed';
 };
 
 export function useRemote<T>(path: string) {

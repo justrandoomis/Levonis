@@ -8,10 +8,13 @@ import { investmentReturnStrings, investorReturnView } from '../../lib/investmen
 import { api, Button, dateLabel, Dialog, EARNINGS, Empty, Feedback, Field, Loading, Money, StateBadge, Surface, useLanguage, useMutation, useRemote, type Withdrawal } from './shared';
 import { PersonCard, PersonSheet, type PersonFinance } from './PersonFinanceView';
 import { personStatementStrings } from '../../lib/personStatementStrings';
+import { WalletCards, WalletEntries, walletLabel, type WalletEntry, type WalletFigures, type WalletKey } from './WalletCards';
 
-type Entry = { id: string; kind: 'staff' | 'investor_profit' | 'investor_capital'; title: string; order_id?: string; day: string; amount_iqd: number; accrued_iqd?: number; paid_iqd: number; held_iqd: number; available_iqd: number; state: string };
+type Entry = WalletEntry & { order_id?: string; state: string };
 export type EarningsData = {
-  summary: { capital_pending_iqd?: number; earnings_pending_iqd?: number; net_balance_iqd?: number; staff_debt_iqd?: number; investor_profit_debt_iqd?: number; earned_iqd: number; available_iqd: number; held_iqd: number; paid_iqd: number; pending_iqd: number; staff_iqd: number; investor_profit_iqd: number; capital_iqd: number; earnings_paid_iqd?: number; earnings_held_iqd?: number; earnings_available_iqd?: number; capital_available_iqd?: number; capital_surplus_iqd?: number; pending_costs?: number; debt_iqd?: number; advance_balance_iqd?: number; reconciliation_pending?: boolean };
+  summary: { capital_pending_iqd?: number; earnings_pending_iqd?: number; net_balance_iqd?: number; staff_debt_iqd?: number; investor_profit_debt_iqd?: number; earned_iqd: number; available_iqd: number; held_iqd: number; paid_iqd: number; pending_iqd: number; staff_iqd: number; investor_profit_iqd: number; capital_iqd: number; earnings_paid_iqd?: number; earnings_held_iqd?: number; earnings_available_iqd?: number; capital_available_iqd?: number; capital_surplus_iqd?: number; pending_costs?: number; debt_iqd?: number; advance_balance_iqd?: number; reconciliation_pending?: boolean;
+    /** DECISIONS row 379: the work and investor wallets, by status, from the one ledger. */
+    wallets?: { work: WalletFigures; investor: WalletFigures } };
   entries: Entry[]; withdrawals: Withdrawal[];
   investment?: {unallocated_iqd:number;returned_surplus_iqd?:number;pending_surplus_iqd?:number;batches:{id:string;name:string;state:string;principal_iqd:number;received_iqd:number;qty_received:number;delivered_qty:number;remaining_qty:number;earned_iqd:number;available_iqd:number;paid_iqd:number;recovered_capital_iqd:number;capital_paid_iqd:number}[]};
   employment?: { start_work_date: string | null; first_earning_day: string | null; active: number; archived: number; has_rules: number; reconciliation_state: string | null; processed_orders: number }[];
@@ -56,7 +59,7 @@ export default function MyEarnings() {
   const ir = investmentReturnStrings(lang), t = personStatementStrings(lang);
   const remote = useRemote<EarningsData>(EARNINGS), op = useMutation();
   const [open, setOpen] = useState(false), [amount, setAmount] = useState<number | null>(null), [balanceType, setBalanceType] = useState<'earnings' | 'capital'>('earnings');
-  const [details, setDetails] = useState(false);
+  const [details, setDetails] = useState(false), [wallet, setWallet] = useState<WalletKey>('work');
   const operationId = useRef('');
   const data = remote.data, s = data?.summary;
   const person = data?.person && (data.person.investor || data.person.work) ? data.person : null;
@@ -72,9 +75,17 @@ export default function MyEarnings() {
     enabled: !remote.loading && !open && !op.busy,
   });
   const balance = (type: 'earnings' | 'capital') => type === 'capital' ? s?.capital_available_iqd ?? 0 : s?.earnings_available_iqd ?? s?.available_iqd ?? 0;
-  const startWithdrawal = (type: 'earnings' | 'capital' = 'earnings') => { setBalanceType(type); operationId.current = crypto.randomUUID(); setAmount(balance(type)); op.clear(); setOpen(true); };
+  // WALLETS (DECISIONS row 379): an earnings withdrawal is taken from ONE wallet — work or investment.
+  const walletAvailable = (w: WalletKey) => s?.wallets ? s.wallets[w].available_iqd : balance('earnings');
+  const dialogMax = balanceType === 'capital' ? balance('capital') : walletAvailable(wallet);
+  const hasWork = !!person?.work || !!s?.staff_iqd || !!data?.entries.some((e) => e.kind === 'staff');
+  const hasInvestor = !!person?.investor || !!s?.investor_profit_iqd || !!data?.entries.some((e) => e.kind === 'investor_profit');
+  const startWithdrawal = (type: 'earnings' | 'capital' = 'earnings', from?: WalletKey) => {
+    const w = from ?? (walletAvailable('work') > 0 || !hasInvestor ? 'work' : 'investor');
+    setBalanceType(type); setWallet(w); operationId.current = crypto.randomUUID(); setAmount(type === 'capital' ? balance('capital') : walletAvailable(w)); op.clear(); setOpen(true);
+  };
   const request = () => op.run(async () => {
-    await api.post(`${EARNINGS}/withdrawals`, { operation_id: operationId.current, amount_iqd: amount, balance_type: balanceType });
+    await api.post(`${EARNINGS}/withdrawals`, { operation_id: operationId.current, amount_iqd: amount, balance_type: balanceType, ...(balanceType === 'earnings' && s?.wallets ? { wallet } : {}) });
     setOpen(false); await remote.load();
   }, loc('تم إرسال طلب السحب وحجز المبلغ. سيظهر التسديد بعد تسوية الإدارة.', 'Withdrawal requested and funds reserved. Payment appears after settlement.'));
   return <div className="ap fp fp-stack" dir={dir}>
@@ -88,6 +99,7 @@ export default function MyEarnings() {
         {person && <p className="text-xs mt-1">{t.withdrawHint}</p>}
         {returnView.hero_capital_iqd > 0 && <p className="text-xs mt-1">{loc('أرباح', 'Earnings', 'قازانج')} <Money value={balance('earnings')} /> · {ir.heroCapital}: <Money value={returnView.hero_capital_iqd} /></p>}</div>
         <div className="fp-row-actions"><Button variant="primary" icon={<ArrowDownToLine size={17} />} disabled={balance('earnings') <= 0} onClick={() => startWithdrawal('earnings')}>{loc('طلب سحب الأرباح', 'Request withdrawal')}</Button>{balance('capital') > 0 && <Button onClick={() => startWithdrawal('capital')}>{loc('سحب رأس المال', 'Withdraw capital', 'ڕاکێشانی سەرمایە')}</Button>}</div></section>
+      {s.wallets && (hasWork || hasInvestor) && <WalletCards wallets={s.wallets} hasWork={hasWork} hasInvestor={hasInvestor} onWithdraw={(w) => startWithdrawal('earnings', w)} />}
       {person && <PersonCard person={person} own onOpen={person.investor?.agreements.length ? () => setDetails(true) : undefined} />}
       {data.employment?.filter((e) => !e.archived && (e.first_earning_day || !e.active || !e.has_rules || (e.reconciliation_state && e.reconciliation_state !== 'complete'))).map((employment, index) => <div className="fp-note" key={index} role="status">
         {employment.first_earning_day && <p>{loc('تُحتسب أجورك على الطلبات المسلّمة من ', 'Delivery earnings start on ')}<strong>{dateLabel(employment.first_earning_day, lang)}</strong>{loc(' بتوقيت بغداد، ضمن الأقسام والمنتجات المحددة لك.', ' in Baghdad time, for your assigned categories and products.')}</p>}
@@ -103,8 +115,9 @@ export default function MyEarnings() {
       {!!s.debt_iqd && <p className="fp-note">{loc('الدين المتبقي الآن: ', 'Remaining debt now: ')}<Money value={s.debt_iqd} /> · {loc('ينخفض تلقائيًا من الأرباح الجديدة في الحساب نفسه، دون خصم إضافي أو مساس برأس المال.', 'Covered by future earnings in the same account, without another deduction or use of investment principal.')}</p>}
       {/* Stage 2 (DECISIONS row 373): the service commissions — part of the work earnings above, shown on their own. */}
       <MyCommissions />
+      {data.entries.some((e) => e.status) && <WalletEntries entries={data.entries} />}
       <Surface title={loc('طلبات السحب', 'Withdrawal requests')} hint={loc('طلب السحب يحجز الرصيد إلى أن تسدده الإدارة.', 'A withdrawal reserves your balance until the administrator pays it.')}>
-        {!data.withdrawals.length ? <Empty>{loc('لا توجد طلبات سحب بعد.', 'No withdrawal requests yet.')}</Empty> : <div className="fp-rows">{data.withdrawals.map((w) => <div className="fp-row" key={w.id}><div className="min-w-0"><StateBadge state={w.state} /><div className="fp-row-meta">{dateLabel(w.created_at, lang)}</div>{w.reference && <div className="fp-row-meta">{loc('مرجع التسديد: ', 'Payment reference: ')}<bdi>{w.reference}</bdi></div>}{w.state === 'requested' && <Button size="sm" variant="ghost" loading={op.busy} onClick={() => op.run(async () => { await api.post(`${EARNINGS}/withdrawals/${encodeURIComponent(w.id)}/cancel`, {}); await remote.load(); }, loc('ألغي الطلب وأعيد المبلغ إلى المتاح.', 'Request cancelled and funds released.'))}>{loc('إلغاء الطلب', 'Cancel request')}</Button>}</div><div className="text-end"><Money value={w.amount_iqd} />{w.paid_iqd > 0 && w.state !== 'paid' && <p className="fp-row-meta">{loc('المسدد: ', 'Paid: ')}<Money value={w.paid_iqd} /></p>}</div></div>)}</div>}
+        {!data.withdrawals.length ? <Empty>{loc('لا توجد طلبات سحب بعد.', 'No withdrawal requests yet.')}</Empty> : <div className="fp-rows">{data.withdrawals.map((w) => <div className="fp-row" key={w.id}><div className="min-w-0"><StateBadge state={w.state} />{walletLabel(loc, w.wallet) && <span className="fp-status ms-2">{walletLabel(loc, w.wallet)}</span>}<div className="fp-row-meta">{dateLabel(w.created_at, lang)}</div>{w.reference && <div className="fp-row-meta">{loc('مرجع التسديد: ', 'Payment reference: ')}<bdi>{w.reference}</bdi></div>}{w.state === 'requested' && <Button size="sm" variant="ghost" loading={op.busy} onClick={() => op.run(async () => { await api.post(`${EARNINGS}/withdrawals/${encodeURIComponent(w.id)}/cancel`, {}); await remote.load(); }, loc('ألغي الطلب وأعيد المبلغ إلى المتاح.', 'Request cancelled and funds released.'))}>{loc('إلغاء الطلب', 'Cancel request')}</Button>}</div><div className="text-end"><Money value={w.amount_iqd} />{w.paid_iqd > 0 && w.state !== 'paid' && <p className="fp-row-meta">{loc('المسدد: ', 'Paid: ')}<Money value={w.paid_iqd} /></p>}</div></div>)}</div>}
       </Surface>
       {/* The earlier detail, kept for the record: cumulative balance, sources and batches. */}
       <details className="fp-detail" open={!person || undefined}><summary>{loc('تفاصيل الأرصدة والدفعات', 'Balance and batch details', 'وردەکاریی باڵانس و بارەکان')}</summary><div className="fp-stack">
@@ -124,8 +137,10 @@ export default function MyEarnings() {
       </div></details>
     </>}
     <Dialog open={open} onClose={() => setOpen(false)} title={balanceType === 'capital' ? loc('طلب سحب رأس المال المسترد', 'Withdraw recovered capital') : loc('طلب سحب الأرباح', 'Request withdrawal')} busy={op.busy}>
-      <div className="fp-stack"><p className="fp-muted">{loc('اختر المبلغ. تُبلّغ الإدارة بطلبك ويُحجز من الرصيد المتاح لحين التسديد.', 'Choose an amount. Your administrator is notified and the balance is reserved until payment.')}</p><Field label={loc('مبلغ السحب', 'Withdrawal amount')}><NumberInput kind="money" min={1} max={balance(balanceType)} value={amount} onValueChange={(n, valid) => setAmount(valid ? n : null)} /></Field><div className="flex justify-between items-center gap-3"><span className="fp-muted">{loc('المتاح: ', 'Available: ')}<Money value={balance(balanceType)} /></span><Button size="sm" variant="ghost" onClick={() => setAmount(balance(balanceType))}>{loc('سحب الكل', 'Withdraw all')}</Button></div><Feedback error={op.error} /></div>
-      <footer className="fp-footer"><Button variant="ghost" disabled={op.busy} onClick={() => setOpen(false)}>{loc('رجوع', 'Back')}</Button><Button variant="primary" loading={op.busy} disabled={amount == null || amount <= 0 || amount > balance(balanceType)} onClick={request}>{loc('إرسال طلب السحب', 'Send withdrawal request')}</Button></footer>
+      <div className="fp-stack"><p className="fp-muted">{loc('اختر المبلغ. تُبلّغ الإدارة بطلبك ويُحجز من الرصيد المتاح لحين التسديد.', 'Choose an amount. Your administrator is notified and the balance is reserved until payment.')}</p>
+        {balanceType === 'earnings' && s?.wallets && hasWork && hasInvestor && <div className="fp-chips" role="radiogroup" aria-label={loc('اسحب من', 'Withdraw from', 'ڕاکێشان لە')} data-wallet-picker>{(['work', 'investor'] as const).map((k) => <button type="button" role="radio" key={k} className={`fp-chip${wallet === k ? ' fp-chip-selected' : ''}`} aria-checked={wallet === k} onClick={() => { setWallet(k); setAmount(walletAvailable(k)); }}>{walletLabel(loc, k)} · <Money value={walletAvailable(k)} /></button>)}</div>}
+        <Field label={loc('مبلغ السحب', 'Withdrawal amount')}><NumberInput kind="money" min={1} max={dialogMax} value={amount} onValueChange={(n, valid) => setAmount(valid ? n : null)} /></Field><div className="flex justify-between items-center gap-3"><span className="fp-muted">{loc('المتاح: ', 'Available: ')}<Money value={dialogMax} /></span><Button size="sm" variant="ghost" onClick={() => setAmount(dialogMax)}>{loc('سحب الكل', 'Withdraw all')}</Button></div><Feedback error={op.error} /></div>
+      <footer className="fp-footer"><Button variant="ghost" disabled={op.busy} onClick={() => setOpen(false)}>{loc('رجوع', 'Back')}</Button><Button variant="primary" loading={op.busy} disabled={amount == null || amount <= 0 || amount > dialogMax} onClick={request}>{loc('إرسال طلب السحب', 'Send withdrawal request')}</Button></footer>
     </Dialog>
   {details && person && <PersonSheet person={person} own onClose={() => setDetails(false)} />}
   <LegacyInvestmentHistory /></div>;

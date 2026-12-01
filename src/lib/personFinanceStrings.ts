@@ -11,7 +11,7 @@
  */
 import type { Language } from '../translations';
 
-export type HoldReasonKey = 'collection' | 'cost' | 'recalculation' | 'cancelled' | 'funding' | 'agreement';
+export type HoldReasonKey = 'collection' | 'cost' | 'recalculation' | 'cancelled' | 'funding' | 'agreement' | 'hold_period';
 
 export interface PersonFinanceStrings {
   peopleHint: string;
@@ -204,6 +204,7 @@ export const PERSON_FINANCE_STRINGS: Readonly<Record<Language, PersonFinanceStri
       recalculation: ar('بيع واحد يُعاد حسابه الآن', 'مبيعات يُعاد حسابها الآن'),
       cancelled: ar('بيع واحد أُلغي بعد التسليم', 'مبيعات أُلغيت بعد التسليم'),
       funding: () => 'تمويل الاتفاق لم يكتمل بعد',
+      hold_period: ar('بيع واحد في مهلة الإرجاع (7 أيام للطابعات) قبل أن يُتاح', 'مبيعات في مهلة الإرجاع (7 أيام للطابعات) قبل أن تُتاح'),
     },
     holdGroup: {
       collection: 'مبيعات سُلِّمت للزبائن، ولم يُسجَّل استلام نقدها بعد',
@@ -212,6 +213,7 @@ export const PERSON_FINANCE_STRINGS: Readonly<Record<Language, PersonFinanceStri
       recalculation: 'مبيعات يُعاد حسابها الآن',
       cancelled: 'مبيعات أُلغيت بعد التسليم',
       funding: 'تمويل الاتفاق لم يكتمل بعد',
+      hold_period: 'مبيعات في مهلة الإرجاع قبل أن تُتاح',
     },
     capitalDebt: 'دين رأس مال: سُحب أكثر مما استُرد الآن',
     profitDebt: 'دين أرباح متبقٍ',
@@ -229,6 +231,8 @@ export const PERSON_FINANCE_STRINGS: Readonly<Record<Language, PersonFinanceStri
       recalculation: 'يكتمل تلقائيًا خلال دقائق.',
     },
     wageHold: {
+      collection: ar('أجر ينتظر استلام نقد الطلب', 'أجور تنتظر استلام نقد طلباتها'),
+      hold_period: ar('أجر في مهلة الإرجاع قبل أن يُتاح', 'أجور في مهلة الإرجاع قبل أن تُتاح'),
       cost: ar('أجر نسبة من الربح ينتظر تكلفة الطلب', 'أجور نسبة من الربح تنتظر تكلفة الطلب'),
       cancelled: ar('أجر على طلب أُلغي بعد التسليم', 'أجور على طلبات أُلغيت بعد التسليم'),
       recalculation: ar('أجر يُعاد حسابه', 'أجور يُعاد حسابها'),
@@ -365,6 +369,7 @@ export const PERSON_FINANCE_STRINGS: Readonly<Record<Language, PersonFinanceStri
       recalculation: en('sale', 'being recalculated'),
       cancelled: en('sale', 'cancelled after delivery'),
       funding: () => 'Agreement funding not complete yet',
+      hold_period: en('sale', 'in its return window (7 days for printers) before release'),
     },
     holdGroup: {
       collection: 'Sales delivered; their cash has not been recorded as received yet',
@@ -373,6 +378,7 @@ export const PERSON_FINANCE_STRINGS: Readonly<Record<Language, PersonFinanceStri
       recalculation: 'Sales being recalculated',
       cancelled: 'Sales cancelled after delivery',
       funding: 'Agreement funding not complete yet',
+      hold_period: 'Sales in their return window before they are released',
     },
     capitalDebt: 'Capital owed back: more withdrawn than is recovered now',
     profitDebt: 'Profit owed back',
@@ -390,6 +396,8 @@ export const PERSON_FINANCE_STRINGS: Readonly<Record<Language, PersonFinanceStri
       recalculation: 'Finishes by itself within minutes.',
     },
     wageHold: {
+      collection: en('wage', 'waiting for the order’s cash'),
+      hold_period: en('wage', 'in the return window before release'),
       cost: en('profit-share wage', 'waiting for the order cost'),
       cancelled: en('wage', 'on an order cancelled after delivery'),
       recalculation: en('wage', 'being recalculated'),
@@ -526,6 +534,7 @@ export const PERSON_FINANCE_STRINGS: Readonly<Record<Language, PersonFinanceStri
       recalculation: (n) => `${n} فرۆشتن ئێستا دووبارە حیساب دەکرێتەوە`,
       cancelled: (n) => `${n} فرۆشتن دوای گەیاندن هەڵوەشێنرایەوە`,
       funding: () => 'پارەدارکردنی ڕێککەوتنەکە هێشتا تەواو نەبووە',
+      hold_period: (n) => `${n} فرۆشتن لە ماوەی گەڕاندنەوەدایە (7 ڕۆژ بۆ پرینتەر) پێش ئەوەی بەردەست بێت`,
     },
     holdGroup: {
       collection: 'فرۆشتنەکان گەیەندران، وەرگرتنی پارەکەیان هێشتا تۆمار نەکراوە',
@@ -534,6 +543,7 @@ export const PERSON_FINANCE_STRINGS: Readonly<Record<Language, PersonFinanceStri
       recalculation: 'فرۆشتنەکان ئێستا دووبارە حیساب دەکرێنەوە',
       cancelled: 'فرۆشتنەکان دوای گەیاندن هەڵوەشێنرانەوە',
       funding: 'پارەدارکردنی ڕێککەوتنەکە هێشتا تەواو نەبووە',
+      hold_period: 'فرۆشتنەکان لە ماوەی گەڕاندنەوەدان پێش ئەوەی بەردەست بن',
     },
     capitalDebt: 'قەرزی سەرمایە: زیاتر لەوەی ئێستا گەڕاوەتەوە ڕاکێشراوە',
     profitDebt: 'قەرزی ماوەی قازانج',
@@ -551,6 +561,8 @@ export const PERSON_FINANCE_STRINGS: Readonly<Record<Language, PersonFinanceStri
       recalculation: 'لە ماوەی چەند خولەکێکدا خۆی تەواو دەبێت.',
     },
     wageHold: {
+      collection: (n) => `${n} کرێ چاوەڕێی وەرگرتنی پارەی داواکارییەکەیە`,
+      hold_period: (n) => `${n} کرێ لە ماوەی گەڕاندنەوەدایە پێش بەردەستبوون`,
       cost: (n) => `${n} کرێی بەشی قازانج چاوەڕێی تێچووی داواکارییەکەیە`,
       cancelled: (n) => `${n} کرێ لەسەر داواکاریی هەڵوەشاوە دوای گەیاندن`,
       recalculation: (n) => `${n} کرێ دووبارە حیساب دەکرێتەوە`,

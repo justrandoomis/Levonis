@@ -1,12 +1,14 @@
 import StaffBalanceBreakdown, { wagesWaiting, type StaffBalance } from './StaffBalanceBreakdown';
 import { useEffect, useRef, useState } from 'react';
 import { useFreshOnReturn } from '../../lib/useFreshOnReturn';
-import { Check, Handshake, Pencil, Plus, RotateCcw, Trash2, Users, X } from 'lucide-react';
+import { Check, ClipboardCheck, Handshake, Pencil, Plus, RotateCcw, Trash2, Users, X } from 'lucide-react';
 import WageChangeDialog from './WageChangeDialog';
 import WageSettlementDialog from './WageSettlementDialog';
 import { dayText, lastSettledDay, moneyText } from './wageSettlement';
 import WageBasisFields from './WageBasisFields';
 import StaffHistorySheet from './StaffHistorySheet';
+import WageAuditDialog from './WageAuditDialog';
+import type { WalletFigures } from './WalletCards';
 import EmploymentPeriodsFields, { readEmploymentPeriods, validEmploymentPeriods } from './EmploymentPeriodsFields';
 import { createStaffReconciliationRunner, type ReconciliationActivity, type StaffReconciliation as Reconciliation } from './staffReconciliationRunner';
 import ProductPicker from '../adminProducts/form/ProductPicker';
@@ -57,7 +59,7 @@ export default function PeoplePanel({ onChanged, from, to, month, openOrder, rev
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [editor, setEditor] = useState<{ rule?: Rule; staff: Staff } | null>(null);
   const [personEditor, setPersonEditor] = useState<{ person?: Staff } | null>(null);
-  const [history, setHistory] = useState<Staff | null>(null);
+  const [history, setHistory] = useState<Staff | null>(null), [auditing, setAuditing] = useState<Staff | null>(null);
   const [removing, setRemoving] = useState<Staff | null>(null);
   const [linking, setLinking] = useState<Staff | null>(null), [linkAccount, setLinkAccount] = useState<Account | null>(null);
   // «تسوية الأجور» (owner only; DECISIONS row 306), for a live or a removed employee.
@@ -154,7 +156,8 @@ export default function PeoplePanel({ onChanged, from, to, month, openOrder, rev
             </div>}
             {pf?.work && <WorkHolds work={pf.work} owner s={s} />}
             {person.period && (person.period.earned_iqd !== 0 || person.period.paid_iqd !== 0) && <p className="fp-row-meta">{s.period}: {loc('مستحق', 'earned', 'شایستە')} <Money value={person.period.earned_iqd} /> · {loc('مسدد', 'paid', 'دراوە')} <Money value={person.period.paid_iqd} />{!!person.period.adjustments_iqd && <> · {loc('منها تعديلات', 'of which adjustments', 'لەوە ڕێکخستنەوە')} <Money value={person.period.adjustments_iqd} /></>}</p>}
-            {person.balance && <StaffBalanceBreakdown balance={person.balance} />}<div className="fp-staff-actions"><Button size="sm" onClick={() => setHistory(person)}>{loc('السجل والتفاصيل','History and details')}</Button><Button size="sm" icon={<Pencil size={14} />} disabled={!canManage || op.busy} onClick={() => { op.clear(); setPersonEditor({ person }); }}>{loc('البيانات والإيقاف والاستئناف', 'Details, pause and resume')}</Button><Button size="sm" icon={<Plus size={15} />} disabled={!canManage || op.busy || !person.active} onClick={() => setEditor({ staff: person })}>{loc('إضافة أجر', 'Add earning rule')}</Button>{settleButton(person)}<Button size="sm" variant="ghost" icon={<Trash2 size={14} />} disabled={!canManage || op.busy} onClick={() => { op.clear(); setRemoving(person); }}>{loc('حذف الموظف', 'Delete employee')}</Button></div>
+            {person.balance && <WorkByStatus wallet={(person.balance as StaffBalance & { wallets?: { work: WalletFigures } }).wallets?.work} />}
+            {person.balance && <StaffBalanceBreakdown balance={person.balance} />}<div className="fp-staff-actions">{canManage && <Button size="sm" icon={<ClipboardCheck size={14} />} disabled={op.busy} onClick={() => { op.clear(); setAuditing(person); }}>{loc('تدقيق الأجور', 'Audit wages', 'پشکنینی کرێ')}</Button>}<Button size="sm" onClick={() => setHistory(person)}>{loc('السجل والتفاصيل','History and details')}</Button><Button size="sm" icon={<Pencil size={14} />} disabled={!canManage || op.busy} onClick={() => { op.clear(); setPersonEditor({ person }); }}>{loc('البيانات والإيقاف والاستئناف', 'Details, pause and resume')}</Button><Button size="sm" icon={<Plus size={15} />} disabled={!canManage || op.busy || !person.active} onClick={() => setEditor({ staff: person })}>{loc('إضافة أجر', 'Add earning rule')}</Button>{settleButton(person)}<Button size="sm" variant="ghost" icon={<Trash2 size={14} />} disabled={!canManage || op.busy} onClick={() => { op.clear(); setRemoving(person); }}>{loc('حذف الموظف', 'Delete employee')}</Button></div>
             {!person.user_id && <div className="fp-rule-heading fp-staff-heading"><p className="fp-muted">{loc('اربط حسابه ليشاهد أرباحه ويطلب السحب.', 'Link an account for earnings and withdrawals.')}</p><Button size="sm" disabled={!canManage || op.busy} onClick={() => { setLinking(person); setLinkAccount(null); op.clear(); }}>{loc('ربط الحساب', 'Link account')}</Button></div>}
             {jobNotice(person)}
             {!!(person.period?.pending_costs || person.balance?.pending_costs) && <p className="fp-note">{loc('تُحتسب الأجور تلقائيًا وفق القواعد وتواريخ الاستحقاق المحفوظة. تظهر البيانات الناقصة، إن وجدت، في تفاصيل الطلب؛ وتتحدث الأرصدة هنا تلقائيًا.', 'Wages are calculated automatically from the saved rules and earning dates. Any missing inputs appear in order details; balances refresh here automatically.')}</p>}
@@ -169,6 +172,7 @@ export default function PeoplePanel({ onChanged, from, to, month, openOrder, rev
     </Surface>
     {personEditor && <StaffEditor person={personEditor.person} onClose={() => setPersonEditor(null)} onSaved={saved} />}
     {history && <StaffHistorySheet staff={history} onClose={() => setHistory(null)} />}
+    {auditing && <WageAuditDialog staff={auditing} onClose={() => setAuditing(null)} onChanged={() => void refresh()} />}
     {settling && <WageSettlementDialog staff={settling} last={lastSettlement(settling.id)} onClose={() => setSettling(null)} onStale={() => void refresh()} onDone={(done) => { const name = `\u2068${settling.name}\u2069`; setSettling(null); void op.run(refresh, () => s.settle.done(name, dayText(lastSettledDay(done.through_day), lang), moneyText(done.owed_iqd, lang))); }} />}
     {sheet && <PersonSheet person={people.data?.people.find((p) => p.user_id === sheet.user_id) ?? sheet} onClose={() => setSheet(null)} openOrder={openOrder ? (id, focus) => { setSheet(null); openOrder(id, focus); } : undefined} />}
     {editor && config && (editor.rule ? <WageChangeDialog rule={editor.rule} staff={editor.staff} catalogs={config.catalogs} products={config.scope_products} onClose={() => setEditor(null)} onSaved={(result) => saved(result, loc('تم تسجيل تغيير الأجر والتسوية.', 'Pay change and adjustment recorded.'))} /> : <RuleBuilder config={config} initial={editor} onClose={() => setEditor(null)} onSaved={(result) => saved(result, loc('تم حفظ الأجر.', 'Pay saved.'))} />)}
@@ -246,3 +250,12 @@ function RuleBuilder({ config, initial, onClose, onSaved }: { config: Config; in
   </Dialog>;
 }
 export { PeoplePanel };
+
+/** The work wallet by status (DECISIONS row 379): the same ledger the person's «أرباحي» reads, not a period mix. */
+function WorkByStatus({ wallet }: { wallet?: WalletFigures }) {
+  const { loc, lang } = useLanguage();
+  if (!wallet || (!wallet.available_iqd && !wallet.pending_iqd && !wallet.held_iqd && !wallet.withdrawn_iqd)) return null;
+  return <p className="fp-row-meta" data-work-by-status>{loc('متاح', 'available', 'بەردەست')} <Money value={wallet.available_iqd} /> · {loc('قيد الانتظار', 'pending', 'چاوەڕوان')} <Money value={wallet.pending_iqd} />
+    {wallet.held_iqd > 0 && <> · {loc('محجوز', 'reserved', 'گیراو')} <Money value={wallet.held_iqd} /></>} · {loc('مسحوب', 'withdrawn', 'ڕاکێشراو')} <Money value={wallet.withdrawn_iqd} />
+    {wallet.next_release_day && <> · {loc('أول إتاحة ', 'next release ', 'یەکەم بەردەستبوون ')}{dateLabel(wallet.next_release_day, lang)}</>}</p>;
+}
