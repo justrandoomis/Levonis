@@ -18,6 +18,7 @@ import { adminFinancePeopleRoutes } from '../../worker/routes/adminFinancePeople
 import { adminFinanceReportRoutes } from '../../worker/routes/adminFinanceReport';
 import { adminFinanceWorkspaceRoutes } from '../../worker/routes/adminFinanceWorkspace';
 import { adminInvestmentFinanceRoutes } from '../../worker/routes/adminInvestmentFinance';
+import { adminServiceFundsRoutes } from '../../worker/routes/adminServiceFunds';
 
 export default {
   family: 'finance',
@@ -166,6 +167,20 @@ export default {
         'GET /lots': 'op',
         'GET /lots/:id': 'op',
         'POST /lot-cost-adjustments': 'cost_write',
+      },
+    },
+    {
+      // «صناديق الخدمات» (0246; DECISIONS row 372): the service funds sub-ledger — owner-only until stage 5's roles.
+      prefix: '/api/admin/service-funds',
+      name: 'adminServiceFundsRoutes',
+      router: adminServiceFundsRoutes,
+      routes: {
+        'GET /overview': 'cost_read',
+        'GET /funds/:id': 'cost_read',
+        'GET /transactions': 'cost_read',
+        'GET /settings': 'cost_read',
+        'POST /funds': 'cost_write',
+        'POST /funds/:id/rules': 'cost_write',
       },
     },
   ],

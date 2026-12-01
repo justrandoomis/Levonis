@@ -64,7 +64,7 @@ test('the owner\'s switch: named, explained both ways, with this printer\'s own 
   const example = /data-anchor-example[^>]*>([\s\S]*?)<\/div>/.exec(on)?.[1] ?? '';
   assert.ok(example.includes(S.pvIncluded[0]), example);
   assert.match(example, /−44,000/);
-  assert.match(example, /\+87,000/);
+  assert.match(example, /\+92,000/);
   assert.doesNotMatch(on, /data-anchor-below|data-anchor-needs-smart/);
   // What stops it is said: the Smart package off, or this printer priced below its anchor.
   assert.match(shared(draft((c) => { c.price_anchor = 'smart'; c.packages.smart.active = false; })), /data-anchor-needs-smart/);
@@ -91,8 +91,8 @@ test('«ما يراه الزبون»: without the anchor the «+» prices as bef
   assert.match(html, /data-preview-anchored/);
   assert.ok(html.includes(S.pvAnchored[0]));
   const deltas = [...html.matchAll(/data-preview-delta="(-?\d+)"/g)].map((m) => Number(m[1]));
-  // Warranty none −25,000 · 24 months +75,000 · without Care −19,000 · extra packaging +7,000 · inspection +5,000 · Printer only −44,000 · Complete +87,000.
-  assert.deepEqual(deltas, [-25_000, 75_000, -19_000, 7_000, 5_000, -44_000, 87_000]);
+  // Warranty none −25,000 · 24 months +75,000 · without Care −19,000 · extra packaging +7,000 · inspection +10,000 · Printer only −44,000 · Complete +92,000.
+  assert.deepEqual(deltas, [-25_000, 75_000, -19_000, 7_000, 10_000, -44_000, 92_000]);
   assert.match(html, /−25,000/);
   assert.match(html, /\+75,000/);
   // What the price includes says so: 12-month warranty, Levo Care, standard packaging, the Smart package itself.

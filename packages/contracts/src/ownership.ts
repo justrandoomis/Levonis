@@ -260,6 +260,11 @@ export const TABLE_OWNER_ENTRIES: ReadonlyArray<readonly [string, Owner]> = [
     // Money with the courier: Al-Zaeem's transfers and the parcels each paid (0232; DECISIONS row 332), prepaid parcels'
     // fees and undone transfers (0233; DECISIONS row 338).
     'courier_remittances', 'courier_remittance_orders', 'courier_remittance_fees', 'courier_remittance_voids', 'courier_remittance_undone',
+    // «صناديق الخدمات» (0246; DECISIONS row 372): the service funds, which fund each printer service feeds, their
+    // immutable split rules, each order line's earmarked service revenue, the append-only fund ledger and the sync's
+    // per-order fingerprint — a sub-ledger of the revenue the journal already holds.
+    'service_funds', 'service_definitions', 'service_fund_rule_versions', 'order_service_allocations',
+    'service_fund_transactions', 'service_fund_order_state',
     // Investor defaults are separate from immutable funded-purchase agreements.
     'investment_profiles', 'investment_profile_history', 'investment_legacy_links',
     'purchase_investor_agreements', 'purchase_investor_allocations', 'purchase_investor_receipts', 'purchase_investor_lot_capital',

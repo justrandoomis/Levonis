@@ -38,6 +38,7 @@ import { catchUpSearchIndex, runDurableJobs } from './lib/jobs';
 import { drainStaffReconciliations } from './lib/financeStaffAccrual';
 import { drainOrderFinanceRecovery } from './lib/financeOrderRecovery';
 import { drainSavedCosts } from './lib/financeSavedCosts';
+import { drainServiceFunds } from './lib/serviceFunds';
 import { runFxScheduler } from './lib/fx/scheduler';
 import { quarterHourSweepBudget, sweepStaleEnginePrices, recoverReceivedPricing } from './lib/fx/reprice';
 import { statementBudget } from './lib/fx/budget';
@@ -100,6 +101,7 @@ import { adminPricingRoutes } from './routes/adminPricing';
 import { adminStockOperationsRoutes } from './routes/adminStockOperations';
 import { adminFinanceOperationsRoutes } from './routes/adminFinanceOperations';
 import { adminFinanceWorkspaceRoutes } from './routes/adminFinanceWorkspace';
+import { adminServiceFundsRoutes } from './routes/adminServiceFunds';
 import { adminFinancePeopleRoutes } from './routes/adminFinancePeople';
 import { adminInvestmentFinanceRoutes } from './routes/adminInvestmentFinance';
 import { financeEarningsRoutes } from './routes/financeEarnings';
@@ -598,6 +600,8 @@ app.route('/api/admin/pricing', adminPricingRoutes);
 app.route('/api/admin/stock-operations', adminStockOperationsRoutes);
 app.route('/api/admin/finance-operations', adminFinanceOperationsRoutes);
 app.route('/api/admin/finance-workspace', adminFinanceWorkspaceRoutes);
+// «صناديق الخدمات» (DECISIONS row 372): the service funds sub-ledger — owner-only, the cost door.
+app.route('/api/admin/service-funds', adminServiceFundsRoutes);
 app.route('/api/admin/finance-people', adminFinancePeopleRoutes);
 app.route('/api/admin/investment-finance', adminInvestmentFinanceRoutes);
 app.route('/api/finance-earnings', financeEarningsRoutes);
@@ -1345,6 +1349,10 @@ export default {
       // DECISIONS row 370 (owner 2026-11-30: «fix them»): delivered lines still waiting for a cost that the owner
       // has saved on the product are confirmed with it, one order a tick, until none is left.
       ctx.waitUntil(drainSavedCosts(env));
+      // «صناديق الخدمات» (DECISIONS row 372): serviced orders whose payment, delivery, refunds or cancel changed (and,
+      // after the deploy, every one since 2026-11-22 — the backfill) get their fund allocations and collected money,
+      // a few orders a tick; an idle tick is one read. Never throws.
+      ctx.waitUntil(drainServiceFunds(env));
       // «الشراء السريع» (§13): a session whose 30 minutes have ended becomes
       // its order on the next tick even if every browser is closed. Time-
       // critical like the recovery above, and bounded (10 sessions a tick).

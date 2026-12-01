@@ -38,7 +38,7 @@ import { seedCatalogue, orderBody } from './lib/bundles';
 
 const clone = (): PrinterServicesConfig => JSON.parse(JSON.stringify(DEFAULT_PRINTER_SERVICES));
 const A1 = { warranty_family: 'a1', delivery_class: 'd1' } as const;
-/** The «complete» package: w24 100,000 + Care 19,000 + extra packaging 7,000 + inspection 5,000, live academy 50,000, Personal. */
+/** The «complete» package: w24 100,000 + Care 19,000 + extra packaging 7,000 + inspection 10,000, live academy 50,000, Personal. */
 const everything: ServiceSelection = {
   v: 1, package: 'custom', warranty: 'w24', care: 'c12', packaging: 'extra', inspection: 'full', academy: 'live_whatsapp',
   delivery: 'personal', confirmed: true, ack_no_warranty: false,
@@ -52,8 +52,8 @@ test('services: an active PRO pays every paid service at 50%, each line showing 
   const pro = priceServices(c, A1, everything, { pro: true });
   assert.deepEqual(guest.blockers, []);
   assert.deepEqual(pro.blockers, []);
-  assert.equal(guest.fee_iqd, 100_000 + 19_000 + 7_000 + 5_000 + 50_000);
-  assert.equal(pro.fee_iqd, 50_000 + 9_500 + 3_500 + 2_500 + 25_000);
+  assert.equal(guest.fee_iqd, 100_000 + 19_000 + 7_000 + 10_000 + 50_000);
+  assert.equal(pro.fee_iqd, 50_000 + 9_500 + 3_500 + 5_000 + 25_000);
   assert.equal(guest.pro_discount, undefined, 'a guest carries no discount block');
   for (const line of pro.lines) {
     const list = guest.lines.find((l) => l.service === line.service)!;
@@ -68,7 +68,7 @@ test('services: an active PRO pays every paid service at 50%, each line showing 
   assert.equal(guest.delivery_fee_iqd, 15_000);
   assert.equal(pro.delivery_fee_iqd, 7_500);
   assert.deepEqual(pro.delivery_options, { economy_iqd: 5_000, personal_iqd: 7_500 });
-  assert.deepEqual(pro.pro_discount, { pct: 50, services_iqd: 90_500, personal_before_iqd: 15_000, personal_iqd: 7_500 });
+  assert.deepEqual(pro.pro_discount, { pct: 50, services_iqd: 93_000, personal_before_iqd: 15_000, personal_iqd: 7_500 });
   const economy = priceServices(c, A1, { ...everything, delivery: 'economy' }, { pro: true });
   assert.equal(economy.delivery_fee_iqd, 5_000, 'Economy belongs to the free-delivery rules, not to this discount');
 });
@@ -81,12 +81,12 @@ test('services: the percent is the owner’s — absent = 50, 0 = none, a whole 
   c.pro_discount_pct = 30;
   assert.deepEqual(configIssues(c), []);
   assert.equal(canonicalConfig(c).pro_discount_pct, 30);
-  assert.equal(priceServices(c, A1, everything, { pro: true }).fee_iqd, 70_000 + 13_300 + 4_900 + 3_500 + 35_000);
+  assert.equal(priceServices(c, A1, everything, { pro: true }).fee_iqd, 70_000 + 13_300 + 4_900 + 7_000 + 35_000);
   assert.equal(servicesOffer(c, A1).pro_discount_pct, 30);
   c.pro_discount_pct = 0;
   const none = priceServices(c, A1, everything, { pro: true });
   assert.equal(none.pro_discount, undefined);
-  assert.equal(none.fee_iqd, 181_000);
+  assert.equal(none.fee_iqd, 186_000);
   for (const bad of [95, -1, 12.5, '50']) {
     assert.ok(configIssues({ ...clone(), pro_discount_pct: bad }).some((i) => i.startsWith('pro_discount_pct')), `${String(bad)} refused`);
   }
@@ -110,11 +110,11 @@ test('resolver: the discount follows the PRO pricing context — PRO in it pays 
   const outside = resolveUnitPrice({ product: printer(), printerServices: ps, tier: 'pro', tierActive: false });
   const premium = resolveUnitPrice({ product: printer(), printerServices: ps, tier: 'prime', tierActive: true });
   assert.deepEqual(inContext.errors, []);
-  assert.equal(inContext.services?.fee_iqd, 90_500);
-  assert.equal(inContext.unit_subtotal_iqd, 840_000 + 90_500);
+  assert.equal(inContext.services?.fee_iqd, 93_000);
+  assert.equal(inContext.unit_subtotal_iqd, 840_000 + 93_000);
   // `tierActive` false is a frozen (paused) PRO, an unapproved address or a restricted account.
-  assert.equal(outside.services?.fee_iqd, 181_000);
-  assert.equal(premium.services?.fee_iqd, 181_000);
+  assert.equal(outside.services?.fee_iqd, 186_000);
+  assert.equal(premium.services?.fee_iqd, 186_000);
   assert.equal(premium.services?.pro_discount, undefined);
 });
 

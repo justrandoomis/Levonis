@@ -137,7 +137,7 @@ test('the anchor is exactly the Smart package\'s fee for the family; none when o
   assert.equal(anchorFeeFor(liveConfig((x) => { x.warranty.w12.a1 = null; }), A1), null);
   // The offer says it; priceServices itself never subtracts (fee_iqd stays the real fee).
   assert.deepEqual(servicesOffer(c, A1).anchor, { package: 'smart', fee_iqd: 44_000 });
-  assert.equal(priceServices(c, A1, pkg(c, 'complete', null)).fee_iqd, 131_000);
+  assert.equal(priceServices(c, A1, pkg(c, 'complete', null)).fee_iqd, 136_000);
   assert.equal('anchor_fee_iqd' in priceServices(c, A1, pkg(c, 'complete', null)), false);
 });
 
@@ -196,8 +196,8 @@ function lifted(over: { applied: number; regular?: number; fee: number; anchor?:
 
 test('settleServicesAnchor: the anchor lives in the services alone — Just = P − anchor, Smart = P, Complete = P + difference; no price figure moves', () => {
   const P = 960_000; const a = 48_000;
-  // The owner's own worked example: «السعر 960,000 = الاختيار الذكي؛ الطابعة فقط 912,000؛ الكاملة 1,093,000».
-  const cases: Array<[string, number, number]> = [['just', 0, 912_000], ['smart', 48_000, 960_000], ['complete', 181_000, 1_093_000], ['custom', 25_000, 937_000]];
+  // The owner's own worked example: «السعر 960,000 = الاختيار الذكي؛ الطابعة فقط 912,000؛ الكاملة 1,093,000» (inspection then 5,000; 10,000 since 2026-12-01, DECISIONS row 372).
+  const cases: Array<[string, number, number]> = [['just', 0, 912_000], ['smart', 48_000, 960_000], ['complete', 186_000, 1_098_000], ['custom', 25_000, 937_000]];
   for (const [name, fee, unit] of cases) {
     const r = settleServicesAnchor(lifted({ applied: P, fee, anchor: a }));
     assert.deepEqual([r.unit_subtotal_iqd, r.applied_iqd, r.regular_iqd], [unit, P, P], name);
@@ -404,7 +404,7 @@ test('the quote: no choice = the catalogue price (it IS Smart); with a choice th
   const expect: Array<[string, ServiceSelection, number, number]> = [
     ['just', pkg(c, 'just', null), 0, 796_000],
     ['smart', pkg(c, 'smart', null), 44_000, 840_000],
-    ['complete', pkg(c, 'complete', null), 131_000, 927_000],
+    ['complete', pkg(c, 'complete', null), 136_000, 932_000],
     ['custom', custom(null), 107_000, 903_000],
   ];
   for (const [name, services, fee, unit] of expect) {
@@ -431,7 +431,7 @@ test('cart = quote = order for every package under the anchor; the snapshot keep
   const cases: Array<[string, ServiceSelection, number, number]> = [
     ['just', pkg(c, 'just', 'economy'), 0, 796_000],
     ['smart', pkg(c, 'smart', 'personal'), 44_000, 840_000],
-    ['complete', pkg(c, 'complete', 'economy'), 131_000, 927_000],
+    ['complete', pkg(c, 'complete', 'economy'), 136_000, 932_000],
     ['custom', custom('personal'), 107_000, 903_000],
   ];
   for (const [name, services, fee, unit] of cases) {
@@ -580,12 +580,12 @@ test('warehouse pickup at checkout: allowed with the store\'s pickup method and 
   assert.equal((raw.prepare('SELECT COUNT(*) AS n FROM orders').get() as { n: number }).n, 0, 'nothing was written');
 
   const pick = await json(await post(a, '/api/orders/quote', orderBody({ deliveryMethodId: 'pickup' })));
-  assert.deepEqual([pick.quote.printer_pickup.satisfied, pick.quote.is_pickup, pick.quote.subtotal_iqd], [true, true, 927_000 * 2]);
+  assert.deepEqual([pick.quote.printer_pickup.satisfied, pick.quote.is_pickup, pick.quote.subtotal_iqd], [true, true, 932_000 * 2]);
   const placed = await post(a, '/api/orders', orderBody({ deliveryMethodId: 'pickup' }));
   const body = await json(placed);
   assert.equal(placed.status, 200, JSON.stringify(body));
   const order = raw.prepare('SELECT shipping_iqd, subtotal_iqd FROM orders WHERE id = ?').get(body.order.id) as Record<string, unknown>;
-  assert.deepEqual([Number(order.shipping_iqd ?? 0), Number(order.subtotal_iqd)], [0, 927_000 * 2], 'no delivery fee, the same line price');
+  assert.deepEqual([Number(order.shipping_iqd ?? 0), Number(order.subtotal_iqd)], [0, 932_000 * 2], 'no delivery fee, the same line price');
   assert.deepEqual([body.order.items[0].services.delivery, body.order.items[0].services.delivery_fee_iqd], ['pickup', null]);
   raw.close();
 });
@@ -728,16 +728,16 @@ test('rule I: with no anchor the cart line and the order quote are byte-identica
   }
   assert.equal(answers[0][0], answers[1][0], 'cart line');
   assert.equal(answers[0][1], answers[1][1], 'order quote');
-  // The recorded figures of that line (phase 5): 840,000 + 131,000 per unit, Personal delivery 15,000 per printer.
+  // The recorded figures of that line (phase 5): 840,000 + 136,000 per unit (inspection 10,000 since DECISIONS row 372), Personal delivery 15,000 per printer.
   const line = JSON.parse(answers[0][0]);
   assert.deepEqual([line.unit_price_iqd, line.breakdown.applied_iqd, line.breakdown.regular_iqd, line.printer_services.priced], [
-    971_000, 840_000, 840_000,
-    { fee_iqd: 131_000, lines: [
+    976_000, 840_000, 840_000,
+    { fee_iqd: 136_000, lines: [
       { service: 'warranty', choice: 'w24', fee_iqd: 100_000, policy_version: 1 }, { service: 'care', choice: 'c12', fee_iqd: 19_000, policy_version: 1 },
-      { service: 'packaging', choice: 'extra', fee_iqd: 7_000 }, { service: 'inspection', choice: 'full', fee_iqd: 5_000 }, { service: 'academy', choice: 'recorded', fee_iqd: 0 },
+      { service: 'packaging', choice: 'extra', fee_iqd: 7_000 }, { service: 'inspection', choice: 'full', fee_iqd: 10_000 }, { service: 'academy', choice: 'recorded', fee_iqd: 0 },
     ], warranty_months: 24, delivery_fee_iqd: 15_000, blockers: [] },
   ]);
-  assert.equal(JSON.parse(answers[0][1]).subtotal_iqd, 971_000 * 2);
+  assert.equal(JSON.parse(answers[0][1]).subtotal_iqd, 976_000 * 2);
 
   // A line put in the cart BEFORE the owner flips the switch reprices by itself: Smart 884,000 → 840,000, Just 840,000 → 796,000.
   for (const [id, was, now] of [['smart', 884_000, 840_000], ['just', 840_000, 796_000]] as const) {

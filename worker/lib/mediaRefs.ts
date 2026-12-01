@@ -928,6 +928,11 @@ export const NON_MEDIA_COLUMNS: Readonly<Record<string, string>> = {
   'care_claim_benefits.quote_json': 'a Levo Care repair quote (part keys, prices); no media',
   // 0244 — the monthly Levo Care draw: the user ids passed over this month (a JSON list of ids).
   'care_draws.passed_user_ids': 'user ids passed over in a month of the Levo Care draw; no media',
+  // 0246 — the service funds sub-ledger: service codes and an idempotency key built from ids.
+  'order_service_allocations.service_key': 'a printer service code (warranty / care / packaging / inspection / academy); no media',
+  'service_definitions.service_key': 'a printer service code; no media',
+  'service_fund_transactions.event_key': 'an idempotency key (sf:<allocation id>:<n>); no media',
+  'service_fund_transactions.service_key': 'a printer service code; no media',
   // 0234 — the warehouse's work for a printer line: codes and staff notes.
   'order_service_tasks.kind': 'a task kind code; no media',
   'order_service_tasks.choice': 'a service choice code; no media',

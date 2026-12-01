@@ -156,8 +156,8 @@ test('quote: a mapped printer carries its offer and no legacy plans; a non-print
   // A preview with a choice prices it without demanding the confirmation yet.
   const p = await json(await post(a, '/api/products/a1-printer/quote', { qty: 1, services: { ...complete(), confirmed: false } }));
   assert.deepEqual(p.quote.errors ?? [], []);
-  assert.equal(p.printer_services.selection.fee_iqd, 100_000 + 19_000 + 7_000 + 5_000);
-  assert.equal(p.quote.line_total_iqd, 840_000 + 131_000);
+  assert.equal(p.printer_services.selection.fee_iqd, 100_000 + 19_000 + 7_000 + 10_000);
+  assert.equal(p.quote.line_total_iqd, 840_000 + 136_000);
   const pla = await json(await post(a, '/api/products/pla-basic/quote', { qty: 1 }));
   assert.equal('printer_services' in pla, false);
 });
@@ -200,7 +200,7 @@ test('cart: Smart Choice adds 44,000 per unit; a second add with another package
 
   const id = (raw.prepare("SELECT id FROM cart_items WHERE user_id = 'buyer'").get() as { id: string }).id;
   const changed = await json(await patch(a, `/api/cart/items/${id}`, { services: complete() }));
-  assert.equal(changed.items[0].unit_price_iqd, 840_000 + 131_000);
+  assert.equal(changed.items[0].unit_price_iqd, 840_000 + 136_000);
   assert.equal(changed.items[0].printer_services.selection.package, 'complete');
 });
 

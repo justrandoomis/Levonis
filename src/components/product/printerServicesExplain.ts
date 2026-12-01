@@ -51,7 +51,7 @@ const AR: ExplainStrings = {
   warrantySum: `إصلاح أو استبدال القطعة التي فيها عيب مصنعي، مجاناً · ${PS_STRINGS.ar.freeReturn}`,
   careSum: (pct) => `12 شهراً بعد الضمان: خصم حتى ${pct}% على القطعة التي تحتاجها`,
   packagingSum: 'حماية إضافية فوق تغليف المصنع قبل الشحن',
-  inspectionSum: 'نفحص طابعتك نفسها فحصاً كاملاً قبل إرسالها',
+  inspectionSum: 'فحص احترافي واختبار لطابعتك قبل الشحن، مع قطعة اختبار مطبوعة في الشحنة',
   academySum: 'فيديوهات مسجّلة، أو دورة مباشرة مع فريقنا',
   warranty: [
     'القطعة التي يثبت فيها عيب مصنعي تُصلَّح أو تُستبدل مجاناً.',
@@ -72,7 +72,7 @@ const AR: ExplainStrings = {
     'مناسبة إذا كانت الطابعة ستقطع مسافة طويلة أو تُنقل أكثر من مرة.',
   ],
   inspection: (lo, hi) => [
-    'فريقنا يفحص طابعتك نفسها فحصاً كاملاً قبل الشحن.',
+    'تفحص Levonis طابعتك فحصاً احترافياً وتختبرها قبل الإرسال، ومن ذلك طباعة قطعة اختبار حقيقية تُرسل معك في الشحنة.',
     'لا تُسلَّم للمندوب قبل اكتمال الفحص وتسجيل نتيجته.',
     `يضيف ${lo}–${hi} أيام عمل إلى تجهيز الطلب.`,
   ],
@@ -89,7 +89,7 @@ const EN: ExplainStrings = {
   warrantySum: `A part with a factory defect is repaired or replaced, free · ${PS_STRINGS.en.freeReturn}`,
   careSum: (pct) => `12 months after the warranty: up to ${pct}% off the part you need`,
   packagingSum: 'Extra protection over the factory packaging before it ships',
-  inspectionSum: 'A full check of your own printer before it is sent',
+  inspectionSum: 'A professional inspection and test of your printer before dispatch, with a test print in your shipment',
   academySum: 'Recorded videos, or a live course with our team',
   warranty: [
     'A part shown to have a factory defect is repaired or replaced free.',
@@ -110,7 +110,7 @@ const EN: ExplainStrings = {
     'A good fit when the printer travels a long way or is moved more than once.',
   ],
   inspection: (lo, hi) => [
-    'Our team gives your own printer a full check before it ships.',
+    'Levonis professionally inspects and tests your printer before dispatch, including printing a physical test object that will be included with your shipment.',
     'It is not handed to the courier until the check is finished and its result is recorded.',
     `It adds ${lo}–${hi} business days to preparing the order.`,
   ],
@@ -127,7 +127,7 @@ const CKB: ExplainStrings = {
   warrantySum: `ئەو پارچەیەی کەموکوڕیی کارگەی هەیە بەخۆڕایی چاک دەکرێتەوە یان دەگۆڕدرێت · ${PS_STRINGS.ckb.freeReturn}`,
   careSum: (pct) => `12 مانگ دوای گەرەنتی: داشکاندن تا ${pct}% لەسەر ئەو پارچەیەی پێویستتە`,
   packagingSum: 'پاراستنی زیادە لەسەر پێچانەوەی کارگە پێش ناردن',
-  inspectionSum: 'پشکنینی تەواوی پرینتەرەکەی خۆت پێش ناردنی',
+  inspectionSum: 'پشکنین و تاقیکردنەوەی پیشەگەرانەی پرینتەرەکەت پێش ناردن، لەگەڵ پارچەیەکی تاقیکردنەوەی چاپکراو لە بارەکەدا',
   academySum: 'ڤیدیۆی تۆمارکراو، یان خولی ڕاستەوخۆ لەگەڵ تیمەکەمان',
   warranty: [
     'ئەو پارچەیەی کەموکوڕیی کارگەی تێدا دەسەلمێنرێت بەخۆڕایی چاک دەکرێتەوە یان دەگۆڕدرێت.',
@@ -148,7 +148,7 @@ const CKB: ExplainStrings = {
     'گونجاوە کاتێک پرینتەرەکە ڕێگایەکی دوور دەبڕێت یان زیاتر لە جارێک دەگوازرێتەوە.',
   ],
   inspection: (lo, hi) => [
-    'تیمەکەمان پرینتەرەکەی خۆت پێش ناردن بە تەواوی دەپشکنێت.',
+    'Levonis پێش ناردن پرینتەرەکەت بە شێوەیەکی پیشەگەرانە دەپشکنێت و تاقی دەکاتەوە، لەوانە چاپکردنی پارچەیەکی تاقیکردنەوەی ڕاستەقینە کە لەگەڵ بارەکەتدا دەنێردرێت.',
     'تا پشکنینەکە تەواو نەبێت و ئەنجامەکەی تۆمار نەکرێت، نادرێتە دەست گەیەنەر.',
     `${lo}–${hi} ڕۆژی کار بۆ ئامادەکردنی داواکارییەکە زیاد دەکات.`,
   ],

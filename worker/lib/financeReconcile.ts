@@ -6,6 +6,7 @@ import { getOrderProfitBase, syncOrderWorkspaceAccounting } from './orderProfit'
 import { reconcileEmploymentCutoff } from './financeEmployment';
 import { baghdadDay } from './operations';
 import { reverseCancelledSale } from './orderFinance';
+import { syncOrderServiceFunds } from './serviceFunds';
 
 /** A source mutation has already committed. Keep its financial projections
  * current, or retain a durable, operator-visible retry instead of losing it. */
@@ -25,6 +26,10 @@ export async function reconcileFinanceOrder(db:D1Database,orderId:string,opts:{a
     // rechecks deliberately skip native sale/COGS posting. Only a posted COGS
     // entry, a reconciled manual overlay or a genuine zero can clear this error.
     const basis=await getOrderProfitBase(db,orderId);
+    // «صناديق الخدمات» (DECISIONS row 372): a collection, refund, cancel or delivery moves the order's service funds
+    // here, from the same read. Never fatal: the minute tick (drainServiceFunds) finds the order by its fingerprint.
+    try{await syncOrderServiceFunds(db,orderId,{basis,day:opts.day,actor:opts.actor});}
+    catch(e){console.error('service_funds_sync_failed',orderId,e instanceof Error?e.message:String(e));}
     if(basis.order.status==='delivered' && basis.lines.length>0 && basis.lines.every((line)=>line.cogs_iqd!==null && isConfirmedOrderCost(line.cost_confidence)) &&
       await db.prepare("SELECT 1 FROM accounting_entries WHERE event_key=? AND state='posted'").bind(`sale:${orderId}`).first()) {
       const accounted=basis.lines.some(line=>line.cost_confidence==='manual_verified') || basis.totals.cogs_iqd===0 ||

@@ -71,6 +71,11 @@ export const ORDER_OWNED_TABLES: Owned[] = [
   // order LINE (order_item_id REFERENCES order_items), so they go before it — else every cancelled printer
   // order with services fails the purge on its foreign key and the sweep stalls on it.
   { table: 'order_service_tasks' },
+  // 0246 «صناديق الخدمات»: a serviced line's earmarked revenue and the sync's fingerprint. Only a cancelled order that
+  // never collected reaches here (a fund movement is financial history, protected below), and the allocation's delete
+  // trigger allows exactly that.
+  { table: 'order_service_allocations' },
+  { table: 'service_fund_order_state' },
   { table: 'order_items' },
 ];
 
@@ -115,7 +120,9 @@ type DeletionSchema = { columns: Map<string, Set<string>>; protections: Protecti
 const financialTables = ['finance_order_costs','finance_order_adjustments','finance_workspace_postings','finance_order_calculations',
   'finance_collections','finance_refund_facts','investor_finance_events','finance_investor_earnings','finance_expense_links',
   // A prepaid parcel's fee on a courier transfer, and the parcels of an undone one (0233; DECISIONS row 338).
-  'courier_remittance_fees','courier_remittance_undone'] as const;
+  'courier_remittance_fees','courier_remittance_undone',
+  // A service fund's movement for the order (0246; DECISIONS row 372).
+  'service_fund_transactions'] as const;
 const itemEvidenceTables = ['stock_serial_links','stock_return_inspections','trade_in_claims'] as const;
 const allocationEvidenceTables = ['investor_finance_events','investor_allocation_results','lot_cost_adjustment_shares','stock_return_lot_evidence','stock_return_unit_evidence','stock_return_order_unit_evidence'] as const;
 

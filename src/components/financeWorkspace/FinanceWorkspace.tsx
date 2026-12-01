@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
+import { Fragment, lazy, Suspense, useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
 import { ArrowDownToLine, CalendarDays, RefreshCw } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import OwnerCostVerifyCard from '../auth/OwnerCostVerifyCard';
@@ -23,6 +23,7 @@ import type { ScopeRef } from './reportTable';
 import { compareRange, defaultCompare, type CompareMode } from './compare';
 import { comparisonFor, keepKey, keptPages, missingBadge, navigate, NO_SUMMARY, NOTHING_KEPT, pageMount, summaryKey, summaryReducer, summaryShown, type ComparisonRead, type Kept } from './frameState';
 import { fw, rangeText, type FwKey } from './overviewStrings';
+import type { TxnFilter } from './ServiceFunds';
 
 const PeoplePanel = lazy(() => import('../financePeople/PeoplePanel'));
 const InvestorPanel = lazy(() => import('../financePeople/InvestorPanel'));
@@ -30,6 +31,8 @@ const WithdrawalPanel = lazy(() => import('../financePeople/WithdrawalPanel'));
 const FinanceOperationsPanel = lazy(() => import('../adminOperations/FinanceOperationsPanel'));
 const MissingCostsSheet = lazy(() => import('./MissingCostsSheet'));
 const ParticipantCharts = lazy(() => import('./ParticipantCharts'));
+// «صناديق الخدمات» (DECISIONS row 372): loaded only when the owner opens the tab.
+const ServiceFunds = lazy(() => import('./ServiceFunds'));
 
 /**
  * «المال والأرباح» — THE FRAME (redesign step 2, owner 2026-11-11; DECISIONS row 315).
@@ -55,22 +58,22 @@ const ParticipantCharts = lazy(() => import('./ParticipantCharts'));
  * period or currency loads, and it closes when the read it stood on goes (the independent review of step 4); a card's open that
  * lands after the owner moved to another read or page opens nothing (`openOn`, the fourth).
  */
-type Main = 'overview' | 'reports' | 'costs' | 'people' | 'accounting';
+type Main = 'overview' | 'reports' | 'costs' | 'people' | 'funds' | 'accounting';
 const MAIN_OF: Record<FinanceSection, Main> = { overview: 'overview', orders: 'reports', products: 'reports', sections: 'reports', days: 'reports', missing: 'costs', monthly: 'costs', expenses: 'costs',
-  staff: 'people', investors: 'people', settlements: 'people', statements: 'people', accounting: 'accounting', courier: 'accounting' };
+  staff: 'people', investors: 'people', settlements: 'people', statements: 'people', funds: 'funds', fundTxns: 'funds', fundSettings: 'funds', accounting: 'accounting', courier: 'accounting' };
 const PAGES: Record<Main, FinanceSection[]> = { overview: ['overview'], reports: ['orders', 'products', 'sections', 'days'], costs: ['missing', 'monthly', 'expenses'],
-  people: ['staff', 'investors', 'settlements', 'statements'], accounting: ['accounting', 'courier'] };
-const LABEL: Record<FinanceSection | Main, FwKey> = { overview: 'overview', reports: 'reports', costs: 'costs', people: 'people', accounting: 'accounting',
+  people: ['staff', 'investors', 'settlements', 'statements'], funds: ['funds', 'fundTxns', 'fundSettings'], accounting: ['accounting', 'courier'] };
+const LABEL: Record<FinanceSection | Main, FwKey> = { overview: 'overview', reports: 'reports', costs: 'costs', people: 'people', accounting: 'accounting', funds: 'funds', fundTxns: 'fundsTxns', fundSettings: 'fundsSettings',
   orders: 'orders', products: 'products', sections: 'sectionsPage', days: 'daysPage', missing: 'missing', monthly: 'promotion', expenses: 'expenses', staff: 'staff', investors: 'investors', settlements: 'withdrawals', statements: 'statementsPage', courier: 'courier' };
 /** A page's own name among its tab's pages, where it differs from the tab's: the books under «المحاسبة». */
-const PILL: Partial<Record<FinanceSection, FwKey>> = { accounting: 'books' };
+const PILL: Partial<Record<FinanceSection, FwKey>> = { accounting: 'books', funds: 'fundsOverview' };
 const SECTIONS = Object.keys(MAIN_OF) as FinanceSection[];
 // Accounting is not kept: its journal tools and the old report open on demand and pause the summary's refresh.
 const KEPT: FinanceSection[] = SECTIONS.filter((s) => s !== 'accounting' && s !== 'courier');
 const keepable = (page: FinanceSection) => KEPT.includes(page);
 // The pages drawn in the display currency; every other page is in dinars whatever the toggle says.
 const CURRENCY_PAGES: FinanceSection[] = ['overview', 'orders', 'products', 'sections', 'days'];
-const PRESETS: Array<['month' | '7days' | '30days' | 'previous' | 'year', FwKey]> = [['month', 'presetMonth'], ['7days', 'preset7'], ['30days', 'preset30'], ['previous', 'presetPrevious'], ['year', 'presetYear']];
+const PRESETS: Array<['today' | 'month' | '7days' | '30days' | 'previous' | 'year', FwKey]> = [['month', 'presetMonth'], ['today', 'presetToday'], ['7days', 'preset7'], ['30days', 'preset30'], ['previous', 'presetPrevious'], ['year', 'presetYear']];
 
 const initialSection = (): FinanceSection => {
   if (typeof window === 'undefined') return 'overview';
@@ -135,6 +138,8 @@ export default function FinanceWorkspace({ legacy }: { legacy?: ReactNode }) {
   const [legacyOpen, setLegacyOpen] = useState(false);
   // «عملة العرض» (design P-A §8): IQD on every load, never stored, display only.
   const [currency, setCurrency] = useState<DisplayCurrency>('IQD');
+  // «صناديق الخدمات»: the movements a fund figure opened on, kept across the funds' pages.
+  const [fundFilter, setFundFilter] = useState<TxnFilter>({});
   const main = MAIN_OF[section];
   const showsCurrency = CURRENCY_PAGES.includes(section);
   const display = currency === 'USD' ? '&display=USD' : '';
@@ -275,6 +280,7 @@ export default function FinanceWorkspace({ legacy }: { legacy?: ReactNode }) {
         <PeriodCharts from={range.from} to={range.to} revision={revision} /></Suspense>)}
       {page('settlements', () => <Suspense fallback={loading}><WithdrawalPanel from={range.from} to={range.to} onChanged={refresh} /></Suspense>)}
       {page('statements', () => <PayoutStatements from={range.from} to={range.to} />)}
+      {(['funds', 'fundTxns', 'fundSettings'] as const).map((p) => <Fragment key={p}>{page(p, () => <Suspense fallback={loading}><ServiceFunds page={p} from={range.from} to={range.to} revision={revision} filter={fundFilter} onFilter={setFundFilter} onPage={setSection} openOrder={(id) => openOrderAt(id)} /></Suspense>)}</Fragment>)}
       {section === 'accounting' && <Suspense fallback={loading}>
         <AccountingChecks onOpenOrder={(id) => openOrderAt(id)} />
         <AccountingActivity from={range.from} to={range.to} onOpenOrder={(id) => openOrderAt(id)} />

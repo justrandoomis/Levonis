@@ -26,7 +26,7 @@ test('the seeded draft is valid and carries exactly the brief prices', () => {
   assert.deepEqual(c.warranty.w24, { a1: 100_000, xpa2: 150_000, h2: 200_000, h3c: 250_000 });
   assert.equal(c.care.price_iqd, 19_000);
   assert.equal(c.packaging.extra_iqd, 7_000);
-  assert.equal(c.inspection.price_iqd, 5_000);
+  assert.equal(c.inspection.price_iqd, 10_000);
   assert.deepEqual([c.academy.recorded_iqd, c.academy.live_iqd], [0, 50_000]);
   assert.deepEqual(c.delivery.classes.d1, { economy_iqd: 5_000, personal_iqd: 15_000 });
   assert.deepEqual(c.delivery.classes.d5, { economy_iqd: 20_000, personal_iqd: 65_000 });
@@ -127,7 +127,7 @@ test('Complete = 24 months + Care + extra packaging + inspection with its lead t
   const c = clone();
   const p = priceServices(c, H3C, confirmed(presetSelection(c, 'complete')));
   assert.deepEqual(p.blockers, []);
-  assert.equal(p.fee_iqd, 250_000 + 19_000 + 7_000 + 5_000);
+  assert.equal(p.fee_iqd, 250_000 + 19_000 + 7_000 + 10_000);
   assert.deepEqual(p.inspection_lead_business_days, [2, 3]);
 });
 
@@ -245,7 +245,7 @@ test('the selection round-trips canonically; junk is refused', () => {
 
 test('preset prices per printer for the package cards', () => {
   const c = clone();
-  assert.deepEqual(presetPrices(c, A1), { just: 0, smart: 44_000, complete: 100_000 + 19_000 + 7_000 + 5_000 });
+  assert.deepEqual(presetPrices(c, A1), { just: 0, smart: 44_000, complete: 100_000 + 19_000 + 7_000 + 10_000 });
 });
 
 test('the refusal dictionary carries the printer-services refusals word for word (copied, never drifted)', async () => {

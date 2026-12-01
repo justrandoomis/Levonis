@@ -84,6 +84,8 @@ const TRAIL: Record<string, string[] | { none: string }> = {
   '/api/admin/wallet-adjust POST /users/:id': ['wallet.manual_adjust'],
   '/api/admin/wallet-adjust POST /rounding-drift/apply': ['wallet.rounding_drift.run'],
   '/api/finance-earnings POST /withdrawals': ['finance.withdrawal_requested'],
+  '/api/admin/service-funds POST /funds': ['service_funds.fund_created'],
+  '/api/admin/service-funds POST /funds/:id/rules': ['service_funds.rule_versioned'],
   '/api/finance-earnings POST /withdrawals/:id/cancel': ['finance.withdrawal_cancelled'],
 };
 

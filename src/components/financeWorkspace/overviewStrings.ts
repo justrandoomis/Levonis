@@ -18,6 +18,11 @@ export const FW = {
   books: ['الدفاتر', 'Books', 'دەفتەرەکان'],
   courier: ['أموال لدى شركة التوصيل', 'Money with the courier', 'پارە لای کۆمپانیای گەیاندن'],
   statementsPage: ['الكشوف', 'Statements', 'کەشفەکان'],
+  // «صناديق الخدمات» (DECISIONS row 372): the service funds tab and its pages.
+  funds: ['صناديق الخدمات', 'Service funds', 'سندووقەکانی خزمەتگوزاری'],
+  fundsOverview: ['نظرة عامة', 'Overview', 'تێڕوانینی گشتی'],
+  fundsTxns: ['الحركات', 'Transactions', 'جووڵەکان'],
+  fundsSettings: ['الإعدادات وقواعد التوزيع', 'Settings & distribution rules', 'ڕێکخستن و یاساکانی دابەشکردن'],
   orders: ['الطلبات', 'Orders', 'داواکارییەکان'],
   products: ['المنتجات', 'Products', 'بەرهەمەکان'],
   // Redesign step 4 (DECISIONS row 316): two more report pages.
@@ -33,6 +38,7 @@ export const FW = {
   withdrawals: ['السحب والتسويات', 'Withdrawals', 'ڕاکێشان و یەکلاکردنەوەکان'],
   // The period bar.
   period: ['الفترة', 'Period', 'ماوە'],
+  presetToday: ['اليوم', 'Today', 'ئەمڕۆ'],
   presetMonth: ['هذا الشهر حتى اليوم', 'Month to date', 'ئەم مانگە تا ئەمڕۆ'],
   preset7: ['آخر 7 أيام', 'Last 7 days', 'دوایین 7 ڕۆژ'],
   preset30: ['آخر 30 يومًا', 'Last 30 days', 'دوایین 30 ڕۆژ'],

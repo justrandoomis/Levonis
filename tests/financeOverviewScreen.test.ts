@@ -220,8 +220,8 @@ const page = (html: string) => /aria-pressed="true" data-finance-subpage="(\w+)"
 
 test('five sections instead of eight tabs, and every earlier `finance=` link still opens its page (redesign step 2)', () => {
   const html = open('');
-  assert.deepEqual([...html.matchAll(/data-finance-section="(\w+)"/g)].map((m) => m[1]), ['overview', 'reports', 'costs', 'people', 'accounting']);
-  for (const word of ['نظرة عامة', 'التقارير', 'التكاليف', 'الأشخاص والدفعات', 'المحاسبة']) assert.ok(html.includes(`>${word}`), word);
+  assert.deepEqual([...html.matchAll(/data-finance-section="(\w+)"/g)].map((m) => m[1]), ['overview', 'reports', 'costs', 'people', 'funds', 'accounting']);
+  for (const word of ['نظرة عامة', 'التقارير', 'التكاليف', 'الأشخاص والدفعات', 'صناديق الخدمات', 'المحاسبة']) assert.ok(html.includes(`>${word}`), word);
   const links: Array<[string, string, string | undefined]> = [['overview', 'overview', undefined], ['orders', 'reports', 'orders'], ['products', 'reports', 'products'], ['monthly', 'costs', 'monthly'],
     ['monthlycosts', 'costs', 'monthly'], ['staff', 'people', 'staff'], ['people', 'people', 'staff'], ['investors', 'people', 'investors'], ['settlements', 'people', 'settlements'],
     ['withdrawals', 'people', 'settlements'], ['accounting', 'accounting', 'accounting'], ['missing', 'costs', 'missing'], ['expenses', 'costs', 'expenses'], ['nonsense', 'overview', undefined],
@@ -230,7 +230,9 @@ test('five sections instead of eight tabs, and every earlier `finance=` link sti
     // The courier's money (DECISIONS row 332): a second page under «المحاسبة», whose first is now «الدفاتر».
     ['courier', 'accounting', 'courier'],
     // The payout statements (DECISIONS row 336): a fourth page under «الأشخاص والدفعات».
-    ['statements', 'people', 'statements']];
+    ['statements', 'people', 'statements'],
+    // «صناديق الخدمات» (DECISIONS row 372): a sixth tab with its three pages.
+    ['funds', 'funds', 'funds'], ['fundTxns', 'funds', 'fundTxns'], ['fundSettings', 'funds', 'fundSettings']];
   for (const [link, section, sub] of links) {
     const shown = open(`?finance=${link}`);
     assert.equal(current(shown), section, `?finance=${link} opens «${section}»`);

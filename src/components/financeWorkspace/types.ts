@@ -1,5 +1,6 @@
 /** Every page of «المال والأرباح»; each belongs to one of the five sections (redesign step 2: overview, reports, costs, people, accounting; step 4 adds sections and days). */
-export type FinanceSection = 'overview' | 'orders' | 'products' | 'sections' | 'days' | 'missing' | 'monthly' | 'expenses' | 'staff' | 'investors' | 'settlements' | 'statements' | 'accounting' | 'courier';
+export type FinanceSection = 'overview' | 'orders' | 'products' | 'sections' | 'days' | 'missing' | 'monthly' | 'expenses' | 'staff' | 'investors' | 'settlements' | 'statements' | 'accounting' | 'courier'
+  | 'funds' | 'fundTxns' | 'fundSettings';
 /** Where an order, a product or a section stands (the server's orderState / groupState, DECISIONS row 316). */
 export type FinanceState = 'confirmed' | 'estimated' | 'waiting';
 /** An order's cash: nothing due on delivery, all of it recorded as received, part of it, or none yet. */
@@ -441,7 +442,8 @@ export function validFinanceRange(range: FinanceRange): boolean {
   const days = (Date.parse(range.to) - Date.parse(range.from)) / 86400000;
   return days >= 0 && days <= 365;
 }
-export function financePreset(preset: 'month' | '7days' | '30days' | 'previous' | 'year', today = financeToday()): FinanceRange {
+export function financePreset(preset: 'today' | 'month' | '7days' | '30days' | 'previous' | 'year', today = financeToday()): FinanceRange {
+  if (preset === 'today') return { from: today, to: today };
   const shift = (days: number) => new Date(Date.parse(today) - days * 86400000).toISOString().slice(0, 10);
   if (preset === '7days') return { from: shift(6), to: today };
   if (preset === '30days') return { from: shift(29), to: today };

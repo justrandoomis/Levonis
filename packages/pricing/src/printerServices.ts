@@ -381,7 +381,7 @@ export const DEFAULT_PRINTER_SERVICES: PrinterServicesConfig = {
   },
   care: { active: true, policy_version: 1, months: 12, price_iqd: 19_000, max_discount_pct: 90, terms: DEFAULT_CARE_TERMS },
   packaging: { active: true, extra_iqd: 7_000 },
-  inspection: { active: true, price_iqd: 5_000, lead_business_days_min: 2, lead_business_days_max: 3, labor_iqd: null },
+  inspection: { active: true, price_iqd: 10_000, lead_business_days_min: 2, lead_business_days_max: 3, labor_iqd: null },
   academy: { active: true, recorded_iqd: 0, live_iqd: 50_000 },
   delivery: {
     active: true,

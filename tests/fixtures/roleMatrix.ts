@@ -84,6 +84,7 @@ import { adminMembershipBenefitRoutes } from '../../worker/routes/adminMembershi
 import { adminOrderServiceTaskRoutes, adminPrinterServiceRoutes } from '../../worker/routes/adminPrinterServices';
 import { adminFinanceOperationsRoutes } from '../../worker/routes/adminFinanceOperations';
 import { adminFinanceWorkspaceRoutes } from '../../worker/routes/adminFinanceWorkspace';
+import { adminServiceFundsRoutes } from '../../worker/routes/adminServiceFunds';
 import { adminFinancePeopleRoutes } from '../../worker/routes/adminFinancePeople';
 import { adminInvestmentFinanceRoutes } from '../../worker/routes/adminInvestmentFinance';
 import { adminFinanceRoutes } from '../../worker/routes/adminFinance';
@@ -253,6 +254,7 @@ export const BASE_MOUNTS: readonly MountSpec[] = [
   ['/api/admin/stock-operations', adminStockOperationsRoutes as Router],
   ['/api/admin/finance-operations', adminFinanceOperationsRoutes as Router],
   ['/api/admin/finance-workspace', adminFinanceWorkspaceRoutes as Router],
+  ['/api/admin/service-funds', adminServiceFundsRoutes as Router],
   ['/api/admin/finance-people', adminFinancePeopleRoutes as Router],
   ['/api/admin/investment-finance', adminInvestmentFinanceRoutes as Router],
   ['/api/finance-earnings', financeEarningsRoutes as Router],
