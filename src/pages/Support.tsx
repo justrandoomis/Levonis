@@ -198,7 +198,7 @@ const STRINGS = {
     tabAssistant: 'المساعد',
     tabTickets: 'تذاكري',
     greeting:
-      'مرحبًا! وياك Levo General Support، المساعد الآلي لـ Levonis (بدون ذكاء اصطناعي — قواعد ثابتة وبيانات حسابك الحقيقية فقط). اختر موضوعًا أو اكتب سؤالك:',
+      'مرحبًا! وياك Levo General Support، المساعد الذكي لـ Levonis (ذكاء اصطناعي). يجاوبك من معلومات المحل وأسعار الموقع الحالية وبيانات حسابك، وإذا سؤالك يحتاج موظف يحوّله للفريق. اختر موضوعًا أو اكتب سؤالك:',
     inputPlaceholder: 'اكتب سؤالك...',
     send: 'إرسال',
     waitThinking: 'يفكر…',
@@ -303,7 +303,7 @@ const STRINGS = {
     tabAssistant: 'Assistant',
     tabTickets: 'My tickets',
     greeting:
-      'Hello! This is Levo General Support, the LEVONIS automated assistant (no AI — fixed rules over your real account data only). Pick a topic or type your question:',
+      'Hello! This is Levo General Support, the LEVONIS smart assistant (AI). It answers from the shop’s information, the site’s current prices and your account data, and passes your question to the team when it needs a person. Pick a topic or type your question:',
     inputPlaceholder: 'Type your question...',
     send: 'Send',
     waitThinking: 'Thinking…',
@@ -395,7 +395,7 @@ const STRINGS = {
     tabAssistant: 'یاریدەدەر',
     tabTickets: 'تیکێتەکانم',
     greeting:
-      'سڵاو! ئەمە Levo General Supportە، یاریدەدەری ئۆتۆماتیکی Levonis (بەبێ زیرەکی دەستکرد — تەنها یاسا نەگۆڕەکان و داتای ڕاستەقینەی هەژمارەکەت). بابەتێک هەڵبژێرە یان پرسیارەکەت بنووسە:',
+      'سڵاو! ئەمە Levo General Supportە، یاریدەدەری زیرەکی Levonis (زیرەکی دەستکرد). لە زانیارییەکانی فرۆشگا و نرخە ئێستاکانی ماڵپەڕ و داتای هەژمارەکەت وەڵام دەداتەوە، و ئەگەر پرسیارەکەت پێویستی بە کارمەند بوو بۆ تیمەکەی دەنێرێت. بابەتێک هەڵبژێرە یان پرسیارەکەت بنووسە:',
     inputPlaceholder: 'پرسیارەکەت بنووسە...',
     send: 'ناردن',
     waitThinking: 'بیر دەکاتەوە…',

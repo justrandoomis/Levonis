@@ -887,7 +887,7 @@ const T: Record<Locale, Record<string, string>> = {
     warranty_general_reply:
       'ضمان الطابعة الجديدة 12 شهر يبدأ من تاريخ التسليم. إذا تشتري تمديد قبل إتمام الطلب يصير المجموع 24 أو 36 شهر. الطابعة المستعملة ضمانها مكتوب بصفحتها. وطلب الإرجاع يتقدم خلال 7 أيام من التسليم حسب سياسة الإرجاع. سجّل دخول حتى تشوف ضمان أجهزتك.',
     delivery_general_reply:
-      'الطلب المتوفر بالمخزن نجهزه نفس اليوم، والمندوب يستلمه الساعة 7، ويوصل عادةً باليوم الثاني (تقريبًا 18 ساعة). المنشور بالموقع 2–3 أيام عمل، والأوقات تقريبية. الطلب المسبق ياخذ وقت أطول، والإدارة تبلغك بموعده. سجّل دخول حتى تشوف موعد وصول طلبك أنت.',
+      'نوصل لكل المحافظات.\nالطلب المتوفر بالمخزن نجهزه نفس اليوم، المندوب يستلمه الساعة 7، ويوصلك عادةً ثاني يوم (تقريبًا 18 ساعة).\nالطلب المسبق ياخذ وقت أطول، والإدارة تبلغك بموعده.\nالأوقات تقريبية (المنشور بالموقع 2–3 أيام عمل). أجور التوصيل تبين عند إتمام الطلب، والاستلام من المخزن مجاني.\nسجّل دخول حتى تشوف موعد وصول طلبك أنت.',
     pickup_map: 'موقع الاستلام على الخريطة',
     fee_free: 'مجاناً',
     // «سعر تقديري» (docs/SMART_PRICING.md §5.4–5.5): the contract's own words, never a second copy.
@@ -1059,7 +1059,7 @@ const T: Record<Locale, Record<string, string>> = {
     warranty_general_reply:
       'A new printer carries a 12-month warranty from the delivery date. An extension bought before the order is placed makes it 24 or 36 months in total. A used printer’s warranty is written on its page. A return request is made within 7 days of delivery, under the returns policy. Sign in to see the warranty on your own devices.',
     delivery_general_reply:
-      'An in-stock order is prepared the same day, the courier collects it at 7, and it usually arrives the next day (about 18 hours). The published policy says 2–3 working days, and times are approximate. A pre-order takes longer; the team tells you its date. Sign in to see when your own order arrives.',
+      'We deliver to every province.\nAn in-stock order is prepared the same day, the courier collects it at 7, and it usually reaches you the next day (about 18 hours).\nA pre-order takes longer; the team tells you its date.\nTimes are approximate (the published policy says 2–3 working days). The delivery fee shows at checkout, and warehouse pickup is free.\nSign in to see when your own order arrives.',
     pickup_map: 'Pickup location on the map',
     fee_free: 'Free',
     c_price_estimate: ESTIMATE_STRINGS.support.chip.en,
@@ -1230,7 +1230,7 @@ const T: Record<Locale, Record<string, string>> = {
     warranty_general_reply:
       'پرینتەری نوێ گەرەنتی 12 مانگی هەیە لە ڕێکەوتی گەیاندنەوە. ئەگەر پێش تەواوکردنی داواکاری درێژکردنەوە بکڕیت، کۆی گشتی دەبێتە 24 یان 36 مانگ. گەرەنتی پرینتەری بەکارهاتوو لە پەڕەکەیدا نووسراوە. داوای گەڕاندنەوە لە ماوەی 7 ڕۆژ لە گەیاندنەوە پێشکەش دەکرێت، بەپێی سیاسەتی گەڕاندنەوە. بچۆ ژوورەوە بۆ بینینی گەرەنتی ئامێرەکانت.',
     delivery_general_reply:
-      'داواکاریی بەردەست لە کۆگا هەمان ڕۆژ ئامادە دەکرێت، گەیەنەر کاتژمێر 7 وەری دەگرێت، و زۆرجار ڕۆژی دواتر دەگات (نزیکەی 18 کاتژمێر). سیاسەتی بڵاوکراوە 2–3 ڕۆژی کارە، و کاتەکان نزیکەیین. داواکاریی پێشوەختە کاتی زیاتر دەخایەنێت؛ تیمەکە کاتەکەیت پێ دەڵێت. بچۆ ژوورەوە بۆ بینینی کاتی گەیشتنی داواکارییەکەی خۆت.',
+      'بۆ هەموو پارێزگاکان دەگەیەنین.\nداواکاریی بەردەست لە کۆگا هەمان ڕۆژ ئامادە دەکرێت، گەیەنەر کاتژمێر 7 وەری دەگرێت، و زۆرجار ڕۆژی دواتر دەگات (نزیکەی 18 کاتژمێر).\nداواکاریی پێشوەختە کاتی زیاتر دەخایەنێت؛ تیمەکە کاتەکەیت پێ دەڵێت.\nکاتەکان نزیکەیین (سیاسەتی بڵاوکراوە 2–3 ڕۆژی کارە). کرێی گەیاندن لە کاتی تەواوکردنی داواکاری دەردەکەوێت، و وەرگرتن لە کۆگا بەخۆڕاییە.\nبچۆ ژوورەوە بۆ بینینی کاتی گەیشتنی داواکارییەکەی خۆت.',
     pickup_map: 'شوێنی وەرگرتن لەسەر نەخشە',
     fee_free: 'بەخۆڕایی',
     c_price_estimate: ESTIMATE_STRINGS.support.chip.ckb,

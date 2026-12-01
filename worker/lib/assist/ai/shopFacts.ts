@@ -5,7 +5,7 @@
  */
 export const SHOP_FACTS = `SHOP
 - Levonis, 3D-printer shop in Iraq: https://levonis-iq.com (printers: /categories/printers).
-- All our printers are Bambu Lab (no resin, no other brands). New ones are sealed in the maker's carton, global version, from an authorised agent only.
+- Our printers are Bambu Lab, plus the Snapmaker U1 (no resin printers). Which models are sold now, and at what price, comes only from search_products. New ones are sealed in the maker's carton, global version, from an authorised agent only.
 - Used / refurbished / Open Box section: https://levonis-iq.com/used-printers; each item's condition and warranty (1 or 12 months, no extension) are on its page.
 - Direct sale (in the warehouse, small quantities) or pre-order (طلب مسبق: brought in after ordering, cheaper).
 - Orders are placed ONLY on the website (warranty, tracking, gifts); the chat never takes orders.
