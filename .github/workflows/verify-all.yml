@@ -26,6 +26,9 @@ jobs:
         working-directory: studio
         run: npm ci --no-audit --no-fund
       - name: Typecheck, lint and boundaries
+        # tsc passed Node's default ~2 GB heap on 2026-11-30 (run 46512527675, exit 134).
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
         run: npm run check
 
   # Sixteen shards balanced by measured time (scripts/test-timings.json, LPT
