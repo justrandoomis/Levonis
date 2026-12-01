@@ -173,6 +173,8 @@ export const ROUTES: readonly RouteRule[] = [
   { prefix: '/api/admin/finance/report', hosts: 'main', owner: 'ANALYTICS', flipPhase: 5, requires: 'admin:owner', rateClass: 'admin-write' },
   { prefix: '/api/admin/finance-workspace', hosts: 'main', owner: 'ANALYTICS', flipPhase: 5, requires: 'admin:owner', rateClass: 'admin-write' },
   { prefix: '/api/admin/finance-people', hosts: 'main', owner: 'LEDGER', flipPhase: 8, requires: 'admin:owner', rateClass: 'money' },
+  // «صناديق الخدمات» (0246; DECISIONS row 372): the service funds sub-ledger beside the finance workspace.
+  { prefix: '/api/admin/service-funds', hosts: 'main', owner: 'ANALYTICS', flipPhase: 5, requires: 'admin:owner', rateClass: 'admin-write' },
   // The lot list and one lot stay open to a `receive` holder — the core
   // answers them a cost-free allowlist (adminInvestmentFinance.ts) — so the
   // owner-only prefix below must not shut the stock screens at the edge.

@@ -110,7 +110,8 @@ adminServiceFundsRoutes.get('/overview', async (c) => {
 
 adminServiceFundsRoutes.get('/funds/:id', async (c) => {
   const db = c.env.DB, id = c.req.param('id'), { from, to } = range(c.req.query('from'), c.req.query('to'));
-  if (!(await serviceFundsInstalled(db))) return c.json(notInstalled({ range: { from, to }, fund: null }));
+  // No funds table: no fund by any id — the same answer as an unknown id on a migrated database.
+  if (!(await serviceFundsInstalled(db))) throw notFound('الصندوق غير موجود');
   const fund = await db.prepare(`SELECT ${FUND_COLUMNS} FROM service_funds f WHERE f.id=?`).bind(id).first<Row>();
   if (!fund) throw notFound('الصندوق غير موجود');
   const [figures, days, byService, rules, services] = await Promise.all([

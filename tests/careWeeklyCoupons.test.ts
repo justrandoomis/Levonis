@@ -180,6 +180,8 @@ test('a database without the services column (before 0234) issues as it always d
   const raw = world();
   const { orderId } = await printerOrder(raw, null, at(0));
   wipe(raw, orderId);
+  // A database before 0234 has neither the column nor 0246's partial index on it.
+  raw.exec('DROP INDEX IF EXISTS idx_order_items_serviced');
   raw.exec('ALTER TABLE order_items DROP COLUMN services_snapshot');
   assert.equal(hasColumn(raw, 'order_items', 'services_snapshot'), false, 'this really is a database without the column');
 

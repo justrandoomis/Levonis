@@ -52,17 +52,18 @@ export const SERVICE_FUND_ORDERS_PER_TICK = 5;
 /** An option that is a purchase even at fee 0 (a PRO-free or promotional service): it gets an allocation of 0. */
 const PAID_CHOICES = new Set(['w12', 'w24', 'c12', 'extra', 'full', 'live_whatsapp', 'live_in_person']);
 
-let installed: boolean | null = null;
-/** 0246 present? Cached once true (a migration is never rolled back); asked again while false. */
+/** Per database binding: one isolate can hold several (tests do), and an older one must never be taken for the newer. */
+let installedOn = new WeakSet<object>();
+/** 0246 present? Cached once true for that binding (a migration is never rolled back); asked again while false. */
 export async function serviceFundsInstalled(db: D1Database): Promise<boolean> {
-  if (installed) return true;
+  if (installedOn.has(db)) return true;
   const row = await db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name IN ('service_funds','order_service_allocations','service_fund_transactions','service_fund_rule_versions','service_definitions','service_fund_order_state')").first<{ n: number }>();
   const yes = num(row?.n) === 6;
-  if (yes) installed = true;
+  if (yes) installedOn.add(db);
   return yes;
 }
-/** Tests only: forget the cached answer. */
-export function resetServiceFundsInstalledCache() { installed = null; }
+/** Tests only: forget the cached answers. */
+export function resetServiceFundsInstalledCache() { installedOn = new WeakSet<object>(); }
 
 /** The Baghdad day of a stored instant (ISO or SQLite UTC text); null when absent or unreadable. */
 export function baghdadDayOfStamp(stamp: unknown): string | null {
@@ -207,6 +208,8 @@ export interface FundSyncResult { order_id: string; allocations: number; movemen
  */
 export async function syncOrderServiceFunds(db: D1Database, orderId: string, opts: { basis?: OrderProfitBase; day?: string; actor?: string } = {}): Promise<FundSyncResult> {
   const result: FundSyncResult = { order_id: orderId, allocations: 0, movements: 0, paid: false };
+  // The caller's read already says whether the order sold any service: an order without one costs no D1 query here.
+  if (opts.basis && !opts.basis.lines.some((l) => typeof l.services_snapshot === 'string' && l.services_snapshot)) return { ...result, skipped: 'no_services' };
   if (!(await serviceFundsInstalled(db))) return { ...result, skipped: 'not_installed' };
   const ownRead = !opts.basis;
   // The fingerprint is read BEFORE the order, so a change landing in between is seen by the next tick.

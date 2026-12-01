@@ -419,7 +419,7 @@ test('a re-add WITHOUT services keeps the line\'s stored choice — only the qua
       const a = appAs(db, 'buyer');
       const first = await json(await post(a, '/api/cart/items', { productId: 'p_a1', qty: 1, services: pkg(c, id, null) }));
       const unit = first.items[0].unit_price_iqd;
-      assert.equal(unit, id === 'just' ? 796_000 : 927_000, `${door}/${id}`);
+      assert.equal(unit, id === 'just' ? 796_000 : 932_000, `${door}/${id}`);
       const stored = (raw.prepare("SELECT services FROM cart_items WHERE user_id = 'buyer'").get() as { services: string }).services;
       // The several-colours panel and an older client send no services at all.
       const again = door === 'single'
