@@ -199,6 +199,7 @@ import { cronJobs } from './lib/cronSchedules';
 import { safeErrorCode } from './lib/membershipBenefits';
 import { engineDbRefusal } from './lib/pricingDbRefusals';
 import { gatewayAssertion } from './entrypoints/gatewayAssertion';
+import { bodyLimit } from './lib/bodyLimit';
 // The deception layer (owner brief 2026-10-10, DECISIONS row 206): the gate,
 // the decoys it stands in front of, and the owner's «الأمان» console.
 import { deceptionGate } from './lib/deception/gate';
@@ -244,6 +245,11 @@ app.use('*', async (c, next) => {
   }
   return c.redirect(up.redirect, 301);
 });
+// ONE CEILING FOR EVERY REQUEST BODY (worker/lib/bodyLimit.ts): a declared
+// length over the path's ceiling is a 413 before the session load, the
+// deception gate or a route reads a byte; an undeclared one is counted as it
+// is read. Inside securityHeaders(), so the refusal carries the policy.
+app.use('*', bodyLimit());
 app.use('*', gatewayAssertion);
 app.use('*', originCheck());
 
