@@ -73,7 +73,7 @@ import { uploadRoutes, fileRoutes } from './routes/uploads';
 import { uploadSessionRoutes, sweepExpiredUploadSessions } from './routes/uploadSessions';
 import { sweepImageVariants } from './lib/imageVariants';
 import { storeIconRoute, webManifestRoute } from './routes/manifest';
-import { robotsRoute, sitemapRoute } from './routes/seo';
+import { robotsRoute, cachedSitemapRoute } from './routes/seo';
 import { miscRoutes } from './routes/misc';
 import { adminRoutes } from './routes/admin';
 import { adminOrderPriceRoutes, orderPriceRoutes } from './routes/orderPriceAdjust';
@@ -825,7 +825,7 @@ app.get('/store-icon/:name', storeIconRoute);
 // above for that reason. Do not put the two characters anywhere below the
 // admin mount.
 app.get('/robots.txt', robotsRoute);
-app.get('/sitemap.xml', sitemapRoute);
+app.get('/sitemap.xml', cachedSitemapRoute);
 
 // The previous architecture exposed raw SQL and schema management over HTTP.
 // Those endpoints are gone; explicit 410s make the removal visible to any

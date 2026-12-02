@@ -28,7 +28,7 @@ import { Hono } from 'hono';
 import { APEX, asD1, ctx, freshDb } from './fixtures/app';
 import type { AppContext } from '../worker/lib/types';
 import { classifyHost } from '../worker/lib/hosts';
-import { robotsAllows, robotsRoute, sitemapRoute } from '../worker/routes/seo';
+import { cachedSitemapRoute, robotsAllows, robotsRoute, sitemapRoute } from '../worker/routes/seo';
 import { DECOY_WORKER_FIRST } from '../worker/lib/deception/decoys';
 import { injectSocialPreview } from '../worker/lib/socialPreview';
 import { autoPublishFromEnv, publishSeededV2 } from './fixtures/autoPublish';
@@ -316,4 +316,57 @@ test('a product document keeps a validator of its rewritten body and answers 304
   assert.equal(revisit.status, 304);
   assert.equal(revisit.headers.get('ETag'), etag);
   assert.equal((await call({ 'If-None-Match': 'W/"asset"' })).status, 200, "the asset's own validator earns nothing");
+});
+
+// Security round 2026-12-02 (DECISIONS row 384): a crawler burst is one D1 read per host per window, not one per request.
+test('the sitemap is answered from the colo cache per host: one database read for many requests, a store host keyed apart', async () => {
+  const raw = freshDb();
+  await seedProducts(raw);
+  const db = asD1(raw) as unknown as { prepare: (sql: string) => unknown };
+  let reads = 0;
+  const counting = new Proxy(db, {
+    get(target, prop, recv) {
+      if (prop === 'prepare') return (sql: string) => { reads++; return target.prepare(sql); };
+      return Reflect.get(target, prop, recv);
+    },
+  });
+  const store = new Map<string, Response>();
+  const scope = globalThis as { caches?: unknown };
+  scope.caches = {
+    default: {
+      async match(req: Request) { const r = store.get(req.url); return r ? r.clone() : undefined; },
+      async put(req: Request, res: Response) { store.set(req.url, res.clone()); },
+      async delete(req: Request) { return store.delete(req.url); },
+    },
+    open: async () => ({ match: async () => undefined, put: async () => undefined, delete: async () => false }),
+  };
+  try {
+    const a = new Hono<AppContext>();
+    a.use('*', async (c, next) => {
+      c.set('host', classifyHost(c.req.header('Host'), APEX));
+      c.env = { DB: counting, APP_ORIGIN: ORIGIN, STORE_ROOT_DOMAIN: APEX } as never;
+      await next();
+    });
+    a.get('/sitemap.xml', cachedSitemapRoute);
+    const ask = (host: string) => a.request(`https://${host}/sitemap.xml`, { headers: { Host: host } }, undefined, ctx);
+    const first = await ask(APEX);
+    const body = await first.text();
+    assert.equal(first.status, 200);
+    assert.match(body, /bambu-a1/);
+    assert.equal(first.headers.get('Cache-Control'), 'public, max-age=900');
+    await new Promise((r) => setTimeout(r, 0));
+    const afterFirst = reads;
+    assert.ok(afterFirst > 0);
+    for (let i = 0; i < 5; i++) {
+      const again = await ask(APEX);
+      assert.equal(again.status, 200);
+      assert.equal(await again.text(), body);
+    }
+    assert.equal(reads, afterFirst, 'five more requests, no more reads');
+    assert.ok([...store.keys()].some((k) => k.includes(`${APEX}/sitemap.xml`)));
+    await ask(`somestore.${APEX}`);
+    assert.ok([...store.keys()].some((k) => k.includes(`somestore.${APEX}/sitemap.xml`)) || reads > afterFirst, 'a store host is its own entry');
+  } finally {
+    delete scope.caches;
+  }
 });

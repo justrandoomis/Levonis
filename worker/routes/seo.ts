@@ -30,6 +30,7 @@ import { listing } from '../lib/listing';
 import type { Context } from 'hono';
 import type { AppContext } from '../lib/types';
 import { merchantPublicSql, storePublicSql } from '../lib/merchantApproval';
+import { canonicalKey, edgeServe } from '../lib/edgePolicy';
 
 
 /**
@@ -334,4 +335,29 @@ export async function sitemapRoute(c: Context<AppContext>): Promise<Response> {
   }
 
   return answer();
+}
+
+/**
+ * THE SITEMAP, KEPT IN THE COLO (security round 2026-12-02, DECISIONS row 384).
+ *
+ * `/sitemap.xml` is the same bytes for every caller on a host, arrives in
+ * bursts from every crawler on the internet, and read up to 2,000 product
+ * rows from D1 on each one — on the apex and on every store subdomain. It is
+ * now answered from the colo's cache under the host's own key for its
+ * declared fifteen minutes, refreshed in the background for an hour after
+ * (`edgeServe`, the anonymous catalogue's ladder); a new product reaches it
+ * within that window, as it already did for any crawler honouring the header.
+ */
+export const SITEMAP_LIFETIME = { maxAge: SITEMAP_CACHE_SECONDS, sMaxAge: SITEMAP_CACHE_SECONDS, staleWhileRevalidate: 3600 };
+
+export function cachedSitemapRoute(c: Context<AppContext>): Promise<Response> {
+  return edgeServe(
+    c,
+    {
+      key: canonicalKey(c.req.url, [], c.req.header('Host')),
+      lifetime: SITEMAP_LIFETIME,
+      cacheControl: `public, max-age=${SITEMAP_CACHE_SECONDS}`,
+    },
+    () => sitemapRoute(c)
+  );
 }
