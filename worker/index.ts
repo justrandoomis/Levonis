@@ -200,6 +200,7 @@ import { safeErrorCode } from './lib/membershipBenefits';
 import { engineDbRefusal } from './lib/pricingDbRefusals';
 import { gatewayAssertion } from './entrypoints/gatewayAssertion';
 import { bodyLimit } from './lib/bodyLimit';
+import { searchedListLimit } from './lib/searchedListLimit';
 // The deception layer (owner brief 2026-10-10, DECISIONS row 206): the gate,
 // the decoys it stands in front of, and the owner's «الأمان» console.
 import { deceptionGate } from './lib/deception/gate';
@@ -458,6 +459,12 @@ app.use('/api/cart/*', noStoreUnlessSet);
 // sign-out. A route that is deliberately public sets its own header
 // (`anonymousCached`, the public API, the edge-cached catalogue) and keeps it.
 app.use('/api/*', noStoreUnlessSet);
+// A TYPED TERM ON A PUBLIC LIST (worker/lib/searchedListLimit.ts): the
+// community lists, the request board and the bundles grid scan their text
+// columns for it; with a term they spend from the community search's bucket.
+app.use('/api/community/*', searchedListLimit);
+app.use('/api/marketplace/requests', searchedListLimit);
+app.use('/api/bundles', searchedListLimit);
 
 app.route('/api/auth', authRoutes);
 app.route('/api/products', productRoutes);
