@@ -25,8 +25,10 @@ import {
   CLOUDFLARE_INSIGHTS_BEACON,
   CLOUDFLARE_INSIGHTS_SCRIPT,
   GOOGLE_SIGNIN_ORIGIN,
+  GOOGLE_SIGNIN_SCRIPT,
   META_PIXEL_BEACON,
   META_PIXEL_SCRIPT,
+  META_PIXEL_SCRIPT_SOURCES,
   STATIC_SECURITY_HEADERS,
   STRICT_TRANSPORT_SECURITY,
   asDocument,
@@ -40,6 +42,7 @@ import { renderWarrantyDoc, type WarrantyDocData } from '../worker/lib/warrantyD
 import { renderPurchaseReceipt, type PurchaseReceiptData } from '../worker/lib/receipts';
 import { DEFAULT_WARRANTY_CONFIG } from '../worker/lib/warrantyConfig';
 import { DECOY_WORKER_FIRST } from '../worker/lib/deception/decoys';
+import { META_PIXEL_SCRIPT_URL } from '../src/lib/metaPixel';
 
 /** The source list of one directive, or null when the policy does not set it. */
 function directive(csp: string, name: string): string[] | null {
@@ -49,6 +52,24 @@ function directive(csp: string, name: string): string[] | null {
     .find((s) => s === name || s.startsWith(name + ' '));
   if (part === undefined) return null;
   return part.slice(name.length).trim().split(/\s+/).filter(Boolean);
+}
+
+/**
+ * Would a script-src list admit this https URL on its first request? CSP3
+ * host-source matching for the sources this policy uses: an origin admits its
+ * whole host; a source with a path admits that exact path, or — when the path
+ * ends in `/` — everything under it. The query never matters.
+ */
+function admits(sources: readonly string[], href: string): boolean {
+  const url = new URL(href);
+  return sources.some((s) => {
+    if (!/^https:\/\//.test(s)) return false;
+    const src = new URL(s);
+    if (src.host !== url.host) return false;
+    const path = s.slice(src.origin.length);
+    if (path === '' || path === '/') return true;
+    return path.endsWith('/') ? url.pathname.startsWith(path) : url.pathname === path;
+  });
 }
 
 const ROOT = 'levonis-iq.com';
@@ -66,7 +87,7 @@ test('an injected inline or eval script is refused — the lock that holds when 
   // theme script, index.html) — a hash admits those exact bytes and nothing
   // else, so an injected script is still refused. tests/themeSystem.test.ts
   // holds the hash to the script.
-  assert.deepEqual(script, ["'self'", `'${THEME_BOOT_SCRIPT_HASH}'`, GOOGLE_SIGNIN_ORIGIN, CLOUDFLARE_INSIGHTS_SCRIPT, META_PIXEL_SCRIPT]);
+  assert.deepEqual(script, ["'self'", `'${THEME_BOOT_SCRIPT_HASH}'`, GOOGLE_SIGNIN_SCRIPT, CLOUDFLARE_INSIGHTS_SCRIPT, ...META_PIXEL_SCRIPT_SOURCES]);
   assert.match(THEME_BOOT_SCRIPT_HASH, /^sha256-[A-Za-z0-9+/]{43}=$/);
 });
 
@@ -87,7 +108,10 @@ test('the Meta Pixel may load its script and report — exactly those two origin
   // src/lib/metaPixel.ts adds fbevents.js from the app's own module: an origin
   // in script-src, no 'unsafe-inline' (Meta's snippet is inline; it is not used).
   const csp = spaCsp();
-  assert.ok(directive(csp, 'script-src')?.includes(META_PIXEL_SCRIPT), 'fbevents.js may load');
+  const script = directive(csp, 'script-src') ?? [];
+  assert.ok(admits(script, META_PIXEL_SCRIPT_URL), 'fbevents.js may load');
+  assert.ok(admits(script, `${META_PIXEL_SCRIPT}/signals/config/1234567890?v=2.9.250&r=stable`), 'its configuration may load');
+  assert.ok(admits(script, `${META_PIXEL_SCRIPT}/signals/plugins/identity.js?v=2.9.250`), 'its plugins may load');
   assert.ok(directive(csp, 'connect-src')?.includes(META_PIXEL_BEACON), 'page views may be reported');
   assert.equal(META_PIXEL_SCRIPT, 'https://connect.facebook.net');
   assert.equal(META_PIXEL_BEACON, 'https://www.facebook.com');
@@ -95,11 +119,35 @@ test('the Meta Pixel may load its script and report — exactly those two origin
   assert.ok(!directive(csp, 'frame-src')?.some((s) => s.includes('facebook')), 'Meta may not be framed');
 });
 
-test('Google sign-in keeps working: its origin may load, frame and connect', () => {
+test('Google sign-in keeps working: its client may load, its origin frame and connect', () => {
   const csp = spaCsp();
-  for (const name of ['script-src', 'frame-src', 'connect-src']) {
+  // The URL @react-oauth/google injects — read from the package, so an upgrade
+  // that moves it fails here rather than on the sign-in page.
+  const pkg = readFileSync(join(ROOT_DIR, 'node_modules/@react-oauth/google/dist/index.esm.js'), 'utf8');
+  const loaded = pkg.match(/https:\/\/accounts\.google\.com\/gsi\/client/g) ?? [];
+  assert.ok(loaded.length > 0, '@react-oauth/google still loads gsi/client');
+  assert.ok(admits(directive(csp, 'script-src') ?? [], 'https://accounts.google.com/gsi/client'), 'script-src admits gsi/client');
+  for (const name of ['frame-src', 'connect-src']) {
     assert.ok(directive(csp, name)?.includes(GOOGLE_SIGNIN_ORIGIN), name);
   }
+});
+
+test('script-src names files, not the third-party origins that serve other scripts (sec-inj, 2026-12-02)', () => {
+  // An origin admits every script it serves: another SDK, or a JSONP callback
+  // endpoint, is then a gadget that turns an HTML injection into running code.
+  // Regression: the policy named https://accounts.google.com and
+  // https://connect.facebook.net whole.
+  const script = directive(spaCsp(), 'script-src') ?? [];
+  for (const gadget of [
+    'https://accounts.google.com/o/oauth2/revoke?callback=alert',
+    'https://accounts.google.com/ServiceLogin',
+    'https://connect.facebook.net/en_US/sdk.js',
+    'https://connect.facebook.net/en_US/messenger.Extensions.js',
+  ]) {
+    assert.ok(!admits(script, gadget), `${gadget} must not be loadable`);
+  }
+  assert.ok(!script.includes(GOOGLE_SIGNIN_ORIGIN), 'Google origin is not whole in script-src');
+  assert.ok(!script.includes(META_PIXEL_SCRIPT), 'Meta origin is not whole in script-src');
 });
 
 test('product media may come from any HTTPS vendor CDN; previews from blob: and data:', () => {

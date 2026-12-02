@@ -18,7 +18,8 @@
  * actually loads today:
  *   accounts.google.com   Google sign-in. @react-oauth/google injects
  *                         gsi/client, renders its button inside an iframe from
- *                         that origin and talks back to it.
+ *                         that origin and talks back to it. script-src names
+ *                         the one file (GOOGLE_SIGNIN_SCRIPT), not the origin.
  *   (no font origin)      Cairo and the /auth screen's IBM Plex Mono are
  *                         self-hosted under /fonts/ since P1a, so `font-src
  *                         'self'` covers every face the SPA uses and the two
@@ -49,9 +50,11 @@
  *                         2026-10-31): fbevents.js and its configuration load
  *                         from the first origin, page views are reported to
  *                         the second (its image fallback is already inside
- *                         img-src https:). Added by the app's own module, not
- *                         inline, so script-src gains an origin and no inline
- *                         or eval allowance. The privacy policy (version 4)
+ *                         img-src https:).
+ *                         Added by the app's own module, not inline, so
+ *                         script-src gains two path sources (fbevents.js and
+ *                         /signals/, META_PIXEL_SCRIPT_SOURCES — never the
+ *                         whole host) and no inline or eval allowance. The privacy policy (version 4)
  *                         states what it sends.
  *
  * The built index.html carries ONE external module script, ONE external
@@ -87,8 +90,35 @@ export const GOOGLE_FONTS_FILES = 'https://fonts.gstatic.com';
 export const CLOUDFLARE_INSIGHTS_SCRIPT = 'https://static.cloudflareinsights.com';
 /** … and where it reports to. */
 export const CLOUDFLARE_INSIGHTS_BEACON = 'https://cloudflareinsights.com';
-/** The Meta Pixel: where fbevents.js and its configuration load from … */
+/**
+ * THE TWO SCRIPT HOSTS ARE NAMED DOWN TO THE PATH THE APP LOADS (security
+ * round 2026-12-02, sec-inj). An origin in script-src admits EVERY script that
+ * origin serves, and `accounts.google.com` and `connect.facebook.net` serve far
+ * more than the two files this site uses — other SDKs, and on Google's origin
+ * historically a JSONP callback endpoint (`/o/oauth2/revoke?callback=`) that
+ * the public CSP-bypass lists name. Any such file is a ready-made gadget that
+ * turns an HTML injection back into running code, which is the one thing this
+ * policy exists to stop. So script-src names:
+ *
+ *   Google  `/gsi/client` exactly — Google's own documented CSP for Sign in
+ *           with Google. @react-oauth/google loads that one URL, and the GIS
+ *           client creates no other external script (its button and One Tap
+ *           are frames, its status/log calls are fetches: frame-src and
+ *           connect-src keep the whole origin for those).
+ *   Meta    `/en_US/fbevents.js` (src/lib/metaPixel.ts META_PIXEL_SCRIPT_URL)
+ *           and `/signals/` — fbevents.js loads the pixel's configuration
+ *           (`signals/config/<id>`) and its plugins (`signals/plugins/*.js`)
+ *           from there and from nowhere else on that host.
+ *
+ * CSP matches a path only on the first request; a redirect is checked by host
+ * alone, so a provider that moves its file behind a redirect still loads.
+ * tests/securityPolicy.test.ts holds these sources to the URLs the app loads.
+ */
+export const GOOGLE_SIGNIN_SCRIPT = `${GOOGLE_SIGNIN_ORIGIN}/gsi/client`;
+/** The Meta Pixel's host — the origin its script sources below are on. */
 export const META_PIXEL_SCRIPT = 'https://connect.facebook.net';
+/** … the exact sources script-src admits on it: fbevents.js, then its configuration and plugins. */
+export const META_PIXEL_SCRIPT_SOURCES = [`${META_PIXEL_SCRIPT}/en_US/fbevents.js`, `${META_PIXEL_SCRIPT}/signals/`] as const;
 /** … and where it reports page views. */
 export const META_PIXEL_BEACON = 'https://www.facebook.com';
 
@@ -160,7 +190,7 @@ export const STATIC_SECURITY_HEADERS: Readonly<Record<string, string>> = {
 export function spaCsp(): string {
   return policy([
     ['default-src', ["'self'"]],
-    ['script-src', ["'self'", `'${THEME_BOOT_SCRIPT_HASH}'`, GOOGLE_SIGNIN_ORIGIN, CLOUDFLARE_INSIGHTS_SCRIPT, META_PIXEL_SCRIPT]],
+    ['script-src', ["'self'", `'${THEME_BOOT_SCRIPT_HASH}'`, GOOGLE_SIGNIN_SCRIPT, CLOUDFLARE_INSIGHTS_SCRIPT, ...META_PIXEL_SCRIPT_SOURCES]],
     ['style-src', ["'self'", "'unsafe-inline'", GOOGLE_SIGNIN_ORIGIN]],
     ['font-src', ["'self'", 'data:']],
     ['img-src', ["'self'", 'data:', 'blob:', 'https:']],

@@ -87,11 +87,21 @@ async function main() {
       const src = scriptSrc(c) || [];
       check(`${t} script-src refuses inline script`, !src.includes("'unsafe-inline'"));
       check(`${t} script-src refuses eval`, !src.includes("'unsafe-eval'"));
-      // 'self', Google sign-in, and Cloudflare's Web Analytics script — which
-      // the EDGE injects into every HTML response (first live run: refused on
-      // every page). Exactly these three; anything else is a regression.
-      const allowed = ["'self'", 'https://accounts.google.com', 'https://static.cloudflareinsights.com'];
-      check(`${t} script-src allows the app, Google sign-in and the CF analytics beacon only`, src.length === allowed.length && allowed.every((a) => src.includes(a)), src.join(' '));
+      // 'self', the hashed theme boot script, Google sign-in's one file,
+      // Cloudflare's Web Analytics script — which the EDGE injects into every
+      // HTML response (first live run: refused on every page) — and the Meta
+      // Pixel's fbevents.js and /signals/ (worker/lib/securityPolicy.ts). Whole
+      // third-party origins are a regression (security round 2026-12-02): an
+      // origin admits every script it serves, gadgets included.
+      const allowed = [
+        "'self'",
+        'https://accounts.google.com/gsi/client',
+        'https://static.cloudflareinsights.com',
+        'https://connect.facebook.net/en_US/fbevents.js',
+        'https://connect.facebook.net/signals/',
+      ];
+      const hashes = src.filter((a) => /^'sha256-[A-Za-z0-9+/]{43}='$/.test(a));
+      check(`${t} script-src allows the app, its hashed boot script, Google sign-in, the CF analytics beacon and the Meta Pixel only`, src.length === allowed.length + hashes.length && hashes.length <= 1 && allowed.every((a) => src.includes(a)), src.join(' '));
       check(`${t} cannot be framed (frame-ancestors 'none')`, /frame-ancestors 'none'/.test(c));
     }
   }
