@@ -233,3 +233,37 @@ changes the deploy).
 **Drill.** `scripts/local-deception-drill.mjs` plays a scanner against a LOCAL
 Worker only (`wrangler dev --local`); it refuses any base that is not
 `http://localhost` or `http://127.0.0.1`.
+
+## 6. Infrastructure, CI and monitoring (security round 2026-12-02, DECISIONS row 384)
+
+**The repository is public, so are its Actions logs and artifacts.** Every workflow
+states its token permissions (`contents: read` unless a job names more;
+`tests/workflowHardening.test.ts`). No workflow runs on `pull_request_target` or
+`workflow_run`, none interpolates a comment, issue, pull-request text or branch
+name into a shell script, and the fork-reachable ones hold no secret. The
+pre-wipe export of workflow 17 is uploaded only AES-256 encrypted
+(`BACKUP_ARTIFACT_PASSPHRASE`; WIPE refuses without it, and without a Time
+Travel bookmark); its admin list is masked. Workflow 2, which deploys to the
+live Worker without the gate and writes test accounts, needs the typed
+`REBUILD-LIVE-WITH-TEST-DATA` and the default branch. The diagnose workflows
+print no product cost and no full user id.
+
+**Every bulk export is audited** (`worker/lib/exportAudit.ts`): a 200 on the
+finance workbooks and CSV, the payout statements, the product export, the import
+reports and the template data exports writes `admin.export` with the route
+pattern and the report's filters (an allowlist) — after the answer.
+
+**The owner's security watch** (`worker/lib/securityWatch.ts`, the quarter-hour
+jobs): role, scope and investor changes, the first-admin setup, capability
+grants, the AI provider's key, exports by anyone but the owner, and bursts —
+refused admin/money requests, rate-limit stops, decoy probes, waves of sign-in
+attempts, password tries on the owner's own e-mail — ring the owner's bell
+(`security_alert`) with counts only. A burst is said once per six hours; at most
+twelve bells a day; the first run only sets its cursor. No request pays for it.
+
+**`audit_log` is append-only**: no worker or package statement updates or
+deletes it (`tests/securityWatch.test.ts` walks the source).
+
+**Recovery** — Time Travel, the restore point of workflow 7, the off-Cloudflare
+export and R2 mirror, rollback and the rotation of every secret:
+`docs/DISASTER_RECOVERY.md`.
