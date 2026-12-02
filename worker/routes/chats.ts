@@ -2,7 +2,7 @@ import { setChatTyping, remoteChatTyping } from '../lib/chatPresence';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import type { AppContext, Env } from '../lib/types';
-import { requireAuth, badRequest, notFound, forbidden, str, int, HttpError } from '../lib/http';
+import { requireAuth, badRequest, notFound, forbidden, str, int, HttpError, isPlatformAdmin } from '../lib/http';
 import { newId } from '../lib/crypto';
 import { rateLimit } from '../lib/ratelimit';
 import { headMediaObject } from '../lib/mediaStorage';
@@ -464,7 +464,7 @@ chatRoutes.post('/open', async (c) => {
       .bind(orderId)
       .first<{ id: string; user_id: string; merchant_id: string | null; merchant_user_id: string | null }>();
     if (!order) throw notFound('Order not found');
-    const isAdmin = user.role === 'admin';
+    const isAdmin = isPlatformAdmin(c);
     // The order's owner, an admin — or, for a merchant-store order, the
     // merchant who has to fulfil it. A seller who cannot ask "which colour
     // did you mean?" can only guess, and guessing ships the wrong thing.
@@ -698,7 +698,7 @@ chatRoutes.get('/:id', async (c) => {
     .first();
   let readOnly = false;
   if (!member) {
-    const orderThread = user.role === 'admin' ? await storeOrderThread(c.env.DB, chatId) : null;
+    const orderThread = isPlatformAdmin(c) ? await storeOrderThread(c.env.DB, chatId) : null;
     if (!orderThread) throw forbidden('You are not part of this conversation');
     readOnly = true;
   }
@@ -998,7 +998,7 @@ chatRoutes.get('/:id/messages', async (c) => {
   if (!member) {
     // Staff reading a merchant↔customer thread: allowed, never joined,
     // never able to write, always recorded. Anything else is refused.
-    const thread = user.role === 'admin' ? await storeOrderThread(c.env.DB, chatId) : null;
+    const thread = isPlatformAdmin(c) ? await storeOrderThread(c.env.DB, chatId) : null;
     if (!thread) throw forbidden('You are not part of this conversation');
     await auditStaffRead(c, chatId, thread.order_id);
     readOnly = true;

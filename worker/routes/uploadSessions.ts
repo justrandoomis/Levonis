@@ -32,7 +32,7 @@
  */
 import { Hono } from 'hono';
 import type { AppContext, Env } from '../lib/types';
-import { HttpError, requireAuth, badRequest, conflict, int, oneOf, str } from '../lib/http';
+import { HttpError, requireAuth, badRequest, conflict, int, oneOf, str, isPlatformAdmin } from '../lib/http';
 import { newId } from '../lib/crypto';
 import { rateLimit } from '../lib/ratelimit';
 import { getSetting, type UploadLimits } from '../lib/settings';
@@ -64,6 +64,7 @@ import {
   assertQuota,
   assertRewardAdVideo,
   assertUploadEntity,
+  uploadActorFor,
   chunkBytesFor,
   kindLimitBytes,
   placementFor,
@@ -536,7 +537,7 @@ uploadSessionRoutes.post('/', async (c) => {
     throw badRequest(`File is too large (max ${Math.round(limitBytes / MiB)} MB)`, 'UPLOAD_TOO_LARGE', { limit_bytes: limitBytes, kind: named.kind });
   }
 
-  const entityId = await assertUploadEntity(c.env.DB, user, purpose, body.entity_id, c.env);
+  const entityId = await assertUploadEntity(c.env.DB, uploadActorFor(user, isPlatformAdmin(c)), purpose, body.entity_id, c.env);
   if (purpose === 'request') await assertRequestFileRoom(c.env.DB, entityId);
   await assertQuota(c.env.DB, user.id, purpose, declaredBytes);
 

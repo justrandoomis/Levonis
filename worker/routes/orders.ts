@@ -14,7 +14,8 @@ import { SESSION_CACHE_CONTROL } from '../lib/edgePolicy';
 import { OrderFilesNotFound, orderFilesFor } from '../lib/orderFiles';
 import { customerOrderPricing, customerOrderTransport, customerWarranty, withoutUsdTwins } from '../lib/customerPricing';
 import { isUsdCents } from '@levonis/pricing/usdCents';
-import { requireAuth, badRequest, conflict, notFound, str, int, unavailable, HttpError } from '../lib/http';
+import { requireAuth, badRequest, conflict, notFound, str, int, unavailable, HttpError, isPlatformAdmin } from '../lib/http';
+import { assertFinancialScope } from '../lib/walletAdjust';
 import { cartLineSelect } from '../lib/cartLineProjection';
 import { newId, newOrderId } from '../lib/crypto';
 import { productImageForSelection } from '../lib/productSelectionImage';
@@ -6615,7 +6616,7 @@ orderRoutes.get('/:id', async (c) => {
   const user = c.get('user')!;
   const id = c.req.param('id');
   const data = await loadOrder(c.env.DB, id);
-  if (!data || (data.order.user_id !== user.id && user.role !== 'admin')) throw notFound('Order not found');
+  if (!data || (data.order.user_id !== user.id && !isPlatformAdmin(c))) throw notFound('Order not found');
   const snaps = await getOrderPointsSnapshots(c.env, [id]);
   // The LATEST revision: a corrected invoice supersedes the one before it,
   // and the customer prints the document that is currently true.
@@ -6847,7 +6848,7 @@ orderRoutes.get('/:id/units', async (c) => {
   const order = await c.env.DB.prepare('SELECT id, user_id FROM orders WHERE id = ?')
     .bind(id)
     .first<{ id: string; user_id: string }>();
-  if (!order || (order.user_id !== user.id && user.role !== 'admin')) throw notFound('Order not found');
+  if (!order || (order.user_id !== user.id && !isPlatformAdmin(c))) throw notFound('Order not found');
 
   // 0178: a unit whose device came back on a return is CLOSED — its dates
   // stay on screen, its coverage reads «returned» (deploy-ahead: NULL before).
@@ -6963,7 +6964,7 @@ orderRoutes.get('/:id/tracking', async (c) => {
   const id = c.req.param('id');
   const lang = ['ar', 'en', 'ckb'].includes(c.req.query('lang') ?? '') ? c.req.query('lang')! : 'ar';
   const row = await c.env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(id).first<Record<string, unknown>>();
-  if (!row || (row.user_id !== user.id && user.role !== 'admin')) throw notFound('Order not found');
+  if (!row || (row.user_id !== user.id && !isPlatformAdmin(c))) throw notFound('Order not found');
   const order = stageRowFrom(row);
 
   const { results: history } = await c.env.DB.prepare(
@@ -7157,7 +7158,12 @@ orderRoutes.post('/:id/confirm-receipt', async (c) => {
  */
 orderRoutes.post('/:id/settlement', async (c) => {
   const user = c.get('user')!;
-  if (user.role !== 'admin') throw notFound('Order not found');
+  // A platform admin on the platform's own host (the apex rule requireAdmin
+  // carries), and MONEY: settling marks the order paid, releases its points
+  // and starts a membership it bought — an assistant never moves money
+  // (owner decision 3, row 223). Security round 2026-12-02.
+  if (!isPlatformAdmin(c)) throw notFound('Order not found');
+  assertFinancialScope(c);
   await rateLimit(c, 'order_settlement', 60, 300);
   const id = c.req.param('id');
   const body = await c.req.json().catch(() => ({}));

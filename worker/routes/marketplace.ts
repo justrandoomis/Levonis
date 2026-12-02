@@ -25,7 +25,7 @@ import { fanOutMerchantNotice, notifyDisputeOpened, notifyPayoutAvailable, offer
 import type { Context } from 'hono';
 import type { AppContext, Env } from '../lib/types';
 import { safeParse } from '../lib/types';
-import { requireAuth, badRequest, forbidden, notFound, conflict, str, int, HttpError } from '../lib/http';
+import { requireAuth, badRequest, forbidden, notFound, conflict, str, int, HttpError, isPlatformAdmin } from '../lib/http';
 import { newId } from '../lib/crypto';
 import { rateLimit } from '../lib/ratelimit';
 import { audit } from '../lib/audit';
@@ -438,7 +438,7 @@ marketplaceRoutes.get('/requests/:id', requireCommunityOpen, async (c) => {
   // workshop whose live verdict is ELIGIBLE, asked of the same reader. A
   // member, a merchant the job is not for and a guest never do (critique 2:
   // the contract's `merchants`, not every merchant account).
-  const isAdmin = user?.role === 'admin';
+  const isAdmin = isPlatformAdmin(c);
   const budgetAsked = !party && !isAdmin && !!user && budgetFor(r.budget_iqd, budgetSwitchOf(r), 'merchant') !== null;
   const { reader } = (files.results.length || budgetAsked) && user
     ? await fileReader(c.env, r as unknown as RequestForAccess, user, { allowAdmin: true })
@@ -2292,7 +2292,7 @@ marketplaceRoutes.get('/offers/:id/files/:fileId', requireAuth, async (c) => {
       throw e;
     });
   if (!row) throw notFound('File not found');
-  const party = user.id === row.customer_id || user.id === row.merchant_user_id || user.role === 'admin';
+  const party = user.id === row.customer_id || user.id === row.merchant_user_id || isPlatformAdmin(c);
   if (!party) throw notFound('File not found');
   const obj = await getMediaObject(c.env, 'private', row.file_key);
   if (!obj) throw notFound('File not found');

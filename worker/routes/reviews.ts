@@ -17,6 +17,7 @@ import {
   str,
   int,
   oneOf,
+  isPlatformAdmin,
 } from '../lib/http';
 import { newId } from '../lib/crypto';
 import { rateLimit } from '../lib/ratelimit';
@@ -1025,9 +1026,9 @@ reviewRoutes.get('/media/*', async (c) => {
   let isPublic = false;
   if (key.startsWith('reviews-evidence/')) {
     if (!user) throw notFound();
-    allowed = key.startsWith(`reviews-evidence/${user.id}/`) || user.role === 'admin';
+    allowed = key.startsWith(`reviews-evidence/${user.id}/`) || isPlatformAdmin(c);
   } else if (key.startsWith('reviews/')) {
-    if (user && (key.startsWith(`reviews/${user.id}/`) || user.role === 'admin')) {
+    if (user && (key.startsWith(`reviews/${user.id}/`) || isPlatformAdmin(c))) {
       allowed = true;
     } else {
       /**
@@ -1381,8 +1382,12 @@ reviewRoutes.post('/admin/:id/reward', async (c) => {
   }
   // APPROVING PAYS (owner decision 3): a gift level or points. A financial
   // admin decides it, never for their own review (the owner does, with a
-  // reason). Declining and asking for changes move nothing: any admin may.
-  const authority = action === 'approve'
+  // reason). REFUSING A PRINTER-GIFT REVIEW PAYS TOO — its fallback points
+  // below (row 303 R4) — so it asks the same question (security round
+  // 2026-12-02: an assistant credited points, his own review's included, by
+  // refusing). Other refusals and asking for changes move nothing: any admin may.
+  const pays = action === 'approve' || (action === 'reject' && row.kind === 'printer_gift');
+  const authority = pays
     ? assertMoneyAuthority(c, { act: 'review_reward', beneficiaryUserId: String(row.user_id), reason: str(body.ownerReason, 'ownerReason', { max: 500, required: false }) })
     : null;
   const now = new Date().toISOString();

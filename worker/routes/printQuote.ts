@@ -32,7 +32,7 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import type { AppContext } from '../lib/types';
-import { badRequest, forbidden, int, notFound, oneOf, requireAdmin, requireAuth, str } from '../lib/http';
+import { badRequest, forbidden, int, notFound, oneOf, requireAdmin, requireAuth, str, isPlatformAdmin } from '../lib/http';
 import { audit } from '../lib/audit';
 import { newId } from '../lib/crypto';
 import { rateLimit } from '../lib/ratelimit';
@@ -530,7 +530,7 @@ async function readableAnalysis(c: Context<AppContext>, id: string) {
   const ownerId = loaded.record.owner_id ? String(loaded.record.owner_id) : null;
 
   if (ownerId && user && user.id === ownerId) return loaded;
-  if (user && user.role === 'admin') return loaded;
+  if (user && isPlatformAdmin(c)) return loaded;
 
   if (!ownerId) {
     const token = c.req.header('X-Guest-Token') ?? '';

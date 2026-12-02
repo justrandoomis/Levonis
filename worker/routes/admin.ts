@@ -1457,7 +1457,7 @@ adminRoutes.get('/wallet-requests', async (c) => {
 // assistant admin reached both through this route and /api/wallet/admin/*.
 adminRoutes.post('/wallet-requests/:id/decide', requireFinancialScope, async (c) => {
   const adminUser = c.get('user')!;
-  const id = c.req.param('id');
+  const id = str(c.req.param('id'), 'id', { min: 1, max: 80 });
   const body = await c.req.json().catch(() => ({}));
   const decision = oneOf(body.status, 'status', ['approved', 'rejected'] as const);
   const adminNote = str(body.adminNote, 'adminNote', { max: 500, required: false });
@@ -4577,6 +4577,20 @@ const MONEY_SETTING_KEYS: readonly string[] = [
   'exchangeRate',
   'proPricingPolicy',
   'preorderTransportDefaults',
+  // Security round 2026-12-02 (owner decision 3: an assistant never moves money). The shop's own
+  // accounts a customer transfers INTO, the payout channels and the checkout's payment options: an
+  // assistant who rewrites an account number diverts every top-up. The BNPL policy (who may buy on
+  // credit, for how much, for how long), the gift frozen onto every PRO pre-order, the review points
+  // value, the platform's minimum commission and a store's delivery-fee cap give or take money too.
+  'paymentMethods',
+  'payoutMethods',
+  'checkoutPaymentMethods',
+  'bnplPolicy',
+  'preorderGiftConfig',
+  'printerGiftConfig',
+  'reviewPointsConfig',
+  'communityFeeMinIqd',
+  'merchantDeliveryFeeMaxIqd',
 ];
 
 adminRoutes.get('/settings', async (c) => {

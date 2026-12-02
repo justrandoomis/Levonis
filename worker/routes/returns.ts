@@ -46,7 +46,7 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import type { AppContext } from '../lib/types';
 import { safeParse } from '../lib/types';
-import { requireAuth, requireAdmin, badRequest, conflict, notFound, int, str, oneOf, HttpError } from '../lib/http';
+import { requireAuth, requireAdmin, badRequest, conflict, notFound, int, str, oneOf, HttpError, isPlatformAdmin } from '../lib/http';
 import { newId } from '../lib/crypto';
 import { audit, auditStatements } from '../lib/audit';
 import { emitFromRequest, eventsEnabled } from '../lib/eventBus';
@@ -1473,7 +1473,7 @@ returnRoutes.get('/:id', async (c) => {
   )
     .bind(c.req.param('id'))
     .first<ReturnCaseRow>();
-  if (!row || (row.user_id !== user.id && user.role !== 'admin')) throw notFound('Return case not found');
+  if (!row || (row.user_id !== user.id && !isPlatformAdmin(c))) throw notFound('Return case not found');
   const bundle = await bundleGroupFor(c.env.DB, row.order_item_id);
   return c.json({
     success: true,

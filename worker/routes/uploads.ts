@@ -16,7 +16,7 @@ import { bareEtag, clampRung, cutVariant, readStoredVariant, scheduleVariantWarm
 import { isVariantStoreKey, variantEdgeUrl } from '../lib/variantKeys';
 import { Hono, type Context } from 'hono';
 import type { AppContext } from '../lib/types';
-import { requireAuth, badRequest, forbidden, notFound, oneOf, unavailable } from '../lib/http';
+import { requireAuth, badRequest, forbidden, notFound, oneOf, unavailable, isPlatformAdmin } from '../lib/http';
 import { newId } from '../lib/crypto';
 import { rateLimit } from '../lib/ratelimit';
 import { canHandleDisputes } from '../lib/staffCapabilities';
@@ -30,6 +30,7 @@ import {
   assertQuota,
   assertRewardAdVideo,
   assertUploadEntity,
+  uploadActorFor,
   chatKeyKind,
   kindLimitBytes,
 } from '../lib/uploadEntity';
@@ -319,7 +320,7 @@ uploadRoutes.post('/', async (c) => {
    * (DECISIONS row 261). Verified BEFORE a byte is read, so a key can never
    * name an entity the uploader was not entitled to write to.
    */
-  const entityId = await assertUploadEntity(c.env.DB, user, purpose, form.get('entity_id'), c.env);
+  const entityId = await assertUploadEntity(c.env.DB, uploadActorFor(user, isPlatformAdmin(c)), purpose, form.get('entity_id'), c.env);
   const limits = await getSetting(c.env.DB, 'uploadLimits');
   const imageMax = Math.min(kindLimitBytes(limits, 'image'), SIMPLE_UPLOAD_HARD_CAP);
   const videoMax = Math.min(kindLimitBytes(limits, 'video'), SIMPLE_UPLOAD_HARD_CAP);
@@ -1239,7 +1240,7 @@ fileRoutes.get('/*', async (c) => {
     if (!user) throw forbidden('Sign in to access this file');
     if (key.startsWith('receipts/')) {
       const isOwner = key.startsWith(`receipts/${user.id}/`);
-      if (!isOwner && user.role !== 'admin') throw forbidden('Not your file');
+      if (!isOwner && !isPlatformAdmin(c)) throw forbidden('Not your file');
     } else if (key.startsWith('chat/')) {
       /**
        * ONE QUESTION: ARE YOU IN THIS CONVERSATION.
@@ -1258,7 +1259,7 @@ fileRoutes.get('/*', async (c) => {
       )
         .bind(chatId, user.id)
         .first();
-      if (!row && user.role !== 'admin') throw forbidden('Not your file');
+      if (!row && !isPlatformAdmin(c)) throw forbidden('Not your file');
       // Staff reading a merchant↔customer thread they are not part of is
       // recorded, file by file as message by message (audit 04 #11).
       if (!row) await recordStaffChatFileRead(c, chatId);
@@ -1283,7 +1284,7 @@ fileRoutes.get('/*', async (c) => {
        * 404, so adding this branch opens `support/` and nothing else.
        */
       const ticketId = key.split('/')[1] ?? '';
-      if (user.role !== 'admin') {
+      if (!isPlatformAdmin(c)) {
         const own = await c.env.DB.prepare('SELECT 1 AS x FROM support_tickets WHERE id = ? AND user_id = ? LIMIT 1')
           .bind(ticketId, user.id)
           .first();
@@ -1304,7 +1305,7 @@ fileRoutes.get('/*', async (c) => {
       const owner = key.split('/')[1] ?? '';
       if (owner !== user.id) {
         let handed = false;
-        if (user.role === 'admin') {
+        if (isPlatformAdmin(c)) {
           try {
             handed = !!(await c.env.DB.prepare('SELECT 1 AS x FROM support_ticket_attachments WHERE file_key = ? LIMIT 1').bind(key).first());
           } catch {
@@ -1329,7 +1330,7 @@ fileRoutes.get('/*', async (c) => {
        * other admin is asked the reporter's question like anyone else.
        */
       const complaintId = key.split('/')[1] ?? '';
-      if (!(user.role === 'admin' && (await canHandleDisputes(c.env, user)))) {
+      if (!(isPlatformAdmin(c) && (await canHandleDisputes(c.env, user)))) {
         const own = await c.env.DB.prepare(
           `SELECT 1 AS x FROM community_complaints ct
             WHERE ct.id = ? AND ct.reporter_id = ?
@@ -1351,7 +1352,7 @@ fileRoutes.get('/*', async (c) => {
        * every one of them. Nobody else can name a request they do not own.
        */
       const requestId = key.split('/')[1] ?? '';
-      if (user.role !== 'admin') {
+      if (!isPlatformAdmin(c)) {
         // S-P2: the desk's intake photographs (`trade-in/<id>/intake/…`) are the staff's record, not the customer's.
         if (key.split('/')[2] === 'intake') throw forbidden('Not your file');
         const own = await c.env.DB.prepare('SELECT 1 AS x FROM trade_in_requests WHERE id = ? AND user_id = ? LIMIT 1')

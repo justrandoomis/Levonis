@@ -43,7 +43,8 @@ export default {
         'DELETE /products/:id': { cls: 'op', noBody: 'removes a product row (refused while history holds it); answers ids only' },
         'GET /wallet-requests': 'op',
         // The deposit desk is an assistant duty (tests/communityMoneyScope.test.ts «desk»).
-        'POST /wallet-requests/:id/decide': { cls: 'op', noBody: 'decides a customer wallet request; needs a pending request the role fixture does not seed' },
+        // Deciding a deposit or withdrawal moves money (security round 2026-12-02; owner decision 3, row 223).
+        'POST /wallet-requests/:id/decide': 'money',
         'POST /wallet/credit': 'money',
         'GET /orders': 'op',
         'DELETE /orders/:id': 'op',

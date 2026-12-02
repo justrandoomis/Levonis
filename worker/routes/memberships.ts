@@ -10,6 +10,8 @@ import {
 import type { AppContext, Env, SessionUser } from '../lib/types';
 import { requireAuth, requireAdmin, requireMainHost, badRequest, forbidden, notFound, oneOf, str, int, HttpError } from '../lib/http';
 import { canMoveMoney } from '../lib/adminScope';
+import { assertMoneyAuthority } from '../lib/moneyAuthority';
+import { assertFinancialScope } from '../lib/walletAdjust';
 import { sha256Hex } from '../lib/crypto';
 import { getSetting, setSetting, SETTING_DEFAULTS } from '../lib/settings';
 import { dinarsBeforeRebase, getOfficialUsdRate, refundCentsAcrossRebase } from '../lib/fx/officialRate';
@@ -1641,6 +1643,9 @@ membershipsRoutes.get('/admin/plans', async (c) => {
 
 /** How the owner prices a plan: set price_iqd (int, or null = unpriced) and/or active. */
 membershipsRoutes.patch('/admin/plans/:id', async (c) => {
+  // A plan's price is what every member pays: a money setting (MONEY_SETTING_KEYS in admin.ts are gated
+  // the same way), not an assistant's (security round 2026-12-02).
+  assertFinancialScope(c);
   const admin = c.get('user')!;
   const id = c.req.param('id');
   const plan = await c.env.DB.prepare('SELECT * FROM membership_plans WHERE id = ?').bind(id).first<PlanRow>();
@@ -1834,6 +1839,9 @@ membershipsRoutes.post('/admin/grant', async (c) => {
   const userId = str(body.userId, 'userId', { min: 1, max: 60 });
   const planId = str(body.planId, 'planId', { min: 1, max: 60 });
   const reason = str(body.reason, 'reason', { min: 3, max: 300 });
+  // A free membership is value given to one account (security round 2026-12-02): an assistant never
+  // gives it, and an admin's own account takes it only from the owner, with the reason above.
+  assertMoneyAuthority(c, { act: 'membership_grant', beneficiaryUserId: userId, reason });
   // Deterministic on the caller's key, so a double-tapped button grants once.
   const idempotencyKey = str(body.idempotencyKey, 'idempotencyKey', { min: 8, max: 80 });
 
@@ -1978,6 +1986,15 @@ membershipsRoutes.post('/admin/:id/cancel', async (c) => {
   const m = await db.prepare('SELECT * FROM memberships WHERE id = ?').bind(id).first<MembershipDbRow>();
   if (!m) throw notFound('Membership not found');
   if (m.state === 'cancelled') return c.json({ success: true, already_cancelled: true, refunded_usd_cents: 0 });
+  // A refund puts money back in a wallet: money authority, and never by an admin into their own wallet
+  // without the owner (security round 2026-12-02). Cancelling WITHOUT a refund stays an operations step.
+  if (refund) {
+    assertMoneyAuthority(c, {
+      act: 'membership_refund',
+      beneficiaryUserId: String(m.user_id ?? ''),
+      reason: typeof body.reason === 'string' ? body.reason : undefined,
+    });
+  }
   if (!['active', 'prepaid_pending_launch', 'pending_payment'].includes(m.state)) {
     throw badRequest('Only active, prepaid or pending memberships can be cancelled', 'NOT_CANCELLABLE');
   }

@@ -3,8 +3,9 @@ import { asDocument } from '../lib/securityPolicy';
 import type { Context } from 'hono';
 import type { AppContext } from '../lib/types';
 import { localeToApi, safeParse } from '../lib/types';
-import { requireAuth, requireAdmin, notFound, badRequest, conflict, str, int, oneOf } from '../lib/http';
+import { requireAuth, requireAdmin, notFound, badRequest, conflict, str, int, oneOf, isPlatformAdmin } from '../lib/http';
 import { rateLimit } from '../lib/ratelimit';
+import { requireFinancialScope } from '../lib/walletAdjust';
 import { audit } from '../lib/audit';
 import { stripInventoryProvenance } from '../lib/inventoryProvenancePrivacy';
 import { newId } from '../lib/crypto';
@@ -72,7 +73,7 @@ async function loadAuthorized(c: Context<AppContext>, id: string): Promise<Invoi
   )
     .bind(id)
     .first<InvoiceRow>();
-  if (!row || (row.owner_user_id !== user.id && user.role !== 'admin')) throw notFound('Invoice not found');
+  if (!row || (row.owner_user_id !== user.id && !isPlatformAdmin(c))) throw notFound('Invoice not found');
   return row;
 }
 
@@ -130,7 +131,9 @@ invoiceRoutes.get('/:id/html', async (c) => {
 
 // Admin: append a correction revision (revision N+1, previous row linked via
 // superseded_by). Never mutates the issued invoice; audited.
-invoiceRoutes.post('/:id/revise', requireAdmin, async (c) => {
+// The amounts paid and due and the payment status are money figures on the document the customer
+// keeps (security round 2026-12-02): financial scope, as the order's own money doors.
+invoiceRoutes.post('/:id/revise', requireAdmin, requireFinancialScope, async (c) => {
   await rateLimit(c, 'invoice-revise', 30, 3600);
   const user = c.get('user')!;
   const invoiceId = c.req.param('id') ?? '';

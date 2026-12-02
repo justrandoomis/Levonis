@@ -196,10 +196,11 @@ const ADMIN_ROUTES: Record<string, MoneyClass> = {
   'GET /products': 'none',
   'POST /products': 'none',
   'DELETE /products/:id': 'none',
-  // The deposit and withdrawal desk: reviewing a customer's transfer is the
-  // assistant desk's daily work under the platform's existing rule.
+  // The deposit and withdrawal desk: an assistant still READS the queue; deciding
+  // a request moves money and is the financial scope's (owner decision 3, row
+  // 223 — «المساعد لا يحرّك مالاً أبداً»; security round 2026-12-02).
   'GET /wallet-requests': 'desk',
-  'POST /wallet-requests/:id/decide': 'desk',
+  'POST /wallet-requests/:id/decide': 'guard',
   'POST /wallet/credit': 'handler',
   'GET /orders': 'none',
   'DELETE /orders/:id': 'none',

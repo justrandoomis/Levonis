@@ -79,7 +79,14 @@ export type MoneyAct =
   /** The monthly Levo Care draw (DECISIONS row 359): drawing, redrawing, skipping, confirming or cancelling a prize — the owner's. */
   | 'care_draw'
   /** Opening a return for a printer sold without a warranty («no warranty = no free return», DECISIONS row 365) — the owner's exception. */
-  | 'return_owner_exception';
+  | 'return_owner_exception'
+  /**
+   * Security round 2026-12-02: granting a membership free of charge, and cancelling a paid one WITH its
+   * wallet refund. Both give value to one account, like a gift grant: a financial admin's, never an
+   * assistant's; the admin's own account only by the owner, with a reason.
+   */
+  | 'membership_grant'
+  | 'membership_refund';
 
 /** The acts only the owner performs, whatever the amount (decision 3). */
 export const OWNER_ONLY_ACTS: ReadonlySet<MoneyAct> = new Set<MoneyAct>([

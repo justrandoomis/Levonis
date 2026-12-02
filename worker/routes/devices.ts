@@ -70,6 +70,7 @@ import {
   conflict,
   str,
   int,
+  isPlatformAdmin,
 } from '../lib/http';
 import { newId, sha256Hex } from '../lib/crypto';
 import { addMonths } from '../lib/membershipOps';
@@ -917,8 +918,8 @@ async function loadClaimAuthorized(c: Context<AppContext>, claimId: string) {
     .bind(claimId)
     .first<ClaimRow>();
   if (!claim) throw notFound('Claim not found');
-  if (claim.user_id !== user.id && user.role !== 'admin') throw notFound('Claim not found');
-  return { claim, isAdmin: user.role === 'admin' };
+  if (claim.user_id !== user.id && !isPlatformAdmin(c)) throw notFound('Claim not found');
+  return { claim, isAdmin: isPlatformAdmin(c) };
 }
 
 deviceRoutes.get('/claims/:id', async (c) => {
@@ -1448,7 +1449,7 @@ deviceRoutes.get('/claim-files/*', async (c) => {
   if (!key.startsWith('claims/') || key.includes('..')) throw notFound();
 
   const isOwnPrefix = key.startsWith(`claims/${user.id}/`);
-  if (!isOwnPrefix && user.role !== 'admin') {
+  if (!isOwnPrefix && !isPlatformAdmin(c)) {
     // A customer may also view staff-uploaded attachments on THEIR claim.
     const viaMessage = await c.env.DB.prepare(
       `SELECT 1 AS x FROM claim_messages m JOIN warranty_claims wc ON wc.id = m.claim_id

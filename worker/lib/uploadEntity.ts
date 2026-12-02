@@ -131,6 +131,16 @@ export function purposeAdmits(purpose: SessionPurpose, kind: UploadKind): boolea
   return SESSION_KINDS[purpose].includes(kind);
 }
 
+/**
+ * THE ACTOR AN UPLOAD IS JUDGED AS (security round 2026-12-02): an admin's staff powers here (product
+ * media, ads, any ticket's folder, the disputes desk) apply only where platform administration is
+ * served — `isPlatformAdmin`, the apex rule `requireAdmin` carries. On a merchant storefront the session
+ * cookie is the visitor's too, so there an admin uploads as the customer they also are.
+ */
+export function uploadActorFor<T extends UploadActor>(user: T, platformAdmin: boolean): T {
+  return user.role === 'admin' && !platformAdmin ? { ...user, role: 'customer' } : user;
+}
+
 export interface UploadActor {
   id: string;
   role: string;
