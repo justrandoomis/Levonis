@@ -18,8 +18,11 @@
  * WHEN IT SPEAKS. An audited change is said once (the cursor moves past it). A burst is said when it crosses its
  * threshold and then not again for SPIKE_QUIET_HOURS, so a long attack is one bell, not one every quarter hour. The
  * first run on a database only sets the cursor: history is not news. Bursts ring at most DAILY_WATCH_BELLS times a
- * Baghdad day; an AUDITED change (role, grant, key, bootstrap, export) is never capped and never skipped: the cursor
- * moves past it only once a bell has said it, so a flood of cheap bursts cannot use up the day and hide a grant.
+ * Baghdad day; an AUDITED change (role, scope, investor, grant, key, bootstrap) is never capped and never skipped: the
+ * cursor moves past it only once a bell has said it, so a flood of cheap bursts cannot use up the day and hide a grant.
+ * EXPORTS have their own rhythm, apart from both: an export by someone other than the owner rings once per actor per
+ * Baghdad day (the bell says how many), so a person re-downloading a report all day is one bell, not fifty; an
+ * employee's download of his own statement (/api/finance-earnings/*) is audited but never rings.
  *
  * NEVER IN THE WAY. A missing table (a database behind a migration), a failed read: that part is skipped, the rest
  * runs, nothing throws.
@@ -158,6 +161,8 @@ export interface SecurityWatchState {
   cursor: number;
   /** Per burst kind, the epoch ms of the last bell that named it. */
   spikes: Partial<Record<FindingKey, number>>;
+  /** The Baghdad day and the actors whose exports already rang that day. */
+  exports?: { day: string; actors: string[] };
 }
 
 export interface SecurityWatchReport {
@@ -175,7 +180,10 @@ function parseState(value: string | undefined | null): SecurityWatchState | null
     if (!Number.isFinite(cursor) || cursor < 0) return null;
     const spikes: SecurityWatchState['spikes'] = {};
     for (const [k, v] of Object.entries(s.spikes ?? {})) if (Number.isFinite(Number(v))) spikes[k as FindingKey] = Number(v);
-    return { cursor, spikes };
+    const ex = s.exports;
+    const exports =
+      ex && typeof ex.day === 'string' && Array.isArray(ex.actors) ? { day: ex.day, actors: ex.actors.map(String).slice(0, 200) } : undefined;
+    return { cursor, spikes, exports };
   } catch {
     return null;
   }
@@ -198,7 +206,18 @@ export function isPrivilegeChange(detail: string): boolean {
 }
 
 /** Classify the audited rows read this tick. Pure. */
-export function classifyAuditRows(rows: Array<{ actor_id: string | null; action: string; detail: string }>, ownerId: string | null): Findings {
+/** The export routes of an employee's OWN data (his commission statement): audited, never rung. */
+export const OWN_DATA_EXPORT_PREFIX = '/api/finance-earnings/';
+
+/**
+ * Classify the audited rows read this tick. Pure. Exports are counted per actor into `exportsBy` (the owner's own and
+ * an employee's own-data downloads left out); the caller turns them into at most one bell per actor a day.
+ */
+export function classifyAuditRows(
+  rows: Array<{ actor_id: string | null; action: string; target?: string; detail: string }>,
+  ownerId: string | null,
+  exportsBy: Map<string, number> = new Map()
+): Findings {
   const out: Findings = {};
   const add = (k: FindingKey) => (out[k] = (out[k] ?? 0) + 1);
   for (const r of rows) {
@@ -218,9 +237,13 @@ export function classifyAuditRows(rows: Array<{ actor_id: string | null; action:
       case 'creative.provider.key_deleted':
         add('secret');
         break;
-      case EXPORT_AUDIT_ACTION:
-        if (!ownerId || r.actor_id !== ownerId) add('export');
+      case EXPORT_AUDIT_ACTION: {
+        if (ownerId && r.actor_id === ownerId) break;
+        if (String(r.target ?? '').startsWith(OWN_DATA_EXPORT_PREFIX)) break;
+        const who = r.actor_id ?? '';
+        exportsBy.set(who, (exportsBy.get(who) ?? 0) + 1);
         break;
+      }
     }
   }
   return out;
@@ -269,6 +292,9 @@ export async function securityWatch(env: Env, now = new Date()): Promise<Securit
   if (skipped.includes('state')) return report; // no admin_settings: nothing can be remembered, so nothing is said
   const state: SecurityWatchState = stored ?? { cursor: 0, spikes: {} };
   const startCursor = state.cursor;
+  const today = baghdadDay(nowMs);
+  if (state.exports?.day !== today) state.exports = { day: today, actors: [] };
+  const exportsBy = new Map<string, number>();
   const findings: Findings = {};
   const ownerId = await attempt('owner', () => ownerUserId(env, db));
 
@@ -284,21 +310,26 @@ export async function securityWatch(env: Env, now = new Date()): Promise<Securit
         (
           await db
             .prepare(
-              `SELECT id, actor_id, action, detail FROM audit_log
+              `SELECT id, actor_id, action, target, detail FROM audit_log
                 WHERE id > ?1 AND id <= ?2 AND action IN (${placeholders})
                 ORDER BY id LIMIT ${WATCH_AUDIT_LIMIT}`
             )
             .bind(state.cursor, max, ...WATCHED_ACTIONS)
-            .all<{ id: number; actor_id: string | null; action: string; detail: string }>()
+            .all<{ id: number; actor_id: string | null; action: string; target: string; detail: string }>()
         ).results ?? []
       );
       if (rows) {
-        Object.assign(findings, classifyAuditRows(rows, ownerId ?? null));
+        Object.assign(findings, classifyAuditRows(rows, ownerId ?? null, exportsBy));
         // A full page resumes after its last row; otherwise everything up to MAX was seen.
         state.cursor = rows.length >= WATCH_AUDIT_LIMIT ? Number(rows[rows.length - 1]!.id) : max;
       }
     }
   }
+
+  // Exports: once per actor per Baghdad day; the bell says how many this tick brought.
+  const exportActors = [...exportsBy.keys()].filter((a) => !state.exports!.actors.includes(a));
+  const exportCount = exportActors.reduce((n, a) => n + (exportsBy.get(a) ?? 0), 0);
+  if (exportCount > 0) findings.export = exportCount;
 
   // 2. The last hour of the security log.
   const since = new Date(nowMs - 3600_000).toISOString();
@@ -371,6 +402,7 @@ export async function securityWatch(env: Env, now = new Date()): Promise<Securit
     });
     report.rang = rang === true;
     if (report.rang) for (const k of BURSTS) if (findings[k] !== undefined) state.spikes[k] = nowMs;
+    if (report.rang && findings.export !== undefined) state.exports!.actors.push(...exportActors);
   }
 
   // 6. Remember where this tick stopped. An audited change that found an owner to tell but no bell (the write failed)

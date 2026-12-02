@@ -261,8 +261,10 @@ grants, the AI provider's key, exports by anyone but the owner, and bursts —
 refused admin/money requests, rate-limit stops, decoy probes, waves of sign-in
 attempts, password tries on the owner's own e-mail — ring the owner's bell
 (`security_alert`) with counts only. A burst is said once per six hours and
-bursts ring at most twelve times a day; an audited change is never capped, and
-the cursor passes it only once a bell has said it. The first run only sets its
+bursts ring at most twelve times a day; a role, scope, investor, grant, AI-key or
+bootstrap change is never capped, and the cursor passes it only once a bell has
+said it. Exports ring once per person per Baghdad day; an employee's download of
+his own statement is audited but never rings. The first run only sets its
 cursor. No request pays for it.
 
 **`audit_log` is append-only**: no worker or package statement updates or

@@ -179,6 +179,40 @@ test('an audited change whose bell could not be written is said on the next tick
   assert.deepEqual((await securityWatch(env(raw), later(45))).findings, {}, 'and then only once');
 });
 
+test('exports ring once per actor per Baghdad day; own-statement downloads never ring; a grant after all that still rings', async () => {
+  const raw = base();
+  await securityWatch(env(raw), T0);
+  const exportRow = (actor: string, target: string) =>
+    raw.prepare("INSERT INTO audit_log(actor_id, action, target, detail) VALUES (?, ?, ?, '{}')").run(actor, EXPORT_AUDIT_ACTION, target);
+  // 50 exports by one admin, spread over five ticks: one bell, saying ten (the first tick's count).
+  for (let tick = 1; tick <= 5; tick++) {
+    for (let i = 0; i < 10; i++) exportRow('adm_2', '/api/admin/finance-workspace/export.xlsx');
+    await securityWatch(env(raw), later(tick * 15));
+  }
+  assert.equal(bells(raw).length, 1, 'one bell for the actor today');
+  assert.match(bells(raw)[0]!.body_en, /exported by an account other than yours \(10\)/);
+  // An employee downloading his own commission statement, again and again: audited, never rung.
+  for (let i = 0; i < 20; i++) exportRow('u1', '/api/finance-earnings/commissions/statement.xlsx');
+  const own = await securityWatch(env(raw), later(90));
+  assert.deepEqual(own.findings, {});
+  assert.equal(bells(raw).length, 1);
+  assert.equal(
+    (raw.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = ? AND target LIKE '/api/finance-earnings/%'").get(EXPORT_AUDIT_ACTION) as { n: number }).n,
+    20,
+    'the own-data downloads are still in the audit trail'
+  );
+  // A role grant after all that still rings.
+  raw.exec("INSERT INTO audit_log(actor_id, action, target, detail) VALUES ('adm_2','admin.user_update','u1','{\"fields\":[\"role\"],\"role\":\"admin\"}')");
+  exportRow('adm_2', '/api/admin/import/export');
+  const grant = await securityWatch(env(raw), later(105));
+  assert.deepEqual(grant.findings, { role: 1 }, 'the grant is said; the same admin\'s export is not said twice today');
+  assert.equal(bells(raw).length, 2);
+  // The next Baghdad day the same admin's export is news again, once.
+  exportRow('adm_2', '/api/admin/import/export');
+  const nextDay = await securityWatch(env(raw), later(24 * 60));
+  assert.deepEqual(nextDay.findings, { export: 1 });
+});
+
 test('every finding has its sentence in three languages, the Sorani never a copy of the Arabic', () => {
   for (const k of Object.keys(FINDING_WORDS) as FindingKey[]) {
     const t = FINDING_WORDS[k](3);
