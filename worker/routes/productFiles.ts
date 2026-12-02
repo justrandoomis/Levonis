@@ -245,7 +245,7 @@ merchantProductFileRoutes.patch('/products/:id/files/:fid', async (c) => {
   if (!res.meta.changes) throw new HttpError(404, 'File not found', 'PRODUCT_FILE_NOT_FOUND');
   // A file that stops being a `preview` stops being previewable through the links it had.
   if (body.role !== undefined && body.role !== 'preview') {
-    await revokeProductFileViewerGrantsStatement(c.env.DB, [fid], nowIso()).run();
+    await revokeProductFileViewerGrantsStatement(c.env.DB, [fid], nowIso(), ctx.store.id).run();
   }
   await audit(c.env.DB, ctx.store.user_id, 'merchant.product_file_updated', fid, { product: p.id, fields: sets.map((s) => s.split(' ')[0]) });
   await purgeProductFiles(c, ctx, p.id);
@@ -265,7 +265,7 @@ merchantProductFileRoutes.delete('/products/:id/files/:fid', async (c) => {
   const p = await ownProduct(c, ctx);
   const fid = str(c.req.param('fid'), 'fid', { min: 1, max: 64 });
   const [, del] = await c.env.DB.batch([
-    revokeProductFileViewerGrantsStatement(c.env.DB, [fid], nowIso()),
+    revokeProductFileViewerGrantsStatement(c.env.DB, [fid], nowIso(), ctx.store.id),
     c.env.DB.prepare('DELETE FROM product_files WHERE id = ? AND product_id = ? AND store_id = ?').bind(fid, p.id, ctx.store.id),
   ]);
   if (!del.meta.changes) throw new HttpError(404, 'File not found', 'PRODUCT_FILE_NOT_FOUND');

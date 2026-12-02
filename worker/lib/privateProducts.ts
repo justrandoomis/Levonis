@@ -71,11 +71,13 @@ export async function buyablePrivateIds(
 }
 
 /** Is this product a private one (anyone's)? False on a database behind 0152. */
-export async function isPrivateProduct(db: D1Database, productId: string): Promise<boolean> {
+export async function isPrivateProduct(db: D1Database, productId: string, merchantId?: string): Promise<boolean> {
   if (!(await privateProductsReady(db))) return false;
+  // With `merchantId`, only that merchant's product counts: a merchant door must not tell another
+  // store's private product id apart from an unknown one (security round 2026-12-02).
   const row = await db
-    .prepare('SELECT 1 AS x FROM community_products WHERE id = ? AND audience_user_id IS NOT NULL')
-    .bind(productId)
+    .prepare(`SELECT 1 AS x FROM community_products WHERE id = ? AND audience_user_id IS NOT NULL${merchantId === undefined ? '' : ' AND merchant_id = ?'}`)
+    .bind(...(merchantId === undefined ? [productId] : [productId, merchantId]))
     .first();
   return !!row;
 }

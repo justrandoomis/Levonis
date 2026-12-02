@@ -553,3 +553,24 @@ test('C1/C2: on a store whose merchant is not approved, a buyer\'s paid download
   }
   assert.equal((await get(as(raw, bucket, BUYER), `/api/marketplace/print/viewer/${fresh.token}`, UA)).status, 404, 'a suspended store\'s viewer link stops');
 });
+
+test('security round 2026-12-02: another store owner naming this product or file id ends none of its viewer links (the revoke used to run before the ownership check)', async () => {
+  const { raw, bucket } = seed();
+  const { pid, ids } = await furnished(raw, bucket);
+  const minted = await post(as(raw, bucket, null), `/api/product-files/ali3d/${pid}/${ids.preview}/viewer-token`, {}, UA);
+  assert.equal(minted.status, 200, await minted.clone().text());
+  const live = () => count(raw, 'SELECT COUNT(*) AS n FROM viewer_grants WHERE revoked_at IS NULL');
+  assert.equal(live(), 1);
+
+  const zain = as(raw, bucket, ZAIN);
+  const delProduct = await zain.request(`https://levonis-iq.com/api/merchant/products/${pid}`, { method: 'DELETE' });
+  assert.equal(delProduct.status, 404, await delProduct.clone().text());
+  const delFile = await zain.request(`https://levonis-iq.com/api/merchant/products/${pid}/files/${ids.preview}`, { method: 'DELETE' });
+  assert.equal(delFile.status, 404, await delFile.clone().text());
+  assert.equal(live(), 1, "Ali's customers keep their viewer link");
+
+  // Control: the owner's own removal still ends it.
+  const own = await as(raw, bucket, ALI).request(`https://levonis-iq.com/api/merchant/products/${pid}/files/${ids.preview}`, { method: 'DELETE' });
+  assert.equal(own.status, 200, await own.clone().text());
+  assert.equal(live(), 0);
+});

@@ -652,7 +652,7 @@ merchantCatalogRoutes.post('/products/bulk', async (c) => {
       db.prepare(`UPDATE community_products SET publish_state = ?3, updated_at = ?4 WHERE ${own}${extra}`).bind(ej, ctx.merchant.id, state, ts);
     // The viewer links of a product leaving the shopfront stop with it — FIRST,
     // because a delete's cascade would hide its files from the revoke.
-    const revokeViewer = ['hide', 'archive', 'draft', 'delete'].includes(action) ? [revokeProductViewerGrantsStatement(db, eligible, ts)] : [];
+    const revokeViewer = ['hide', 'archive', 'draft', 'delete'].includes(action) ? [revokeProductViewerGrantsStatement(db, eligible, ts, ctx.store.id)] : [];
     switch (action) {
       case 'publish':
         // The admin hide and the active-variant rule are repeated IN the
@@ -930,7 +930,7 @@ merchantCatalogRoutes.patch('/products/:id', async (c) => {
   if (input.media) stmts.push(...mediaStatements(db, id, ctx.store.id, input.media));
   if (input.collectionIds) stmts.push(...membershipStatements(db, id, ctx.store.id, input.collectionIds));
   // Leaving `published` closes the product's 3D viewer links (§9.4).
-  if (input.state && input.state !== 'published') stmts.push(revokeProductViewerGrantsStatement(db, [id], ts));
+  if (input.state && input.state !== 'published') stmts.push(revokeProductViewerGrantsStatement(db, [id], ts, ctx.store.id));
   await db.batch(stmts);
 
   await audit(db, ctx.store.user_id, 'merchant.product_updated', id, {
@@ -1138,9 +1138,9 @@ merchantCatalogRoutes.delete('/products/:id', async (c) => {
   const db = c.env.DB;
   const id = c.req.param('id');
   // A private product is cancelled from its conversation, where its card is.
-  if (await isPrivateProduct(db, id)) throw new HttpError(409, CUSTOM_PRODUCT_LOCKED_MESSAGE, 'CUSTOM_PRODUCT_LOCKED');
+  if (await isPrivateProduct(db, id, ctx.merchant.id)) throw new HttpError(409, CUSTOM_PRODUCT_LOCKED_MESSAGE, 'CUSTOM_PRODUCT_LOCKED');
   // Its 3D viewer links first (§9.4): deleted or archived, the product leaves the shopfront either way.
-  await revokeProductViewerGrantsStatement(db, [id], nowIso()).run();
+  await revokeProductViewerGrantsStatement(db, [id], nowIso(), ctx.store.id).run();
   const res = await db
     .prepare(
       `DELETE FROM community_products WHERE id = ?1 AND merchant_id = ?2

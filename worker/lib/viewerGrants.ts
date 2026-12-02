@@ -270,25 +270,32 @@ export function countViewerGrantUseStatement(db: D1Database, tokenHash: string):
 
 // ------------------------------------------------------------------ revoking
 
-/** Every live link on every file of these products stops working. Runs BEFORE a delete, whose cascade would hide the files from the subquery. */
-export function revokeProductViewerGrantsStatement(db: D1Database, productIds: readonly string[], ts: string): D1PreparedStatement {
+/**
+ * Every live link on every file of these products stops working. Runs BEFORE a delete, whose cascade would hide the files from the subquery.
+ *
+ * `storeId` IS REQUIRED AND IN THE STATEMENT (security round 2026-12-02): the delete route revoked before
+ * its own ownership check, so a merchant naming another store's product (or file) id ended that store's
+ * customers' viewer links although the delete itself then refused. A store revokes its own files only.
+ */
+export function revokeProductViewerGrantsStatement(db: D1Database, productIds: readonly string[], ts: string, storeId: string): D1PreparedStatement {
   return db
     .prepare(
       `UPDATE viewer_grants SET revoked_at = ?2
         WHERE source_type = 'product' AND revoked_at IS NULL
-          AND source_id IN (SELECT id FROM product_files WHERE product_id IN (SELECT value FROM json_each(?1)))`
+          AND source_id IN (SELECT id FROM product_files WHERE store_id = ?3 AND product_id IN (SELECT value FROM json_each(?1)))`
     )
-    .bind(JSON.stringify([...productIds]), ts);
+    .bind(JSON.stringify([...productIds]), ts, storeId);
 }
 
-/** Every live link on these product files. */
-export function revokeProductFileViewerGrantsStatement(db: D1Database, fileIds: readonly string[], ts: string): D1PreparedStatement {
+/** Every live link on these product files — of this store only (see above). */
+export function revokeProductFileViewerGrantsStatement(db: D1Database, fileIds: readonly string[], ts: string, storeId: string): D1PreparedStatement {
   return db
     .prepare(
       `UPDATE viewer_grants SET revoked_at = ?2
-        WHERE source_type = 'product' AND revoked_at IS NULL AND source_id IN (SELECT value FROM json_each(?1))`
+        WHERE source_type = 'product' AND revoked_at IS NULL
+          AND source_id IN (SELECT id FROM product_files WHERE store_id = ?3 AND id IN (SELECT value FROM json_each(?1)))`
     )
-    .bind(JSON.stringify([...fileIds]), ts);
+    .bind(JSON.stringify([...fileIds]), ts, storeId);
 }
 
 /** Every live link on every file of these posts. Same ordering rule as the product form. */
