@@ -60,6 +60,22 @@ export const DAY_KEY_ALL = 'assist-ai-day:all';
 export const DAY_KEY_GUEST = 'assist-ai-day:guest';
 
 /**
+ * THE SIGNED-OUT SHARE HAS A CEILING OF ITS OWN, whatever the owner's daily
+ * number (security round 2026-12-02). The daily setting goes up to 1,000,000
+ * turns, a way of saying «no cap» for customers, and the guest share is a
+ * percentage of it, so half a million signed-out turns a day were open to
+ * anybody rotating addresses (80 a day each), each turn up to four model
+ * calls. Signed-in customers keep the owner's number; signed-out visitors
+ * together stop here and get the rule-based answers for the rest of the day.
+ */
+export const GUEST_DAY_CEILING = 1000;
+
+/** The signed-out share of the day's turns: the owner's percentage, never above the ceiling. */
+export function guestDayCap(caps: { daily: number; guestSharePct: number }): number {
+  return Math.min(Math.floor((caps.daily * caps.guestSharePct) / 100), GUEST_DAY_CEILING);
+}
+
+/**
  * Every cap at once, cheapest-to-refuse first. A turn refused after it took a
  * viewer slot has spent that slot: that is the safe direction (it can only
  * make the assistant fall back to rules sooner, never spend more).
@@ -73,8 +89,7 @@ export async function reserveTurn(
   if (!(await takeSlot(db, rateLimitKey('assist-ai-viewer', who.userId, who.ip), VIEWER_BURST.limit, VIEWER_BURST.window, nowMs))) return false;
   if (!(await takeSlot(db, rateLimitKey('assist-ai-viewer-day', who.userId, who.ip), VIEWER_DAY.limit, VIEWER_DAY.window, nowMs))) return false;
   if (!who.userId) {
-    const guestCap = Math.floor((caps.daily * caps.guestSharePct) / 100);
-    if (!(await takeSlot(db, DAY_KEY_GUEST, guestCap, 86_400, nowMs))) return false;
+    if (!(await takeSlot(db, DAY_KEY_GUEST, guestDayCap(caps), 86_400, nowMs))) return false;
   }
   return takeSlot(db, DAY_KEY_ALL, caps.daily, 86_400, nowMs);
 }

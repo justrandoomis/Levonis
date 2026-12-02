@@ -140,6 +140,7 @@ export function tamperParams(path: string, search: URLSearchParams): string[] {
 export const AUTH_BUCKETS: readonly string[] = [
   'login',
   'login-id',
+  'login-id-day',
   'otp-start',
   'otp-verify',
   'forgot',
@@ -151,7 +152,14 @@ export const AUTH_BUCKETS: readonly string[] = [
   'otp-signup-complete',
 ];
 export function authBucket(bucket: string | null): boolean {
-  return !!bucket && (AUTH_BUCKETS.includes(bucket) || bucket.startsWith('tg-auth') || bucket.startsWith('otp-start-'));
+  return (
+    !!bucket &&
+    (AUTH_BUCKETS.includes(bucket) ||
+      bucket.startsWith('tg-auth') ||
+      bucket.startsWith('otp-start-') ||
+      // the per-destination guesses at a sign-in code (worker/routes/auth.ts /otp/verify)
+      bucket.startsWith('otp-verify-'))
+  );
 }
 
 /** The prefixes where a signed-in non-admin's 403/404 on a `:param` route is someone else's record. */

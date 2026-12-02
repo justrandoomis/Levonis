@@ -194,10 +194,11 @@ test('the dummy password record can never authenticate anyone', async () => {
 });
 
 test('the dummy record is a real PBKDF2 record, so the work is actually done', () => {
-  // Same shape hashPassword produces: pbkdf2$<iterations>$<salt>$<digest>.
+  // Same shape hashPassword produces: pbkdf2c$<total iterations>$<salt>$<digest>
+  // (a chain of 100,000-iteration segments, worker/lib/crypto.ts).
   const parts = DUMMY_PASSWORD_HASH.split('$');
   assert.equal(parts.length, 4);
-  assert.equal(parts[0], 'pbkdf2');
-  assert.ok(Number(parts[1]) >= 100_000);
+  assert.equal(parts[0], 'pbkdf2c');
+  assert.ok(Number(parts[1]) >= 600_000);
   assert.ok(parts[2].length > 0 && parts[3].length > 0);
 });

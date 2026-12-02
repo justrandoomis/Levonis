@@ -68,6 +68,43 @@ export async function rateLimit(
 }
 
 /**
+ * ONE SHARED BUDGET FOR EVERYBODY — a ceiling on a cost the shop pays (a
+ * message to a stranger's WhatsApp, an e-mail to an address with no account),
+ * counted across every caller in a fixed window. The per-IP and per-account
+ * buckets above stop one person; this stops many addresses together from
+ * running up the bill or getting the shop's WhatsApp number banned.
+ *
+ * Answers whether this request may still spend, and never throws a 429: the
+ * caller decides what a spent budget means for its customers (usually "use
+ * another way for now", in their language). Not a brute-force signal, so it
+ * is never recorded as the refusing bucket.
+ */
+export async function spendSharedBudget(
+  c: Context<AppContext>,
+  bucket: string,
+  limit: number,
+  windowSeconds = 86_400
+): Promise<boolean> {
+  const now = Math.floor(Date.now() / 1000);
+  const windowStart = now - (now % windowSeconds);
+  const row = await c.env.DB.prepare(
+    `INSERT INTO rate_limits (key, window_start, count) VALUES (?, ?, 1)
+     ON CONFLICT(key) DO UPDATE SET
+       count = CASE WHEN window_start = ?2 THEN count + 1 ELSE 1 END,
+       window_start = ?2
+     RETURNING count`
+  )
+    .bind(sharedBudgetKey(bucket), windowStart)
+    .first<{ count: number }>();
+  return !row || row.count <= limit;
+}
+
+/** The shared budget's row key: one row per bucket, nobody's address or id in it. */
+export function sharedBudgetKey(bucket: string): string {
+  return `${bucket}:all`;
+}
+
+/**
  * WHICH BUCKET REFUSED THIS REQUEST, for the security log (push 1s, S7: a 429
  * on the pricing and FX buckets is recorded, worker/lib/securityEvents.ts).
  * Keyed by the request object, like `charged` below, so the 429's body stays

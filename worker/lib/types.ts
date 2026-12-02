@@ -149,6 +149,9 @@ export interface Env {
   EMAIL_ALLOWED_RECIPIENTS?: string;
   /** `on` makes an EMPTY `EMAIL_ALLOWED_RECIPIENTS` mean "nobody" — the dark core's setting */
   EMAIL_ALLOWLIST_REQUIRED?: string;
+  /** `on`: a new password is also looked up in Have I Been Pwned (k-anonymity,
+   *  fails open) — worker/lib/passwordPolicy.ts. Anything else: built-in list only. */
+  PASSWORD_BREACH_CHECK?: string;
   /** Secret compared against Telegram's X-Telegram-Bot-Api-Secret-Token
    *  webhook header; the webhook stays honestly disabled until set. */
   TELEGRAM_WEBHOOK_SECRET?: string;

@@ -22,7 +22,7 @@ import { googleAllowedOn } from '../lib/hosts';
 import { assertDecent } from '../lib/decency';
 import { degradeIfSchemaMissing } from '../lib/membershipBenefits';
 import { consumeTicketStatement, findSignupTicket, issueSignupTicket } from '../lib/signupTicket';
-import { newId, hashPassword, verifyPassword, isLegacyHash, randomToken, sha256Hex } from '../lib/crypto';
+import { newId, hashPassword, verifyPassword, needsRehash, randomToken, sha256Hex, DUMMY_PASSWORD_HASH } from '../lib/crypto';
 import { trustedOrigin } from '../lib/appOrigin';
 import {
   createSession,
@@ -34,7 +34,8 @@ import {
   sessionAgeSeconds,
 } from '../lib/session';
 import { verifyGoogleIdToken } from '../lib/google';
-import { identifierKey, rateLimit } from '../lib/ratelimit';
+import { identifierKey, rateLimit, spendSharedBudget } from '../lib/ratelimit';
+import { newPasswordRefusal } from '../lib/passwordPolicy';
 import { audit } from '../lib/audit';
 import { isOwner, ownerOnly } from '../lib/costAccess';
 import { serverMessage } from '../../packages/contracts/src/costRefusals';
@@ -148,15 +149,8 @@ function firstProofField(proof: OwnerFirstProof | null): { owner_first_proof?: {
   return proof ? { owner_first_proof: { sessions_ended: proof.sessionsEnded } } : {};
 }
 
-/**
- * A syntactically valid but unmatchable PBKDF2 record (all-zero salt and
- * digest, same iteration count as hashPassword). Used ONLY to spend the same
- * verification time on logins for identifiers that have no password, so the
- * uniform login error is uniform in latency too. It is not a credential and
- * can never authenticate anyone: the derived digest of any password is
- * compared against 32 zero bytes.
- */
-export const DUMMY_PASSWORD_HASH = `pbkdf2$100000$${'A'.repeat(22)}$${'A'.repeat(43)}`;
+/** The unmatchable record a sign-in without a password checks against — worker/lib/crypto.ts. */
+export { DUMMY_PASSWORD_HASH };
 
 /**
  * A country the person selected, or null for "they have not said".
@@ -205,11 +199,26 @@ function waitUntil(c: Context<AppContext>, work: Promise<unknown>): void {
  * fallback for anything that does not know the code; the code is what makes a
  * translation possible at all.
  */
-function checkPassword(pw: string): void {
+async function checkPassword(env: Env, pw: string): Promise<void> {
   if (pw.length < PASSWORD_MIN) {
     throw badRequest(`Password must be at least ${PASSWORD_MIN} characters`, 'PASSWORD_TOO_SHORT');
   }
   if (pw.length > PASSWORD_MAX) throw badRequest('Password is too long', 'PASSWORD_TOO_LONG');
+  // Not one every attacker tries first, nor one seen in a breach
+  // (worker/lib/passwordPolicy.ts; the breach lookup fails open).
+  const refusal = await newPasswordRefusal(env, pw);
+  if (refusal === 'PASSWORD_COMMON') {
+    throw badRequest(
+      'كلمة المرور هذه شائعة جداً ويسهل تخمينها — اختر غيرها. / This password is too common and easy to guess — choose another.',
+      'PASSWORD_COMMON'
+    );
+  }
+  if (refusal === 'PASSWORD_BREACHED') {
+    throw badRequest(
+      'ظهرت كلمة المرور هذه في تسريبات بيانات سابقة — اختر غيرها. / This password has appeared in a data breach — choose another.',
+      'PASSWORD_BREACHED'
+    );
+  }
 }
 
 async function getFullUser(db: D1Database, id: string): Promise<SessionUser | null> {
@@ -599,7 +608,7 @@ authRoutes.post('/register', async (c) => {
   // address is named — as it always was. Development and test deployments
   // only; every real deployment has a mail provider.
   const password = String(body.password ?? '');
-  checkPassword(password);
+  await checkPassword(c.env, password);
   const existing = await c.env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(mail).first();
   if (existing) throw conflict('An account with this email already exists', 'EMAIL_TAKEN');
 
@@ -732,7 +741,7 @@ authRoutes.post('/signup/complete', async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const token = str(body.token, 'token', { min: 20, max: 128 });
   const password = String(body.password ?? '');
-  checkPassword(password);
+  await checkPassword(c.env, password);
   const tokenHash = await sha256Hex(token);
   const p = await loadPendingSignup(c.env.DB, tokenHash);
 
@@ -825,7 +834,14 @@ authRoutes.post('/login', async (c) => {
   // addresses is still a guess against one account. Keyed on a hash of the
   // identifier, applied before any lookup and to every identifier alike, so it
   // reveals nothing about which accounts exist.
-  await rateLimit(c, 'login-id', 10, 900, await identifierKey(raw));
+  const accountKey = await identifierKey(raw);
+  await rateLimit(c, 'login-id', 10, 900, accountKey);
+  // …and a DAY's ceiling on the same account. The quarter-hour bucket alone
+  // let a patient guesser spread across addresses try 960 passwords a day
+  // against one account, every day; 40 is more than a person who forgot their
+  // password tries in a day, and the sign-in codes and Google stay open to
+  // the real owner when it is reached.
+  await rateLimit(c, 'login-id-day', 40, 86_400, accountKey);
   const { identifier, phone } = classifyLoginIdentifier(raw);
   const password = String(body.password ?? '');
   if (!password) throw badRequest('Password is required');
@@ -892,7 +908,9 @@ authRoutes.post('/login', async (c) => {
   // checking it (worker/lib/emailStamp.ts), writing the new hash would put
   // that password back.
   let checkedHash = row.password_hash;
-  if (isLegacyHash(row.password_hash)) {
+  // A bcrypt record, a one-call PBKDF2 record or a chain below today's work
+  // factor is replaced by a fresh chain (worker/lib/crypto.ts).
+  if (needsRehash(row.password_hash)) {
     const newHash = await hashPassword(password);
     const rehashed = await c.env.DB.prepare('UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?')
       .bind(newHash, row.id, row.password_hash)
@@ -1342,7 +1360,7 @@ authRoutes.post('/change-password', requireMainHost, requireAuth, async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const current = String(body.currentPassword ?? '');
   const next = String(body.newPassword ?? '');
-  checkPassword(next);
+  await checkPassword(c.env, next);
 
   const row = await c.env.DB.prepare('SELECT password_hash FROM users WHERE id = ?')
     .bind(user.id)
@@ -1449,7 +1467,7 @@ authRoutes.post('/reset-password', async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const token = str(body.token, 'token', { min: 20, max: 128 });
   const next = String(body.password ?? '');
-  checkPassword(next);
+  await checkPassword(c.env, next);
 
   const tokenHash = await sha256Hex(token);
   // The row's address and stamp are read WITH the token, before it is spent:
@@ -1825,7 +1843,7 @@ authRoutes.post('/telegram/complete', async (c) => {
     // this same verified session.
     if (body.password !== undefined && body.password !== null && body.password !== '') {
       rawPassword = String(body.password);
-      checkPassword(rawPassword);
+      await checkPassword(c.env, rawPassword);
     }
     if (uname) {
       const taken = await c.env.DB.prepare('SELECT id FROM users WHERE username = ?').bind(uname).first();
@@ -2121,7 +2139,7 @@ authRoutes.post('/signup/otp-complete', async (c) => {
   let rawPassword: string | null = null;
   if (body.password !== undefined && body.password !== null && body.password !== '') {
     rawPassword = String(body.password);
-    checkPassword(rawPassword);
+    await checkPassword(c.env, rawPassword);
   }
   // Validated BEFORE the ticket is spent, so a taken handle does not cost the
   // person their proof and send them back to the first screen.
@@ -2541,6 +2559,19 @@ const OTP_FAIL_MSG =
   'الرمز غير صحيح أو انتهت صلاحيته. اطلب رمزاً جديداً. / ' +
   'That code is wrong or has expired. Request a new one.';
 
+/** Sign-in codes one address or phone may be sent in a day (/otp/start). */
+export const OTP_CODES_PER_DESTINATION_DAY = 10;
+
+/**
+ * Sign-up codes the whole shop sends in a day, per channel — to addresses and
+ * numbers with no account yet (/otp/start, intent `signup`). Far above the
+ * shop's sign-ups on any day so far; a ceiling on a flood, not on customers.
+ */
+export const OTP_SIGNUP_SENDS_PER_DAY: Readonly<Record<AuthOtpChannel, number>> = {
+  email: 300,
+  whatsapp: 150,
+};
+
 /**
  * Read `{channel, identifier}` into a normalized destination.
  *
@@ -2597,7 +2628,13 @@ authRoutes.post('/otp/start', async (c) => {
   await rateLimit(c, 'otp-start', 8, 900);
   const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   const { channel, destination } = readOtpTarget(body);
-  await rateLimit(c, `otp-start-${channel}`, 4, 3600, await identifierKey(destination));
+  const destinationKey = await identifierKey(destination);
+  await rateLimit(c, `otp-start-${channel}`, 4, 3600, destinationKey);
+  // A DAY'S CEILING PER DESTINATION. Four codes an hour, five guesses each,
+  // was 480 guesses a day at one account's six digits — every day, from as
+  // many addresses as the guesser has — and 96 messages a day to one person's
+  // inbox or phone. Ten codes a day is more than anybody signing in needs.
+  await rateLimit(c, `otp-start-${channel}-day`, OTP_CODES_PER_DESTINATION_DAY, 86_400, destinationKey);
 
   const lang = emailLang(body.lang);
 
@@ -2636,6 +2673,23 @@ authRoutes.post('/otp/start', async (c) => {
    * only by somebody holding the code, i.e. by the owner of the destination.
    */
   const intent = body.intent === 'signup' ? 'signup' : 'signin';
+  /**
+   * THE SIGN-UP PATH SPENDS A SHARED DAY'S BUDGET. It is the one path on which
+   * a stranger makes the shop message a number or an address nobody here
+   * knows, and the per-IP and per-destination buckets do not add up to a
+   * ceiling: many addresses times many numbers is a bill (and, on WhatsApp, a
+   * banned shop number). Charged for EVERY sign-up request, before the account
+   * is looked up, so a spent budget answers the same whether the destination
+   * has an account or not. The sign-in path is not charged: it sends only to
+   * existing customers, so a flood of sign-ups never locks a customer out.
+   */
+  if (intent === 'signup' && !(await spendSharedBudget(c, `otp-signup-${channel}`, OTP_SIGNUP_SENDS_PER_DAY[channel]))) {
+    console.warn(`otp/start: the day's ${channel} sign-up code budget is spent`);
+    throw unavailable(
+      'تعذّر إرسال رمز التسجيل الآن — استخدم طريقة أخرى أو حاول لاحقاً. / Sign-up codes cannot be sent right now — use another method or try later.',
+      'OTP_SIGNUP_UNAVAILABLE'
+    );
+  }
   /** Set by the send below when WhatsApp itself is down rather than the number
    *  being wrong — see the note there. */
   let whatsappOutage = false;

@@ -267,7 +267,11 @@
     // NOBODY" (`worker/lib/outbox.ts` `allowedRecipient`). On the live Worker
     // the allowlist is a staging convenience and mail must reach real
     // customers. This is a real value, which is why it may be here.
-    "EMAIL_ALLOWLIST_REQUIRED": "off"
+    "EMAIL_ALLOWLIST_REQUIRED": "off",
+    // `on`: a NEW password is also looked up in Have I Been Pwned by
+    // k-anonymity (only 5 hex characters of its SHA-1 leave; fails open) —
+    // worker/lib/passwordPolicy.ts. Tests and env.dark run without it.
+    "PASSWORD_BREACH_CHECK": "on"
   },
 
   "observability": { "enabled": true },
@@ -391,7 +395,9 @@
         // `off`: on the live Worker the allowlist is a staging convenience and
         // mail must reach real customers (`worker/lib/outbox.ts`
         // `allowedRecipient`).
-        "EMAIL_ALLOWLIST_REQUIRED": "off"
+        "EMAIL_ALLOWLIST_REQUIRED": "off",
+        // The breached-password lookup for new passwords (see the top-level block).
+        "PASSWORD_BREACH_CHECK": "on"
       },
       "observability": { "enabled": true },
       "triggers": { "crons": ["*/15 * * * *", "* * * * *", "0 */6 * * *", "10,40 * * * *"] }

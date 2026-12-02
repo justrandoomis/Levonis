@@ -39,11 +39,27 @@ risks. Verification evidence is in `docs/TEST_RESULTS.md`.
   its answers are identical for every caller and hold nothing a signed-out
   visitor cannot already see; it accepts GET/HEAD/OPTIONS only (405 for the
   rest).
-- **Passwords**: PBKDF2-SHA256 (WebCrypto, 100k iterations) stored as
-  `pbkdf2$iter$salt$hash`; legacy bcrypt hashes (from the old server) verify
-  via bcryptjs and are transparently re-hashed on the next successful login.
-  Length 8–128 enforced; identifiers normalized to lowercase; uniqueness
-  enforced by DB constraints.
+- **Passwords**: PBKDF2-HMAC-SHA256 at OWASP's 600,000 iterations
+  (security round 2026-12-02). A Worker refuses one PBKDF2 call above
+  100,000, so a hash is a chain of six 100,000-iteration segments (each
+  segment's output is the next one's password, same salt), stored as
+  `pbkdf2c$600000$salt$hash`. Older `pbkdf2$100000$…` records and legacy
+  bcrypt hashes verify and are transparently re-hashed on the next successful
+  password sign-in; every PBKDF2 verification spends at least the current
+  work, so a wrong guess at an account on an old record takes as long as a
+  guess at an unknown identifier. Length 8–128 enforced; a NEW password (any
+  sign-up, change or reset) may not be on a built-in list of the commonest
+  ones nor in Have I Been Pwned's Pwned Passwords (k-anonymity range API:
+  only five hex characters of the SHA-1 leave, padded answers; fails open on
+  any outage; on where `PASSWORD_BREACH_CHECK=on` — `worker/lib/passwordPolicy.ts`).
+  Identifiers normalized to lowercase; uniqueness enforced by DB constraints.
+- **Brute force and sending budgets**: password sign-in is limited per IP,
+  per account per quarter hour (10) and per account per day (40); sign-in
+  codes per IP, per destination per hour (4) and per day (10), five guesses
+  per code; the sign-up code path, the one that messages strangers, spends a
+  shop-wide day's budget per channel that answers identically whether the
+  destination has an account; the support assistant's signed-out Claude
+  turns have an absolute day ceiling whatever the owner's daily number.
 - **Roles**: `customer | merchant | admin` in `users.role`; `is_investor`
   flag for the invest portal. UI hiding is never the control — every
   endpoint re-checks. Platform administration is apex-only wherever it is
@@ -85,10 +101,10 @@ risks. Verification evidence is in `docs/TEST_RESULTS.md`.
    The browse mission, by contrast, is fully server-timed.
 3. **Push notifications are permission-only.** There is no push backend;
    the UI says so honestly. (Requires a Web Push service + VAPID keys.)
-4. **Workers free plan CPU limits vs PBKDF2.** 100k iterations typically
-   runs in the low tens of ms of CPU. On the free plan (10 ms CPU) logins
-   may be throttled/fail under load — the Workers paid plan is recommended;
-   iteration count is a single constant in `worker/lib/crypto.ts`.
+4. **PBKDF2 CPU.** 600,000 iterations is roughly 60 ms of CPU per hash; the
+   shop runs on the Workers Paid plan, whose CPU budget allows it (on the
+   free plan's 10 ms a sign-in would fail). The work factor is one constant
+   in `worker/lib/crypto.ts`.
 5. **Rate limiting is per-IP fixed-window** in D1 — adequate for abuse
    damping, not a DDoS defense (Cloudflare's own WAF/rate rules can be added
    in the dashboard in Phase 3).
