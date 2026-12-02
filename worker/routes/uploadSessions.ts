@@ -674,11 +674,13 @@ uploadSessionRoutes.post('/:id/complete', async (c) => {
   try {
     await resumeUpload(c.env, s).complete(parts.map((p) => ({ partNumber: p.n, etag: p.etag })));
   } catch (error) {
+    // The storage's own error text stays in the log: it is the platform's
+    // internals, not something the uploader can act on (security round, row 384).
+    console.error('upload session: multipart complete failed', s.id, String(error instanceof Error ? error.message : error).slice(0, 200));
     throw badRequest('The storage could not assemble the parts — send the missing parts again', 'UPLOAD_INCOMPLETE', {
       missing: [],
       bytes_so_far: bytesSoFar,
       declared_bytes: s.declared_bytes,
-      reason: String(error instanceof Error ? error.message : error).slice(0, 200),
     });
   }
 

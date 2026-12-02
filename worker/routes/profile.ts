@@ -13,6 +13,7 @@ import { computeCompletion, shouldPromptCompletion } from '../lib/profileComplet
 import { rateLimit } from '../lib/ratelimit';
 import { isSafeMediaKey } from '../lib/mediaStorage';
 import { loadAuthoritativeProductImages } from '../lib/productSelectionImage';
+import { claimPublic, type ClaimRow } from './devices';
 
 export const profileRoutes = new Hono<AppContext>();
 profileRoutes.use('*', requireAuth);
@@ -391,8 +392,12 @@ profileRoutes.get('/warranty-claims', async (c) => {
     'SELECT * FROM warranty_claims WHERE user_id = ? ORDER BY created_at DESC LIMIT 100'
   )
     .bind(user.id)
-    .all();
-  return c.json({ success: true, claims: results });
+    .all<ClaimRow>();
+  // Through the claimant's own view (worker/routes/devices.ts `claimPublic`),
+  // never the raw row: `SELECT *` handed the customer the staff member it was
+  // assigned to and the raw row's internal columns (security
+  // round, DECISIONS row 384).
+  return c.json({ success: true, claims: results.map((r) => claimPublic(r)) });
 });
 
 /**

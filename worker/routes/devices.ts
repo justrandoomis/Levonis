@@ -513,7 +513,7 @@ async function bindUnit(db: D1Database, unitId: string, userId: string) {
     .first<{ user_id: string; registered_at: string; revoked_at: string | null }>();
 }
 
-interface ClaimRow extends Record<string, unknown> {
+export interface ClaimRow extends Record<string, unknown> {
   id: string;
   user_id: string;
   order_item_id: string | null;
@@ -576,7 +576,7 @@ export function claimHasUnreadStaffReply(row: Pick<ClaimRow, 'last_staff_message
   return staff > seen;
 }
 
-function claimPublic(row: ClaimRow, opts: { admin?: boolean } = {}) {
+export function claimPublic(row: ClaimRow, opts: { admin?: boolean } = {}) {
   const evidenceKeys = safeParse<unknown[]>(row.evidence, []).filter((k): k is string => typeof k === 'string');
   const thread =
     row.message_count === undefined

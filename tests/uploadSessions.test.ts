@@ -499,3 +499,24 @@ test('the cron sweep aborts expired open sessions and expires their rows, at mos
   assert.equal(housekeeping.deleted, 1);
   assert.equal(count(db, 'SELECT COUNT(*) AS n FROM upload_sessions'), 2);
 });
+
+test('a storage failure while assembling the parts answers UPLOAD_INCOMPLETE without the storage\'s own error text (security round, row 384)', async () => {
+  const db = seed();
+  const bucket = memoryBucket();
+  const a = app(db, U1, bucket);
+  const bytes = pdf(4096);
+  const created = await open(a, { purpose: 'post', file_name: 'sheet.pdf', bytes: bytes.length, mime: 'application/pdf', sha256: sha(bytes) });
+  const id = created.body.session_id as string;
+  assert.equal((await putPart(a, id, 1, bytes)).status, 200);
+  const realResume = bucket.resumeMultipartUpload.bind(bucket);
+  bucket.resumeMultipartUpload = ((key: string, uploadId: string) => {
+    const up = realResume(key, uploadId);
+    return { ...up, complete: async () => { throw new Error('R2 internal: shard 7 of bucket levonis-media-private unavailable (10001)'); } };
+  }) as typeof bucket.resumeMultipartUpload;
+  const res = await complete(a, id);
+  const body = await json(res);
+  assert.equal(res.status, 400);
+  assert.equal(body.code, 'UPLOAD_INCOMPLETE');
+  assert.equal(JSON.stringify(body).includes('shard 7'), false);
+  assert.equal(body.details.reason, undefined);
+});

@@ -868,3 +868,21 @@ test('one key posted at TWO units never answers with a mixture of both', async (
     raw.close();
   }
 });
+
+test('the claimant\'s list is the claimant view: no staff assignee, evidence as authorised links (security round, row 384)', async () => {
+  const raw = seedWarrantyClaimDb();
+  try {
+    const app = claimApp(raw, 'buyer');
+    const filed = await json(await post(app, '/api/profile/warranty-claims', { ...CLAIM, idempotencyKey: KEY }));
+    raw.prepare("UPDATE warranty_claims SET assigned_staff = 'usr_staff_7', evidence = '[\"claims/buyer/a.webp\"]' WHERE id = ?").run(filed.id);
+    const list = await json(await get(app, '/api/profile/warranty-claims'));
+    assert.equal(list.claims.length, 1);
+    const claim = list.claims[0];
+    assert.equal(claim.id, filed.id);
+    assert.equal('assigned_staff' in claim, false);
+    assert.equal(JSON.stringify(claim).includes('usr_staff_7'), false);
+    assert.deepEqual(claim.evidence, [{ key: 'claims/buyer/a.webp', url: '/api/devices/claim-files/claims/buyer/a.webp' }]);
+  } finally {
+    raw.close();
+  }
+});
