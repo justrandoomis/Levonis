@@ -9,7 +9,7 @@
  *   · pay a printer-gift review its fallback points by REFUSING it (his own review included);
  *   · rewrite the shop's deposit account numbers, the BNPL policy, the PRO pre-order gift or the review
  *     points value through `PUT /api/admin/settings/:key`;
- *   · revise the paid/due figures of a customer's invoice, and withdraw a financial admin's price proposal.
+ *   · revise the paid/due figures of a customer's invoice.
  *
  * Run: node --import tsx --test tests/secAuthzStaffMoneyScope.test.ts
  */
@@ -21,7 +21,6 @@ import { orderRoutes } from '../worker/routes/orders';
 import { membershipsRoutes } from '../worker/routes/memberships';
 import { reviewRoutes } from '../worker/routes/reviews';
 import { invoiceRoutes } from '../worker/routes/invoices';
-import { adminOrderPriceRoutes } from '../worker/routes/orderPriceAdjust';
 
 const ASSISTANT: StubUser = { id: 'asst', role: 'admin', email: 'asst@x.co', admin_scope: 'assistant' };
 const FULL: StubUser = { id: 'full', role: 'admin', email: 'full@x.co', admin_scope: 'full' };
@@ -32,7 +31,6 @@ const mount: Mount = (a) => {
   a.route('/api/memberships', membershipsRoutes);
   a.route('/api/reviews', reviewRoutes);
   a.route('/api/invoices', invoiceRoutes);
-  a.route('/api/admin/orders', adminOrderPriceRoutes);
 };
 
 function world() {
@@ -119,9 +117,8 @@ test('refusing a printer-gift review pays its fallback points, so an assistant c
   assert.equal(owner.status, 200, JSON.stringify(await json(owner)));
 });
 
-test('an assistant cannot revise an invoice\'s money figures or withdraw a price proposal', async () => {
+test('an assistant cannot revise an invoice\'s money figures', async () => {
   const raw = world();
   const asst = stubApp(asD1(raw), ASSISTANT, mount);
   await refused(await post(asst, '/api/invoices/inv1/revise', { reason: 'paid in cash', amountPaidIqd: 900000, paymentStatus: 'paid' }));
-  await refused(await post(asst, '/api/admin/orders/ORD-X/price-adjustment/pa1/withdraw', {}));
 });

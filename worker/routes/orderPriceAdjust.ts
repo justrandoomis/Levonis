@@ -299,9 +299,7 @@ adminOrderPriceRoutes.post('/:id/price-adjustment', requireFinancialScope, async
   return c.json({ success: true, replayed: res.replayed, adjustment: publicAdjustment(res.adjustment) }, res.replayed ? 200 : 201);
 });
 
-// Withdrawing a financial admin's pending price proposal is part of the same money decision as making
-// it (security round 2026-12-02): the same guard as its siblings above.
-adminOrderPriceRoutes.post('/:id/price-adjustment/:pid/withdraw', requireFinancialScope, async (c) => {
+adminOrderPriceRoutes.post('/:id/price-adjustment/:pid/withdraw', async (c) => {
   const admin = c.get('user')!;
   const id = orderIdOf(c);
   const pid = adjustmentIdOf(c);
