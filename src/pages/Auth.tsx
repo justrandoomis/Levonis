@@ -1600,7 +1600,7 @@ export default function Auth() {
               }
             : {})}
         />
-        <HumanCheck ref={human} siteKey={caps.turnstileSiteKey} action="otp" lang={lang} />
+        <HumanCheck ref={human} siteKey={caps?.turnstileSiteKey ?? ''} action="otp" lang={lang} />
       </div>
     );
   };
@@ -1628,7 +1628,7 @@ export default function Auth() {
             onAccountCreatedNotKept={showCreatedNotKept}
             humanCheck={human}
           />
-          <HumanCheck ref={human} siteKey={caps.turnstileSiteKey} action="otp" lang={lang} />
+          <HumanCheck ref={human} siteKey={caps?.turnstileSiteKey ?? ''} action="otp" lang={lang} />
         </div>
       );
     }
@@ -1896,7 +1896,7 @@ export default function Auth() {
             disabled={submitting}
           />
         </div>
-        <HumanCheck ref={human} siteKey={caps.turnstileSiteKey} action="forgot" lang={lang} />
+        <HumanCheck ref={human} siteKey={caps?.turnstileSiteKey ?? ''} action="forgot" lang={lang} />
         <div className="lv-cta">
           <FillButton
             id="forgot-submit"
@@ -2115,7 +2115,7 @@ export default function Auth() {
                 <p>{s.verifyNote}</p>
               </div>
             )}
-            <HumanCheck ref={human} siteKey={caps.turnstileSiteKey} action="signup" lang={lang} />
+            <HumanCheck ref={human} siteKey={caps?.turnstileSiteKey ?? ''} action="signup" lang={lang} />
             <div className="lv-cta">
               <FillButton
                 id="signup-submit"
@@ -2181,7 +2181,7 @@ export default function Auth() {
               />
               {passwordField('current-password')}
             </div>
-            <HumanCheck ref={human} siteKey={caps.turnstileSiteKey} action="signin" lang={lang} />
+            <HumanCheck ref={human} siteKey={caps?.turnstileSiteKey ?? ''} action="signin" lang={lang} />
             <div className="lv-cta">
               <FillButton
                 id="signin-submit"
