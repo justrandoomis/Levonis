@@ -45,6 +45,7 @@ import { queueUnattachedAssistMedia } from './assist/attachments';
 import { convertLegacyProducts } from './catalog/legacy';
 import { checkSchemaDrift, type DriftAlarmReport } from './schemaDriftAlarm';
 import { dailyFinanceChecks, type FinanceChecksAlarmReport } from './financeChecksAlert';
+import { securityWatch, type SecurityWatchReport } from './securityWatch';
 import {
   backfillSearchIndex,
   SEARCH_BACKFILL_BUDGETED_LIMIT,
@@ -231,6 +232,8 @@ export interface DurableJobsReport {
    * the step threw, as above.
    */
   finance_checks: FinanceChecksAlarmReport | null;
+  /** The owner's security watch (securityWatch.ts; security round 2026-12-02). `null` only if the step threw. */
+  security_watch: SecurityWatchReport | null;
   errors: string[];
 }
 
@@ -343,6 +346,7 @@ export async function runDurableJobs(env: Env, opts: DurableJobsOptions = {}): P
     media_cleanup: { attempted: 0, deleted: 0, still_referenced: 0, dead_lettered: 0, retrying: 0, refusals: [] },
     schema_drift: null,
     finance_checks: null,
+    security_watch: null,
     errors: [],
   };
 
@@ -805,6 +809,14 @@ export async function runDurableJobs(env: Env, opts: DurableJobsOptions = {}): P
    */
   await step('finance_checks', async () => {
     report.finance_checks = await dailyFinanceChecks(env);
+  });
+
+  /*
+   * THE OWNER'S SECURITY WATCH (DECISIONS row 384), last and alone for the same reasons: it reads what the site already
+   * wrote (audit_log, security_events, rate_limits) and rings the owner's bell; about eight statements a tick, never throws.
+   */
+  await step('security_watch', async () => {
+    report.security_watch = await securityWatch(env);
   });
 
   return report;
