@@ -57,7 +57,7 @@ This project does not copy code from the surveyed Bambu MCP repositories. They w
 - License: GNU LGPL-2.1
 - Role: local STEP, IGES, and BREP tessellation through OpenCascade WebAssembly. The package license is installed with `occt-import-js` and is also linked above.
 
-### fflate 0.7.4
+### fflate 0.7.5
 
 - Source: https://github.com/101arrowz/fflate
 - License: MIT
