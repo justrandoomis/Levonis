@@ -58,3 +58,32 @@ test('a new selection retains only the current day and six previous calendar day
   assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM search_selection_visitors WHERE visitor_hash = 'expired'").get()!.n, 0);
   assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM search_selection_visitors WHERE visitor_hash = 'retained'").get()!.n, 1);
 });
+
+// Security round 2026-12-02 (DECISIONS row 384): the search field asks for /popular on every page.
+test('/popular and /trending are answered from the colo cache: repeated asks read the database once', async () => {
+  const store = new Map<string, Response>();
+  const scope = globalThis as { caches?: unknown };
+  scope.caches = {
+    default: {
+      async match(req: Request) { const r = store.get(req.url); return r ? r.clone() : undefined; },
+      async put(req: Request, res: Response) { store.set(req.url, res.clone()); },
+      async delete(req: Request) { return store.delete(req.url); },
+    },
+    open: async () => ({ match: async () => undefined, put: async () => undefined, delete: async () => false }),
+  };
+  try {
+    const { raw, request } = setup();
+    raw.exec("INSERT INTO search_selection_visitors VALUES (" + searchDay() + ", 'a1', 'v1')");
+    const first = await json(await request('popular'));
+    assert.deepEqual(first.items.map((i: { id: string }) => i.id), ['a1']);
+    raw.exec("INSERT INTO search_selection_visitors VALUES (" + searchDay() + ", 'pla', 'v2'), (" + searchDay() + ", 'pla', 'v3')");
+    const again = await request('popular');
+    assert.equal(again.headers.get('Cache-Control'), 'public, max-age=300');
+    assert.deepEqual((await json(again)).items.map((i: { id: string }) => i.id), ['a1'], 'the cached answer, not a second read');
+    assert.ok([...store.keys()].some((k) => k.includes('/api/search/popular')));
+    await request('trending');
+    assert.ok([...store.keys()].some((k) => k.includes('/api/search/trending')));
+  } finally {
+    delete scope.caches;
+  }
+});

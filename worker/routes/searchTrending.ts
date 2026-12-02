@@ -4,6 +4,17 @@ import { str } from '../lib/http';
 import { identifierKey, rateLimit } from '../lib/ratelimit';
 import { listing } from '../lib/listing';
 import { bestSellerIds } from '../lib/homeShelves';
+import { canonicalKey, edgeServe } from '../lib/edgePolicy';
+
+/**
+ * BOTH LISTS ARE THE SAME FOR EVERY VISITOR (they never read `user`), and the
+ * search field asks for `/popular` on every page — whose fallback is the
+ * best-seller aggregate over the whole order history. They are answered from
+ * the colo's cache for their declared lifetimes (security round 2026-12-02,
+ * DECISIONS row 384: an anonymous loop could make each request a full scan).
+ */
+const TRENDING_LIFETIME = { maxAge: 60, sMaxAge: 60, staleWhileRevalidate: 300 };
+const POPULAR_LIFETIME = { maxAge: 300, sMaxAge: 300, staleWhileRevalidate: 1800 };
 
 export const searchTrendingRoutes = new Hono<AppContext>();
 /** Baghdad's calendar day, matching the shop's reporting timezone. */
@@ -33,7 +44,7 @@ searchTrendingRoutes.post('/selection', async (c) => {
   }
 });
 
-searchTrendingRoutes.get('/trending', async (c) => {
+searchTrendingRoutes.get('/trending', (c) => edgeServe(c, { key: canonicalKey(c.req.url, [], c.req.header('Host')), lifetime: TRENDING_LIFETIME, cacheControl: 'public, max-age=60' }, async () => {
   const day = searchDay();
   const gate = await listing(c.env.DB);
   try {
@@ -51,7 +62,7 @@ searchTrendingRoutes.get('/trending', async (c) => {
     if (missingMigration(error)) return c.json({ success: true, source: 'search_selections', items: [] });
     throw error;
   }
-});
+}));
 
 /**
  * WHAT THE SEARCH FIELD'S PLACEHOLDER CYCLES THROUGH (owner, 2026-11-18: «the
@@ -64,7 +75,7 @@ searchTrendingRoutes.get('/trending', async (c) => {
  * only, at most 8, the product's own (English) name. No query text is read or
  * returned: the names are the catalogue's.
  */
-searchTrendingRoutes.get('/popular', async (c) => {
+searchTrendingRoutes.get('/popular', (c) => edgeServe(c, { key: canonicalKey(c.req.url, [], c.req.header('Host')), lifetime: POPULAR_LIFETIME, cacheControl: 'public, max-age=300' }, async () => {
   const db = c.env.DB;
   const gate = await listing(db);
   const out: Array<{ id: string; term: string }> = [];
@@ -96,4 +107,4 @@ searchTrendingRoutes.get('/popular', async (c) => {
   }
   c.header('Cache-Control', 'public, max-age=300');
   return c.json({ success: true, items: out });
-});
+}));
