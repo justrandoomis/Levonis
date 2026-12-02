@@ -280,10 +280,24 @@
   "triggers": { "crons": ["*/15 * * * *", "* * * * *", "0 */6 * * *", "10,40 * * * *"] },
 
   "env": {
-    // Staging: fully separate Worker + D1 + R2. Deployed to workers.dev,
-    // never to the production domain.
+    // THE LIVE WORKER. The "-staging" name is historical: levonis-staging
+    // serves levonis-iq.com and every *.levonis-iq.com store (see the banner
+    // in .github/workflows/deploy-staging-code.yml and docs/WORKERS.md).
     "staging": {
       "name": "levonis-staging",
+      // ONE DOOR ONLY (security round 2026-12-02, DECISIONS row 384). The
+      // live Worker answers on the zone's routes and nowhere else: its
+      // `*.workers.dev` address and its preview URLs served the whole live
+      // site (database, admin API) beside levonis-iq.com while skipping
+      // every zone rule — WAF custom rules, rate limiting, bot settings —
+      // and the session cookie's host checks. Nothing that runs against
+      // this Worker uses those addresses (workflow 7, the verify-live-*
+      // workflows and the Telegram webhooks all use https://levonis-iq.com).
+      // Workflow 2, which still reads a workers.dev URL from its first
+      // deploy, stops there instead of re-pointing APP_ORIGIN at it.
+      // tests/liveWorkerDoors.test.ts fails if either flag leaves.
+      "workers_dev": false,
+      "preview_urls": false,
       // See the top-level `assets` block for why each of these paths is here.
       "assets": {
         "directory": "./dist",

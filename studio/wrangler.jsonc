@@ -78,10 +78,18 @@
   "triggers": { "crons": ["0 * * * *"] },
 
   "env": {
-    // Staging: fully separate worker + D1 + R2 on workers.dev. Never attached
-    // to the production domain and never sharing production data.
+    // THE LIVE STUDIO WORKER. The "-staging" name is historical:
+    // levonis-studio-staging serves studio.levonis-iq.com (see the banner in
+    // .github/workflows/deploy-studio-code.yml and docs/WORKERS.md).
     "staging": {
       "name": "levonis-studio-staging",
+      // ONE DOOR ONLY (security round 2026-12-02, DECISIONS row 384): no
+      // `*.workers.dev` address and no preview URLs beside the custom domain,
+      // which skip every zone rule. Workflow 8 deploys and probes on
+      // https://studio.levonis-iq.com only. tests/liveWorkerDoors.test.ts
+      // fails if either flag leaves.
+      "workers_dev": false,
+      "preview_urls": false,
       "assets": {
         "directory": "./dist/client",
         "binding": "ASSETS",
