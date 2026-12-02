@@ -452,6 +452,7 @@ app.use('/api/admin/*', securityEventsDoor);
 // Every bulk export (finance workbooks, statements, the product export) leaves an audit row
 // (security round 2026-12-02, worker/lib/exportAudit.ts). After the answer; changes nothing.
 app.use('/api/admin/*', exportAuditDoor);
+app.use('/api/finance-earnings/*', exportAuditDoor);
 app.use('/api/cart', noStoreUnlessSet);
 app.use('/api/cart/*', noStoreUnlessSet);
 // EVERY OTHER API ANSWER TOO, unless its route chose a policy (owner rule

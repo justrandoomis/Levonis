@@ -17,7 +17,9 @@
  *
  * WHEN IT SPEAKS. An audited change is said once (the cursor moves past it). A burst is said when it crosses its
  * threshold and then not again for SPIKE_QUIET_HOURS, so a long attack is one bell, not one every quarter hour. The
- * first run on a database only sets the cursor: history is not news. At most DAILY_WATCH_BELLS a Baghdad day.
+ * first run on a database only sets the cursor: history is not news. Bursts ring at most DAILY_WATCH_BELLS times a
+ * Baghdad day; an AUDITED change (role, grant, key, bootstrap, export) is never capped and never skipped: the cursor
+ * moves past it only once a bell has said it, so a flood of cheap bursts cannot use up the day and hide a grant.
  *
  * NEVER IN THE WAY. A missing table (a database behind a migration), a failed read: that part is skipped, the rest
  * runs, nothing throws.
@@ -245,6 +247,7 @@ export function watchMessage(findings: Findings): { title: T3; body: T3 } {
 }
 
 const BURSTS: readonly FindingKey[] = ['refusals', 'rate_limited', 'probes', 'signin', 'owner_targeted'];
+const AUDITED: readonly FindingKey[] = ['role', 'bootstrap', 'grant', 'secret', 'export'];
 
 export async function securityWatch(env: Env, now = new Date()): Promise<SecurityWatchReport> {
   const db = env.DB;
@@ -265,6 +268,7 @@ export async function securityWatch(env: Env, now = new Date()): Promise<Securit
   );
   if (skipped.includes('state')) return report; // no admin_settings: nothing can be remembered, so nothing is said
   const state: SecurityWatchState = stored ?? { cursor: 0, spikes: {} };
+  const startCursor = state.cursor;
   const findings: Findings = {};
   const ownerId = await attempt('owner', () => ownerUserId(env, db));
 
@@ -348,7 +352,9 @@ export async function securityWatch(env: Env, now = new Date()): Promise<Securit
         .prepare("SELECT COUNT(*) AS n FROM user_notifications WHERE user_id = ? AND kind = 'security_alert' AND event_key LIKE ?")
         .bind(ownerId, `security_watch:${day}:%`)
         .first<{ n: number }>();
-      if (Number(today?.n ?? 0) >= DAILY_WATCH_BELLS) return false;
+      // The daily cap is for bursts only: an audited change is always said.
+      if (Number(today?.n ?? 0) >= DAILY_WATCH_BELLS) for (const k of BURSTS) delete findings[k];
+      if (!Object.keys(findings).length) return false;
       const { title, body } = watchMessage(findings);
       const id = await notify(db, {
         userId: ownerId,
@@ -367,8 +373,10 @@ export async function securityWatch(env: Env, now = new Date()): Promise<Securit
     if (report.rang) for (const k of BURSTS) if (findings[k] !== undefined) state.spikes[k] = nowMs;
   }
 
-  // 6. Remember where this tick stopped. A tick that could not ring still moves the cursor: an unrung change stays in
-  // the audit log and the console; a down bell must not repeat every quarter hour.
+  // 6. Remember where this tick stopped. An audited change that found an owner to tell but no bell (the write failed)
+  // keeps the cursor where it was, so the next tick says it; with no owner row there is nobody to tell, and it moves.
+  const auditedUnsaid = AUDITED.some((k) => findings[k] !== undefined) && !!ownerId && !report.rang;
+  if (auditedUnsaid) state.cursor = startCursor;
   await attempt('state_write', () =>
     db
       .prepare('INSERT INTO admin_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')

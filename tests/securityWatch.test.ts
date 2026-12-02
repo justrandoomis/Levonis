@@ -138,16 +138,45 @@ test('below the thresholds nothing is said; a missing table skips only its part'
   assert.deepEqual(r.findings, { grant: 1 });
 });
 
-test('at most DAILY_WATCH_BELLS bells a Baghdad day; the cursor still moves', async () => {
+test('the daily cap stops bursts only: after DAILY_WATCH_BELLS burst bells a role grant still rings', async () => {
   const raw = base();
   await securityWatch(env(raw), T0);
+  // A flood of cheap bursts: each tick a new refusal burst (the quiet hours bypassed by clearing the state's spikes).
+  const burst = (i: number) => {
+    const at = later(i).toISOString();
+    raw.prepare(`INSERT INTO security_events(id,bucket,kind,code,actor_id,actor_class,method,route,status,count,first_at,last_at)
+      VALUES (?,?,'admin_denied','FORBIDDEN','u1','customer','GET','/api/admin/users',403,?,?,?)`).run(`sev_${i}`, `b${i}`, REFUSAL_SPIKE, at, at);
+    const st = JSON.parse((raw.prepare('SELECT value FROM admin_settings WHERE key = ?').get(SECURITY_WATCH_STATE_KEY) as { value: string }).value);
+    st.spikes = {};
+    raw.prepare('UPDATE admin_settings SET value = ? WHERE key = ?').run(JSON.stringify(st), SECURITY_WATCH_STATE_KEY);
+  };
   for (let i = 1; i <= DAILY_WATCH_BELLS + 2; i++) {
-    raw.exec("INSERT INTO audit_log(actor_id, action, target, detail) VALUES ('usr_owner','farm.admin_grant','x','{}')");
+    burst(i);
     await securityWatch(env(raw), later(i));
   }
-  assert.equal(bells(raw).length, DAILY_WATCH_BELLS);
+  assert.equal(bells(raw).length, DAILY_WATCH_BELLS, 'bursts stop at the cap');
+  // Now somebody is made admin: the cap must not hide it.
+  burst(30);
+  raw.exec("INSERT INTO audit_log(actor_id, action, target, detail) VALUES ('adm_2','admin.user_update','u1','{\"fields\":[\"role\"],\"role\":\"admin\"}')");
+  const r = await securityWatch(env(raw), later(30));
+  assert.equal(r.rang, true);
+  assert.deepEqual(r.findings, { role: 1 }, 'the burst is dropped by the cap, the grant is said');
+  assert.equal(bells(raw).length, DAILY_WATCH_BELLS + 1);
   const state = JSON.parse((raw.prepare('SELECT value FROM admin_settings WHERE key = ?').get(SECURITY_WATCH_STATE_KEY) as { value: string }).value);
   assert.equal(state.cursor, (raw.prepare('SELECT MAX(id) AS m FROM audit_log').get() as { m: number }).m);
+});
+
+test('an audited change whose bell could not be written is said on the next tick (the cursor waits)', async () => {
+  const raw = base();
+  await securityWatch(env(raw), T0);
+  raw.exec("INSERT INTO audit_log(actor_id, action, target, detail) VALUES ('usr_owner','creative.provider.key_set','anthropic','{}')");
+  raw.exec('ALTER TABLE user_notifications RENAME TO user_notifications_away');
+  const failed = await securityWatch(env(raw), later(15));
+  assert.equal(failed.rang, false);
+  raw.exec('ALTER TABLE user_notifications_away RENAME TO user_notifications');
+  const next = await securityWatch(env(raw), later(30));
+  assert.deepEqual([next.rang, next.findings], [true, { secret: 1 }]);
+  assert.deepEqual((await securityWatch(env(raw), later(45))).findings, {}, 'and then only once');
 });
 
 test('every finding has its sentence in three languages, the Sorani never a copy of the Arabic', () => {
@@ -187,29 +216,94 @@ test('a 200 on an export route writes admin.export with the pattern and the allo
   assert.equal((raw.prepare('SELECT COUNT(*) AS n FROM audit_log WHERE action = ?').get(EXPORT_AUDIT_ACTION) as { n: number }).n, 1);
 });
 
-test('the export routes are the ones the routers serve', () => {
+/**
+ * Every GET route the routers mounted under the audited prefixes declare (worker/index.ts `app.route`, one level of
+ * `.route()` sub-mounts and `register…Routes()` helpers), with its parameters filled. A route whose path looks like a
+ * download must be covered by the door's shape test — so a new export cannot be added unaudited.
+ */
+function mountedGetRoutes(): Array<{ full: string; file: string }> {
+  const importsOf = (src: string, dir: string) => {
+    const m = new Map<string, string>();
+    for (const x of src.matchAll(/import\s*\{([^}]+)\}\s*from\s*'\.\/([\w./]+)'/g)) {
+      for (const n of x[1]!.split(',')) m.set(n.trim().split(/\s+as\s+/).pop()!, join(dir, `${x[2]}.ts`));
+    }
+    return m;
+  };
+  const index = readFileSync(join(ROOT, 'worker/index.ts'), 'utf8');
+  const top = importsOf(index, join(ROOT, 'worker'));
+  const out: Array<{ full: string; file: string }> = [];
+  const visit = (prefix: string, file: string, depth: number) => {
+    if (depth > 2) return;
+    const src = readFileSync(file, 'utf8');
+    const local = importsOf(src, join(file, '..'));
+    for (const m of src.matchAll(/\.route\('([^']+)',\s*(\w+)\)/g)) {
+      const f = local.get(m[2]!);
+      if (f) visit(prefix + m[1], f, depth + 1);
+    }
+    for (const m of src.matchAll(/(register\w*Routes?)\(/g)) {
+      const f = local.get(m[1]!);
+      if (f) visit(prefix, f, depth + 1);
+    }
+    for (const m of src.matchAll(/\.get\(\s*'([^']+)'/g)) {
+      out.push({ full: (prefix + m[1]).replace(/\/+$/, '').replace(/:[A-Za-z_]+(\{[^}]*\})?/g, 'x'), file: file.slice(ROOT.length + 1) });
+    }
+  };
+  for (const m of index.matchAll(/app\.route\('([^']+)',\s*(\w+)\)/g)) {
+    const f = top.get(m[2]!);
+    if (f) visit(m[1]!, f, 0);
+  }
+  return out;
+}
+
+/** Download-looking words that are JSON listings, not files. */
+const NOT_FILES: Record<string, string> = {
+  '/api/admin/finance-workspace/statements': 'the list of statements (JSON); each statement file is covered',
+  '/api/admin/creative-studio/documents/x/exports': 'the list of a design’s exports (JSON); /exports/:id/file is covered',
+};
+
+test('every download-shaped GET route under the audited prefixes is covered by the export door — the list cannot drift', () => {
+  const routes = mountedGetRoutes();
+  assert.ok(routes.length > 300, `the walk found the routers (${routes.length})`);
+  const downloads = routes.filter(
+    (r) => /^\/api\/(admin|finance-earnings)\//.test(r.full) && /\.(xlsx|csv|zip|pdf)$|\/print$|export|statement|workbook|download/i.test(r.full)
+  );
+  // The ones this round was told about, so the walk itself is proven to reach them.
   for (const p of [
     '/api/admin/finance-workspace/export.xlsx',
-    '/api/admin/finance-workspace/export.csv',
-    '/api/admin/finance-workspace/print',
-    '/api/admin/finance-workspace/statements/staff-payments/fsp_1/export.xlsx',
-    '/api/admin/finance-workspace/statements/withdrawals/fw_1/print',
-    '/api/admin/import/export',
+    '/api/admin/finance-workspace/statements/withdrawals/x/print',
+    '/api/admin/service-funds/commissions/statement/print',
     '/api/admin/service-funds/commissions/statement.xlsx',
-    '/api/admin/catalog-import/runs/cir_1/report.csv',
-    '/api/admin/template/export/p1',
-    '/api/admin/template/data-export',
-    '/api/admin/template/data-export/p1',
-  ]) assert.ok(isExportPath(p), p);
-  for (const p of ['/api/admin/finance-workspace/statements', '/api/admin/import/preview', '/api/admin/users']) assert.ok(!isExportPath(p), p);
-  // Each router still declares the route the door watches.
-  const src = (f: string) => readFileSync(join(ROOT, 'worker/routes', f), 'utf8');
-  assert.match(src('adminFinanceWorkspace.ts'), /get\('\/export\.xlsx'/);
-  assert.match(src('adminFinanceWorkspace.ts'), /get\('\/export\.csv'/);
-  assert.match(src('adminImport.ts'), /get\('\/export'/);
-  assert.match(src('adminServiceFunds.ts'), /get\('\/commissions\/statement\.xlsx'/);
-  assert.match(src('adminCatalogImport.ts'), /get\('\/runs\/:id\/report\.csv'/);
-  assert.match(readFileSync(join(ROOT, 'worker/index.ts'), 'utf8'), /app\.use\('\/api\/admin\/\*', exportAuditDoor\)/);
+    '/api/finance-earnings/commissions/statement/print',
+    '/api/finance-earnings/commissions/statement.xlsx',
+    '/api/admin/template/data-export/x',
+    '/api/admin/import/export',
+  ]) assert.ok(downloads.some((r) => r.full === p), `the walk reaches ${p}`);
+  const missing = downloads.filter((r) => !isExportPath(r.full) && !(r.full in NOT_FILES)).map((r) => `${r.full} (${r.file})`);
+  assert.deepEqual(missing, [], 'download routes the export door does not audit');
+  for (const p of Object.keys(NOT_FILES)) assert.ok(!isExportPath(p) && downloads.some((r) => r.full === p), `${p} is still a listing route`);
+  // The door is mounted on both prefixes.
+  const index = readFileSync(join(ROOT, 'worker/index.ts'), 'utf8');
+  assert.match(index, /app\.use\('\/api\/admin\/\*', exportAuditDoor\)/);
+  assert.match(index, /app\.use\('\/api\/finance-earnings\/\*', exportAuditDoor\)/);
+  // The one admin export outside these prefixes audits itself.
+  assert.match(readFileSync(join(ROOT, 'worker/routes/serialInventory.ts'), 'utf8'), /'serial_inventory\.export'/);
+});
+
+test('an answer that is an attachment is audited whatever its path; the commission statement print is audited', async () => {
+  const raw = base();
+  const app = stubApp(asD1(raw), OWNER, (a) => {
+    a.use('/api/admin/*', exportAuditDoor);
+    a.get('/api/admin/some/new-thing', (c) => c.body('a,b', 200, { 'Content-Disposition': 'attachment; filename="x.csv"' }));
+    a.get('/api/admin/some/json', (c) => c.json({ ok: true }));
+    a.get('/api/admin/service-funds/commissions/statement/print', (c) => c.html('<p>statement</p>'));
+  });
+  for (const p of ['/api/admin/some/new-thing', '/api/admin/some/json', '/api/admin/service-funds/commissions/statement/print?staff=s1&from=2026-11-01']) {
+    assert.equal((await get(app, p)).status, 200, p);
+  }
+  await settle();
+  const rows = raw.prepare('SELECT target, detail FROM audit_log WHERE action = ? ORDER BY id').all(EXPORT_AUDIT_ACTION) as Array<{ target: string; detail: string }>;
+  assert.deepEqual(rows.map((r) => r.target), ['/api/admin/some/new-thing', '/api/admin/service-funds/commissions/statement/print']);
+  assert.deepEqual((JSON.parse(rows[1]!.detail) as { filters: unknown }).filters, { from: '2026-11-01', staff: 's1' });
 });
 
 test('audit_log is append-only: no worker or service statement updates or deletes it', () => {

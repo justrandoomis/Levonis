@@ -248,18 +248,22 @@ live Worker without the gate and writes test accounts, needs the typed
 `REBUILD-LIVE-WITH-TEST-DATA` and the default branch. The diagnose workflows
 print no product cost and no full user id.
 
-**Every bulk export is audited** (`worker/lib/exportAudit.ts`): a 200 on the
-finance workbooks and CSV, the payout statements, the product export, the import
-reports and the template data exports writes `admin.export` with the route
-pattern and the report's filters (an allowlist) — after the answer.
+**Every bulk export is audited** (`worker/lib/exportAudit.ts`): a 200 GET under
+`/api/admin/*` or `/api/finance-earnings/*` that is a file — by the shape of its
+path (`.xlsx`/`.csv`/`.zip`/`.pdf`, `/print`, `/export`, `*-export`) or by
+`Content-Disposition: attachment` — writes `admin.export` with the route pattern
+and the report's filters (an allowlist), after the answer. A test walks every
+mounted GET route and fails on a download-shaped one the door would miss.
 
 **The owner's security watch** (`worker/lib/securityWatch.ts`, the quarter-hour
 jobs): role, scope and investor changes, the first-admin setup, capability
 grants, the AI provider's key, exports by anyone but the owner, and bursts —
 refused admin/money requests, rate-limit stops, decoy probes, waves of sign-in
 attempts, password tries on the owner's own e-mail — ring the owner's bell
-(`security_alert`) with counts only. A burst is said once per six hours; at most
-twelve bells a day; the first run only sets its cursor. No request pays for it.
+(`security_alert`) with counts only. A burst is said once per six hours and
+bursts ring at most twelve times a day; an audited change is never capped, and
+the cursor passes it only once a bell has said it. The first run only sets its
+cursor. No request pays for it.
 
 **`audit_log` is append-only**: no worker or package statement updates or
 deletes it (`tests/securityWatch.test.ts` walks the source).
