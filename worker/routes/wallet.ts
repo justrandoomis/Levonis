@@ -48,7 +48,7 @@ import { getOfficialUsdRate } from '../lib/fx/officialRate';
 import { notifyAdminTopic } from '../lib/telegramAdmin';
 import { announceAfterResponse } from '../lib/adminTopicRouting';
 import { availableUsdSql, isConstraintAbort } from '../lib/walletOps';
-import { assertFinancialScope } from '../lib/walletAdjust';
+import { assertFinancialScope, requireFinancialScope } from '../lib/walletAdjust';
 
 /**
  * Wallet API (integrated mandate §11.1–§11.4).
@@ -920,7 +920,7 @@ walletRoutes.get('/admin/withdrawals', requireAdmin, async (c) => {
 });
 
 /** requested → approved. Authorises PROCESSING only; no money moves. */
-walletRoutes.post('/admin/withdrawals/:id/approve', requireAdmin, async (c) => {
+walletRoutes.post('/admin/withdrawals/:id/approve', requireAdmin, requireFinancialScope, async (c) => {
   const admin = c.get('user')!;
   const id = c.req.param('id') ?? '';
   const res = await advanceWithdrawal(c.env.DB, { id, to: 'approved', actorId: admin.id });
@@ -936,7 +936,7 @@ walletRoutes.post('/admin/withdrawals/:id/approve', requireAdmin, async (c) => {
 });
 
 /** approved → processing (a human is now working the transfer). */
-walletRoutes.post('/admin/withdrawals/:id/processing', requireAdmin, async (c) => {
+walletRoutes.post('/admin/withdrawals/:id/processing', requireAdmin, requireFinancialScope, async (c) => {
   const admin = c.get('user')!;
   const id = c.req.param('id') ?? '';
   const res = await advanceWithdrawal(c.env.DB, { id, to: 'processing', actorId: admin.id });
@@ -951,7 +951,7 @@ walletRoutes.post('/admin/withdrawals/:id/processing', requireAdmin, async (c) =
  * happened; the hold is committed and the ledger debit posts in the same
  * transaction, so the balance drops exactly once.
  */
-walletRoutes.post('/admin/withdrawals/:id/paid', requireAdmin, async (c) => {
+walletRoutes.post('/admin/withdrawals/:id/paid', requireAdmin, requireFinancialScope, async (c) => {
   const admin = c.get('user')!;
   const id = c.req.param('id') ?? '';
   const body = await c.req.json().catch(() => ({}));
@@ -969,7 +969,7 @@ walletRoutes.post('/admin/withdrawals/:id/paid', requireAdmin, async (c) => {
 });
 
 /** Reject: releases the hold exactly once, with a recorded reason. */
-walletRoutes.post('/admin/withdrawals/:id/reject', requireAdmin, async (c) => {
+walletRoutes.post('/admin/withdrawals/:id/reject', requireAdmin, requireFinancialScope, async (c) => {
   const admin = c.get('user')!;
   const id = c.req.param('id') ?? '';
   const body = await c.req.json().catch(() => ({}));
@@ -986,7 +986,7 @@ walletRoutes.post('/admin/withdrawals/:id/reject', requireAdmin, async (c) => {
  * it). The hold is released exactly once. A transfer with an UNKNOWN outcome
  * must go through /reconcile instead — never straight to failed.
  */
-walletRoutes.post('/admin/withdrawals/:id/fail', requireAdmin, async (c) => {
+walletRoutes.post('/admin/withdrawals/:id/fail', requireAdmin, requireFinancialScope, async (c) => {
   const admin = c.get('user')!;
   const id = c.req.param('id') ?? '';
   const body = await c.req.json().catch(() => ({}));
@@ -1003,7 +1003,7 @@ walletRoutes.post('/admin/withdrawals/:id/fail', requireAdmin, async (c) => {
  * transfer channel). The request stays in processing with the money still
  * held: no second transfer, no instant release (§11.3).
  */
-walletRoutes.post('/admin/withdrawals/:id/reconcile', requireAdmin, async (c) => {
+walletRoutes.post('/admin/withdrawals/:id/reconcile', requireAdmin, requireFinancialScope, async (c) => {
   const admin = c.get('user')!;
   const id = c.req.param('id') ?? '';
   const body = await c.req.json().catch(() => ({}));
@@ -1020,7 +1020,7 @@ walletRoutes.post('/admin/withdrawals/:id/reconcile', requireAdmin, async (c) =>
 });
 
 /** Records what the channel actually did; the outcome is decided separately. */
-walletRoutes.post('/admin/withdrawals/:id/reconcile/clear', requireAdmin, async (c) => {
+walletRoutes.post('/admin/withdrawals/:id/reconcile/clear', requireAdmin, requireFinancialScope, async (c) => {
   const admin = c.get('user')!;
   const id = c.req.param('id') ?? '';
   const body = await c.req.json().catch(() => ({}));
@@ -1074,7 +1074,7 @@ walletRoutes.get('/admin/deposits/declared', requireAdmin, async (c) => {
  * `amount_mismatch`, which the approval path below refuses — a difference is
  * never approved silently (§11.2).
  */
-walletRoutes.post('/admin/deposits/:id/observe', requireAdmin, async (c) => {
+walletRoutes.post('/admin/deposits/:id/observe', requireAdmin, requireFinancialScope, async (c) => {
   const admin = c.get('user')!;
   const id = c.req.param('id') ?? '';
   const body = await c.req.json().catch(() => ({}));
@@ -1114,7 +1114,7 @@ walletRoutes.post('/admin/deposits/:id/observe', requireAdmin, async (c) => {
  * legacy generic admin decide endpoint still exists; the integration note in
  * this slice's report asks for it to be pointed here.)
  */
-walletRoutes.post('/admin/deposits/:id/approve', requireAdmin, async (c) => {
+walletRoutes.post('/admin/deposits/:id/approve', requireAdmin, requireFinancialScope, async (c) => {
   const admin = c.get('user')!;
   const id = c.req.param('id') ?? '';
   const body = await c.req.json().catch(() => ({}));
@@ -1147,7 +1147,7 @@ walletRoutes.post('/admin/deposits/:id/approve', requireAdmin, async (c) => {
 });
 
 /** Rejection records a reason and frees the reference for an honest resubmission. */
-walletRoutes.post('/admin/deposits/:id/reject', requireAdmin, async (c) => {
+walletRoutes.post('/admin/deposits/:id/reject', requireAdmin, requireFinancialScope, async (c) => {
   const admin = c.get('user')!;
   const id = c.req.param('id') ?? '';
   const body = await c.req.json().catch(() => ({}));

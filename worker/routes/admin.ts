@@ -51,7 +51,7 @@ import { cancelledOrderRefundStatements, orderReturnMoved, returnedOrderCancelRe
 import { isOrderMembershipActiveAbort, isOrderMembershipCorrectedAbort, ORDER_MEMBERSHIP_CORRECTED_MESSAGE, orderMembershipActive, orderMembershipPublic, orderMembershipPurchases, ORDER_MEMBERSHIP_ACTIVE_MESSAGE, OWNER_CORRECTION_NOTHING } from '../lib/orderMembershipSale';
 import { voidReviewGiftsOfOrder } from '../lib/gifts/reviewCode';
 import { cancelStoreOrder, notifyMerchantOfStoreOrder, storeCancelMovesMoney } from '../lib/storeOrderOps';
-import { assertFinancialScope } from '../lib/walletAdjust';
+import { assertFinancialScope, requireFinancialScope } from '../lib/walletAdjust';
 import { deleteCancelledOrder, OrderDeletionRefusal } from '../lib/orderDeletion';
 import { reclaimOrderRedemptionsStatement } from '../lib/offers';
 import { resolveOrderExpiry } from '../lib/orderExpiry';
@@ -1451,7 +1451,11 @@ adminRoutes.get('/wallet-requests', async (c) => {
   });
 });
 
-adminRoutes.post('/wallet-requests/:id/decide', async (c) => {
+// Deciding a deposit credits a wallet and deciding a withdrawal releases or
+// spends its money: financial scope, as the Telegram buttons
+// (walletNotify.resolveAdminActor) and /wallet/credit already require. An
+// assistant admin reached both through this route and /api/wallet/admin/*.
+adminRoutes.post('/wallet-requests/:id/decide', requireFinancialScope, async (c) => {
   const adminUser = c.get('user')!;
   const id = c.req.param('id');
   const body = await c.req.json().catch(() => ({}));
