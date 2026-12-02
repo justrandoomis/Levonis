@@ -189,3 +189,28 @@ test('an answer refused for its size carries what it declared and the first byte
   }).catch((e: unknown) => e);
   assert.ok(e3 instanceof GuardedFetchError && e3.code === 'HTTP_ERROR' && e3.refusedBody === undefined, 'only a size refusal carries it');
 });
+
+// Security round 2026-12-02 (DECISIONS row 384): spellings that walked past the guard.
+test('repeated trailing dots, NAT64 / 6to4 / Teredo wrappers and the remaining reserved v4 blocks are refused', () => {
+  for (const url of [
+    'http://localhost../',
+    'http://metadata.internal../x',
+    'http://printer.local.../',
+    'http://[64:ff9b::7f00:1]/',
+    'http://[64:ff9b::127.0.0.1]/',
+    'http://[64:ff9b::a9fe:a9fe]/',
+    'http://[64:ff9b:1::a00:1]/',
+    'http://[2002:7f00:1::]/',
+    'http://[2002:c0a8:101::1]/',
+    'http://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/',
+    'http://198.18.0.1/',
+    'http://198.19.255.254/',
+    'http://192.0.0.8/',
+  ]) {
+    assert.throws(() => validateOutboundUrl(url), /not allowed/i, url);
+  }
+  // Their public neighbours still pass.
+  for (const url of ['http://[64:ff9b::808:808]/', 'http://[2002:808:808::1]/', 'http://[2001:4860:4860::8888]/', 'http://198.20.0.1/', 'http://192.0.1.1/', 'https://example.com./']) {
+    assert.equal(validateOutboundUrl(url).protocol.startsWith('http'), true, url);
+  }
+});

@@ -19,7 +19,31 @@ const BLOCKED_HOST_RE = /^(localhost|.*\.local|.*\.internal|.*\.localhost)$/i;
  * which resolves to exactly the same place and matched none of the four
  * alternatives above. Every host is normalized before it is judged.
  */
-const normalizeHost = (h: string): string => h.toLowerCase().replace(/\.$/, '');
+// Every trailing dot, not one: `localhost..` and `x.internal..` keep both in
+// the parsed hostname and matched nothing above (security round, row 384).
+const normalizeHost = (h: string): string => h.toLowerCase().replace(/\.+$/, '');
+
+/** An IPv6 literal as its eight 16-bit groups (a trailing dotted v4 included), or null. */
+function ipv6Groups(h: string): number[] | null {
+  let text = h;
+  const v4 = /(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(text);
+  if (v4) {
+    const o = v4.slice(1).map(Number);
+    if (o.some((n) => n > 255)) return null;
+    text = `${text.slice(0, v4.index)}${((o[0] << 8) | o[1]).toString(16)}:${((o[2] << 8) | o[3]).toString(16)}`;
+  }
+  const halves = text.split('::');
+  if (halves.length > 2) return null;
+  const parse = (part: string) => (part ? part.split(':').map((g) => (/^[0-9a-f]{1,4}$/.test(g) ? parseInt(g, 16) : NaN)) : []);
+  const head = parse(halves[0]);
+  const tail = halves.length === 2 ? parse(halves[1]) : [];
+  if ([...head, ...tail].some((n) => Number.isNaN(n))) return null;
+  const fill = 8 - head.length - tail.length;
+  if (halves.length === 1 ? fill !== 0 : fill < 1) return null;
+  return [...head, ...new Array(halves.length === 2 ? fill : 0).fill(0), ...tail];
+}
+
+const v4Of = (hi: number, lo: number) => `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`;
 
 function ipIsPrivate(host: string): boolean {
   // IPv4 literal check.
@@ -34,6 +58,10 @@ function ipIsPrivate(host: string): boolean {
     // internal service networks. It must not become an SSRF route merely
     // because it is outside the three RFC1918 blocks.
     if (a === 100 && b >= 64 && b <= 127) return true;
+    // IETF protocol assignments (192.0.0.0/24) and the benchmarking block
+    // (198.18.0.0/15) are not globally reachable either (RFC 6890).
+    if (a === 192 && b === 0 && Number(m[3]) === 0) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
     if (a >= 224) return true;
     return false;
   }
@@ -69,6 +97,16 @@ function ipIsPrivate(host: string): boolean {
       const hi = parseInt(hiRaw, 16);
       const lo = parseInt(loRaw, 16);
       return ipIsPrivate(`${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`);
+    }
+    // A v4 address carried INSIDE a v6 one by a translation prefix reaches
+    // that v4 address: NAT64 (64:ff9b::/96 and the local-use 64:ff9b:1::/48)
+    // in its last 32 bits, 6to4 (2002::/16) in bits 16-47. Teredo (2001::/32)
+    // hides its v4 addresses XOR-ed and is never a vendor's host: refused.
+    const g = ipv6Groups(h);
+    if (g) {
+      if (g[0] === 0x64 && g[1] === 0xff9b && (g[2] === 0 || g[2] === 1)) return ipIsPrivate(v4Of(g[6], g[7]));
+      if (g[0] === 0x2002) return ipIsPrivate(v4Of(g[1], g[2]));
+      if (g[0] === 0x2001 && g[1] === 0) return true;
     }
     const firstRaw = h.split(':', 1)[0];
     const first = firstRaw ? Number.parseInt(firstRaw, 16) : 0;
