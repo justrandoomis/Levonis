@@ -877,3 +877,38 @@ test('guest uploads share one shop-wide daily budget (files and bytes), charged 
   raw.prepare('UPDATE rate_limits SET window_start = window_start - 86400').run();
   assert.equal((await upload(guest, 'tok-g-4')).res.status, 201);
 });
+
+test('security round 2026-12-02: the cache lookup never names another person\'s analysis — only the caller\'s own', async () => {
+  const raw = freshDb();
+  const bucket = { put: async () => ({}), get: async () => null, head: async () => null, delete: async () => undefined };
+  const env = { env: { R2_PRIVATE: bucket, R2_PUBLIC: bucket, BUCKET: bucket } };
+  const settings = {
+    printer_model_id: 'bbl-a1m', profile_revision: 'bbl-a1m-04-r1', slicer_version: 'three-slicer@0.2.2', quality_id: 'standard',
+    strength_id: 'standard', nozzle_mm: 0.4, supports: true, material_ids: ['pla'], orientation_key: 'as-sliced',
+  };
+  // Guest 1 measures the bracket.
+  const { a, id: first } = await uploadedGuest(raw);
+  await post(a, `/api/print-quote/analyses/${first}`, analyseBody(), { 'X-Guest-Token': 'tok-guest-1' });
+
+  // Guest 2 uploads the same file and asks: no hit, and guest 1's id is never in the answer.
+  const g2 = stubApp(asD1(raw), null, mount, env);
+  const second = (await upload(g2, 'tok-guest-2')).body.analysis_id as string;
+  const res2 = await post(g2, `/api/print-quote/analyses/${second}/lookup`, settings, { 'X-Guest-Token': 'tok-guest-2' });
+  const text2 = await res2.text();
+  assert.equal(res2.status, 200);
+  assert.equal(JSON.parse(text2).hit, false);
+  assert.ok(!text2.includes(first), text2);
+
+  // A signed-in stranger with the same file: the same.
+  seedUser(raw, 'u-stranger');
+  const s = stubApp(asD1(raw), { id: 'u-stranger', role: 'customer', email: 'stranger@levonis.test' }, mount, env);
+  const third = (await upload(s)).body.analysis_id as string;
+  const text3 = await (await post(s, `/api/print-quote/analyses/${third}/lookup`, settings)).text();
+  assert.equal(JSON.parse(text3).hit, false);
+  assert.ok(!text3.includes(first), text3);
+
+  // Guest 1 still hits their own measurement.
+  const own = await json(await post(a, `/api/print-quote/analyses/${first}/lookup`, settings, { 'X-Guest-Token': 'tok-guest-1' }));
+  assert.equal(own.hit, true);
+  assert.equal(own.analysis_id, first);
+});

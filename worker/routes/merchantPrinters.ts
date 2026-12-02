@@ -4,6 +4,7 @@ import type { Env } from '../lib/types';
 import { requireAuth, badRequest, notFound, str, int } from '../lib/http';
 import { newId } from '../lib/crypto';
 import { requireStoreOwner } from '../lib/merchantAuth';
+import { merchantMaySeeRequestSql } from '../lib/communityRequests';
 import { getSetting } from '../lib/settings';
 import { CAPABILITIES } from '../lib/printMatching';
 import type { PrintMaterial } from '../lib/printPricing';
@@ -667,28 +668,32 @@ merchantPrinterRoutes.get('/request-matches', async (c) => {
   const limit = int(c.req.query().limit, 'limit', { min: 1, max: 100, def: 30 });
   const { results } = await c.env.DB.prepare(
     `SELECT m.request_id, m.eligible, m.reject_reason, m.reasons, m.score, m.notified, m.notify_ok,
-            m.revision, m.computed_at, m.created_at, r.title, r.state, r.revision AS r_revision
+            m.revision, m.computed_at, m.created_at, r.title, r.state, r.revision AS r_revision,
+            ${merchantMaySeeRequestSql(1, 3)} AS may_see
        FROM community_request_matches m
        JOIN community_requests r ON r.id = m.request_id
-      WHERE m.merchant_id = ?
+      WHERE m.merchant_id = ?1
       ORDER BY COALESCE(m.computed_at, m.created_at) DESC
-      LIMIT ?`
+      LIMIT ?2`
   )
-    .bind(ctx.merchant.id, limit)
+    .bind(ctx.merchant.id, limit, new Date().toISOString())
     .all<Record<string, unknown>>();
   return c.json({
     success: true,
+    // A request this workshop may not see (a private one, a direct one sent to another store, one off
+    // the board it never quoted on) keeps its verdict and reasons, never its title or state
+    // (security round 2026-12-02).
     matches: (results ?? []).map((r) => ({
       request_id: r.request_id,
-      title: r.title,
-      state: r.state,
+      title: Number(r.may_see) === 1 ? r.title : '',
+      state: Number(r.may_see) === 1 ? r.state : null,
       eligible: !!r.eligible,
       reject_reason: r.reject_reason,
       /** Every failing reason (W5-B), in policy order. */
       reasons: readReasons(r.reasons),
       notified: !!r.notified,
       /** Decided for the request as it is now (false: an older revision's verdict). */
-      current: Number(r.revision ?? 0) === Number(r.r_revision ?? 1),
+      current: Number(r.may_see) === 1 ? Number(r.revision ?? 0) === Number(r.r_revision ?? 1) : undefined,
       created_at: r.computed_at ?? r.created_at,
     })),
   });

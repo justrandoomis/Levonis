@@ -829,9 +829,10 @@ printQuoteRoutes.post('/analyses/:id', async (c) => {
  * hash alone would not be, because the same file at a different layer height is
  * a different job.
  *
- * It answers with the MEASUREMENT only. Whether the caller may read the model
- * behind it is a separate question, answered separately by the file route — a
- * cached analysis is a fact about a file, not a key to it.
+ * It answers with the MEASUREMENT only, and only from the caller's OWN earlier
+ * analyses (the account's, or the guest token's): another person's analysis is
+ * never named here, as if it did not exist. Whether the caller may read the model
+ * behind it is a separate question, answered separately by the file route.
  */
 printQuoteRoutes.post('/analyses/:id/lookup', async (c) => {
   const id = str(c.req.param('id'), 'id', { min: 1, max: 60 });
@@ -851,7 +852,16 @@ printQuoteRoutes.post('/analyses/:id/lookup', async (c) => {
     orientationKey: str(body.orientation_key, 'orientation_key', { max: 40, required: false }) || 'as-sliced',
   });
 
-  const hitId = await findCachedAnalysis(c.env.DB, fingerprint, nowIso());
+  // The caller's own analyses only (security round 2026-12-02): the account's, or the guest token's.
+  const caller = c.get('user');
+  const guestToken = caller ? '' : (c.req.header('X-Guest-Token') ?? '');
+  if (!caller && !guestToken) return c.json({ success: true, hit: false });
+  const hitId = await findCachedAnalysis(
+    c.env.DB,
+    fingerprint,
+    nowIso(),
+    caller ? { ownerId: caller.id } : { guestTokenHash: await guestHash(guestToken) }
+  );
   if (!hitId) return c.json({ success: true, hit: false });
 
   const hit = await loadAnalysis(c.env.DB, hitId);

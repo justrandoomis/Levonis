@@ -36,7 +36,7 @@ import { requireStoreOwner } from '../lib/merchantAuth';
 import { isMissingSchema, merchantApproved } from '../lib/merchantApproval';
 import { budgetFor } from '../lib/requestBudget';
 import { communityClosedRefusal, communityMayEnter, readCommunityGate } from '../lib/communityGate';
-import { merchantTakesNewWork, type RequestForAccess } from '../lib/communityRequests';
+import { merchantMaySeeRequestSql, merchantTakesNewWork, type RequestForAccess } from '../lib/communityRequests';
 import { getMediaObject } from '../lib/mediaStorage';
 import { analyseModel } from '../lib/modelGeometry';
 import { analysisFromGeometry } from '../lib/printQuote/geometryAdapter';
@@ -245,6 +245,17 @@ merchantWorkshopRoutes.get('/requests/:id/eligibility', async (c) => {
   const live = await liveVerdict(c.env, id, ctx.merchant.id);
   if (!live) throw notFound('Request not found');
   const v = live.verdict;
+  /**
+   * NOT THIS WORKSHOP'S TO SEE (security round 2026-12-02): a private request, a direct one sent to
+   * another store, or one off the board this workshop never quoted on answers yes/no and the reason
+   * codes only — never its revision, its parts or the machine it would run on.
+   */
+  const maySee = await c.env.DB.prepare(`SELECT 1 AS x FROM community_requests r WHERE r.id = ?2 AND ${merchantMaySeeRequestSql(1, 3)}`)
+    .bind(ctx.merchant.id, id, new Date().toISOString())
+    .first();
+  if (!maySee) {
+    return c.json({ success: true, request_id: id, eligible: v.eligible, reason: v.reason, reasons: v.reasons });
+  }
   return c.json({
     success: true,
     request_id: id,

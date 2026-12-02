@@ -617,3 +617,33 @@ test('the backfill ties a typed printer to its canonical machine and queues ever
   assert.deepEqual(row(raw, "SELECT revision, reasons, engine FROM community_request_matches WHERE id = 'x'"), { revision: 3, reasons: '["MATERIAL"]', engine: 1 });
   assert.deepEqual(all(raw, 'SELECT kind, subject_id FROM community_match_queue'), [{ kind: 'request', subject_id: 'r' }]);
 });
+
+test('security round 2026-12-02: a request a workshop may not see answers yes/no and why — never its title, state, revision, parts or machine', async () => {
+  const raw = seed();
+  const bucket = new MemoryBucket();
+  const { id } = await published(raw, bucket);
+  // On the board: Ali reads the full verdict and the matched request's title.
+  const onBoard = await json(await get(as(raw, 'ali'), `/api/merchant/workshop/requests/${id}/eligibility`));
+  assert.equal(onBoard.printer.id, 'p1');
+  assert.equal(typeof onBoard.revision, 'number');
+  const seen = (await json(await get(as(raw, 'ali'), '/api/merchant/request-matches'))).matches.find((m: { request_id: string }) => m.request_id === id);
+  assert.equal(seen.title, 'A bracket');
+
+  // The request leaves the board (its time ran out) — Ali never quoted on it.
+  raw.exec(`UPDATE community_requests SET expires_at = '2020-01-01T00:00:00.000Z' WHERE id = '${id}'`);
+  const res = await get(as(raw, 'ali'), `/api/merchant/workshop/requests/${id}/eligibility`);
+  assert.equal(res.status, 200);
+  const hidden = await json(res);
+  assert.deepEqual(Object.keys(hidden).sort(), ['eligible', 'reason', 'reasons', 'request_id', 'success']);
+  const listText = await (await get(as(raw, 'ali'), '/api/merchant/request-matches')).text();
+  const row = JSON.parse(listText).matches.find((m: { request_id: string }) => m.request_id === id);
+  assert.equal(row.title, '');
+  assert.equal(row.state, null);
+  assert.ok(!listText.includes('A bracket'), listText);
+
+  // A workshop that quoted on it keeps knowing what it quoted on.
+  raw.exec(`INSERT INTO community_offers (id,request_id,merchant_id,store_id,price_iqd,completion_days,state) VALUES ('off_ali','${id}','m1','s1',40000,2,'withdrawn')`);
+  const quoted = (await json(await get(as(raw, 'ali'), '/api/merchant/request-matches'))).matches.find((m: { request_id: string }) => m.request_id === id);
+  assert.equal(quoted.title, 'A bracket');
+  assert.equal(typeof (await json(await get(as(raw, 'ali'), `/api/merchant/workshop/requests/${id}/eligibility`))).revision, 'number');
+});

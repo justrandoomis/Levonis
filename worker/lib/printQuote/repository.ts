@@ -776,15 +776,27 @@ export async function loadAnalysis(
  * the ROUTE decides who may read it — mixing identity in here would defeat the
  * cache without adding any protection the route does not already provide.
  */
-export async function findCachedAnalysis(db: D1Database, fingerprint: string, nowIso: string): Promise<string | null> {
+/**
+ * WHOSE CACHE (security round 2026-12-02). A hit is looked for among the CALLER's own analyses only — the
+ * signed-in account's, or the guest's own token's — never anyone's. The lookup answered with the newest
+ * matching row of any user, and its id: the same file at the same settings handed a stranger another
+ * person's analysis id, and with it the questions that id answers elsewhere.
+ */
+export type AnalysisScope = { ownerId: string } | { guestTokenHash: string };
+
+export async function findCachedAnalysis(db: D1Database, fingerprint: string, nowIso: string, scope: AnalysisScope): Promise<string | null> {
+  const [who, value] =
+    'ownerId' in scope ? ['owner_id = ?', scope.ownerId] : ['owner_id IS NULL AND guest_token_hash = ?', scope.guestTokenHash];
+  if (!value) return null;
   const row = await db
     .prepare(
       `SELECT id FROM print_analyses
         WHERE fingerprint = ? AND state = 'complete' AND refusal IS NULL
           AND (expires_at IS NULL OR expires_at > ?)
+          AND ${who}
         ORDER BY created_at DESC LIMIT 1`
     )
-    .bind(fingerprint, nowIso)
+    .bind(fingerprint, nowIso, value)
     .first<Row>();
   return row ? str(row.id) : null;
 }

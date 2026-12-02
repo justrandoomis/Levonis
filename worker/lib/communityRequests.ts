@@ -71,6 +71,21 @@ export function onPublicBoard(r: RequestForAccess, now: string = nowIso()): bool
 }
 
 /**
+ * MAY THIS WORKSHOP KNOW WHAT THE REQUEST IS? (security round 2026-12-02) — as SQL over a request
+ * alias `r`, with the merchant id bound at `?<merchantParam>` and now at `?<nowParam>`. The request is on
+ * the public board (onPublicBoard, in SQL), or it is a direct request sent to this workshop, or the
+ * workshop has made an offer on it. A matcher verdict or an eligibility check about any other request
+ * says yes/no and why — never its title, state, revision or parts.
+ */
+export function merchantMaySeeRequestSql(merchantParam: number, nowParam: number): string {
+  return `(r.state <> 'draft' AND (
+      (r.visibility = 'public' AND r.state IN (${BOARD_STATES.map((s) => `'${s}'`).join(',')})
+        AND (r.expires_at IS NULL OR r.expires_at = '' OR r.expires_at > ?${nowParam}))
+      OR (r.visibility = 'direct' AND r.target_merchant_id = ?${merchantParam})
+      OR EXISTS (SELECT 1 FROM community_offers o WHERE o.request_id = r.id AND o.merchant_id = ?${merchantParam})))`;
+}
+
+/**
  * Is this user the merchant whose offer on this request was accepted — AND is
  * the job it became still live or completed (review F3)? A customer who
  * cancels, or an order refunded in full, takes the original file back: the

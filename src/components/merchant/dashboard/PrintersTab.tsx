@@ -128,8 +128,9 @@ interface PrefsResponse {
 
 interface MatchRow {
   request_id: string;
+  /** Empty, and `state` null, for a request this workshop may not see (security round 2026-12-02). */
   title: string;
-  state: string;
+  state: string | null;
   eligible: boolean;
   reject_reason: string;
   /** Every failing reason, in the W5-B codes (empty for a verdict from before W5-B). */
@@ -1669,7 +1670,7 @@ function MatchesPanel() {
                       href={`/requests/${encodeURIComponent(m.request_id)}`}
                       className="text-text-primary text-[12px] font-semibold truncate underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                     >
-                      {m.title}
+                      {m.title || loc('طلب غير معروض لك', 'A request not shown to you', 'داواکارییەک کە پیشانت نادرێت')}
                     </a>
                     <StatusChip tone={m.notified ? 'success' : 'neutral'} dot={false} className="shrink-0">
                       {m.notified
