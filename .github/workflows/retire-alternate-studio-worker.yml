@@ -76,6 +76,11 @@ env:
   SURVIVOR: levonis-studio-staging
   STUDIO_URL: https://studio.levonis-iq.com
 
+# Least privilege (security round 2026-12-02, DECISIONS row 384): the job token reads the
+# repository and nothing else. A job that needs more asks for it by name.
+permissions:
+  contents: read
+
 jobs:
   retire:
     runs-on: ubuntu-latest

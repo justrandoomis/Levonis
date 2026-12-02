@@ -18,6 +18,13 @@
 #   4. The keep-list is POSITIVE selection: the run aborts before deleting
 #      anything unless every named email exists on the live database as an
 #      admin account (the owner must never be locked out).
+#   5. THE REPOSITORY IS PUBLIC, and so are its run logs and artifacts
+#      (security round 2026-12-02): no email is printed in full, and the
+#      pre-wipe export is uploaded ENCRYPTED with the repository secret
+#      BACKUP_ARTIFACT_PASSPHRASE (AES-256, PBKDF2). Without that secret WIPE
+#      refuses before anything is read. Decrypt on your own computer:
+#        openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in pre-wipe-export.sql.enc \
+#          -out pre-wipe-export.sql -pass env:BACKUP_ARTIFACT_PASSPHRASE
 #
 # What SQL cannot clean, and is NOT touched here: product images already in
 # R2 (orphaned files, harmless), and the separate LEVO Studio database.
@@ -41,6 +48,11 @@ on:
 
 concurrency: staging-deploy
 
+# Least privilege (security round 2026-12-02, DECISIONS row 384): the job token reads the
+# repository and nothing else. A job that needs more asks for it by name.
+permissions:
+  contents: read
+
 jobs:
   wipe:
     runs-on: ubuntu-latest
@@ -49,12 +61,19 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
       - name: Check the confirmation
+        # Typed text reaches the script as data (env vars), never as script.
+        env:
+          MODE: ${{ github.event.inputs.mode }}
+          CONFIRM: ${{ github.event.inputs.confirm }}
+          BACKUP_ARTIFACT_PASSPHRASE: ${{ secrets.BACKUP_ARTIFACT_PASSPHRASE }}
         run: |
-          [ "${{ github.event.inputs.mode }}" = "LIST" ] && exit 0
-          [ "${{ github.event.inputs.mode }}" = "WIPE" ] \
+          [ "$MODE" = "LIST" ] && exit 0
+          [ "$MODE" = "WIPE" ] \
             || { echo "::error::mode must be LIST or WIPE"; exit 1; }
-          [ "${{ github.event.inputs.confirm }}" = "WIPE-LIVE-CONTENT" ] \
+          [ "$CONFIRM" = "WIPE-LIVE-CONTENT" ] \
             || { echo "::error::type WIPE-LIVE-CONTENT to confirm"; exit 1; }
+          [ "${#BACKUP_ARTIFACT_PASSPHRASE}" -ge 24 ] \
+            || { echo "::error::set the repository secret BACKUP_ARTIFACT_PASSPHRASE (24+ characters) first: the pre-wipe export is only ever uploaded encrypted"; exit 1; }
 
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -98,7 +117,7 @@ jobs:
         run: |
           set -e
           npx wrangler d1 execute levonis-db-staging --remote --json --command "SELECT username, email, created_at FROM users WHERE role='admin' ORDER BY created_at" \
-            | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); const rows=d[0].results; console.log('live admin accounts:', rows.length); for (const r of rows) console.log(' -', r.username, '|', r.email, '|', r.created_at)"
+            | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); const rows=d[0].results; const m=(v)=>{const t=String(v||''); const [a,b]=t.split('@'); return b ? a.slice(0,2)+'…@'+b.slice(0,1)+'…' : t.slice(0,2)+'…';}; console.log('live admin accounts:', rows.length, '(masked: this log is public)'); for (const r of rows) console.log(' -', m(r.username), '|', m(r.email), '|', String(r.created_at||'').slice(0,10))"
           echo "LIST mode: nothing was changed." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Stop here in LIST mode
@@ -109,9 +128,11 @@ jobs:
       # live database AS AN ADMIN, otherwise NOTHING is deleted.
       - name: Guard — every named admin exists on the live database
         if: github.event.inputs.mode == 'WIPE'
+        env:
+          KEEP: ${{ github.event.inputs.keep_admins }}
         run: |
           set -e
-          IFS=',' read -ra EMAILS <<< "${{ github.event.inputs.keep_admins }}"
+          IFS=',' read -ra EMAILS <<< "$KEEP"
           FOUND=0
           for raw in "${EMAILS[@]}"; do
             e=$(echo "$raw" | xargs)
@@ -123,7 +144,7 @@ jobs:
               echo " kept admin verified: ${e:0:3}…"
               FOUND=$((FOUND+1))
             else
-              echo "::error::'$e' is not a live admin account (found $N rows) — aborting before touching anything"
+              echo "::error::'${e:0:3}…' is not a live admin account (found $N rows) — aborting before touching anything"
               exit 1
             fi
           done
@@ -136,23 +157,34 @@ jobs:
           set -e
           npx wrangler d1 time-travel info levonis-db-staging 2>&1 | tee /tmp/tt.txt
           BM=$(grep -oE '[0-9a-f]{8}-[0-9a-f]{8}-[0-9a-f]{8}-[0-9a-f]{32}' /tmp/tt.txt | head -1 || true)
-          echo "bookmark=${BM:-see-log}" >> "$GITHUB_OUTPUT"
+          # No restore point, no wipe (the same rule as workflow 7's migrations).
+          [ -n "$BM" ] || { echo "::error::no Time Travel restore bookmark was returned — refusing to wipe"; exit 1; }
+          echo "bookmark=$BM" >> "$GITHUB_OUTPUT"
 
       # A second, independent recovery path next to Time Travel: the whole
       # pre-wipe database as a SQL dump, kept as a run artifact for 90 days.
-      # Money trails (ledgers, invoices, settlements, audit log) live in it.
-      - name: Export the full database BEFORE the wipe
+      # Money trails (ledgers, invoices, settlements, audit log), password and
+      # session hashes live in it — and artifacts of a public repository can
+      # be downloaded by anyone signed in to GitHub. So the plain dump never
+      # leaves the runner: only its encrypted copy is uploaded.
+      - name: Export the full database BEFORE the wipe (encrypted)
         if: github.event.inputs.mode == 'WIPE'
+        env:
+          BACKUP_ARTIFACT_PASSPHRASE: ${{ secrets.BACKUP_ARTIFACT_PASSPHRASE }}
         run: |
           set -e
           npx wrangler d1 export levonis-db-staging --remote --output /tmp/pre-wipe-export.sql
-          ls -la /tmp/pre-wipe-export.sql
           [ -s /tmp/pre-wipe-export.sql ] || { echo "::error::the pre-wipe export is empty — aborting"; exit 1; }
+          mkdir -p /tmp/sealed
+          openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -in /tmp/pre-wipe-export.sql \
+            -out /tmp/sealed/pre-wipe-export.sql.enc -pass env:BACKUP_ARTIFACT_PASSPHRASE
+          shred -u /tmp/pre-wipe-export.sql
+          ls -la /tmp/sealed/pre-wipe-export.sql.enc
       - uses: actions/upload-artifact@v4
         if: github.event.inputs.mode == 'WIPE'
         with:
           name: pre-wipe-export-${{ github.run_id }}
-          path: /tmp/pre-wipe-export.sql
+          path: /tmp/sealed/pre-wipe-export.sql.enc
           retention-days: 90
           if-no-files-found: error
 

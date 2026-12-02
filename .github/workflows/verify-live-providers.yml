@@ -31,6 +31,11 @@ name: 46 - Verify LIVE sign-in methods (read-only, 10 seconds)
 on:
   workflow_dispatch:
 
+# Least privilege (security round 2026-12-02, DECISIONS row 384): the job token reads the
+# repository and nothing else. A job that needs more asks for it by name.
+permissions:
+  contents: read
+
 jobs:
   verify:
     runs-on: ubuntu-latest

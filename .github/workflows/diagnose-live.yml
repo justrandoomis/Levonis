@@ -20,6 +20,11 @@ on:
         required: false
         default: 'levonis-iq.com'
 
+# Least privilege (security round 2026-12-02, DECISIONS row 384): the job token reads the
+# repository and nothing else. A job that needs more asks for it by name.
+permissions:
+  contents: read
+
 jobs:
   diagnose:
     runs-on: ubuntu-latest
@@ -262,8 +267,8 @@ jobs:
         run: |
           q() { npx wrangler d1 execute levonis-db-staging --remote --json --command "$1"; }
 
-          echo "── products whose selling price EQUALS their cost"
-          q "SELECT id, sku, name, price_iqd, product_cost_iqd
+          echo "── products whose selling price EQUALS their cost (ids only: cost never goes into this public log)"
+          q "SELECT id, sku
                FROM products
               WHERE product_cost_iqd IS NOT NULL
                 AND price_iqd = product_cost_iqd" \

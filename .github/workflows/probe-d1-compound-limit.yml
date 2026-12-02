@@ -10,6 +10,11 @@ name: 58 - Probe D1 compound SELECT limit (read-only)
 on:
   workflow_dispatch:
 
+# Least privilege (security round 2026-12-02, DECISIONS row 384): the job token reads the
+# repository and nothing else. A job that needs more asks for it by name.
+permissions:
+  contents: read
+
 jobs:
   probe:
     runs-on: ubuntu-latest

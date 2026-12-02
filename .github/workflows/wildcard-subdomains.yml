@@ -47,6 +47,11 @@ on:
 
 concurrency: cloudflare-wildcard
 
+# Least privilege (security round 2026-12-02, DECISIONS row 384): the job token reads the
+# repository and nothing else. A job that needs more asks for it by name.
+permissions:
+  contents: read
+
 jobs:
   wildcard:
     runs-on: ubuntu-latest

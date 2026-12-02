@@ -15,6 +15,11 @@ on:
         required: false
         default: '10'
 
+# Least privilege (security round 2026-12-02, DECISIONS row 384): the job token reads the
+# repository and nothing else. A job that needs more asks for it by name.
+permissions:
+  contents: read
+
 jobs:
   diagnose:
     runs-on: ubuntu-latest
@@ -44,7 +49,7 @@ jobs:
             SELECT substr(t.user_id, -6) AS acct, substr(t.id, -6) AS tx, t.status, t.amount AS cents,
                    t.amount_iqd, t.exchange_rate_snapshot AS tx_rate,
                    m.declared_amount_iqd AS declared, m.exchange_rate_snapshot AS meta_rate,
-                   (m.tx_id IS NOT NULL) AS has_meta, t.created_at, t.decided_at, t.created_by
+                   (m.tx_id IS NOT NULL) AS has_meta, t.created_at, t.decided_at, substr(t.created_by, -6) AS created_by
               FROM wallet_transactions t
               LEFT JOIN wallet_deposit_meta m ON m.tx_id = t.id
              WHERE t.type = 'deposit' AND t.currency = 'USD'

@@ -37,6 +37,11 @@ on:
         required: false
         default: '30'
 
+# Least privilege (security round 2026-12-02, DECISIONS row 384): the job token reads the
+# repository and nothing else. A job that needs more asks for it by name.
+permissions:
+  contents: read
+
 jobs:
   diagnose:
     runs-on: ubuntu-latest
@@ -46,6 +51,12 @@ jobs:
       ORDER_ID: ${{ github.event.inputs.order_id }}
       DAYS: ${{ github.event.inputs.days || '30' }}
     steps:
+      # Both inputs are pasted into SQL below: only an id-shaped order id and a
+      # whole number of days get that far (security round 2026-12-02).
+      - name: Check the inputs
+        run: |
+          [[ "$DAYS" =~ ^[0-9]{1,4}$ ]] || { echo "::error::days is a whole number"; exit 1; }
+          [ -z "$ORDER_ID" ] || [[ "$ORDER_ID" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || { echo "::error::order_id is an order id (letters, digits, _ and -)"; exit 1; }
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
@@ -83,7 +94,7 @@ jobs:
         run: |
           q() { npx wrangler d1 execute levonis-db-staging --remote --json --command "$1"; }
           echo "── free delivery in the last $DAYS days, newest first"
-          q "SELECT id, created_at, user_id,
+          q "SELECT id, created_at, substr(user_id, -6) AS user_tail,
                     membership_tier_snapshot AS tier,
                     delivery_method_id AS method,
                     delivery_waived, referral_delivery_waived,
@@ -105,7 +116,7 @@ jobs:
           echo "── orders priced as tier 'free' that still paid nothing for delivery"
           echo "   (if the referral column is 1, the printer referral reward did it —"
           echo "    membershipOps.ts:239 — and no membership was involved at all)"
-          q "SELECT id, created_at, user_id, membership_tier_snapshot AS tier,
+          q "SELECT id, created_at, substr(user_id, -6) AS user_tail, membership_tier_snapshot AS tier,
                     delivery_method_id AS method, delivery_waived, referral_delivery_waived,
                     shipping_before_benefit_iqd AS before_iqd, shipping_iqd AS charged_iqd,
                     total_iqd
@@ -160,7 +171,7 @@ jobs:
           q "SELECT COUNT(*) AS spent FROM referral_rewards WHERE campaign = 'printer'" \
             | jq -r '.[0].results[0] | "rewards already spent: \(.spent)"'
           echo "── orders that used it"
-          q "SELECT id, created_at, user_id, shipping_before_benefit_iqd AS before_iqd, shipping_iqd AS charged_iqd
+          q "SELECT id, created_at, substr(user_id, -6) AS user_tail, shipping_before_benefit_iqd AS before_iqd, shipping_iqd AS charged_iqd
                FROM orders WHERE referral_delivery_waived = 1
               ORDER BY created_at DESC LIMIT 20" \
             | jq -r '.[0].results[] | "\(.created_at)  \(.id)  \(.before_iqd) → \(.charged_iqd)"'
@@ -171,7 +182,7 @@ jobs:
         run: |
           q() { npx wrangler d1 execute levonis-db-staging --remote --json --command "$1"; }
           echo "── the order row"
-          q "SELECT id, created_at, user_id, status, membership_tier_snapshot, delivery_method_id,
+          q "SELECT id, created_at, substr(user_id, -6) AS user_tail, status, membership_tier_snapshot, delivery_method_id,
                     delivery_waived, referral_delivery_waived, benefit_version_id,
                     merchandise_iqd, shipping_before_benefit_iqd, shipping_benefit_iqd, shipping_iqd,
                     membership_discount_iqd, total_iqd
