@@ -50,8 +50,22 @@ export function securityHeaders() {
     if (!c.res.headers.has('Content-Security-Policy')) {
       c.header('Content-Security-Policy', spaCsp());
     }
+    // AN API ANSWER IS FOR THIS SITE'S OWN PAGES (security round, DECISIONS
+    // row 384): no other site may pull one in as a script, an image or a
+    // frame and have the browser hand it the bytes. `same-site`, so every
+    // store subdomain and Studio keep reading it; CORS fetches are not
+    // affected by it at all. The public API is meant for other sites
+    // (CORS `*`, docs/PUBLIC_API.md) and keeps no such header; `/files/*`
+    // (product pictures a merchant may show anywhere) is not an API answer.
+    const path = c.req.path;
+    if (path.startsWith('/api/') && !path.startsWith(PUBLIC_API_PREFIX) && !c.res.headers.has('Cross-Origin-Resource-Policy')) {
+      c.header('Cross-Origin-Resource-Policy', API_RESOURCE_POLICY);
+    }
   };
 }
+
+export const API_RESOURCE_POLICY = 'same-site';
+const PUBLIC_API_PREFIX = '/api/public/';
 
 /**
  * Refuses a route on every host but the platform's own — the guard that makes
