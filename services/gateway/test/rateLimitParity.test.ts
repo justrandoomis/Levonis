@@ -25,6 +25,8 @@ import { coreMounts, coreRateLimitCalls, countRateLimitCalls } from './_harness'
 const DYNAMIC_LIMITS: Record<string, string> = {
   'farm-mutate':
     'the limit is admin_settings.printerFarmConfig.limits.mutations_per_hour — a PER-HOUR budget, so any per-minute gateway class is looser by construction; /api/farm is the `user` class at 5/s',
+  'otp-start-${channel}-day':
+    'the limit is OTP_CODES_PER_DESTINATION_DAY (10) — a PER-DAY budget keyed by the code\'s destination, not the caller\'s address (security round, DECISIONS row 384), so any per-minute gateway class is looser by construction',
 };
 
 /**
