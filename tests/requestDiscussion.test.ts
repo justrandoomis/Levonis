@@ -443,3 +443,26 @@ test('a page of the discussion is two round trips after the gate for everyone, a
   assert.equal(next.total, null, 'a later page does not count the thread again');
   assert.equal(waves.counts.sqls.some((q) => /COUNT\(\*\)/i.test(q)), false, 'a later page counts the thread again');
 });
+
+test('security round 2026-12-02: a board reader never learns who the customer is from an answer — the customer, staff and the customer\'s own view still do', async () => {
+  const raw = seed();
+  const id = await published(raw);
+  raw.exec(`UPDATE users SET username = 'sara_handle', creator_public = 1 WHERE id = 'buyer'`);
+  const question = (await json(await post(as(raw, ALI), comments(id), { kind: 'merchant_question', body: 'Supports removed?' }))).comment.id as string;
+  assert.equal((await post(as(raw, BUYER), comments(id), { kind: 'customer_answer', body: 'Yes please, sand it lightly.', parent_id: question })).status, 201);
+
+  for (const reader of [null, NOUR, ALI]) {
+    const res = await get(as(raw, reader), comments(id));
+    assert.equal(res.status, 200);
+    const text = await res.text();
+    const answer = (JSON.parse(text).comments as Array<{ kind: string; author: Record<string, unknown> }>).find((c) => c.kind === 'customer_answer')!;
+    assert.deepEqual(answer.author, { id: '', name: '', username: null, role: 'customer' }, `reader ${reader?.id ?? 'guest'}`);
+    assert.ok(!text.includes('Sara') && !text.includes('"buyer"') && !text.includes('sara_handle'), `reader ${reader?.id ?? 'guest'}`);
+  }
+  for (const reader of [BUYER, BOSS]) {
+    const page = await json(await get(as(raw, reader), comments(id)));
+    const answer = (page.comments as Array<{ kind: string; author: { id: string; name: string } }>).find((c) => c.kind === 'customer_answer')!;
+    assert.equal(answer.author.id, 'buyer');
+    assert.equal(answer.author.name, 'Sara');
+  }
+});

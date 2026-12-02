@@ -155,9 +155,16 @@ const COMMENT_FROM = `FROM community_request_comments c
        LEFT JOIN users u ON u.id = c.author_id`;
 
 /** One row as the page reads it. A system row has no author and a decoded `system`. */
-function commentPublic(row: Record<string, unknown>, viewer: SessionUser | null | undefined) {
+function commentPublic(row: Record<string, unknown>, viewer: SessionUser | null | undefined, access?: Access) {
   const kind = String(row.kind) as CommentKind;
   const mine = !!viewer && viewer.id === row.author_id;
+  /**
+   * THE BOARD NEVER NAMES THE REQUEST'S CUSTOMER (security round 2026-12-02). The board card strips the
+   * customer's name and account (`publicRequest`, acceptance 34 / GAP-MAP 62), but the moment the customer
+   * answered a question here every board reader — a guest included — read their name and account id
+   * under it. A reader who is not a party sees «the customer» (the role) and nothing that identifies them.
+   */
+  const anonymousCustomer = access === 'board' && Number(row.a_customer) === 1 && !mine;
   if (kind === 'system_update') {
     const decoded = safeParse<{ code?: string; meta?: Record<string, unknown> }>(row.body, {}) ?? {};
     return {
@@ -182,8 +189,8 @@ function commentPublic(row: Record<string, unknown>, viewer: SessionUser | null 
     state: String(row.state) as 'visible' | 'hidden',
     created_at: String(row.created_at),
     author: {
-      id: String(row.author_id ?? ''),
-      name: String(row.a_name ?? ''),
+      id: anonymousCustomer ? '' : String(row.author_id ?? ''),
+      name: anonymousCustomer ? '' : String(row.a_name ?? ''),
       /**
        * CLOSED PAGES ARE CLOSED FROM EVERY SIDE (D4; the comment door's own
        * rule, communitySocial.ts `commentPublic`): the handle is a way to a
@@ -192,7 +199,7 @@ function commentPublic(row: Record<string, unknown>, viewer: SessionUser | null 
        * Everyone else is their name alone, to every reader, a guest included.
        */
       username:
-        Number(row.a_public ?? 0) === 1 || Number(row.a_merchant ?? 0) === 1 ? ((row.a_username as string | null) ?? null) : null,
+        !anonymousCustomer && (Number(row.a_public ?? 0) === 1 || Number(row.a_merchant ?? 0) === 1) ? ((row.a_username as string | null) ?? null) : null,
       /** The customer of this request, a workshop, or a member of the community. */
       role: Number(row.a_customer) === 1 ? ('customer' as const) : Number(row.a_merchant) === 1 ? ('merchant' as const) : ('member' as const),
     },
@@ -310,7 +317,7 @@ requestDiscussionRoutes.get('/requests/:id/comments', requireCommunityOpen, asyn
   c.header('Cache-Control', 'private, no-store');
   return c.json({
     success: true,
-    comments: results.map((row) => commentPublic(row, viewer)),
+    comments: results.map((row) => commentPublic(row, viewer, access)),
     next_cursor,
     /** The first page carries the count; a later page null (it is the same thread). */
     total: total ? Number(total.n ?? 0) : null,

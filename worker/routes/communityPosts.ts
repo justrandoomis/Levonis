@@ -835,7 +835,16 @@ async function checkLinks(env: Env, userId: string, input: Partial<PostInput>, c
       consent = 'pending';
       customerToAsk = job.customer_id;
     }
-    if (orderId && !requestId) input.request_id = (job as { request_id?: string }).request_id ?? null;
+    // AN ORDER NAMES ITS OWN REQUEST (security round 2026-12-02). Only the order was checked when both
+    // were sent, and the request id was stored as given — while the consent door reads the REQUEST's
+    // customer first (`consentPartyOf`). A workshop could name a stranger's request beside its own
+    // order: that stranger became the «customer» asked to consent and could open the pending piece,
+    // while the real customer could not. The request is the order's, or the link is refused.
+    if (orderId) {
+      const ordersRequest = (job as { request_id?: string | null }).request_id ?? null;
+      if (requestId && requestId !== ordersRequest) throw badRequest('That job is not one of yours', 'POST_LINK_NOT_OWNED');
+      input.request_id = ordersRequest;
+    }
   }
   return { consent, customerToAsk };
 }

@@ -390,3 +390,25 @@ test('a published project keeps its promises: no last picture removed, no custom
   // Usernames are looked up as stored: lowercase.
   assert.equal((await get(as(raw, null), '/api/community/creators/ALI')).status, 200);
 });
+
+test('security round 2026-12-02: a piece linked to an order carries THAT order\'s request — a stranger\'s request beside it is refused, so the stranger is never the consent party', async () => {
+  const raw = seed();
+  raw.exec(`
+    INSERT INTO community_orders (id,request_id,offer_id,customer_id,merchant_id,store_id,state,price_iqd,platform_fee_iqd,merchant_receivable_iqd)
+      VALUES ('co_ali','req_eve','off_ali','eve','m_ali','s_ali','completed',40000,2000,38000);
+    INSERT INTO community_requests (id,customer_id,title,description,status,state,visibility) VALUES
+      ('req_sara','sara','Sara''s own job','Private part','open','open','public');
+  `);
+  const base = { ...PROJECT, title: 'A stand we made', media: [{ key: 'merchants/ali/public/w1.webp', kind: 'image' }], store_id: 's_ali', community_order_id: 'co_ali' };
+  const mixed = await post(as(raw, ALI), '/api/community/posts', { ...base, request_id: 'req_sara' });
+  assert.equal(mixed.status, 400, JSON.stringify(await json(mixed.clone())));
+  assert.equal((await json(mixed)).code, 'POST_LINK_NOT_OWNED');
+  assert.equal(count(raw, "SELECT COUNT(*) AS n FROM user_notifications WHERE user_id = 'sara' AND kind = 'portfolio_consent'"), 0);
+
+  // The order alone: its own request is filled in, and its own customer is asked.
+  const ok = await post(as(raw, ALI), '/api/community/posts', base);
+  assert.equal(ok.status, 201, JSON.stringify(await json(ok.clone())));
+  const id = (await json(ok)).post.id as string;
+  assert.equal(row<{ request_id: string }>(raw, 'SELECT request_id FROM community_posts WHERE id = ?', id)!.request_id, 'req_eve');
+  assert.equal(count(raw, "SELECT COUNT(*) AS n FROM user_notifications WHERE user_id = 'eve' AND kind = 'portfolio_consent'"), 1);
+});
