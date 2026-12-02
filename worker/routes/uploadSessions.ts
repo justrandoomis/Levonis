@@ -50,7 +50,7 @@ import {
   zipWithinBounds,
 } from '../lib/attachments';
 import { mp4IsFastStart, sniffStoredMp4, sniffVideo } from '../lib/videoSniff';
-import { rasterDimensions } from '../lib/imageMetadata';
+import { rasterDimensions, stripCustomerMediaMetadata } from '../lib/imageMetadata';
 import { analyseModel, type ModelAnalysis } from '../lib/modelGeometry';
 import { MEASURE_MAX_BYTES, afterRequestFileAdded, insertRequestFile, outliveClient } from '../lib/requestFileHooks';
 import { waitUntilFrom } from '../lib/eventBus';
@@ -73,6 +73,9 @@ import {
 
 /** The head and the tail read for sniffing: enough for every magic number, a JPEG's SOF and a ZIP's end record plus its longest comment. */
 const HEAD_BYTES = 64 * 1024;
+/** The pictures whose metadata `complete` removes, and how large a one it reads back to do it. */
+const STRIPPED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const STRIP_READ_MAX_BYTES = 32 * 1024 * 1024;
 /** A central directory of 2 000 entries with long names fits in a fraction of this. */
 const CENTRAL_DIRECTORY_CAP = 4 * MiB;
 /** A glTF's JSON is parsed whole, so it has a ceiling of its own. */
@@ -699,6 +702,31 @@ uploadSessionRoutes.post('/:id/complete', async (c) => {
     throw error;
   }
 
+  // A PHOTO LARGER THAN THE WHOLE-BODY DOOR TAKES IS STILL A PHOTO OF A ROOM.
+  // This door stored the assembled bytes as they came — a phone's JPEG with
+  // its GPS position on a public post, or on a request every workshop on the
+  // board reads. A picture is read back once, its location and camera
+  // metadata removed (worker/lib/imageMetadata.ts), and written over itself
+  // when anything was removed; the ledger records what is actually stored.
+  // A failure here keeps the upload (it is logged): the metadata is the risk,
+  // not the file. Security round, DECISIONS row 384.
+  let storedBytes = s.declared_bytes;
+  let storedSha = s.sha256;
+  if (STRIPPED_IMAGE_MIMES.has(verdict.mime) && s.declared_bytes <= STRIP_READ_MAX_BYTES) {
+    try {
+      const original = await readRange(c.env, visibility, s.object_key, 0, s.declared_bytes);
+      const clean = stripCustomerMediaMetadata(original, verdict.mime);
+      if (clean !== original) {
+        const head = await mediaBucket(c.env, visibility).head(s.object_key);
+        await mediaBucket(c.env, visibility).put(s.object_key, clean, head?.httpMetadata ? { httpMetadata: head.httpMetadata } : undefined);
+        storedBytes = clean.byteLength;
+        storedSha = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', clean)));
+      }
+    } catch (error) {
+      console.error('upload session: metadata strip failed — stored as uploaded', s.object_key, error instanceof Error ? error.message : String(error));
+    }
+  }
+
   const domain = s.object_key.split('/')[0] as MediaDomain;
   const originalName = safeFileName(s.file_name, verdict.ext);
   const ledger = c.env.DB.prepare(
@@ -711,8 +739,8 @@ uploadSessionRoutes.post('/:id/complete', async (c) => {
        sha256 = excluded.sha256, purpose = excluded.purpose, deleted_at = NULL`
   )
     .bind(
-      s.object_key, visibility, domain, s.owner_id, s.entity_id || s.owner_id, verdict.mime, s.declared_bytes,
-      verdict.width, verdict.height, originalName, s.sha256, s.purpose
+      s.object_key, visibility, domain, s.owner_id, s.entity_id || s.owner_id, verdict.mime, storedBytes,
+      verdict.width, verdict.height, originalName, storedSha, s.purpose
     );
 
   // A request answers with its FILE ROW, the way the marketplace route does,
@@ -732,7 +760,7 @@ uploadSessionRoutes.post('/:id/complete', async (c) => {
       key: s.object_key,
       name: originalName,
       mime: verdict.mime,
-      bytes: s.declared_bytes,
+      bytes: storedBytes,
       kind,
     };
     try {
@@ -763,7 +791,7 @@ uploadSessionRoutes.post('/:id/complete', async (c) => {
       id: added.id,
       file_name: originalName,
       content_type: verdict.mime,
-      size_bytes: s.declared_bytes,
+      size_bytes: storedBytes,
       kind,
       inline: verdict.mime.startsWith('image/'),
       url: requestFileUrl(s.entity_id, added.id),
@@ -781,7 +809,7 @@ uploadSessionRoutes.post('/:id/complete', async (c) => {
     url: file ? String(file.url) : `/files/${s.object_key}`,
     visibility,
     mime: verdict.mime,
-    bytes: s.declared_bytes,
+    bytes: storedBytes,
     sha256: s.sha256,
     width: verdict.width,
     height: verdict.height,

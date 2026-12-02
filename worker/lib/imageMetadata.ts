@@ -123,3 +123,202 @@ export function stripWebpMetadata(bytes: Uint8Array): Uint8Array {
   out[20] &= ~(0x08 | 0x04);
   return out;
 }
+
+/**
+ * A CUSTOMER'S PHOTO SAYS NOTHING ABOUT WHERE IT WAS TAKEN — WHATEVER ITS
+ * FORMAT, WHOEVER MAY READ IT (security round 2026-12-02, DECISIONS row 384).
+ *
+ * The converter re-encodes JPEG and PNG to WebP, which leaves no metadata —
+ * but only on the doors that convert, only when the Images binding answers,
+ * and never on the resumable session door, the request board's files or a
+ * phone video. A phone JPEG carries the GPS position of the room it was taken
+ * in; it reached other customers (community posts, published reviews) and
+ * workshops on the request board byte for byte.
+ *
+ * These are pure, header-only rewrites (no pixel is decoded):
+ *   - JPEG: the Exif block is replaced by a 26-byte one holding only the
+ *     Orientation (so a portrait photo still stands up); XMP, IPTC/Photoshop
+ *     and comments are dropped; everything after the main picture's end
+ *     marker (a phone's secondary pictures — depth maps, HDR gain maps — each
+ *     with its own Exif) is cut, with the MPF index that pointed at them.
+ *   - PNG: the eXIf, tEXt, iTXt, zTXt and tIME chunks are dropped.
+ *   - WebP: `stripWebpMetadata` above.
+ *   - MP4 / QuickTime: the `udta` and `meta` boxes of the movie and of each
+ *     track (where a phone writes ©xyz / ISO 6709 location, make, model and
+ *     time) become zero-filled `free` boxes — same length, so no sample offset
+ *     moves and every player skips them.
+ * Anything malformed comes back unchanged (the upload's own sniffing already
+ * decided what it is; a picture that cannot be parsed here is not refused).
+ */
+export function stripJpegMetadata(bytes: Uint8Array): Uint8Array {
+  if (bytes.byteLength < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return bytes;
+  const parts: Uint8Array[] = [bytes.subarray(0, 2)];
+  let changed = false;
+  let i = 2;
+  for (;;) {
+    if (i + 4 > bytes.length || bytes[i] !== 0xff) return bytes;
+    const marker = bytes[i + 1];
+    if (marker === 0xff) {
+      i += 1; // fill byte
+      continue;
+    }
+    if (marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) return bytes;
+    const length = u16be(bytes, i + 2);
+    if (length < 2 || i + 2 + length > bytes.length) return bytes;
+    const payload = bytes.subarray(i + 4, i + 2 + length);
+    if (marker === 0xda) {
+      // Start of scan: copy through to the main picture's EOI and stop there.
+      const end = jpegMainEnd(bytes, i + 2 + length);
+      if (end < 0) return bytes;
+      parts.push(bytes.subarray(i, end));
+      if (end < bytes.length) changed = true;
+      break;
+    }
+    const isApp1 = marker === 0xe1;
+    if (isApp1 && startsWithAscii(payload, 'Exif\0\0')) {
+      const orientation = exifOrientation(payload.subarray(6));
+      if (orientation && orientation !== 1) parts.push(minimalExif(orientation));
+      changed = true;
+    } else if (isApp1 || marker === 0xed || marker === 0xfe || (marker === 0xe2 && startsWithAscii(payload, 'MPF\0'))) {
+      // XMP / extended XMP / any other APP1, Photoshop-IPTC, comment, the MPF index.
+      changed = true;
+    } else {
+      parts.push(bytes.subarray(i, i + 2 + length));
+    }
+    i += 2 + length;
+  }
+  if (!changed) return bytes;
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
+  let w = 0;
+  for (const p of parts) {
+    out.set(p, w);
+    w += p.byteLength;
+  }
+  return out;
+}
+
+/** The index just past the main picture's EOI, scanning entropy-coded data from `from`; -1 if none.
+ *  Inside a scan 0xFF is followed by 0x00 (stuffing) or a marker; the first EOI ends the main picture. */
+function jpegMainEnd(bytes: Uint8Array, from: number): number {
+  for (let i = from; i + 1 < bytes.length; i++) {
+    if (bytes[i] === 0xff && bytes[i + 1] === 0xd9) return i + 2;
+  }
+  return -1;
+}
+
+function startsWithAscii(b: Uint8Array, s: string): boolean {
+  if (b.byteLength < s.length) return false;
+  for (let k = 0; k < s.length; k++) if (b[k] !== s.charCodeAt(k)) return false;
+  return true;
+}
+
+/** Orientation (tag 0x0112, IFD0) from a TIFF block, or null. */
+function exifOrientation(tiff: Uint8Array): number | null {
+  if (tiff.byteLength < 8) return null;
+  const le = tiff[0] === 0x49 && tiff[1] === 0x49;
+  const be = tiff[0] === 0x4d && tiff[1] === 0x4d;
+  if (!le && !be) return null;
+  const r16 = (o: number) => (le ? u16le(tiff, o) : u16be(tiff, o));
+  const r32 = (o: number) => (le ? u32le(tiff, o) : u32be(tiff, o));
+  const ifd = r32(4);
+  if (ifd + 2 > tiff.byteLength) return null;
+  const count = r16(ifd);
+  for (let k = 0; k < count; k++) {
+    const e = ifd + 2 + k * 12;
+    if (e + 12 > tiff.byteLength) return null;
+    if (r16(e) === 0x0112 && r16(e + 2) === 3) {
+      const v = r16(e + 8);
+      return v >= 1 && v <= 8 ? v : null;
+    }
+  }
+  return null;
+}
+
+/** An APP1 Exif segment holding one tag, Orientation: FFE1, length 34, "Exif\0\0", big-endian TIFF, one IFD0 entry. */
+function minimalExif(orientation: number): Uint8Array {
+  return Uint8Array.from([
+    0xff, 0xe1, 0x00, 0x22,
+    0x45, 0x78, 0x69, 0x66, 0x00, 0x00,
+    0x4d, 0x4d, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x08,
+    0x00, 0x01,
+    0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, orientation & 0xff, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00,
+  ]);
+}
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const PNG_DROPPED = new Set(['eXIf', 'tEXt', 'iTXt', 'zTXt', 'tIME']);
+
+export function stripPngMetadata(bytes: Uint8Array): Uint8Array {
+  if (bytes.byteLength < 8 || PNG_SIGNATURE.some((v, k) => bytes[k] !== v)) return bytes;
+  const keep: Array<[number, number]> = [[0, 8]];
+  let dropped = false;
+  for (let at = 8; at < bytes.byteLength; ) {
+    if (at + 12 > bytes.byteLength) return bytes;
+    const next = at + 12 + u32be(bytes, at);
+    if (next > bytes.byteLength) return bytes;
+    const type = fourcc(bytes, at + 4);
+    if (PNG_DROPPED.has(type)) dropped = true;
+    else keep.push([at, next]);
+    at = next;
+    if (type === 'IEND') break;
+  }
+  if (!dropped) return bytes;
+  const out = new Uint8Array(keep.reduce((n, [a, b]) => n + (b - a), 0));
+  let w = 0;
+  for (const [a, b] of keep) {
+    out.set(bytes.subarray(a, b), w);
+    w += b - a;
+  }
+  return out;
+}
+
+/** Renames the movie's and each track's `udta` / `meta` boxes to `free` and zeroes them, in a copy; the length never changes. */
+export function stripMp4Metadata(bytes: Uint8Array): Uint8Array {
+  if (bytes.byteLength < 16 || fourcc(bytes, 4) !== 'ftyp') return bytes;
+  let out: Uint8Array | null = null;
+  const walk = (start: number, end: number, depth: number): boolean => {
+    for (let at = start; at < end; ) {
+      if (at + 8 > end) return false;
+      let size = u32be(bytes, at);
+      let header = 8;
+      if (size === 1) {
+        if (at + 16 > end || u32be(bytes, at + 8) !== 0) return false; // a box past 4 GiB is not a file this site stores
+        size = u32be(bytes, at + 12);
+        header = 16;
+      } else if (size === 0) {
+        size = end - at;
+      }
+      if (size < header || at + size > end) return false;
+      const type = fourcc(bytes, at + 4);
+      if (depth > 0 && (type === 'udta' || type === 'meta')) {
+        out ??= bytes.slice();
+        out.set([0x66, 0x72, 0x65, 0x65], at + 4); // 'free'
+        out.fill(0, at + header, at + size); // and nothing left inside it to read
+      } else if ((depth === 0 && type === 'moov') || (depth === 1 && type === 'trak')) {
+        if (!walk(at + header, at + size, depth + 1)) return false;
+      }
+      at += size;
+    }
+    return true;
+  };
+  if (!walk(0, bytes.byteLength, 0)) return bytes;
+  return out ?? bytes;
+}
+
+/** The one call the customer upload doors make on the bytes they are about to store. */
+export function stripCustomerMediaMetadata(bytes: Uint8Array, mime: string): Uint8Array {
+  switch (mime) {
+    case 'image/jpeg':
+      return stripJpegMetadata(bytes);
+    case 'image/png':
+      return stripPngMetadata(bytes);
+    case 'image/webp':
+      return stripWebpMetadata(bytes);
+    case 'video/mp4':
+    case 'video/quicktime':
+      return stripMp4Metadata(bytes);
+    default:
+      return bytes;
+  }
+}

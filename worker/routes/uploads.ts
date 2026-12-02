@@ -21,7 +21,7 @@ import { newId } from '../lib/crypto';
 import { rateLimit } from '../lib/ratelimit';
 import { canHandleDisputes } from '../lib/staffCapabilities';
 import { recordStaffChatFileRead } from './chats';
-import { avifDimensions, rasterDimensions, stripWebpMetadata, validRasterDimensions } from '../lib/imageMetadata';
+import { avifDimensions, rasterDimensions, stripCustomerMediaMetadata, validRasterDimensions } from '../lib/imageMetadata';
 import { mp4IsFastStart, sniffVideo } from '../lib/videoSniff';
 import { getSetting, type UploadLimits } from '../lib/settings';
 import {
@@ -621,10 +621,13 @@ uploadRoutes.post('/', async (c) => {
   // this route was changed to stop telling.
   const key = buildMediaKey({ ...target, kind: target.keyKind, extension: storedExt, objectId: newId() });
   const cacheControl = target.visibility === 'public' ? 'public, max-age=31536000, immutable' : 'private, max-age=300';
-  // A WebP that arrived as WebP is stored as it came — without its EXIF and
-  // XMP chunks when anyone may read it: a phone's GPS position on a public
-  // post is the customer's address (worker/lib/imageMetadata.ts).
-  if (target.visibility === 'public' && storedMime === 'image/webp') buf = stripWebpMetadata(buf);
+  // Whatever is stored is stored without where and when it was taken: a
+  // phone's GPS position on a public post is the customer's address, and on a
+  // chat picture it is handed to the other party. Every format the converter
+  // did not re-encode (WebP, a JPEG when the Images binding is away, a phone
+  // video's location boxes), every visibility (worker/lib/imageMetadata.ts
+  // `stripCustomerMediaMetadata`; security round, DECISIONS row 384).
+  buf = stripCustomerMediaMetadata(buf, storedMime);
 
   // The per-purpose quota (§9.4 `uploadQuotas`: a maker's posts may hold 2 GiB
   // of live files), counted on the bytes that will actually be stored.

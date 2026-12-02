@@ -75,6 +75,7 @@ import {
   notifyCustomOrderStarted,
 } from '../lib/customOrderNotify';
 import { deleteMediaObject, getMediaObject, headMediaObject, isSafeMediaKey, putMediaObject } from '../lib/mediaStorage';
+import { stripCustomerMediaMetadata } from '../lib/imageMetadata';
 import {
   REQUEST_OPEN_STATES,
   canMoveRequest,
@@ -574,7 +575,7 @@ marketplaceRoutes.post('/requests/:id/files', requireAuth, async (c) => {
     });
   }
 
-  const buf = new Uint8Array(await file.arrayBuffer());
+  let buf = new Uint8Array(await file.arrayBuffer());
   const kind = named ? classifyRequestFile(buf, file.name) : classifyUnnamedRequestFile(buf);
   const declared = canonicalExtension(declaredExt);
   if (!kind) {
@@ -603,6 +604,10 @@ marketplaceRoutes.post('/requests/:id/files', requireAuth, async (c) => {
     });
   }
 
+  // Every eligible workshop on the board reads a request's reference photos:
+  // they leave without the customer's GPS position and camera data
+  // (worker/lib/imageMetadata.ts; security round, DECISIONS row 384).
+  buf = stripCustomerMediaMetadata(buf, kind.mime);
   const key = attachmentKey(user.id, kind.ext);
   await putMediaObject(
     c.env,

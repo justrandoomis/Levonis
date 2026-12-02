@@ -1,6 +1,7 @@
 import type { Env } from './types';
 import { convertToWebp, extensionFor, isConvertibleToWebp, variantSourceMime } from './imageConvert';
 import { deleteVariantsIn } from './variantKeys';
+import { stripCustomerMediaMetadata } from './imageMetadata';
 
 export type MediaVisibility = 'public' | 'private';
 export type MediaDomain =
@@ -549,6 +550,11 @@ export async function storeMedia(
     // convertible formats ever widens without this call site being told.
 
   }
+  // The four customer doors that come here (reviews, KYC, warranty claims,
+  // merchant applications) store a WebP, an unconverted JPEG or a phone video
+  // as it came: without its location and camera metadata from now on
+  // (worker/lib/imageMetadata.ts; security round, DECISIONS row 384).
+  bytes = stripCustomerMediaMetadata(bytes, mime);
 
   const key = buildMediaKey({
     visibility: input.placement.visibility,
