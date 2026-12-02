@@ -102,6 +102,7 @@ import {
 import { DEFAULT_PRICING } from '../lib/printPricing';
 import { fromEngineB } from '../lib/printEstimate';
 import { DEFAULT_LINK_PROVIDERS, parseModelLink, resolveModelLink, type LinkProviderConfig } from '../lib/externalModels';
+import { chargeAnonymousUpload } from '../lib/anonymousUploadBudget';
 
 export const printQuoteRoutes = new Hono<AppContext>();
 
@@ -439,6 +440,10 @@ printQuoteRoutes.post('/uploads', async (c) => {
   const guestToken = str(form.get('guest_token'), 'guest_token', { max: 80, required: false });
   if (!user && !guestToken) throw badRequest('A guest analysis needs a guest token', 'GUEST_TOKEN_REQUIRED');
   const guest = user ? null : await guestHash(guestToken);
+  // A guest's file is charged to the shop's daily guest budget before it is
+  // written (worker/lib/anonymousUploadBudget.ts): the per-address limit above
+  // does not hold against rotating addresses. Signed-in uploads are not counted.
+  if (!user) await chargeAnonymousUpload(c.env.DB, buf.byteLength);
 
   // `entityId` has to satisfy buildMediaKey's segment regex, and a guest hash
   // is hex, so both branches are safe without further escaping.

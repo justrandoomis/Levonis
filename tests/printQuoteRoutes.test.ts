@@ -834,3 +834,46 @@ test('a merchant on the platform file calculator reads the platform price: no co
     assert.equal(named.estimate.price_iqd, named.quote.price_iqd);
   }
 });
+
+// Security round 2026-12-02 (DECISIONS row 384): the per-address limit does not hold against rotating addresses.
+test('guest uploads share one shop-wide daily budget (files and bytes), charged before R2; a signed-in upload is never counted', async () => {
+  const { ANON_UPLOAD_DAILY_FILES, ANON_UPLOAD_DAILY_BYTES, baghdadDayStart } = await import('../worker/lib/anonymousUploadBudget');
+  const raw = freshDb();
+  seedUser(raw, 'u1');
+  const puts: string[] = [];
+  const bucket = { put: async (key: string) => { puts.push(key); return {}; }, get: async () => null, head: async () => null, delete: async () => undefined };
+  const env = { env: { R2_PRIVATE: bucket, R2_PUBLIC: bucket, BUCKET: bucket } };
+  const guest = stubApp(asD1(raw), null, mount, env);
+  const counter = (key: string) => Number(row<{ count: number }>(raw, 'SELECT count FROM rate_limits WHERE key = ?', key)?.count ?? 0);
+
+  const ok = await upload(guest, 'tok-g-1');
+  assert.equal(ok.res.status, 201, JSON.stringify(ok.body));
+  assert.equal(counter('anon-upload:files'), 1);
+  assert.equal(counter('anon-upload:kib'), Math.ceil(stlBytes().byteLength / 1024));
+
+  // The day's file count is spent: refused before anything is written, in three languages.
+  const day = baghdadDayStart(Date.now());
+  raw.prepare('UPDATE rate_limits SET count = ? WHERE key = ? AND window_start = ?').run(ANON_UPLOAD_DAILY_FILES, 'anon-upload:files', day);
+  const before = puts.length;
+  const refused = await upload(guest, 'tok-g-2');
+  assert.equal(refused.res.status, 429);
+  assert.equal(refused.body.code, 'GUEST_UPLOADS_PAUSED');
+  assert.match(String(refused.body.error), /sign in/);
+  assert.match(String(refused.body.error), /سجّل الدخول/);
+  assert.equal(puts.length, before, 'nothing reached R2');
+
+  // A signed-in customer is not counted and not refused.
+  const member = stubApp(asD1(raw), { id: 'u1', role: 'customer', email: 'u1@x.co' }, mount, env);
+  const mine = await upload(member);
+  assert.equal(mine.res.status, 201, JSON.stringify(mine.body));
+  assert.equal(counter('anon-upload:files'), ANON_UPLOAD_DAILY_FILES + 1, 'only the refused guest attempt was charged');
+
+  // The bytes ceiling alone also refuses.
+  raw.prepare('UPDATE rate_limits SET count = 0 WHERE key = ?').run('anon-upload:files');
+  raw.prepare('UPDATE rate_limits SET count = ? WHERE key = ?').run(ANON_UPLOAD_DAILY_BYTES / 1024, 'anon-upload:kib');
+  assert.equal((await upload(guest, 'tok-g-3')).res.status, 429);
+
+  // A new Baghdad day starts both counters again.
+  raw.prepare('UPDATE rate_limits SET window_start = window_start - 86400').run();
+  assert.equal((await upload(guest, 'tok-g-4')).res.status, 201);
+});
