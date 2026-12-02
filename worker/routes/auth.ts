@@ -36,6 +36,7 @@ import {
 import { verifyGoogleIdToken } from '../lib/google';
 import { identifierKey, rateLimit, spendSharedBudget } from '../lib/ratelimit';
 import { newPasswordRefusal } from '../lib/passwordPolicy';
+import { assertHuman, turnstileSiteKey } from '../lib/turnstile';
 import { audit } from '../lib/audit';
 import { isOwner, ownerOnly } from '../lib/costAccess';
 import { serverMessage } from '../../packages/contracts/src/costRefusals';
@@ -486,6 +487,12 @@ authRoutes.get('/capabilities', async (c) => {
     emailOtp: mail,
     whatsappOtp: wasenderConfigured(c.env),
     defaultCountry: DEFAULT_COUNTRY,
+    /**
+     * Cloudflare Turnstile's public site key for the account forms' human
+     * check (worker/lib/turnstile.ts) — '' while the check is off (no secret
+     * yet), and then no widget is rendered at all.
+     */
+    turnstileSiteKey: turnstileSiteKey(c.env),
   });
 });
 
@@ -515,6 +522,7 @@ authRoutes.get('/username-available', async (c) => {
 
 authRoutes.post('/register', async (c) => {
   await rateLimit(c, 'register', 30, 3600);
+  await assertHuman(c, 'signup');
   const body = await c.req.json().catch(() => ({}));
   // §2.3: a phone is an identity key whose ownership must be PROVEN before
   // the password is accepted — this email-registration endpoint has no
@@ -825,6 +833,9 @@ export function classifyLoginIdentifier(raw: string): { identifier: string; phon
 
 authRoutes.post('/login', async (c) => {
   await rateLimit(c, 'login', 20, 900);
+  // The human check (worker/lib/turnstile.ts) before the per-account bucket:
+  // a client without a solved challenge cannot spend a customer's budget.
+  await assertHuman(c, 'signin');
   const body = await c.req.json().catch(() => ({}));
   // One identifier field accepts email OR username OR phone (§2.3).
   // `identifier` is the preferred name; `email` stays accepted so every
@@ -1414,6 +1425,7 @@ authRoutes.post('/change-password', requireMainHost, requireAuth, async (c) => {
 
 authRoutes.post('/forgot-password', async (c) => {
   await rateLimit(c, 'forgot', 5, 3600);
+  await assertHuman(c, 'forgot');
   const body = await c.req.json().catch(() => ({}));
   const mail = email(body.email);
   // Per address as well as per IP: one inbox must not be floodable from many IPs.
@@ -1435,29 +1447,37 @@ authRoutes.post('/forgot-password', async (c) => {
     .bind(mail)
     .first<{ id: string; email: string; google_sub: string | null; password_hash: string | null }>();
 
-  // Always report success so the endpoint cannot be used to enumerate accounts.
+  // Always report success so the endpoint cannot be used to enumerate accounts
+  // — in WORDS and in TIME (security round 2026-12-02): the token write and the
+  // mail run after the answer (`waitUntil`), so an address with an account and
+  // one without answer after the same one lookup.
   if (user) {
-    if (user.google_sub && !user.password_hash) {
-      // Google-only account: there is no password to reset, so no token is
-      // created. Instead, tell the owner (by email only — the outward HTTP
-      // response stays identical) to use Google sign-in.
-      const notice = renderGoogleAccountNoticeEmail(lang);
-      const sent = await sendEmail(c.env, user.email, notice.subject, notice.html, notice.text);
-      if (!sent) console.warn('Google-account notice email was not sent for user', user.id);
-    } else {
-      const token = randomToken(32);
-      const tokenHash = await sha256Hex(token);
-      const expires = new Date(Date.now() + 30 * 60_000).toISOString();
-      await c.env.DB.prepare(
-        'INSERT INTO password_reset_tokens (token_hash, user_id, expires_at) VALUES (?, ?, ?)'
-      )
-        .bind(tokenHash, user.id, expires)
-        .run();
-      const link = `${trustedOrigin(c)}/auth?reset=${token}`;
-      const msg = renderResetPasswordEmail(lang, link);
-      const sent = await sendEmail(c.env, user.email, msg.subject, msg.html, msg.text);
-      if (!sent) console.error('Password reset email send failed for user', user.id);
-    }
+    const origin = trustedOrigin(c);
+    const env = c.env;
+    waitUntil(
+      c,
+      (async () => {
+        if (user.google_sub && !user.password_hash) {
+          // Google-only account: there is no password to reset, so no token is
+          // created. Instead, tell the owner (by email only — the outward HTTP
+          // response stays identical) to use Google sign-in.
+          const notice = renderGoogleAccountNoticeEmail(lang);
+          const sent = await sendEmail(env, user.email, notice.subject, notice.html, notice.text);
+          if (!sent) console.warn('Google-account notice email was not sent for user', user.id);
+        } else {
+          const token = randomToken(32);
+          const tokenHash = await sha256Hex(token);
+          const expires = new Date(Date.now() + 30 * 60_000).toISOString();
+          await env.DB.prepare('INSERT INTO password_reset_tokens (token_hash, user_id, expires_at) VALUES (?, ?, ?)')
+            .bind(tokenHash, user.id, expires)
+            .run();
+          const link = `${origin}/auth?reset=${token}`;
+          const msg = renderResetPasswordEmail(lang, link);
+          const sent = await sendEmail(env, user.email, msg.subject, msg.html, msg.text);
+          if (!sent) console.error('Password reset email send failed for user', user.id);
+        }
+      })().catch((e) => console.error('forgot-password: background send failed', e instanceof Error ? e.message : String(e)))
+    );
   }
   return c.json({ success: true, message: 'If an account exists for that email, a reset link has been sent.' });
 });
@@ -2559,6 +2579,28 @@ const OTP_FAIL_MSG =
   'الرمز غير صحيح أو انتهت صلاحيته. اطلب رمزاً جديداً. / ' +
   'That code is wrong or has expired. Request a new one.';
 
+/**
+ * THE SHOP'S WHATSAPP WAS JUST SEEN DOWN (per isolate). A sign-in code's send
+ * runs after the answer, so the outage a send meets — a logged-out session, a
+ * dead key, the provider down — is remembered here for ten minutes and named
+ * to the next request, whoever it is for; a successful send clears it.
+ */
+export const WHATSAPP_OUTAGE_MEMORY_MS = 10 * 60_000;
+let whatsappOutageUntil = 0;
+function noteWhatsappOutage(): void {
+  whatsappOutageUntil = Date.now() + WHATSAPP_OUTAGE_MEMORY_MS;
+}
+function clearWhatsappOutage(): void {
+  whatsappOutageUntil = 0;
+}
+function whatsappOutageKnown(): boolean {
+  return whatsappOutageUntil > Date.now();
+}
+/** Tests only: forget a remembered outage. */
+export function resetWhatsappOutageMemory(): void {
+  whatsappOutageUntil = 0;
+}
+
 /** Sign-in codes one address or phone may be sent in a day (/otp/start). */
 export const OTP_CODES_PER_DESTINATION_DAY = 10;
 
@@ -2626,6 +2668,7 @@ authRoutes.post('/otp/start', async (c) => {
   // own send quota (as little as one message per five seconds) being spent by
   // a stranger.
   await rateLimit(c, 'otp-start', 8, 900);
+  await assertHuman(c, 'otp');
   const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   const { channel, destination } = readOtpTarget(body);
   const destinationKey = await identifierKey(destination);
@@ -2693,6 +2736,16 @@ authRoutes.post('/otp/start', async (c) => {
   /** Set by the send below when WhatsApp itself is down rather than the number
    *  being wrong — see the note there. */
   let whatsappOutage = false;
+  // A WhatsApp session this isolate saw logged out a moment ago is named at
+  // once, to everybody alike — the shop's state, not the customer's: the
+  // sign-in path's send now runs after the answer, so this is where it is told.
+  if (channel === 'whatsapp' && whatsappOutageKnown()) {
+    throw unavailable(
+      'واتساب غير متاح حالياً — استخدم تيليغرام أو البريد. / ' +
+        'WhatsApp is unavailable right now — use Telegram or email instead.',
+      'WHATSAPP_UNAVAILABLE'
+    );
+  }
   const account = await accountForOtpDestination(c.env.DB, channel, destination);
 
   /**
@@ -2763,10 +2816,18 @@ authRoutes.post('/otp/start', async (c) => {
           sent.error === 'NOT_CONFIGURED'
         ) {
           whatsappOutage = true;
+          noteWhatsappOutage();
         }
+      } else {
+        clearWhatsappOutage();
       }
       return sent.ok;
     },
+    // THE SIGN-IN PATH DELIVERS AFTER THE ANSWER, so a real send (existing
+    // account) and the decoy (none) answer in the same time
+    // (worker/lib/authOtp.ts `deliverLater`). The sign-up path sends to every
+    // destination alike, so it keeps reporting a failed send at once.
+    ...(intent === 'signin' ? { deliverLater: (work: Promise<unknown>) => waitUntil(c, work) } : {}),
   });
 
   if (!started.ok) {

@@ -9,6 +9,7 @@ import PhoneField, { emptyPhoneValue, type PhoneValue } from './PhoneField';
 import AuthTextField from './AuthTextField';
 import FillButton, { combineFillProgress, lengthProgress } from './FillButton';
 import { sessionNotKeptText } from './sessionStrings';
+import { humanHeaders, type HumanCheckHandle } from './HumanCheck';
 import { notKeptNext } from '../../lib/sessionCheck';
 import { refusalText } from '../../lib/refusalStrings';
 import { OWNER_FIRST_PROOF_REQUIRED, OWNER_FIRST_PROOF_STRINGS, announceOwnerFirstProof } from '../../lib/ownerFirstProof';
@@ -99,6 +100,7 @@ const STRINGS = {
     outageWhatsapp: 'واتساب متوقف مؤقتًا الآن. جرّب تيليغرام أو البريد.',
     outageTelegram: 'تيليغرام لا يستجيب الآن. جرّب البريد أو أعد المحاولة بعد قليل.',
     sendFailed: 'تعذّر إرسال الرمز الآن. حاول بعد قليل.',
+    humanCheck: 'تعذّر التحقق من أنك لست برنامجاً آلياً. انتظر لحظة ثم أعد المحاولة.',
     tooMany: 'محاولات كثيرة. انتظر قليلاً ثم أعد المحاولة.',
     loadFailed: 'حدث خطأ. أعد المحاولة.',
     expiryNote: 'الرمز صالح ١٠ دقائق ويُستعمل مرة واحدة.',
@@ -152,6 +154,7 @@ const STRINGS = {
     outageWhatsapp: 'WhatsApp is down right now. Try Telegram or email instead.',
     outageTelegram: 'Telegram is not answering right now. Try email, or again shortly.',
     sendFailed: 'The code could not be sent right now. Try again shortly.',
+    humanCheck: 'We could not confirm you are not a bot. Wait a moment, then try again.',
     tooMany: 'Too many attempts. Wait a moment and try again.',
     loadFailed: 'Something went wrong. Try again.',
     expiryNote: 'The code is valid for 10 minutes and works once.',
@@ -205,6 +208,7 @@ const STRINGS = {
     outageWhatsapp: 'واتساپ ئێستا لەکارکەوتووە. تیلێگرام یان ئیمەیڵ تاقی بکەرەوە.',
     outageTelegram: 'تیلێگرام وەڵام ناداتەوە. ئیمەیڵ تاقی بکەرەوە یان دواتر.',
     sendFailed: 'کۆدەکە ئێستا نەنێردرا. کەمێک دواتر هەوڵ بدەرەوە.',
+    humanCheck: 'نەتوانرا پشتڕاست بکرێتەوە کە تۆ ڕۆبۆت نیت. کەمێک چاوەڕێ بکە، پاشان دووبارە هەوڵ بدەرەوە.',
     tooMany: 'هەوڵی زۆر. کەمێک چاوەڕێ بکە.',
     loadFailed: 'هەڵەیەک ڕوویدا. هەوڵ بدەرەوە.',
     expiryNote: 'کۆدەکە ١٠ خولەک کاردەکات و جارێک بەکاردێت.',
@@ -242,6 +246,8 @@ interface CodeAuthProps {
    *  ticket is spent, so the page offers signing in to the new account (with
    *  the address or number) instead of a retry that cannot work. */
   onAccountCreatedNotKept: (identifier: string) => void;
+  /** The page's human check (Cloudflare Turnstile), rendered beside this flow; its token rides on the code request. */
+  humanCheck?: { current: HumanCheckHandle | null };
 }
 
 type Phase = 'target' | 'code' | 'profile' | 'done';
@@ -257,6 +263,7 @@ export default function CodeAuth({
   onSuccess,
   onSwitchMode,
   onAccountCreatedNotKept,
+  humanCheck,
 }: CodeAuthProps) {
   const { lang } = useLanguage();
   const s = STRINGS[lang] || STRINGS.ar;
@@ -336,6 +343,7 @@ export default function CodeAuth({
         }
         if (e.code === 'OTP_SEND_FAILED') return s.sendFailed;
         if (e.code === 'OTP_FAILED') return s.wrongCode;
+        if (e.code === 'HUMAN_CHECK_FAILED') return s.humanCheck;
         if (e.status === 429) return s.tooMany;
         if (e.message) return e.message;
       }
@@ -358,7 +366,7 @@ export default function CodeAuth({
         // sign-in path the server keeps its decoy; here it must really send,
         // because reaching somebody with no account is the entire point.
         intent: signup ? 'signup' : 'signin',
-      });
+      }, { headers: humanCheck ? await humanHeaders(humanCheck) : undefined });
       if (!mounted.current) return;
       setPhase('code');
       setCode('');
@@ -372,8 +380,10 @@ export default function CodeAuth({
       if (mounted.current) setError(describeError(e));
     } finally {
       if (mounted.current) setBusy(false);
+      // The human check's token was spent by this answer: ask for a fresh one (a resend needs it).
+      humanCheck?.current?.reset();
     }
-  }, [identifier, busy, channel, lang, s, describeError, signup]);
+  }, [identifier, busy, channel, lang, s, describeError, signup, humanCheck]);
 
   /**
    * The number was chosen on the screen before this one, so send immediately

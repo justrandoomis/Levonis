@@ -101,6 +101,18 @@ export interface StartOtpInput {
    *               nothing actually left.
    */
   send: (code: string) => Promise<boolean | 'skipped'>;
+  /**
+   * DELIVER AFTER THE ANSWER (security round 2026-12-02). When given, the
+   * delivery — the send, the void of an undelivered row, the `sent_at` stamp —
+   * runs in the promise handed to this function (the route's `waitUntil`), and
+   * start answers as soon as the row is written. The sign-in path uses it: a
+   * real send to an existing account takes a provider round trip, the decoy
+   * for an unknown one takes none, and awaiting the send made the answer's
+   * TIME say which destinations have an account. The price: a failed send is
+   * no longer reported to this request (the row is still voided, so the next
+   * request is not held by the cooldown).
+   */
+  deliverLater?: (work: Promise<unknown>) => void;
 }
 
 /**
@@ -156,32 +168,43 @@ export async function startAuthOtp(env: Env, input: StartOtpInput): Promise<Star
     ).bind(id, input.channel, destination, purpose, input.userId, verifier, AUTH_OTP_MAX_ATTEMPTS, expiresAt),
   ]);
 
-  let delivered: boolean | 'skipped' = false;
-  try {
-    delivered = await input.send(code);
-  } catch (e) {
-    // A transport that throws is a transport that failed. It must not unwind
-    // the caller: the row is already written and has to be cleaned up.
-    console.error('startAuthOtp: transport threw:', e instanceof Error ? e.message : String(e));
-    delivered = false;
-  }
-
-  if (delivered === false) {
-    await voidAuthOtp(env, id);
-    return { ok: false, error: 'SEND_FAILED' };
-  }
-
-  if (delivered === true) {
-    await env.DB.prepare("UPDATE auth_otp SET sent_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?")
-      .bind(id)
-      .run();
-  }
-
-  return {
+  const started: StartOtpResult = {
     ok: true,
     expires_in_seconds: AUTH_OTP_TTL_SECONDS,
     resend_after_seconds: AUTH_OTP_RESEND_COOLDOWN_SECONDS,
   };
+
+  const deliver = async (): Promise<StartOtpResult> => {
+    let delivered: boolean | 'skipped' = false;
+    try {
+      delivered = await input.send(code);
+    } catch (e) {
+      // A transport that throws is a transport that failed. It must not unwind
+      // the caller: the row is already written and has to be cleaned up.
+      console.error('startAuthOtp: transport threw:', e instanceof Error ? e.message : String(e));
+      delivered = false;
+    }
+
+    if (delivered === false) {
+      await voidAuthOtp(env, id);
+      return { ok: false, error: 'SEND_FAILED' };
+    }
+
+    if (delivered === true) {
+      await env.DB.prepare("UPDATE auth_otp SET sent_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?")
+        .bind(id)
+        .run();
+    }
+    return started;
+  };
+
+  if (input.deliverLater) {
+    input.deliverLater(
+      deliver().catch((e) => console.error('startAuthOtp: deferred delivery failed:', e instanceof Error ? e.message : String(e)))
+    );
+    return started;
+  }
+  return deliver();
 }
 
 /** Consume a row without accepting it — an undelivered code is not pending. */

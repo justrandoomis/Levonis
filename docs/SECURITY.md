@@ -60,6 +60,18 @@ risks. Verification evidence is in `docs/TEST_RESULTS.md`.
   shop-wide day's budget per channel that answers identically whether the
   destination has an account; the support assistant's signed-out Claude
   turns have an absolute day ceiling whatever the owner's daily number.
+  Forgot-password's token and mail, and the sign-in code's send, run after
+  the answer (`waitUntil`), so an address with an account and one without
+  answer in the same time as well as the same words. Saved print profiles
+  are write-limited and capped per customer.
+- **Human check (Cloudflare Turnstile)**: sign-up, password sign-in,
+  forgot-password and the code request carry a managed, interaction-only
+  Turnstile token (`X-Turnstile-Token`, widget loaded only by those forms),
+  checked by siteverify for success, the request's own host (apex or merchant
+  subdomain) and the form's action, before any per-account work. On only when
+  both the `TURNSTILE_SITE_KEY` var and the `TURNSTILE_SECRET_KEY` secret are
+  set; siteverify being unreachable fails open, counted, within a per-minute
+  budget (worker/lib/turnstile.ts).
 - **Roles**: `customer | merchant | admin` in `users.role`; `is_investor`
   flag for the invest portal. UI hiding is never the control — every
   endpoint re-checks. Platform administration is apex-only wherever it is

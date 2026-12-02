@@ -48,7 +48,24 @@ function app(env: Partial<Env>) {
     }
     throw err;
   });
-  return a;
+  /**
+   * A Workers ExecutionContext whose `waitUntil` work is AWAITED before the
+   * answer is handed back. /forgot-password writes the token and sends the
+   * mail after its answer (so known and unknown addresses answer in the same
+   * time); a test that reads the mailbox must let that queued work finish.
+   */
+  return {
+    async request(input: string, init?: RequestInit): Promise<Response> {
+      const queued: Promise<unknown>[] = [];
+      const ctx = {
+        waitUntil: (p: Promise<unknown>) => void queued.push(p),
+        passThroughOnException() {},
+      } as unknown as ExecutionContext;
+      const res = await a.request(input, init, undefined, ctx);
+      await Promise.all(queued);
+      return res;
+    },
+  };
 }
 
 const GOOGLE_ID = '1234567890-abc.apps.googleusercontent.com';

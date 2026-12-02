@@ -271,7 +271,11 @@
     // `on`: a NEW password is also looked up in Have I Been Pwned by
     // k-anonymity (only 5 hex characters of its SHA-1 leave; fails open) —
     // worker/lib/passwordPolicy.ts. Tests and env.dark run without it.
-    "PASSWORD_BREACH_CHECK": "on"
+    "PASSWORD_BREACH_CHECK": "on",
+    // Cloudflare Turnstile «Levonis account forms» — the PUBLIC site key (it is
+    // in every page that shows the widget). The check stays off until the
+    // Worker secret TURNSTILE_SECRET_KEY exists — worker/lib/turnstile.ts.
+    "TURNSTILE_SITE_KEY": "0x4AAAAAAGdLIln6FXsA5-5k"
   },
 
   "observability": { "enabled": true },
@@ -397,7 +401,9 @@
         // `allowedRecipient`).
         "EMAIL_ALLOWLIST_REQUIRED": "off",
         // The breached-password lookup for new passwords (see the top-level block).
-        "PASSWORD_BREACH_CHECK": "on"
+        "PASSWORD_BREACH_CHECK": "on",
+        // Turnstile's public site key (see the top-level block).
+        "TURNSTILE_SITE_KEY": "0x4AAAAAAGdLIln6FXsA5-5k"
       },
       "observability": { "enabled": true },
       "triggers": { "crons": ["*/15 * * * *", "* * * * *", "0 */6 * * *", "10,40 * * * *"] }

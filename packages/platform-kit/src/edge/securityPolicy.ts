@@ -121,6 +121,8 @@ export const META_PIXEL_SCRIPT = 'https://connect.facebook.net';
 export const META_PIXEL_SCRIPT_SOURCES = [`${META_PIXEL_SCRIPT}/en_US/fbevents.js`, `${META_PIXEL_SCRIPT}/signals/`] as const;
 /** … and where it reports page views. */
 export const META_PIXEL_BEACON = 'https://www.facebook.com';
+/** Cloudflare Turnstile, the account forms' human check: its script and its challenge frame (worker/lib/turnstile.ts). */
+export const TURNSTILE_ORIGIN = 'https://challenges.cloudflare.com';
 
 /**
  * The one inline script the Worker ever emits: opens the browser's print
@@ -190,13 +192,13 @@ export const STATIC_SECURITY_HEADERS: Readonly<Record<string, string>> = {
 export function spaCsp(): string {
   return policy([
     ['default-src', ["'self'"]],
-    ['script-src', ["'self'", `'${THEME_BOOT_SCRIPT_HASH}'`, GOOGLE_SIGNIN_SCRIPT, CLOUDFLARE_INSIGHTS_SCRIPT, ...META_PIXEL_SCRIPT_SOURCES]],
+    ['script-src', ["'self'", `'${THEME_BOOT_SCRIPT_HASH}'`, GOOGLE_SIGNIN_SCRIPT, CLOUDFLARE_INSIGHTS_SCRIPT, ...META_PIXEL_SCRIPT_SOURCES, TURNSTILE_ORIGIN]],
     ['style-src', ["'self'", "'unsafe-inline'", GOOGLE_SIGNIN_ORIGIN]],
     ['font-src', ["'self'", 'data:']],
     ['img-src', ["'self'", 'data:', 'blob:', 'https:']],
     ['media-src', ["'self'", 'blob:', 'https:']],
     ['connect-src', ["'self'", 'blob:', GOOGLE_SIGNIN_ORIGIN, CLOUDFLARE_INSIGHTS_BEACON, META_PIXEL_BEACON]],
-    ['frame-src', [GOOGLE_SIGNIN_ORIGIN]],
+    ['frame-src', [GOOGLE_SIGNIN_ORIGIN, TURNSTILE_ORIGIN]],
     ['worker-src', ["'self'", 'blob:']],
     ['manifest-src', ["'self'"]],
     ['frame-ancestors', ["'none'"]],

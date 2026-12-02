@@ -92,16 +92,18 @@ async function main() {
       // HTML response (first live run: refused on every page) — and the Meta
       // Pixel's fbevents.js and /signals/ (worker/lib/securityPolicy.ts). Whole
       // third-party origins are a regression (security round 2026-12-02): an
-      // origin admits every script it serves, gadgets included.
+      // origin admits every script it serves, gadgets included. Turnstile's
+      // origin is the one whole origin (its api.js path is versioned by Cloudflare).
       const allowed = [
         "'self'",
         'https://accounts.google.com/gsi/client',
         'https://static.cloudflareinsights.com',
         'https://connect.facebook.net/en_US/fbevents.js',
         'https://connect.facebook.net/signals/',
+        'https://challenges.cloudflare.com',
       ];
       const hashes = src.filter((a) => /^'sha256-[A-Za-z0-9+/]{43}='$/.test(a));
-      check(`${t} script-src allows the app, its hashed boot script, Google sign-in, the CF analytics beacon and the Meta Pixel only`, src.length === allowed.length + hashes.length && hashes.length <= 1 && allowed.every((a) => src.includes(a)), src.join(' '));
+      check(`${t} script-src allows the app, its hashed boot script, Google sign-in, the CF analytics beacon, the Meta Pixel and Turnstile only`, src.length === allowed.length + hashes.length && hashes.length <= 1 && allowed.every((a) => src.includes(a)), src.join(' '));
       check(`${t} cannot be framed (frame-ancestors 'none')`, /frame-ancestors 'none'/.test(c));
     }
   }

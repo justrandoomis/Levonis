@@ -29,6 +29,7 @@ import {
   META_PIXEL_BEACON,
   META_PIXEL_SCRIPT,
   META_PIXEL_SCRIPT_SOURCES,
+  TURNSTILE_ORIGIN,
   STATIC_SECURITY_HEADERS,
   STRICT_TRANSPORT_SECURITY,
   asDocument,
@@ -87,7 +88,7 @@ test('an injected inline or eval script is refused — the lock that holds when 
   // theme script, index.html) — a hash admits those exact bytes and nothing
   // else, so an injected script is still refused. tests/themeSystem.test.ts
   // holds the hash to the script.
-  assert.deepEqual(script, ["'self'", `'${THEME_BOOT_SCRIPT_HASH}'`, GOOGLE_SIGNIN_SCRIPT, CLOUDFLARE_INSIGHTS_SCRIPT, ...META_PIXEL_SCRIPT_SOURCES]);
+  assert.deepEqual(script, ["'self'", `'${THEME_BOOT_SCRIPT_HASH}'`, GOOGLE_SIGNIN_SCRIPT, CLOUDFLARE_INSIGHTS_SCRIPT, ...META_PIXEL_SCRIPT_SOURCES, TURNSTILE_ORIGIN]);
   assert.match(THEME_BOOT_SCRIPT_HASH, /^sha256-[A-Za-z0-9+/]{43}=$/);
 });
 
@@ -577,4 +578,12 @@ test('worker/index.ts registers securityHeaders() before gatewayAssertion', () =
   const assertion = src.indexOf("app.use('*', gatewayAssertion)");
   assert.ok(headers > 0 && assertion > 0, 'both middlewares are registered');
   assert.ok(headers < assertion, 'securityHeaders() must be outermost, or a 403 NOT_VIA_GATEWAY carries no CSP');
+});
+
+test('Cloudflare Turnstile may load its script and its challenge frame — that origin only (security round 2026-12-02)', () => {
+  const csp = spaCsp();
+  assert.equal(TURNSTILE_ORIGIN, 'https://challenges.cloudflare.com');
+  assert.ok(directive(csp, 'script-src')?.includes(TURNSTILE_ORIGIN), 'the widget script may load');
+  assert.deepEqual(directive(csp, 'frame-src'), [GOOGLE_SIGNIN_ORIGIN, TURNSTILE_ORIGIN], 'and its frame — nothing else is framed');
+  assert.ok(!directive(csp, 'connect-src')?.includes(TURNSTILE_ORIGIN), 'the page never calls siteverify: the Worker does');
 });

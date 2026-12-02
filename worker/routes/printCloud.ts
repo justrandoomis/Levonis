@@ -586,8 +586,8 @@ auth.get('/projects/:id/printer-recommendations', async (c) =>
   ok(c, await printerRecommendations(c.env.DB, currentUser(c).id, { projectId: c.req.param('id'), jobId: c.req.query('job_id') ?? null }))
 );
 auth.get('/profiles', async (c) => ok(c, (await dashboardFiles(c.env.DB, currentUser(c).id)).profiles));
-auth.post('/profiles', async (c) => ok(c, { profile_id: await saveProfile(c.env.DB, currentUser(c).id, await jsonObject(c), new Date()) }, 201));
-auth.put('/profiles/:id', async (c) => ok(c, { profile_id: await saveProfile(c.env.DB, currentUser(c).id, await jsonObject(c), new Date(), c.req.param('id')) }));
+auth.post('/profiles', limitRoute('pc_write', 300), async (c) => ok(c, { profile_id: await saveProfile(c.env.DB, currentUser(c).id, await jsonObject(c), new Date()) }, 201));
+auth.put('/profiles/:id', limitRoute('pc_write', 300), async (c) => ok(c, { profile_id: await saveProfile(c.env.DB, currentUser(c).id, await jsonObject(c), new Date(), c.req.param('id')) }));
 
 // ------------------------------------------------------------------ print jobs
 

@@ -47,6 +47,8 @@ export interface AuthCapabilities {
    */
   whatsappOtp: boolean;
   defaultCountry: string;
+  /** Cloudflare Turnstile's public site key for the account forms; '' = no human check, no widget. */
+  turnstileSiteKey: string;
 }
 
 /**
@@ -71,6 +73,7 @@ export const OFFLINE_CAPABILITIES: AuthCapabilities = {
   emailOtp: false,
   whatsappOtp: false,
   defaultCountry: 'IQ',
+  turnstileSiteKey: '',
 };
 
 let cached: Promise<AuthCapabilities> | null = null;
@@ -98,6 +101,7 @@ export function loadCapabilities(): Promise<AuthCapabilities> {
         emailOtp: !!r.emailOtp,
         whatsappOtp: !!r.whatsappOtp,
         defaultCountry: r.defaultCountry || 'IQ',
+        turnstileSiteKey: typeof r.turnstileSiteKey === 'string' ? r.turnstileSiteKey : '',
       }))
       .catch(() => OFFLINE_CAPABILITIES);
   }

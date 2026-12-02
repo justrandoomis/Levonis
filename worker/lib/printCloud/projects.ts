@@ -573,6 +573,14 @@ export async function createPlate(
 
 // ------------------------------------------------------------------ saved print profiles
 
+/**
+ * SAVED PRINT PROFILES ONE CUSTOMER MAY KEEP (security round 2026-12-02).
+ * A profile is a name and a few whitelisted settings; nobody needs more than a
+ * few dozen, and an uncapped table let one account grow the database without
+ * end. Editing an existing profile is not counted.
+ */
+export const PC_MAX_PROFILES_PER_USER = 50;
+
 export async function saveProfile(db: D1Database, userId: string, body: Record<string, unknown>, now: Date, profileId?: string) {
   const settings = parseSettings(body.settings);
   const name = reqString(body.name, 'name', { max: 80 });
@@ -583,10 +591,17 @@ export async function saveProfile(db: D1Database, userId: string, body: Record<s
     return profileId;
   }
   const id = pcId('pcprof');
-  await runBatch(db, [
+  // The cap is part of the INSERT itself, so saves racing at the limit cannot
+  // all land past it.
+  const [res] = await runBatch(db, [
     db
-      .prepare('INSERT INTO pc_print_profiles (id, user_id, name, settings_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .bind(id, userId, name, JSON.stringify(settings), iso(now), iso(now)),
+      .prepare(
+        `INSERT INTO pc_print_profiles (id, user_id, name, settings_json, created_at, updated_at)
+         SELECT ?, ?, ?, ?, ?, ?
+          WHERE (SELECT COUNT(*) FROM pc_print_profiles WHERE user_id = ?) < ?`
+      )
+      .bind(id, userId, name, JSON.stringify(settings), iso(now), iso(now), userId, PC_MAX_PROFILES_PER_USER),
   ]);
+  if (!res?.meta?.changes) throw pcError('LIMIT_REACHED', { max_profiles: PC_MAX_PROFILES_PER_USER });
   return id;
 }

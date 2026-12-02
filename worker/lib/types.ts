@@ -152,6 +152,10 @@ export interface Env {
   /** `on`: a new password is also looked up in Have I Been Pwned (k-anonymity,
    *  fails open) — worker/lib/passwordPolicy.ts. Anything else: built-in list only. */
   PASSWORD_BREACH_CHECK?: string;
+  /** Cloudflare Turnstile's PUBLIC site key (a var) — worker/lib/turnstile.ts. */
+  TURNSTILE_SITE_KEY?: string;
+  /** Cloudflare Turnstile's secret (a Worker secret). Absent: the human check is off. */
+  TURNSTILE_SECRET_KEY?: string;
   /** Secret compared against Telegram's X-Telegram-Bot-Api-Secret-Token
    *  webhook header; the webhook stays honestly disabled until set. */
   TELEGRAM_WEBHOOK_SECRET?: string;

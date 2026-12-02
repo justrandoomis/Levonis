@@ -26,7 +26,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { APEX, MERCHANT_HOST, asD1, freshDb, json, pending, post, row, stubApp } from './fixtures/app';
-import { authRoutes } from '../worker/routes/auth';
+import { authRoutes, resetWhatsappOutageMemory } from '../worker/routes/auth';
 import {
   AUTH_OTP_RESEND_COOLDOWN_SECONDS,
   AUTH_OTP_TTL_SECONDS,
@@ -123,8 +123,16 @@ function seedUser(
 /** A start request, from a fresh IP each time so the per-IP limit never
  *  masks what a test is actually asserting. */
 let ipSeq = 0;
-const start = (a: ReturnType<typeof app>, body: unknown) =>
-  post(a, '/api/auth/otp/start', body, { 'CF-Connecting-IP': `10.0.0.${++ipSeq % 250}` });
+/**
+ * The sign-in path delivers AFTER its answer (worker/lib/authOtp.ts
+ * `deliverLater`: a real send and the decoy must answer in the same time), so
+ * the helper lets the queued delivery finish before a test reads the mailbox.
+ */
+const start = async (a: ReturnType<typeof app>, body: unknown) => {
+  const res = await post(a, '/api/auth/otp/start', body, { 'CF-Connecting-IP': `10.0.0.${++ipSeq % 250}` });
+  await Promise.allSettled(pending.splice(0));
+  return res;
+};
 const verify = (a: ReturnType<typeof app>, body: unknown) =>
   post(a, '/api/auth/otp/verify', body, { 'CF-Connecting-IP': `10.0.1.${++ipSeq % 250}` });
 
@@ -408,9 +416,20 @@ test('WHATSAPP — a logged-out session is reported honestly, not as a sent code
   const raw = freshDb();
   seedUser(raw);
   const p = stubProviders({ whatsappOk: false });
+  resetWhatsappOutageMemory();
   try {
     const a = app(raw);
+    // The sign-in path sends AFTER its answer (a real send and the decoy answer
+    // in the same time), so the request that meets the logged-out session is
+    // answered like any other; the outage it found is remembered…
+    const first = await start(a, { channel: 'whatsapp', identifier: PHONE });
+    assert.equal(first.status, 200);
+    // …and named to the very next request — whoever it is for, an account's
+    // number or a stranger's: the shop's state, not the customer's.
+    const stranger = await start(a, { channel: 'whatsapp', identifier: '+9647709998877' });
     const r = await start(a, { channel: 'whatsapp', identifier: PHONE });
+    assert.equal(stranger.status, 503);
+    assert.deepEqual(await json(stranger), await json(r.clone()));
     const body = await json(r);
     assert.equal(r.status, 503);
     /**
@@ -427,23 +446,30 @@ test('WHATSAPP — a logged-out session is reported honestly, not as a sent code
     assert.match(String(body.error), /تيليغرام|Telegram/, 'and it names the other channel');
     // And the undelivered challenge is VOIDED, so the next attempt is not
     // blocked by a code that never arrived.
-    const st = row<{ consumed_at: string | null }>(raw, 'SELECT consumed_at FROM auth_otp');
+    const st = row<{ consumed_at: string | null }>(raw, "SELECT consumed_at FROM auth_otp WHERE destination = ?", PHONE);
     assert.ok(st?.consumed_at, 'an undelivered code is not a pending code');
   } finally {
     p.restore();
+    resetWhatsappOutageMemory();
   }
 });
 
-test('EMAIL — a provider refusal is reported, and the challenge is voided too', async () => {
+test('EMAIL — a provider refusal voids the challenge; the sign-in answer stays the one an unknown address gets', async () => {
   const raw = freshDb();
   seedUser(raw);
   const p = stubProviders({ emailOk: false });
   try {
     const a = app(raw);
     const r = await start(a, { channel: 'email', identifier: ADDRESS });
-    assert.equal(r.status, 503);
-    const st = row<{ consumed_at: string | null }>(raw, 'SELECT consumed_at FROM auth_otp');
-    assert.ok(st?.consumed_at);
+    const unknown = await start(a, { channel: 'email', identifier: 'nobody-here@example.com' });
+    // Reporting the refusal would answer differently for an address that has
+    // an account (a send was tried) than for one that has none (the decoy).
+    assert.equal(r.status, 200);
+    assert.deepEqual(await json(r), await json(unknown));
+    const st = row<{ consumed_at: string | null }>(raw, 'SELECT consumed_at FROM auth_otp WHERE destination = ?', ADDRESS);
+    assert.ok(st?.consumed_at, 'voided after the answer, so the next request is not held by the cooldown');
+    const again = await start(a, { channel: 'email', identifier: ADDRESS });
+    assert.equal(again.status, 200, 'no cooldown from a code that never left');
   } finally {
     p.restore();
   }

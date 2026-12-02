@@ -16,6 +16,7 @@ import AuthTextField from '../components/auth/AuthTextField';
 import GoogleAuthButton from '../components/auth/GoogleAuthButton';
 import SocialAuthButton, { TelegramIcon } from '../components/auth/SocialAuthButton';
 import CodeAuth from '../components/auth/CodeAuth';
+import { HumanCheck, humanHeaders, type HumanCheckHandle } from '../components/auth/HumanCheck';
 import TelegramAuth from '../components/auth/TelegramAuth';
 import { sanitizeNextPath } from '../components/auth/nextPath';
 import { appReturnUrl, storeReturnUrl } from '../components/auth/storeReturn';
@@ -151,6 +152,7 @@ const STRINGS = {
     hintPassword: 'كلمة المرور: 8 محارف على الأقل',
     errPasswordLong: 'كلمة المرور طويلة جدًا — 128 محرفًا كحد أقصى.',
     errPasswordCommon: 'كلمة المرور هذه شائعة أو ظهرت في تسريب بيانات ويسهل تخمينها — اختر غيرها.',
+    errHumanCheck: 'تعذّر التحقق من أنك لست برنامجاً آلياً. انتظر لحظة ثم أعد المحاولة.',
     hintConfirm: 'أعد كتابة كلمة المرور نفسها للتأكيد',
     backToSignIn: 'العودة لتسجيل الدخول',
     noAccount: 'ليس لديك حساب؟',
@@ -280,6 +282,7 @@ const STRINGS = {
     hintPassword: 'Password: at least 8 characters',
     errPasswordLong: 'That password is too long — 128 characters at most.',
     errPasswordCommon: 'That password is common or has appeared in a data breach, so it is easy to guess — choose another.',
+    errHumanCheck: 'We could not confirm you are not a bot. Wait a moment, then try again.',
     hintConfirm: 'Repeat the same password to confirm',
     backToSignIn: 'Back to sign in',
     noAccount: "Don't have an account?",
@@ -408,6 +411,7 @@ const STRINGS = {
     hintPassword: 'وشەی نهێنی: لانیکەم ٨ پیت',
     errPasswordLong: 'وشەی نهێنییەکە زۆر درێژە — زۆرترین ١٢٨ پیت.',
     errPasswordCommon: 'ئەم وشەی نهێنییە باوە یان لە دزەکردنی زانیاریدا دەرکەوتووە و ئاسانە بزانرێت — یەکێکی تر هەڵبژێرە.',
+    errHumanCheck: 'نەتوانرا پشتڕاست بکرێتەوە کە تۆ ڕۆبۆت نیت. کەمێک چاوەڕێ بکە، پاشان دووبارە هەوڵ بدەرەوە.',
     hintConfirm: 'هەمان وشەی نهێنی دووبارە بنووسە بۆ دووپاتکردنەوە',
     backToSignIn: 'گەڕانەوە بۆ چوونەژوورەوە',
     noAccount: 'هەژمارت نییە؟',
@@ -661,6 +665,8 @@ export default function Auth() {
    * offered.
    */
   const caps = useCapabilities();
+  /** The human check of whichever protected form is on screen (only one is mounted at a time). */
+  const human = useRef<HumanCheckHandle>(null);
   const googleConfigured = !!caps?.google;
   const googleClientId = caps?.googleClientId ?? '';
   // Instagram / Messenger / TikTok … embedded browsers: Google answers
@@ -768,6 +774,7 @@ export default function Auth() {
     PASSWORD_TOO_LONG: s.errPasswordLong,
     PASSWORD_COMMON: s.errPasswordCommon,
     PASSWORD_BREACHED: s.errPasswordCommon,
+    HUMAN_CHECK_FAILED: s.errHumanCheck,
     EMAIL_NOT_CONFIGURED: s.errMailOff,
     GOOGLE_NOT_CONFIGURED: s.googleServerNotConfigured,
     EMAIL_NOT_VERIFIED: s.errGoogleNeedsVerify,
@@ -1073,7 +1080,7 @@ export default function Auth() {
       // Auth-server contract: identifier = email | username | phone. The
       // legacy `email` field carries the same value so the current server
       // keeps working until that slice lands.
-      const r = await api.post<{ user?: ApiUser }>('/api/auth/login', { identifier, email: identifier, password });
+      const r = await api.post<{ user?: ApiUser }>('/api/auth/login', { identifier, email: identifier, password }, { headers: await humanHeaders(human) });
       if (!sessionKept(await adoptSession(r?.user))) return;
       setSucceeded(true); // the server answered AND this browser kept the session
       finishAuth();
@@ -1086,6 +1093,8 @@ export default function Auth() {
       // revealed about whether that account exists.
       setPhoneNeedsTelegram(telegramConfigured && looksLikePhone(trimmedEmail));
     } finally {
+      // The human check's token was spent by this answer: ask for a fresh one.
+      human.current?.reset();
       setSubmitting(false);
     }
   };
@@ -1123,7 +1132,7 @@ export default function Auth() {
         locale: lang,
         ...(country ? { country } : {}),
         ...(referral ? { referralCode: referral } : {}),
-      });
+      }, { headers: await humanHeaders(human) });
       // With a mail service the server created nothing yet: the account opens
       // from the link in the inbox, and the answer is the same whether or not
       // the address already had an account (see worker/routes/auth.ts).
@@ -1145,6 +1154,8 @@ export default function Auth() {
       const owner = err instanceof ApiError && err.code ? STEP_FOR_CODE[err.code] : undefined;
       if (owner) setStep(owner);
     } finally {
+      // The human check's token was spent by this answer: ask for a fresh one.
+      human.current?.reset();
       setSubmitting(false);
     }
   };
@@ -1194,7 +1205,7 @@ export default function Auth() {
     setVia('form');
     setSubmitting(true);
     try {
-      await api.post<{ message?: string }>('/api/auth/forgot-password', { email: trimmedEmail, lang });
+      await api.post<{ message?: string }>('/api/auth/forgot-password', { email: trimmedEmail, lang }, { headers: await humanHeaders(human) });
       setForgotMessage(s.forgotSent);
       setSucceeded(true);
     } catch (err) {
@@ -1204,6 +1215,8 @@ export default function Auth() {
         setServerError(errMsg(err));
       }
     } finally {
+      // The human check's token was spent by this answer: ask for a fresh one.
+      human.current?.reset();
       setSubmitting(false);
     }
   };
@@ -1578,6 +1591,7 @@ export default function Auth() {
           onSuccess={(created) => finishAuth(created)}
           onSwitchMode={signup ? undefined : switchView}
           onAccountCreatedNotKept={showCreatedNotKept}
+          humanCheck={human}
           {...(fromPending
             ? {
                 initialEmail: trimmedEmail,
@@ -1586,6 +1600,7 @@ export default function Auth() {
               }
             : {})}
         />
+        <HumanCheck ref={human} siteKey={caps.turnstileSiteKey} action="otp" lang={lang} />
       </div>
     );
   };
@@ -1611,7 +1626,9 @@ export default function Auth() {
             referralCode={referralCode}
             onSuccess={(created) => finishAuth(created)}
             onAccountCreatedNotKept={showCreatedNotKept}
+            humanCheck={human}
           />
+          <HumanCheck ref={human} siteKey={caps.turnstileSiteKey} action="otp" lang={lang} />
         </div>
       );
     }
@@ -1879,6 +1896,7 @@ export default function Auth() {
             disabled={submitting}
           />
         </div>
+        <HumanCheck ref={human} siteKey={caps.turnstileSiteKey} action="forgot" lang={lang} />
         <div className="lv-cta">
           <FillButton
             id="forgot-submit"
@@ -2097,6 +2115,7 @@ export default function Auth() {
                 <p>{s.verifyNote}</p>
               </div>
             )}
+            <HumanCheck ref={human} siteKey={caps.turnstileSiteKey} action="signup" lang={lang} />
             <div className="lv-cta">
               <FillButton
                 id="signup-submit"
@@ -2162,6 +2181,7 @@ export default function Auth() {
               />
               {passwordField('current-password')}
             </div>
+            <HumanCheck ref={human} siteKey={caps.turnstileSiteKey} action="signin" lang={lang} />
             <div className="lv-cta">
               <FillButton
                 id="signin-submit"
