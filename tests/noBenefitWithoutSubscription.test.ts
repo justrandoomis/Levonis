@@ -202,7 +202,7 @@ test('«ألغِ المكافأة تماماً» — no referral waiver anywhere
   // an owner-decided event, never a referral.
   assert.match(
     orders,
-    /const independentFreeDelivery = eventPerk\(winterEvent, 'freeHomeDelivery'\);/,
+    /const independentFreeDelivery = eventPerk\(winterEvent, 'freeHomeDelivery'\) && eventGrantAllowed\(tierStatus, 'freeHomeDelivery'\);/,
     'the engine input stays, set only by the owner’s Winter Event, so a referral can never reach it'
   );
 });

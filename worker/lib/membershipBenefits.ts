@@ -43,7 +43,7 @@ import { auditStatements } from './audit';
 import { newId } from './crypto';
 import { getSettings } from './settings';
 import { getProPause, type ProPauseConfig } from './tierPause';
-import { eventBenefitStatus, eventPerk, type ActiveWinterEvent } from './winterEvent';
+import { eventBenefitStatus, eventGrantAllowed, eventPerk, type ActiveWinterEvent } from './winterEvent';
 
 /* ------------------------------ when the feature was never installed ------ */
 
@@ -505,7 +505,9 @@ export function fallbackFor(
  * gets the PRO RULE's product discount and the PRO services discount; outside
  * it this returns null and the fallback is exactly what it was. The rule is
  * selected for the event's PRO status (`eventBenefitStatus`), so an account an
- * admin restricted keeps its restriction. The resolver applies it only to a
+ * admin restricted keeps its restriction — `ruleFor` consults 'proPricing' on
+ * it — and the services discount is withheld by the same cases that would
+ * hold a paying PRO member back (`eventGrantAllowed(status, 'services')`). The resolver applies it only to a
  * line NOT already priced as an active PRO (packages/pricing `resolveUnitPrice`).
  */
 export function eventFallbackFor(
@@ -518,7 +520,7 @@ export function eventFallbackFor(
   if (!eventPerk(ev, 'membershipFreeForAll')) return null;
   const eventStatus = eventBenefitStatus(status, ev);
   const rule = eventStatus ? fallbackFor(rules, eventStatus, target, nowIso).pro : null;
-  return { rule, services: true };
+  return { rule, services: eventStatus !== null && eventGrantAllowed(eventStatus, 'services') };
 }
 
 /** The status the PRODUCT-discount half of the rules is resolved with: the event's for everyone, else the member's own. */

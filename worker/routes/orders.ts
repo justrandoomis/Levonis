@@ -144,7 +144,7 @@ import { catalogIndexFor } from '../lib/catalogPresentation';
 import { MAINTENANCE_ROOT_ID, maintenanceFor, type MaintenanceTarget } from '../lib/printerFits';
 import { printerHomeDeliveryAdvanceIqd } from '../lib/printerAdvance';
 // «مهرجان الشتاء» (DECISIONS row 386): delivery, courier tax and printer advance perks (fork W1).
-import { activeEventFromSettings, eventPerk, type ActiveWinterEvent } from '../lib/winterEvent';
+import { activeEventFromSettings, eventGrantAllowed, eventPerk, type ActiveWinterEvent } from '../lib/winterEvent';
 import { giniSplit, giniHoldUntil, giniStateOf } from '../lib/gini';
 import { refuseNonPrinterWarranty } from '../lib/warrantyPlans';
 import { lineOrderType, saleAvailability } from './products';
@@ -3650,9 +3650,10 @@ export async function computeCheckout(
    * customer. The engine waives the method's tariff (and Economy printer
    * delivery) under `waiver_source: 'promotion'`; a printer's Personal delivery
    * stays a premium the customer chose, and the pre-order transport commission
-   * is the goods' journey, priced on the line — neither is touched.
+   * is the goods' journey, priced on the line — neither is touched. An account
+   * whose restriction case gates `freeDelivery` is not waived (`eventGrantAllowed`).
    */
-  const independentFreeDelivery = eventPerk(winterEvent, 'freeHomeDelivery');
+  const independentFreeDelivery = eventPerk(winterEvent, 'freeHomeDelivery') && eventGrantAllowed(tierStatus, 'freeHomeDelivery');
 
   // Store pickup: no last-mile delivery happens, so no delivery fees at all.
   const isPickup = delivery.id === 'pickup';
@@ -4499,7 +4500,8 @@ export async function computeCheckout(
      * the event runs. Exempted the same way a membership exempts it — calculated in full, then waived, both
      * recorded — so the courier's cash sheet still reconciles; the source says it was the event.
      */
-    const eventCodExempt = eventPerk(winterEvent, 'noCourierTax') && codTaxBeforeExemptionIqd > 0;
+    // A restriction case on `codTaxExemption` still holds the account back (`eventGrantAllowed`).
+    const eventCodExempt = eventPerk(winterEvent, 'noCourierTax') && eventGrantAllowed(tierStatus, 'noCourierTax') && codTaxBeforeExemptionIqd > 0;
     const codTaxExemptionIqd = taxBenefit.cod_exempt || eventCodExempt ? codTaxBeforeExemptionIqd : 0;
     const codTaxExemptionSource: CheckoutComputation['codTaxExemptionSource'] =
       codTaxExemptionIqd <= 0 ? null : taxBenefit.cod_exempt ? 'membership' : 'winter_event';
@@ -5681,7 +5683,15 @@ export async function placeOrder(
      * are properties of THIS order, so they outlive the event exactly as a membership's do.
      */
     ...(eventPerk(comp.winterEvent, 'membershipFreeForAll')
-      ? { winter_event: { membership_free_for_all: true as const, free_return_14: true as const, priority: true as const, starts_at: comp.winterEvent!.starts_at } }
+      ? {
+          winter_event: {
+            membership_free_for_all: true as const,
+            // Withheld where a restriction case gates the member benefit it stands in for (`eventGrantAllowed`).
+            free_return_14: eventGrantAllowed(comp.tierStatus, 'freeReturn14'),
+            priority: eventGrantAllowed(comp.tierStatus, 'priority'),
+            starts_at: comp.winterEvent!.starts_at,
+          },
+        }
       : {}),
   });
   // WHICH waiver produced the free delivery is recorded apart from the fact of
@@ -5695,7 +5705,7 @@ export async function placeOrder(
   // A restriction case on `priorityService` still holds the account back.
   const priority =
     benefits.priorityService(comp.tierStatus) ||
-    (eventPerk(comp.winterEvent, 'membershipFreeForAll') && !(comp.tierStatus.gated_benefits ?? []).includes('priorityService'))
+    (eventPerk(comp.winterEvent, 'membershipFreeForAll') && eventGrantAllowed(comp.tierStatus, 'priority'))
       ? 1
       : 0;
   const fulfillmentService = comp.priorityDelivery.eligible ? 'pro_priority_12h' : priority ? 'pro_priority' : 'standard';

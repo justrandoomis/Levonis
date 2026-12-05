@@ -96,7 +96,7 @@ import { canMoveMoney } from '../lib/adminScope';
 import { canReviewKyc, kycReviewRefusal } from '../lib/staffCapabilities';
 import { maskSerial } from '../lib/deviceOps';
 import { unitCoverage, unitIdentity } from '../lib/deviceCustody';
-import { activeEvent as activeWinterEventForSupport, eventPerk as eventPerkForSupport } from '../lib/winterEvent';
+import { activeEvent as activeWinterEventForSupport, eventGrantAllowed, eventPerk as eventPerkForSupport } from '../lib/winterEvent';
 import { compareProducts, type CompareRow } from '../lib/compareSpecs';
 import {
   PRODUCT_COLUMNS as COMPARE_PRODUCT_COLUMNS,
@@ -3508,7 +3508,7 @@ supportRoutes.post('/tickets', requireAuth, async (c) => {
   const [tier, winter] = await Promise.all([getTierStatus(c.env.DB, user.id), activeWinterEventForSupport(c.env)]);
   const priority =
     benefits.priorityService(tier) ||
-    (eventPerkForSupport(winter, 'membershipFreeForAll') && !(tier.gated_benefits ?? []).includes('priorityService'))
+    (eventPerkForSupport(winter, 'membershipFreeForAll') && eventGrantAllowed(tier, 'priority'))
       ? 1
       : 0;
 

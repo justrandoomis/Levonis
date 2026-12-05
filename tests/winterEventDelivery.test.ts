@@ -185,6 +185,21 @@ test('during the event: a printer home delivery costs 0, no courier tax, no adva
   await Promise.allSettled(pending);
 });
 
+test('during the event: an account whose case gates freeDelivery / codTaxExemption pays both, as a member with that case would', async () => {
+  const { db, raw } = setup('active');
+  raw.exec(`INSERT INTO restriction_cases (id,user_id,kind,state,reason,benefit_flags) VALUES
+    ('rc1','buyer','fraud','active','test','["freeDelivery","codTaxExemption"]')`);
+  cartLine(raw, 'ci1', 'buyer', 'p_x1');
+  const q = (await json(await post(appAs(db, 'buyer'), '/api/orders/quote', quoteBody('addr_b', 'cash')))).quote;
+  assert.equal(q.winter_event?.active, true, 'the event is on');
+  assert.equal(q.shipping.total_iqd, 10_000, 'a freeDelivery case is not waived by the event');
+  assert.notEqual(q.shipping.waiver_source, 'promotion');
+  assert.equal(q.cod_tax_iqd, 3_000, 'a codTaxExemption case still pays the courier tax');
+  assert.equal(q.cod_tax_exemption_iqd, 0);
+  assert.equal(q.wallet.required_advance_iqd, 0, 'the advance is not a membership benefit: no case names it');
+  await Promise.allSettled(pending);
+});
+
 test('during the event: an ordinary (non-printer) home delivery is free too', async () => {
   for (const [state, fee] of [['none', 5_000], ['active', 0]] as const) {
     const { db, raw } = setup(state);

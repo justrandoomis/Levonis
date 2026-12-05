@@ -98,6 +98,44 @@ export function eventBenefitStatus(status: TierStatus | null | undefined, ev: Ac
   };
 }
 
+/**
+ * AN EVENT PERK NEVER LIFTS A RESTRICTION (security review, 2026-12-05).
+ *
+ * Every grant the event makes in a membership benefit's place is withheld
+ * from an account whose ACTIVE restriction cases gate that benefit
+ * (`TierStatus.gated_benefits`, admin decisions) — exactly as a paying PRO
+ * member with the same case would be held back. The names are the
+ * entitlements a real member's benefit is gated on:
+ *
+ *   freeHomeDelivery → `freeDelivery`   (GATE.free_shipping.pro)
+ *   noCourierTax     → `codTaxExemption` (GATE.cod_tax_exemption.pro)
+ *   services         → `proServicesDiscount`, and `proPricing` (a real PRO
+ *                      gets the services discount only inside proContext,
+ *                      which needs `proPricing` and `noPreorderCommission`)
+ *   freeReturn14     → `proFreeReturn14`
+ *   priority         → `priorityService`
+ *
+ * The product rule needs no entry: `ruleFor` already consults
+ * `GATE.product_discount.pro` ('proPricing') on the event status, which keeps
+ * the account's own `gated_benefits`. A guest has no cases: nothing gated.
+ * `noPrinterAdvance` and `noFilamentLimit` are not membership benefits — no
+ * restriction case names them — so they have no gate here.
+ */
+export const EVENT_GRANT_GATES = {
+  freeHomeDelivery: ['freeDelivery'],
+  noCourierTax: ['codTaxExemption'],
+  services: ['proServicesDiscount', 'proPricing', 'noPreorderCommission'],
+  freeReturn14: ['proFreeReturn14'],
+  priority: ['priorityService'],
+} as const;
+export type EventGrant = keyof typeof EVENT_GRANT_GATES;
+
+/** True when no active restriction case on this account gates what the event would grant in `grant`'s place. */
+export function eventGrantAllowed(status: Pick<TierStatus, 'gated_benefits'> | null | undefined, grant: EventGrant): boolean {
+  const gated = status?.gated_benefits ?? [];
+  return !EVENT_GRANT_GATES[grant].some((name) => gated.includes(name));
+}
+
 /* ------------------------------------------------------ the frozen clocks */
 
 const ISO = `'%Y-%m-%dT%H:%M:%fZ'`;

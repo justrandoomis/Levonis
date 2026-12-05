@@ -27,7 +27,7 @@ import { productRoutes } from '../worker/routes/products';
 import { returnRoutes } from '../worker/routes/returns';
 import { eventFallbackFor, forgetPricingInputs } from '../worker/lib/membershipBenefits';
 import { boughtUnderWinterEvent, returnTermsFor } from '../worker/lib/returnWindow';
-import { eventBenefitStatus } from '../worker/lib/winterEvent';
+import { eventBenefitStatus, eventGrantAllowed, EVENT_GRANT_GATES } from '../worker/lib/winterEvent';
 import { activeEventFrom } from '../packages/pricing/src/winterEvent';
 import { acceptedPolicies } from './lib/policies';
 import { resetPolicyCorpusMemo } from '../worker/lib/policySync';
@@ -188,12 +188,52 @@ test('the event status is handed to the rules only, and an active PRO keeps thei
   assert.equal(status?.tier, 'pro');
   assert.deepEqual(status?.gated_benefits, ['priorityService'], 'a restriction case still gates the event');
   assert.equal(eventBenefitStatus(free, off), free, 'perk off: the status is untouched');
-  // No rules → a rule of null, but the services half still rides.
+  // No rules → a rule of null, but the services half still rides (no restriction case on a guest).
   assert.deepEqual(
     eventFallbackFor([], ev, null, { product_id: 'x', category_id: null, sub_category_id: null, ancestry: [] }, '2026-12-10T00:00:00.000Z'),
     { rule: null, services: true }
   );
   assert.equal(eventFallbackFor([], off, null, { product_id: 'x', category_id: null, sub_category_id: null, ancestry: [] }, '2026-12-10T00:00:00.000Z'), null);
+});
+
+/** Security review (2026-12-05): an event perk never lifts an admin's restriction. */
+const RESTRICTED = (flags: string[]) =>
+  ({ tier: 'free', active: false, expires_at: null, pending_launch: null, gated_benefits: flags, paused: null }) as never;
+const TARGET = { product_id: 'p_a1', category_id: 'we_printers', sub_category_id: 'we_bambu', ancestry: [] };
+const RULE_ROW = {
+  id: 'r_pro', tier: 'pro', benefit_type: 'product_discount', scope: 'category', category_id: 'we_printers', sub_category_id: null,
+  product_id: null, discount_mode: 'percent', percent: 10, fixed_iqd: null, max_discount_iqd: 100_000, cap_scope: 'per_unit',
+  max_quantity: null, min_subtotal_iqd: null, free_shipping_threshold_iqd: null, shipping_methods: null, max_shipping_subsidy_iqd: null,
+  cod_tax_exempt: null, enabled: true, priority: 0, valid_from: null, valid_until: null, label: 'PRO printers',
+};
+test('a restricted account during the event: no services discount and no event rule discount', () => {
+  const ev = activeEventFrom(EVENT_ON, '2026-12-10T00:00:00.000Z');
+  const now = '2026-12-10T00:00:00.000Z';
+  // The control: an unrestricted non-member gets both halves.
+  const open = eventFallbackFor([RULE_ROW as never], ev, RESTRICTED([]), TARGET, now);
+  assert.equal(open?.rule?.id, 'r_pro', 'control: the rule reaches an unrestricted non-member');
+  assert.equal(open?.services, true, 'control: so does the services discount');
+  // Each case a real PRO member would be held back by holds the event back too.
+  for (const flag of ['proServicesDiscount', 'proPricing', 'noPreorderCommission']) {
+    assert.equal(eventFallbackFor([RULE_ROW as never], ev, RESTRICTED([flag]), TARGET, now)?.services, false, `${flag} gates the services discount`);
+  }
+  assert.equal(eventFallbackFor([RULE_ROW as never], ev, RESTRICTED(['proPricing']), TARGET, now)?.rule, null, 'proPricing gates the event rule');
+  const all = eventFallbackFor([RULE_ROW as never], ev, RESTRICTED(['proPricing', 'proServicesDiscount']), TARGET, now);
+  assert.deepEqual(all, { rule: null, services: false });
+  // An unrelated case does not take the event away.
+  assert.equal(eventFallbackFor([RULE_ROW as never], ev, RESTRICTED(['bnpl']), TARGET, now)?.services, true);
+});
+
+test('every event grant names the member entitlement a restriction case gates', () => {
+  for (const [grant, names] of Object.entries(EVENT_GRANT_GATES) as [keyof typeof EVENT_GRANT_GATES, readonly string[]][]) {
+    assert.equal(eventGrantAllowed(null, grant), true, `${grant}: a guest has no cases`);
+    assert.equal(eventGrantAllowed(RESTRICTED([]) as never, grant), true, `${grant}: no case, granted`);
+    for (const name of names) assert.equal(eventGrantAllowed(RESTRICTED([name]) as never, grant), false, `${grant}: ${name} withholds it`);
+  }
+  assert.deepEqual(EVENT_GRANT_GATES.freeHomeDelivery, ['freeDelivery']);
+  assert.deepEqual(EVENT_GRANT_GATES.noCourierTax, ['codTaxExemption']);
+  assert.deepEqual(EVENT_GRANT_GATES.freeReturn14, ['proFreeReturn14']);
+  assert.deepEqual(EVENT_GRANT_GATES.priority, ['priorityService']);
 });
 
 test('the return terms: the order\'s own stamp gives 14 fee-free days, named as the event\'s', () => {
@@ -255,6 +295,33 @@ test('a non-member during the event: the product page, the cart, the quote and t
   const returns = await json(await send(plain, 'GET', `/api/returns?orderId=${encodeURIComponent(String(placed.order.id))}`));
   assert.equal(returns.success, true, JSON.stringify(returns).slice(0, 300));
   assert.deepEqual(returns.terms, { window_days: 14, free_return: true, winter_event: true });
+});
+
+test('a restricted account during the event pays the regular price and keeps seven days and the standard lane', async () => {
+  const { raw, db } = setup();
+  await withRule(db);
+  setEvent(raw, db, EVENT_ON);
+  raw.exec(`INSERT INTO restriction_cases (id,user_id,kind,state,reason,benefit_flags) VALUES
+    ('rc1','plain','fraud','active','test','["proPricing","proServicesDiscount","proFreeReturn14","priorityService"]')`);
+  cartLine(raw, 'ci_r', 'plain', 'p_a1', 1);
+  const plain = appAs(db, 'plain');
+  const cart = await json(await send(plain, 'GET', '/api/cart'));
+  assert.equal(cart.success, true);
+  assert.equal(cart.items[0].unit_price_iqd, 1_850_000, 'the event rule does not lift a proPricing case');
+  const quote = await json(await send(plain, 'POST', '/api/orders/quote', checkoutBody('a_plain')));
+  assert.equal(quote.success, true, JSON.stringify(quote).slice(0, 400));
+  assert.equal(quote.quote.subtotal_iqd, 1_850_000);
+  const placed = await json(await send(plain, 'POST', '/api/orders', orderBody('a_plain')));
+  assert.equal(placed.success, true, JSON.stringify(placed).slice(0, 400));
+  await Promise.all(pending.splice(0));
+  const order = raw.prepare('SELECT * FROM orders WHERE id = ?').get(placed.order.id) as Record<string, unknown>;
+  assert.equal(order.membership_discount_iqd, 0);
+  assert.equal(order.priority, 0, 'a priorityService case keeps the standard lane');
+  const snap = JSON.parse(String(order.benefit_snapshot));
+  assert.equal(snap.winter_event?.free_return_14 ?? false, false, 'a proFreeReturn14 case is not stamped 14 days');
+  const returns = await json(await send(plain, 'GET', `/api/returns?orderId=${encodeURIComponent(String(placed.order.id))}`));
+  assert.equal(returns.success, true, JSON.stringify(returns).slice(0, 300));
+  assert.deepEqual(returns.terms, { window_days: 7, free_return: false });
 });
 
 test('a guest sees the event price too, and the event never reaches a typed PRO price', async () => {
