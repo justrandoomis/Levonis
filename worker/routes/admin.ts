@@ -4803,6 +4803,10 @@ adminRoutes.put('/settings/:key', async (c) => {
   if (key === 'printerServices') {
     throw badRequest('خدمات الطابعات تُحرَّر من مسارها الخاص / Use /api/admin/printer-services for the printer services', 'PRINTER_SERVICES_ROUTE');
   }
+  // «مهرجان الشتاء» (DECISIONS row 386): the owner's, through its own door, which also freezes and thaws the memberships.
+  if (key === 'winterEvent') {
+    throw badRequest('مهرجان الشتاء يُحرَّر من مسارها الخاص / Use PUT /api/memberships/admin/winter-event for the Winter Event', 'WINTER_EVENT_ROUTE');
+  }
   if (key === 'tradeInPolicy') {
     throw badRequest('سياسة الاستبدال تُحرَّر من مسارها الخاص / Use PUT /api/admin/trade-in/policy for the trade-in policy', 'TRADE_IN_POLICY_ROUTE');
   }

@@ -53,6 +53,9 @@ import { PurchaseConfirm } from '../components/subscription/PurchaseConfirm';
 import { CompareMatrix } from '../components/subscription/CompareMatrix';
 import { MembershipLedger } from '../components/subscription/MembershipLedger';
 import { BnplPanel } from '../components/subscription/BnplPanel';
+import { WinterMembershipOverlay } from '../components/subscription/WinterMembershipOverlay';
+import { useWinterEvent } from '../hooks/useWinterEvent';
+import { eventPerk } from '../../packages/pricing/src/winterEvent';
 import { tierHighlights } from '../components/subscription/compareModel';
 import { isolatedMoney, type PlanBenefits } from '../components/subscription/benefitLines';
 import { TIER_ORDER, isPaidTier, pickDefaultTier, type AnyTier, type PaidTier } from '../components/subscription/tierMeta';
@@ -101,6 +104,8 @@ export default function Subscription() {
   const [benefits, setBenefits] = useState<PlanBenefits | null>(null);
   /** PRO paused (migration 0145): its card reads «قريبًا» and nothing about it is sold. */
   const [proPauseFlag, setProPauseFlag] = useState(false);
+  /** «مهرجان الشتاء» (DECISIONS row 386) as the plans endpoint judged it — the server's answer, beside the clock's. */
+  const [winterFromServer, setWinterFromServer] = useState(false);
   const [plansNonce, setPlansNonce] = useState(0);
   const reloadPlans = useCallback(() => setPlansNonce((n) => n + 1), []);
 
@@ -119,6 +124,7 @@ export default function Subscription() {
         setProExtras(data.pro_extras ?? null);
         setFilamentLimits(data.filament_limits ?? null);
         setProPauseFlag(!!data.pro_pause?.paused);
+        setWinterFromServer(!!data.winter_event?.active && (data.winter_event.memberships_paused || data.winter_event.membership_free_for_all));
       })
       .catch((e: unknown) => {
         // A failed fetch is an error, not an empty catalogue.
@@ -173,7 +179,23 @@ export default function Subscription() {
    * meanwhile, but PREMIUM is not the card they own: measured as PRO, the
    * PREMIUM card reads «مشمولة في بطاقتك» instead of «باقتك الحالية».
    */
-  const standingTier: AnyTier = pausedPro ? 'pro' : currentTier;
+  const standingTier: AnyTier = pausedPro ? pausedPro.tier : currentTier;
+
+  /**
+   * «مهرجان الشتاء» (DECISIONS row 386): while every membership benefit is free
+   * for everyone, or the memberships are paused, nothing is sold here. The page
+   * stays — dimmed and inert under WinterMembershipOverlay — and no quote is
+   * asked for. The server refuses every sale meanwhile; this is the screen
+   * saying so first.
+   */
+  const winter = useWinterEvent();
+  const winterOn = winterFromServer || eventPerk(winter, 'membershipFreeForAll') || eventPerk(winter, 'pauseMemberships');
+  /** No filament limit is enforced during the event, so the comparison states none (compareModel reads `enabled: false` as «no row»). */
+  const noFilamentLimit = eventPerk(winter, 'noFilamentLimit');
+  const shownFilamentLimits = useMemo(
+    () => (filamentLimits && noFilamentLimit ? { ...filamentLimits, enabled: false } : filamentLimits),
+    [filamentLimits, noFilamentLimit]
+  );
 
   // ----------------------------------------------------------- selection
   /** Tier order follows the server's own `sort` column, so the owner reorders
@@ -253,10 +275,10 @@ export default function Subscription() {
   const highlights = useMemo(() => {
     const out = {} as Record<PaidTier, string[]>;
     for (const tier of ['plus', 'prime', 'pro'] as const) {
-      out[tier] = tierHighlights(tier, { contract: contract?.tiers ?? null, benefits, points: points ?? null, proExtras, filamentLimits, loc, money: isolatedMoney(money, dir) });
+      out[tier] = tierHighlights(tier, { contract: contract?.tiers ?? null, benefits, points: points ?? null, proExtras, filamentLimits: shownFilamentLimits, loc, money: isolatedMoney(money, dir) });
     }
     return out;
-  }, [contract, benefits, points, proExtras, filamentLimits, loc, money, dir]);
+  }, [contract, benefits, points, proExtras, shownFilamentLimits, loc, money, dir]);
 
   // --------------------------------------------------------------- quote
   const [quote, setQuote] = useState<PurchaseQuote | null>(null);
@@ -265,7 +287,7 @@ export default function Subscription() {
   const [quoteNonce, setQuoteNonce] = useState(0);
   const refreshQuote = useCallback(() => setQuoteNonce((n) => n + 1), []);
 
-  const quotePlanId = user && selectedPlan && selectedPlan.purchasable ? selectedPlan.id : '';
+  const quotePlanId = user && selectedPlan && selectedPlan.purchasable && !winterOn ? selectedPlan.id : '';
   const quotedPlan = useRef('');
   useEffect(() => {
     if (!quotePlanId) {
@@ -325,6 +347,7 @@ export default function Subscription() {
       return;
     }
     if (!selectedPlan.purchasable) return; // honest disabled state — never a fake purchase
+    if (winterOn) return; // the Winter Event: nothing is sold (the server refuses too)
     attemptKey.current = null; // a new attempt gets a new key when confirmed
     setResult(null);
     setQuoteChanged(false);
@@ -334,7 +357,7 @@ export default function Subscription() {
   };
 
   const runPurchase = async () => {
-    if (!selectedPlan || !user || phase === 'busy') return;
+    if (!selectedPlan || !user || phase === 'busy' || winterOn) return;
     if (!attemptKey.current) attemptKey.current = newIdempotencyKey();
     // The figures on the screen travel with the confirmation: the server
     // charges exactly these or refuses — never a number nobody saw.
@@ -402,8 +425,14 @@ export default function Subscription() {
   const compareTiers = tiers.filter((tier) => !(tier === 'pro' && proPaused));
 
   return (
-    <div className="w-full flex-1 bg-canvas text-text-secondary">
-      <div className="mx-auto w-full max-w-6xl px-4 sm:px-6 pb-44 lg:pb-16">
+    <div className="relative w-full flex-1 bg-canvas text-text-secondary">
+      {winterOn && <WinterMembershipOverlay paused={pausedPro} />}
+      <div
+        className={`mx-auto w-full max-w-6xl px-4 sm:px-6 pb-44 lg:pb-16${winterOn ? ' pointer-events-none select-none opacity-40 grayscale' : ''}`}
+        aria-hidden={winterOn || undefined}
+        inert={winterOn || undefined}
+        data-winter-dimmed={winterOn ? '' : undefined}
+      >
         {/* 1. Who you are here */}
         <MemberHeader
           user={user}
@@ -458,7 +487,7 @@ export default function Subscription() {
                 features={features}
                 points={points ?? null}
                 proExtras={proExtras}
-                filamentLimits={filamentLimits}
+                filamentLimits={shownFilamentLimits}
                 currentTier={currentTier}
                 selectedTier={compareTiers.includes(activeTier) ? activeTier : compareTiers[compareTiers.length - 1] ?? activeTier}
                 loading={false}

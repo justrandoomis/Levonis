@@ -35,6 +35,7 @@ import { HttpError } from './http';
 import { toAsciiDigits } from './phone';
 import { FILAMENT_SECTION_ID } from './rewards/config';
 import { tableColumns } from './schemaColumns';
+import { eventPerk, type ActiveWinterEvent } from '@levonis/pricing/winterEvent';
 
 // ------------------------------------------------------------------ config
 
@@ -339,10 +340,17 @@ export async function checkFilamentLimits(
     lines: readonly FilamentRequestLine[];
     phones?: readonly unknown[];
     now?: number;
+    /**
+     * «مهرجان الشتاء» (DECISIONS row 386): the event in force, when the caller
+     * read it. With `noFilamentLimit` on nothing is limited — the same answer as
+     * the rule switched off, so no query is spent.
+     */
+    event?: ActiveWinterEvent | null;
   }
 ): Promise<FilamentLimitVerdict | null> {
   const { config } = input;
   if (!config.enabled || input.user.role === 'admin') return null;
+  if (eventPerk(input.event, 'noFilamentLimit')) return null;
   const tier = filamentTierKey(input.tierStatus);
   if (config.per_tier[tier] === null) return null;
   const requested = requestedByProduct(input.lines);

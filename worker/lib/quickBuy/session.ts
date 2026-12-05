@@ -34,6 +34,7 @@ import { fence } from '../operations';
 import { freeOnTargets, planInventory, stockRowKey, type InventoryPlan, type StockMove, type StockTarget } from '../inventory';
 import { assertHoldStateStatement, purchaseHoldInsertStatement, releaseHoldStatement } from '../walletOps';
 import { walletFreeDeliveryPublic, WALLET_FREE_DELIVERY_LABEL } from '../walletFreeDelivery';
+import { WINTER_EVENT_TEXT } from '@levonis/pricing/winterEventText';
 import { CART_LINE_COLUMNS } from '../cartLineProjection';
 import { isEstimateRow } from '../priceEstimateLabel';
 import { selectionEstimated } from '../commercialState';
@@ -206,7 +207,9 @@ export async function sessionView(db: D1Database, s: QuickBuySessionRow, nowMs =
     )
     .bind(s.id)
     .all<QuickBuyItemRow & { product_slug: string | null; product_status: string | null }>();
-  const quote = parseJson<{ wallet_free_delivery?: { applied?: boolean } }>(s.quote_json, {});
+  const quote = parseJson<{ wallet_free_delivery?: { applied?: boolean }; winter_free_delivery?: boolean }>(s.quote_json, {});
+  // «مهرجان الشتاء» (DECISIONS row 386): the event's free delivery is named as the event's, not the wallet rule's.
+  const winterFree = quote.winter_free_delivery === true;
   const address = parseJson<Record<string, unknown>>(s.address_snapshot, {});
   const pick = (k: string) => (typeof address[k] === 'string' ? (address[k] as string) : '');
   const open = s.state === 'open';
@@ -270,12 +273,19 @@ export async function sessionView(db: D1Database, s: QuickBuySessionRow, nowMs =
     discount_iqd: s.discount_iqd,
     shipping_iqd: s.shipping_iqd,
     shipping_before_iqd: s.shipping_before_iqd,
-    free_delivery: {
-      applied: quote.wallet_free_delivery?.applied === true,
-      /** «توصيل عادي مجاني — للدفع الكامل من محفظة Levo», in the reader's language, when applied. */
-      label: quote.wallet_free_delivery?.applied === true ? WALLET_FREE_DELIVERY_LABEL[labelLang] : null,
-      labels: WALLET_FREE_DELIVERY_LABEL,
-    },
+    free_delivery: winterFree
+      ? {
+          applied: true,
+          /** «توصيل مجاني — مهرجان الشتاء» (DECISIONS row 386). */
+          label: WINTER_EVENT_TEXT.freeDelivery[labelLang],
+          labels: WINTER_EVENT_TEXT.freeDelivery,
+        }
+      : {
+          applied: quote.wallet_free_delivery?.applied === true,
+          /** «توصيل عادي مجاني — للدفع الكامل من محفظة Levo», in the reader's language, when applied. */
+          label: quote.wallet_free_delivery?.applied === true ? WALLET_FREE_DELIVERY_LABEL[labelLang] : null,
+          labels: WALLET_FREE_DELIVERY_LABEL,
+        },
     total_iqd: s.total_iqd,
     // What the wallet holds for it NOW: an open session's hold, and a `failed`
     // one's too — a row parked before DECISIONS row 188 keeps its hold until
@@ -533,6 +543,8 @@ function totalsOf(comp: CheckoutComputation) {
     quote_json: JSON.stringify({
       wallet_free_delivery: walletFreeDeliveryPublic(comp.walletFreeDelivery),
       waiver_source: comp.shipping.waiver_source,
+      // «مهرجان الشتاء» waived the delivery (the engine's 'promotion'; DECISIONS row 386).
+      winter_free_delivery: comp.shipping.waiver_source === 'promotion' && comp.winterEvent !== null,
       membership_discount_iqd: comp.benefits.discount_total_iqd,
       exchange_rate: comp.exchangeRate,
     }),

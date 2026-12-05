@@ -88,7 +88,7 @@ interface WalletContextType {
   setAdVideoUrl: (url: string) => Promise<void>;
 }
 
-const WalletContext = createContext<WalletContextType | undefined>(undefined);
+export const WalletContext = createContext<WalletContextType | undefined>(undefined);
 
 /** Settings older than this are read again when the tab comes back to the front. */
 export const SETTINGS_STALE_MS = 30 * 60 * 1000;

@@ -37,6 +37,8 @@ import { dailyUserHash, emitBestEffort, eventsEnabled, waitUntilFrom } from '../
 import { queueMetaAddToCart } from '../lib/metaCapi';
 import { AddToCartV1 } from '@levonis/contracts/events/v1/AddToCart';
 import { getSetting, getSettings } from '../lib/settings';
+import { activeEvent as activeWinterEvent } from '../lib/winterEvent';
+import { eventPerk } from '@levonis/pricing/winterEvent';
 import { resolveDeliveryGroup, type DeliveryPolicy, type DeliveryRuleGroup } from '../lib/storeDelivery';
 import { normalizeGovernorate } from '../lib/iraqGovernorates';
 import { canonicalProductMediaUrl, parseProductRow, publicColor, publicOption, publicPreorderRoutes, type ProductDoc } from '../lib/productModel';
@@ -111,12 +113,15 @@ import {
   ancestryFor,
   catalogAncestry,
   degradeIfSchemaMissing,
+  eventFallbackFor,
   fallbackFor,
+  productBenefitStatus,
   resolveMembershipBenefits,
   resolveProductBenefits,
   shippingAfterBenefit,
   resolveOrderBenefits,
 } from '../lib/membershipBenefits';
+import { activeEventFrom as winterEventAt, type ActiveWinterEvent } from '@levonis/pricing/winterEvent';
 import type { BenefitLineInput } from '../lib/membershipBenefits';
 import type { BenefitRule } from '@levonis/pricing/membershipBenefits';
 import type { MemberFallback } from '@levonis/pricing/pricing';
@@ -307,6 +312,14 @@ export interface PricingContext {
    * enrolled printer against the same list.
    */
   printerServices?: PrinterServicesConfig | null;
+  /**
+   * «مهرجان الشتاء» (DECISIONS row 386): the event in force at `nowIso`, judged
+   * from the `winterEvent` setting in the same batch, or null. Its
+   * `membershipFreeForAll` perk puts the PRO rule's product discount and the PRO
+   * services discount into every line's fallback (`memberFallbackFor`); the
+   * order half of the rules (free shipping, COD exemption) stays the member's.
+   */
+  event?: ActiveWinterEvent | null;
 }
 
 /**
@@ -322,18 +335,16 @@ export function memberFallbackFor(
   ctx: PricingContext,
   doc: { category_id?: string | null; sub_category_id?: string | null; id?: string | null }
 ): MemberFallback {
-  if (!ctx.benefitStatus) return { pro: null, prime: null };
-  return fallbackFor(
-    ctx.benefitRules,
-    ctx.benefitStatus,
-    {
-      product_id: doc.id ?? null,
-      category_id: doc.category_id ?? null,
-      sub_category_id: doc.sub_category_id ?? null,
-      ancestry: ancestryFor(ctx.catalogAncestry, doc.category_id ?? null, doc.sub_category_id ?? null),
-    },
-    ctx.nowIso
-  );
+  const target = {
+    product_id: doc.id ?? null,
+    category_id: doc.category_id ?? null,
+    sub_category_id: doc.sub_category_id ?? null,
+    ancestry: ancestryFor(ctx.catalogAncestry, doc.category_id ?? null, doc.sub_category_id ?? null),
+  };
+  const base: MemberFallback = ctx.benefitStatus ? fallbackFor(ctx.benefitRules, ctx.benefitStatus, target, ctx.nowIso) : { pro: null, prime: null };
+  // «مهرجان الشتاء» (DECISIONS row 386): the event's part rides on the same fallback.
+  const event = eventFallbackFor(ctx.benefitRules, ctx.event, ctx.benefitStatus, target, ctx.nowIso);
+  return event ? { ...base, event } : base;
 }
 
 /** Keeps only defaults an admin actually configured (integer IQD >= 0). */
@@ -364,20 +375,29 @@ export function pricingContextFrom(
     nowIso?: string;
   }
 ): PricingContext {
+  const nowIso = benefits?.nowIso ?? new Date().toISOString();
   return {
     proPolicy: proPolicyFrom(settings.proPricingPolicy),
     transportDefaults: transportDefaultsFrom(settings.preorderTransportDefaults),
     benefitRules: benefits?.rules ?? [],
     benefitStatus: benefits?.status ?? null,
     catalogAncestry: benefits?.ancestry ?? null,
-    nowIso: benefits?.nowIso ?? new Date().toISOString(),
+    nowIso,
     printerServices: publishedFromSetting(settings.printerServices),
+    // Only a caller whose batch read `winterEvent` prices the event (the cart, the checkout, Quick Buy, returns).
+    event: 'winterEvent' in settings ? winterEventAt(settings.winterEvent, nowIso) : null,
   };
 }
+
+/** The event gives every customer the PRO product rules (DECISIONS row 386): the rules are loaded for a non-member too. */
+const eventNeedsRules = (settings: Record<string, unknown>) =>
+  eventPerk(winterEventAt(settings.winterEvent, Date.now()), 'membershipFreeForAll');
 
 export async function loadPricingContext(db: D1Database, status?: TierStatus | null): Promise<PricingContext> {
   const member = !!status && status.active;
   const [settings, rules, ancestry] = await Promise.all([
+    // NOT `winterEvent` (DECISIONS row 386): this is price protection's «today's price» for the
+    // buyer's own class, and an event-wide promotion is not a price drop a past order is owed.
     getSettings(db, ['proPricingPolicy', 'preorderTransportDefaults', 'printerServices']),
     // A guest earns no benefit, so their request does not pay for either query.
     member ? activeBenefitRules(db) : Promise.resolve([] as BenefitRule[]),
@@ -397,7 +417,7 @@ export async function loadPricingContext(db: D1Database, status?: TierStatus | n
  */
 async function loadPricingParts(db: D1Database) {
   const [settings, rules, ancestry] = await Promise.all([
-    getSettings(db, ['proPricingPolicy', 'preorderTransportDefaults', 'printerServices']),
+    getSettings(db, ['proPricingPolicy', 'preorderTransportDefaults', 'printerServices', 'winterEvent']),
     activeBenefitRules(db),
     catalogAncestry(db),
   ]);
@@ -422,7 +442,8 @@ export async function cartPricing(
       // An expired or paused membership earns nothing, and `resolveMembershipBenefits`
       // says so through the entitlement gate — but keeping the rules out of the
       // context as well means a stale `status` can never leak one.
-      rules: t.status.active ? parts.rules : [],
+      // «مهرجان الشتاء» (DECISIONS row 386): the event's PRO rules reach a non-member too.
+      rules: t.status.active || eventNeedsRules(parts.settings) ? parts.rules : [],
       status: t.status,
       ancestry: parts.ancestry,
     }),
@@ -1328,7 +1349,8 @@ async function loadCart(c: Context<AppContext>) {
       // Which rule the resolver actually credited — a typed member price or a
       // live offer beats one, and a rule that did not set this price must not
       // be reported as having saved anything.
-      applied_rule_id: tier === 'pro' ? resolved.member_rule.pro : resolved.member_rule.prime,
+      // «مهرجان الشتاء» (DECISIONS row 386): a rule the event applied is credited by its own id.
+      applied_rule_id: resolved.event_rule_id ?? (tier === 'pro' ? resolved.member_rule.pro : resolved.member_rule.prime),
       // D10: a line-applied rule is worked out on the price before a live offer, never on top of it.
       offer_before_unit_iqd: typeof resolved.offer_before_iqd === 'number' ? resolved.offer_before_iqd : null,
       qty: Number(row.qty) || 0,
@@ -1472,14 +1494,25 @@ async function loadCart(c: Context<AppContext>) {
   const merchandise = benefitLines.reduce((n, l) => n + l.applied_unit_iqd * l.qty, 0);
   const membership = ctx.benefitStatus
     ? (() => {
-        const resolvedBenefits = resolveMembershipBenefits({
-          rules: ctx.benefitRules,
-          status: ctx.benefitStatus!,
-          lines: benefitLines,
-          shippingBasisIqd: merchandise,
-          deliveryMethod: null,
-          nowIso: ctx.nowIso,
-        });
+        /**
+         * «مهرجان الشتاء» (DECISIONS row 386): the PRODUCT half is resolved with the event's status
+         * (every customer holds the PRO rules), the order half (COD exemption, free shipping) with the
+         * member's own — the event's delivery and courier-tax perks are their own switches.
+         */
+        const productStatus = productBenefitStatus(ctx.benefitStatus, ctx.event) ?? ctx.benefitStatus!;
+        const resolvedBenefits = {
+          ...resolveMembershipBenefits({
+            rules: ctx.benefitRules,
+            status: ctx.benefitStatus!,
+            lines: benefitLines,
+            shippingBasisIqd: merchandise,
+            deliveryMethod: null,
+            nowIso: ctx.nowIso,
+          }),
+          ...(productStatus !== ctx.benefitStatus
+            ? resolveProductBenefits({ rules: ctx.benefitRules, status: productStatus, lines: benefitLines, nowIso: ctx.nowIso })
+            : {}),
+        };
         const perMethod = (['standard', 'personal'] as const).map((method) => ({
           method,
           ...resolveOrderBenefits({
@@ -1502,6 +1535,8 @@ async function loadCart(c: Context<AppContext>) {
           lines: resolvedBenefits.lines,
           free_shipping: perMethod,
           cod_tax_exempt: resolvedBenefits.tax.cod_exempt,
+          /** The saving above came from the Winter Event, not from a membership (DECISIONS row 386). */
+          ...(productStatus !== ctx.benefitStatus ? { winter_event: true as const } : {}),
         };
       })()
     : null;
@@ -1516,7 +1551,8 @@ async function loadCart(c: Context<AppContext>) {
     const facts = new Map([...couponLineFacts].map(([id, fact]) => [id, { ...fact }]));
     if (!ctx.benefitStatus) return facts;
     const picked = benefitLines.flatMap((line, i) => (ticked.has(benefitLineIds[i]) ? [{ id: benefitLineIds[i], line }] : []));
-    resolveProductBenefits({ rules: ctx.benefitRules, status: ctx.benefitStatus, lines: picked.map((p) => p.line), nowIso: ctx.nowIso }).lines.forEach((member, i) => {
+    const productStatus = productBenefitStatus(ctx.benefitStatus, ctx.event) ?? ctx.benefitStatus;
+    resolveProductBenefits({ rules: ctx.benefitRules, status: productStatus, lines: picked.map((p) => p.line), nowIso: ctx.nowIso }).lines.forEach((member, i) => {
       const fact = facts.get(picked[i].id);
       if (!fact) return;
       if (member.applied_at === 'line') fact.member_line_discount_iqd = member.total_iqd;
@@ -3367,7 +3403,7 @@ async function assertCartFilamentLimit(c: Context<AppContext>, productId: string
   const user = c.get('user')!;
   if (user.role === 'admin') return;
   const db = c.env.DB;
-  const [config, tierStatus, heldRow] = await Promise.all([
+  const [config, tierStatus, heldRow, winter] = await Promise.all([
     getSetting(db, 'filamentMonthlyLimits'),
     getTierStatus(db, user.id),
     typeof after === 'number'
@@ -3375,9 +3411,12 @@ async function assertCartFilamentLimit(c: Context<AppContext>, productId: string
       : db.prepare(`SELECT COALESCE(SUM(qty), 0) AS qty FROM cart_items WHERE user_id = ? AND product_id = ? AND shipping_method_id = ''`)
           .bind(user.id, productId)
           .first<{ qty: number }>(),
+    activeWinterEvent(c.env),
   ]);
   const tier = filamentTierKey(tierStatus);
   if (!config.enabled || config.per_tier[tier] === null) return;
+  // «مهرجان الشتاء» (DECISIONS row 386): no filament limit while the event's perk is on — as if the rule were off.
+  if (eventPerk(winter, 'noFilamentLimit')) return;
   const wanted = typeof after === 'number' ? after : after(Number(heldRow?.qty) || 0);
   if (wanted <= 0) return;
   const sinceIso = new Date(Date.now() - config.window_days * 86_400_000).toISOString();
@@ -3397,8 +3436,10 @@ cartRoutes.get('/filament-limit', async (c) => {
   const user = c.get('user')!;
   const productId = str(c.req.query('productId'), 'productId', { min: 1, max: 60 });
   const db = c.env.DB;
-  const [config, tierStatus] = await Promise.all([getSetting(db, 'filamentMonthlyLimits'), getTierStatus(db, user.id)]);
+  const [config, tierStatus, winter] = await Promise.all([getSetting(db, 'filamentMonthlyLimits'), getTierStatus(db, user.id), activeWinterEvent(c.env)]);
   if (!config.enabled || user.role === 'admin') return c.json({ success: true, applies: false });
+  // «مهرجان الشتاء» (DECISIONS row 386): the product page shows no limit while none is enforced.
+  if (eventPerk(winter, 'noFilamentLimit')) return c.json({ success: true, applies: false });
   const tier = filamentTierKey(tierStatus);
   const sinceIso = new Date(Date.now() - config.window_days * 86_400_000).toISOString();
   const { filament, used } = await readFilamentUsage(db, { userId: user.id, productIds: [productId], phoneKeys: [], sinceIso });

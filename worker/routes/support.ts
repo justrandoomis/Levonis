@@ -96,6 +96,7 @@ import { canMoveMoney } from '../lib/adminScope';
 import { canReviewKyc, kycReviewRefusal } from '../lib/staffCapabilities';
 import { maskSerial } from '../lib/deviceOps';
 import { unitCoverage, unitIdentity } from '../lib/deviceCustody';
+import { activeEvent as activeWinterEventForSupport, eventPerk as eventPerkForSupport } from '../lib/winterEvent';
 import { compareProducts, type CompareRow } from '../lib/compareSpecs';
 import {
   PRODUCT_COLUMNS as COMPARE_PRODUCT_COLUMNS,
@@ -873,6 +874,10 @@ const T: Record<Locale, Record<string, string>> = {
     deposit_reply:
       'توصيل الطابعة للبيت يحتاج دفع {amount} مقدماً من محفظتك لكل طابعة، قبل ما يتسجل الطلب. هذا المبلغ جزء من سعر الطلب نفسه، مو أجور زايدة. الاستلام من المخزن ما يحتاجه، ولا الطلب بالأقساط عبر جني.',
     deposit_none: 'شاشة الدفع تبين إذا طلبك يحتاج دفع مقدم قبل التوصيل.',
+    // «مهرجان الشتاء» (DECISIONS row 386).
+    winter_deposit_reply: 'خلال مهرجان الشتاء توصيل الطابعة للبيت ما يحتاج أي دفع مقدم من المحفظة. شاشة الدفع تبقى المرجع للمبلغ النهائي.',
+    winter_shipping_note: 'خلال مهرجان الشتاء التوصيل للبيت مجاني لكل الطلبات.',
+    winter_cod_note: 'خلال مهرجان الشتاء ما تنضاف رسوم الدفع عند الاستلام.',
     product_condition_reply:
       'كل طابعة جديدة نبيعها جديدة ومسلفنة بكرتون الشركة — تفتحها بإيدك — نسخة عالمية ومن وكيل حصراً. الطابعات المستعملة إلها قسم منفصل، وحالة كل وحدة ومدة ضمانها مكتوبة بصفحتها.',
     used_printers_open: 'قسم الطابعات المستعملة',
@@ -1045,6 +1050,9 @@ const T: Record<Locale, Record<string, string>> = {
     deposit_reply:
       'Home delivery of a printer needs {amount} paid in advance from your wallet for each printer, before the order is placed. That amount is part of the order’s own price, not an extra fee. Store pickup does not need it, and neither does an instalment order through Gini.',
     deposit_none: 'The checkout screen shows whether your order needs an advance before delivery.',
+    winter_deposit_reply: 'During the Winter Event, home delivery of a printer needs no advance from your wallet. The checkout screen stays the authority on the final amount.',
+    winter_shipping_note: 'During the Winter Event, home delivery is free on every order.',
+    winter_cod_note: 'During the Winter Event, no cash-on-delivery fee is added.',
     product_condition_reply:
       'Every new printer we sell is brand new and sealed in the maker’s box — you open it yourself — a global version, from the authorised agent only. Used printers have their own section, and each unit’s condition and warranty are written on its page.',
     used_printers_open: 'Used printers',
@@ -1216,6 +1224,9 @@ const T: Record<Locale, Record<string, string>> = {
     deposit_reply:
       'گەیاندنی پرینتەر بۆ ماڵەوە پێویستی بەوەیە {amount} بۆ هەر پرینتەرێک پێشوەختە لە جزدانەکەتەوە بدرێت، پێش ئەوەی داواکارییەکە تۆمار بکرێت. ئەم بڕە بەشێکە لە نرخی خودی داواکارییەکە، نەک کرێیەکی زیادە. وەرگرتن لە کۆگا پێویستی پێی نییە، هەروەها داواکاری بە قیست لە ڕێگەی Gini ـیشەوە.',
     deposit_none: 'پەڕەی پارەدان پیشانی دەدات ئایا داواکارییەکەت پێش گەیاندن پێویستی بە پارەی پێشەکی هەیە.',
+    winter_deposit_reply: 'لە ماوەی فێستیڤاڵی زستاندا گەیاندنی پرینتەر بۆ ماڵەوە هیچ پارەیەکی پێشەکی لە جزدانەکەتەوە ناوێت. پەڕەی پارەدان سەرچاوەی بڕی کۆتایی دەمێنێتەوە.',
+    winter_shipping_note: 'لە ماوەی فێستیڤاڵی زستاندا گەیاندن بۆ ماڵەوە بۆ هەموو داواکارییەک بێبەرامبەرە.',
+    winter_cod_note: 'لە ماوەی فێستیڤاڵی زستاندا هیچ کرێیەکی پارەدان لە کاتی گەیاندن زیاد ناکرێت.',
     product_condition_reply:
       'هەموو پرینتەرێکی نوێ کە دەیفرۆشین بە تەواوی نوێیە و لە کارتۆنی کۆمپانیاکەدا داخراوە — خۆت دەیکەیتەوە — وەشانی جیهانییە و تەنها لە بریکاری فەرمییەوەیە. پرینتەرە بەکارهاتووەکان بەشێکی جیایان هەیە، و دۆخ و گەرەنتی هەر یەکەیەک لە پەڕەکەیدا نووسراوە.',
     used_printers_open: 'پرینتەرە بەکارهاتووەکان',
@@ -2446,10 +2457,13 @@ function methodTitle(loc: Locale, m: { titleAr: string; titleEn: string }): stri
  * the checkout for the total, rather than inventing one here.
  */
 async function handleShippingCost(c: Context<AppContext>, loc: Locale): Promise<AssistantReply> {
-  const settings = await getSettings(c.env.DB, ['checkoutDeliveryMethods']);
+  const [settings, winter] = await Promise.all([getSettings(c.env.DB, ['checkoutDeliveryMethods']), activeWinterEventForSupport(c.env)]);
   const methods = (settings.checkoutDeliveryMethods as DeliveryMethod[]) ?? [];
+  // «مهرجان الشتاء» (DECISIONS row 386): the checkout waives every home method's tariff while it runs, so
+  // the chat says «مجاني» for them and names why — never the fee the checkout would then take off.
+  const winterFree = eventPerkForSupport(winter, 'freeHomeDelivery');
   const lines = methods.map((m) => {
-    const fee = Number(m.price_iqd) > 0 ? fmtIqd(loc, Number(m.price_iqd)) : tr(loc, 'fee_free');
+    const fee = Number(m.price_iqd) > 0 && !(winterFree && deliversToHome(m)) ? fmtIqd(loc, Number(m.price_iqd)) : tr(loc, 'fee_free');
     const desc = (loc === 'en' ? m.descEn : m.descAr) || '';
     return desc ? `• ${methodTitle(loc, m)} — ${desc} — ${fee}` : `• ${methodTitle(loc, m)} — ${fee}`;
   });
@@ -2458,7 +2472,10 @@ async function handleShippingCost(c: Context<AppContext>, loc: Locale): Promise<
   if (lines.length === 0) return handleTopicPolicy(c, 'shipping_cost', 'delivery', loc);
   return {
     intent: 'shipping_cost',
-    text: tr(loc, 'shipping_cost_reply', { lines: lines.join('\n') }),
+    text:
+      tr(loc, 'shipping_cost_reply', { lines: lines.join('\n') }) +
+      (winterFree ? `\n\n${tr(loc, 'winter_shipping_note')}` : '') +
+      (eventPerkForSupport(winter, 'noCourierTax') ? `${winterFree ? '\n' : '\n\n'}${tr(loc, 'winter_cod_note')}` : ''),
     cards: await policyReadMore(c, 'delivery', loc),
   };
 }
@@ -2582,9 +2599,12 @@ async function handleContactInfo(c: Context<AppContext>, loc: Locale): Promise<A
  * Cleared by the owner → the rule is off, and the chat claims nothing.
  */
 async function handleDeliveryDeposit(c: Context<AppContext>, loc: Locale): Promise<AssistantReply> {
-  const settings = await getSettings(c.env.DB, ['printerHomeDeliveryNoteIqd']);
+  const [settings, winter] = await Promise.all([getSettings(c.env.DB, ['printerHomeDeliveryNoteIqd']), activeWinterEventForSupport(c.env)]);
   const amount = printerNoteIqdFrom(settings.printerHomeDeliveryNoteIqd);
   const wallet = { label: tr(loc, 'wallet_open'), to: '/wallet' };
+  // «مهرجان الشتاء» (DECISIONS row 386): the checkout asks no advance while it runs (routes/orders.ts), so
+  // the chat does not quote the 50,000 either.
+  if (amount !== null && eventPerkForSupport(winter, 'noPrinterAdvance')) return { intent: 'delivery_deposit', text: tr(loc, 'winter_deposit_reply') };
   if (amount === null) return { intent: 'delivery_deposit', text: tr(loc, 'deposit_none'), links: [wallet] };
   return {
     intent: 'delivery_deposit',
@@ -3483,8 +3503,14 @@ supportRoutes.post('/tickets', requireAuth, async (c) => {
 
   // REAL PRO priority snapshot: eligible active PRO, unless an active
   // restriction case gates the priorityService benefit.
-  const tier = await getTierStatus(c.env.DB, user.id);
-  const priority = benefits.priorityService(tier) ? 1 : 0;
+  // «مهرجان الشتاء» (DECISIONS row 386): the priority lane is one of the membership benefits the event
+  // gives everyone — unless a restriction case gates `priorityService` on this account.
+  const [tier, winter] = await Promise.all([getTierStatus(c.env.DB, user.id), activeWinterEventForSupport(c.env)]);
+  const priority =
+    benefits.priorityService(tier) ||
+    (eventPerkForSupport(winter, 'membershipFreeForAll') && !(tier.gated_benefits ?? []).includes('priorityService'))
+      ? 1
+      : 0;
 
   /**
    * ONE CONFIRMATION, ONE TICKET — the warranty claim's rule, on the ticket

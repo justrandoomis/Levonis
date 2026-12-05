@@ -31,6 +31,7 @@ import { STRINGS, shortDate, type S } from './adminMemberships/strings';
  */
 import SupportQueue from './adminSupport/SupportQueue';
 import FilamentLimitsCard from './adminMemberships/FilamentLimitsCard';
+import WinterEventCard from './adminMemberships/WinterEventCard';
 import type { MemberRow } from './adminMemberships/types';
 
 /**
@@ -919,6 +920,8 @@ export default function AdminMemberships() {
         <SupportQueue />
       ) : (
         <>
+          {/* «مهرجان الشتاء» (DECISIONS row 386): first, because while it runs it pauses every plan below. */}
+          <WinterEventCard />
           <PlansSection lang={lang} />
           <FilamentLimitsCard />
         </>

@@ -47,6 +47,7 @@ import { Check, ChevronLeft, ChevronRight, SlidersHorizontal, Truck, X } from 'l
 import { useLanguage } from '../../LanguageContext';
 import { useMoney } from '../../CurrencyContext';
 import { useAuth } from '../../AuthContext';
+import { useWinterPerk } from '../../hooks/useWinterEvent';
 import { PS_STRINGS, ackSentence, servicesErrorText } from './printerServicesStrings';
 import { OPEN_MAP_LABEL, noteWithoutLinks } from '../../lib/noteLinks';
 import { NoteLinkRow } from '../ui/NoteLinks';
@@ -354,7 +355,9 @@ function Packages({ offer, selection, onChange, quoted, quoteState, onReady, quo
   ];
   const packageStop = tabStop(rows.map((r) => r.id), chosen === 'custom' ? null : chosen, (id) => rows.find((r) => r.id === id)?.delta !== null);
   const deliveryIds = deliveryChoices(offer);
-  const deliveryStop = tabStop(deliveryIds, delivery, (d) => deliveryFee(offer, d) !== null);
+  // «مهرجان الشتاء» (DECISIONS row 386): Economy reads free while the checkout waives it.
+  const winterFreeEconomy = useWinterPerk('freeHomeDelivery');
+  const deliveryStop = tabStop(deliveryIds, delivery, (d) => deliveryFee(offer, d, winterFreeEconomy) !== null);
   // The owner's pickup line may carry the map (row 365): its words go in the choice, its link under the group
   // (an anchor cannot sit inside the choice button).
   const pickupLine = pickupOf(offer)?.note?.[lang] ?? '';
@@ -517,7 +520,7 @@ function Packages({ offer, selection, onChange, quoted, quoteState, onReady, quo
           </p>
           <div className="space-y-2" role="radiogroup" aria-labelledby={deliveryId} onKeyDown={(e) => moveRadioFocus(e, keyDir)}>
             {deliveryIds.map((d) => {
-              const price = deliveryFee(offer, d);
+              const price = deliveryFee(offer, d, winterFreeEconomy);
               const on = delivery === d;
               return (
                 <button

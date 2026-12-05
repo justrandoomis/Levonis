@@ -308,7 +308,8 @@ test('the cart says what cash at the door adds, at the owner’s rate: the 50-pi
   assert.equal(1_190_600 + calculateCodTaxIqd(1_190_600, rate), 1_196_600, 'the walk’s own checkout total');
   assert.equal(calculateCodTaxIqd(499_999, rate), 0, 'nothing to say under one block');
   const cart = src('src/pages/Cart.tsx');
-  assert.match(cart, /activeMembership\?\.cod_tax_exempt \? 0 : calculateCodTaxIqd\(total, \{ blockIqd: settings\?\.codTaxBlockIqd, perBlockIqd: settings\?\.codTaxPerBlockIqd \}\)/);
+  // «مهرجان الشتاء» (DECISIONS row 386): the event's noCourierTax waives it like a membership exemption.
+  assert.match(cart, /activeMembership\?\.cod_tax_exempt \|\| winterNoCourierTax \? 0 : calculateCodTaxIqd\(total, \{ blockIqd: settings\?\.codTaxBlockIqd, perBlockIqd: settings\?\.codTaxPerBlockIqd \}\)/);
   assert.match(cart, /data-cart-cod-tax/);
   assert.match(cart, /عند الدفع نقدًا عند الاستلام تُضاف ضريبة شركة التوصيل/);
   assert.match(cart, /Paying cash on delivery adds the delivery company tax/);

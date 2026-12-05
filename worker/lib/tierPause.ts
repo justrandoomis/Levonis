@@ -127,7 +127,11 @@ export async function canFreeze(db: D1Database): Promise<boolean> {
 export async function countFrozenPro(db: D1Database): Promise<number> {
   try {
     const row = await db
-      .prepare(`SELECT COUNT(*) AS n FROM memberships WHERE tier = 'pro' AND state = 'active' AND paused_at IS NOT NULL`)
+      // A row «مهرجان الشتاء» froze carries the event's start as its stamp (DECISIONS row 386): it is the event's, not this pause's.
+      .prepare(
+        `SELECT COUNT(*) AS n FROM memberships WHERE tier = 'pro' AND state = 'active' AND paused_at IS NOT NULL
+            AND paused_at IS NOT (SELECT json_extract(value, '$.starts_at') FROM admin_settings WHERE key = 'winterEvent' AND json_valid(value))`
+      )
       .first<{ n: number }>();
     return Number(row?.n ?? 0);
   } catch (e) {

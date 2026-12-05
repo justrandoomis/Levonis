@@ -33,12 +33,20 @@ const LatestProducts = React.lazy(() => import('../components/home/v2/LatestProd
 const EditorialBanners = React.lazy(() => import('../components/home/v2/EditorialBanners'));
 const InStockNow = React.lazy(() => import('../components/home/v2/InStockNow'));
 const ServicesGrid = React.lazy(() => import('../components/home/ServicesGrid'));
+/**
+ * «مهرجان الشتاء» (DECISIONS row 386): the winter story after the services.
+ * Nothing of it is in the first load: this page only looks at the stored
+ * switch (`enabled`), and only when it is on does it fetch the slot, which
+ * judges the window itself and fetches the story once it is near the viewport.
+ */
+const WinterStorySlot = React.lazy(() => import('../components/home/WinterStorySlot'));
 import { ErrorState, EmptyState } from '../components/ui/AsyncStates';
 import { markHomeCriticalReady } from '../lib/appBootstrap';
 import { readPageCache, writePageCache } from '../lib/pageCache';
 import { HOME_PATH, settleJson, takePrimed } from '../lib/bootFetch';
 import { afterCriticalPaint } from '../lib/afterCriticalPaint';
 import DeferredHomeSection from '../components/home/DeferredHomeSection';
+import { WalletContext } from '../WalletContext';
 
 /** One key: the home shelves are the same request for everybody signed in
  *  the same way, and AuthContext drops the lot when that changes. */
@@ -46,6 +54,8 @@ const HOME_CACHE_KEY = 'home';
 
 export default function Home() {
   const { loc, lang } = useLanguage();
+  // The switch only — the window, the perks and the art are the lazy slot's to judge.
+  const winterSwitchOn = (React.useContext(WalletContext)?.settings?.winterEvent as { enabled?: unknown } | undefined)?.enabled === true;
 
   const [settings, setSettings] = useState<PublicSettings | null>(null);
   const [categories, setCategories] = useState<HomeTaxon[]>([]);
@@ -345,6 +355,13 @@ export default function Home() {
               const body = renderSection[section.id]?.();
               return body ? <React.Fragment key={section.id}>{body}</React.Fragment> : null;
             })}
+
+            {/* Right after the services, the page's last section — and only while the event runs. */}
+            {winterSwitchOn && !initialLoading && loadError == null ? (
+              <Suspense fallback={null}>
+                <WinterStorySlot />
+              </Suspense>
+            ) : null}
           </div>
         </div>
       </div>

@@ -226,12 +226,18 @@ export function presetFrom(offer: ServicesOffer, id: 'just' | 'smart' | 'complet
   return { v: 1, package: id, warranty, care, packaging, inspection, academy: 'recorded', delivery: d, confirmed: false, ack_no_warranty: false };
 }
 
-/** The offer's price for a delivery method (a server figure, looked up, never summed). */
-export function deliveryFee(offer: ServicesOffer, d: DeliveryPick | null): number | null {
+/**
+ * The offer's price for a delivery method (a server figure, looked up, never summed). `freeEconomy`:
+ * «مهرجان الشتاء» waives Economy at the checkout (the shipping engine's `independentFreeDelivery` waives
+ * it exactly like a standard fee; DECISIONS row 386), so a priced Economy reads 0 while it runs. Personal
+ * is a premium no free-delivery rule takes off, the event included.
+ */
+export function deliveryFee(offer: ServicesOffer, d: DeliveryPick | null, freeEconomy = false): number | null {
   if (!d || !offer.delivery) return null;
   // The warehouse pickup is free, and only while the offer carries it.
   if (d === 'pickup') return pickupOf(offer) ? 0 : null;
-  return d === 'economy' ? offer.delivery.economy : offer.delivery.personal;
+  if (d === 'economy') return offer.delivery.economy === null ? null : freeEconomy ? 0 : offer.delivery.economy;
+  return offer.delivery.personal;
 }
 
 /**

@@ -1025,8 +1025,12 @@ function memberLadder(
     return { applied: pro ?? prime ?? plus!, prime, pro, plus, tier: 'pro' };
   if (viewer.tier === 'prime' && viewer.tierActive && (prime !== null || plus !== null))
     return { applied: prime ?? plus!, prime, pro, plus, tier: 'prime' };
+  // «مهرجان الشتاء» (DECISIONS row 386): the PRO RULE's price for everyone (`base.event_rule_id`), the
+  // lower of it and the offer's — the two never stack.
+  const eventIqd = base.event_rule_id !== undefined && base.applied_iqd < regular ? base.applied_iqd : null;
   if (viewer.tierActive && tierInherits(viewer.tier, 'plus') && plus !== null)
-    return { applied: plus, prime, pro, plus, tier: 'plus' };
+    return eventIqd !== null && eventIqd < plus ? { applied: eventIqd, prime, pro, plus, tier: 'pro' } : { applied: plus, prime, pro, plus, tier: 'plus' };
+  if (eventIqd !== null) return { applied: eventIqd, prime, pro, plus, tier: 'pro' };
   return { applied: regular, prime, pro, plus, tier: 'regular' };
 }
 

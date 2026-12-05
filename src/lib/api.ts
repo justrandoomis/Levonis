@@ -2142,6 +2142,12 @@ export interface PublicSettings {
    *  rendered only when the server sent a positive integer. */
   printerHomeDeliveryNoteIqd?: number | null;
   /**
+   * «مهرجان الشتاء» (DECISIONS row 386): the switch, its window and its perks,
+   * as stored. Judge it ONLY with `useWinterEvent()` (src/hooks/useWinterEvent.ts),
+   * which applies the same `activeEventFrom` the server does. Absent on an older server.
+   */
+  winterEvent?: unknown;
+  /**
    * THE DOOR CHARGE'S RATE, as the administrator set it.
    *
    * Public because checkout explains the charge in a sentence BEFORE it can

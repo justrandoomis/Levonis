@@ -766,7 +766,8 @@ export function pathsChangedBySetting(key: string): string[] {
     out.add('/api/print-quote/materials');
     out.add('/api/marketplace/print/catalog');
   }
-  if (/^proPricingPolicy$|^preorderTransportDefaults$|^proPause$/.test(key)) {
+  // «مهرجان الشتاء» (DECISIONS row 386) moves every visitor's price (the PRO benefit rules reach everyone).
+  if (/^proPricingPolicy$|^preorderTransportDefaults$|^proPause$|^winterEvent$/.test(key)) {
     out.add('/api/home');
     out.add('/api/home/sections');
     out.add('/api/products');

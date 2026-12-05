@@ -198,10 +198,12 @@ test('«ألغِ المكافأة تماماً» — no referral waiver anywhere
     !/export async function referralFreeDeliveryApplies/.test(membershipOps),
     'and the function that answered it is gone, not merely unused'
   );
+  // The «future promotion» arrived: «مهرجان الشتاء» (DECISIONS row 386) is the ONLY thing that may set it —
+  // an owner-decided event, never a referral.
   assert.match(
     orders,
-    /const independentFreeDelivery = false;/,
-    'the engine input stays, held at false, so a future promotion has somewhere to live'
+    /const independentFreeDelivery = eventPerk\(winterEvent, 'freeHomeDelivery'\);/,
+    'the engine input stays, set only by the owner’s Winter Event, so a referral can never reach it'
   );
 });
 

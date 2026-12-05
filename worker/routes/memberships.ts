@@ -51,6 +51,24 @@ import {
   resumeProMemberships,
   type ProPauseConfig,
 } from '../lib/tierPause';
+import {
+  WINTER_EVENT_KEY,
+  countEventFrozen,
+  eventEndIso,
+  freezeForEvent,
+  freezeStampOf,
+  getWinterEvent,
+  membershipsPausedBy,
+  activeEventFrom,
+  thawEvent,
+  thawPointFor,
+  MEMBERSHIPS_PAUSED_CODE,
+  MEMBERSHIPS_PAUSED_MESSAGE,
+  type WinterEventConfig,
+} from '../lib/winterEvent';
+import { validateWinterEvent } from '@levonis/pricing/winterEventText';
+import { isOwner, isUnverifiedOwner } from '../lib/adminScope';
+import { ownerEmailUnverified, ownerOnly } from '../lib/costAccess';
 
 export const membershipsRoutes = new Hono<AppContext>();
 
@@ -93,6 +111,20 @@ function planPublic(p: PlanRow, pause?: ProPauseConfig) {
     /** «قريبًا — يتم العمل على تطوير النظام»: this tier is paused, not merely unpriced. */
     paused,
   };
+}
+
+/**
+ * «مهرجان الشتاء» — EVERY SALE STOPS (owner 2026-12-05; DECISIONS row 386).
+ * While the event pauses the memberships no card of any tier is quoted,
+ * bought, granted or bought with a printer: every member's days are frozen
+ * (worker/lib/winterEvent.ts) and every member benefit is free for everyone,
+ * so a sale would charge for days that cannot run. 409 with the code the
+ * storefront names in three languages.
+ */
+async function assertMembershipsOpen(db: D1Database): Promise<void> {
+  if (membershipsPausedBy(await getWinterEvent(db), new Date().toISOString())) {
+    throw new HttpError(409, MEMBERSHIPS_PAUSED_MESSAGE, MEMBERSHIPS_PAUSED_CODE);
+  }
 }
 
 /** The refusal every PRO sale meets while PRO is paused. */
@@ -343,6 +375,7 @@ export async function quotePurchase(
   nowIso: string
 ): Promise<PurchaseQuote> {
   if (!plan.active || plan.price_iqd === null) throw planUnpurchasable();
+  await assertMembershipsOpen(db);
   if (plan.tier === 'pro' && (await getProPause(db)).paused) throw proPausedRefusal();
   // A membership bought with a printer order is still waiting for that order
   // (0235): no second membership is sold beside it, by the wallet either.
@@ -648,6 +681,7 @@ export async function quoteOrderMembership(
   nowIso: string
 ): Promise<OrderMembershipQuote> {
   if (!plan.active || plan.price_iqd === null) throw planUnpurchasable();
+  await assertMembershipsOpen(db);
   if (plan.tier === 'pro' && (await getProPause(db)).paused) throw proPausedRefusal();
   const waiting = await openOrderMembershipPurchase(db, userId);
   if (waiting) throw orderMembershipPendingRefusal(waiting.order_id);
@@ -1084,10 +1118,20 @@ membershipsRoutes.get('/plans', async (c) => {
   ]);
 
   const policy = (shippingPolicy && typeof shippingPolicy === 'object' ? shippingPolicy : {}) as Record<string, unknown>;
+  // «مهرجان الشتاء» (DECISIONS row 386): judged once, from the same stored switch every sale door reads.
+  const winter = activeEventFrom(await getWinterEvent(db), new Date().toISOString());
+  const winterPaused = !!winter?.perks.pauseMemberships;
 
   return c.json({
     success: true,
-    plans: results.map((p) => planPublic(p, proPause)),
+    // While the event pauses the memberships every plan is shown but none can be bought (the doors refuse too).
+    plans: results.map((p) => (winterPaused ? { ...planPublic(p, proPause), purchasable: false } : planPublic(p, proPause))),
+    winter_event: {
+      active: winter !== null,
+      memberships_paused: winterPaused,
+      membership_free_for_all: !!winter?.perks.membershipFreeForAll,
+      no_filament_limit: !!winter?.perks.noFilamentLimit,
+    },
     /**
      * PRO, PAUSED (0145). The page shows the PRO card as «قريبًا» with no
      * price, no benefit list and no button; a member whose PRO card is frozen
@@ -1138,7 +1182,10 @@ membershipsRoutes.get('/plans', async (c) => {
           return_window_days: { default: RETURN_WINDOW_DAYS, pro: PRO_RETURN_WINDOW_DAYS },
         },
     /** The filament limit per plan the checkout enforces (worker/lib/filamentLimits.ts), for the comparison. */
-    filament_limits: normalizeFilamentLimits(filamentLimits),
+    // «مهرجان الشتاء» (row 386): no limit is enforced while the perk is on, so none is stated (`enabled: false`).
+    filament_limits: winter?.perks.noFilamentLimit
+      ? { ...normalizeFilamentLimits(filamentLimits), enabled: false }
+      : normalizeFilamentLimits(filamentLimits),
     entitlement_contract: {
       minimum_tier: ENTITLEMENT_MINIMUM_TIER,
       tiers: {
@@ -1183,7 +1230,8 @@ membershipsRoutes.get('/quote', requireAuth, async (c) => {
   try {
     q = await quotePurchase(db, user, plan, nowIso);
   } catch (e) {
-    if (e instanceof HttpError && e.status === 400) {
+    // 409 MEMBERSHIPS_PAUSED_WINTER_EVENT (row 386) is a refusal the window says, like the 400s.
+    if (e instanceof HttpError && (e.status === 400 || e.code === MEMBERSHIPS_PAUSED_CODE)) {
       return c.json({
         success: true,
         quote: { ok: false, code: e.code ?? 'REFUSED', message: e.message, plan: planPublic(plan, await getProPause(db)) },
@@ -1229,11 +1277,15 @@ membershipsRoutes.get('/order-options', async (c) => {
     .all<PlanRow>();
   const nowIso = new Date().toISOString();
   const options: Array<Record<string, unknown>> = [];
+  // «مهرجان الشتاء» (row 386): a guest is told the same as a signed-in buyer — nothing is sold now.
+  const winterPaused = membershipsPausedBy(await getWinterEvent(db), nowIso);
   const st = user ? await getTierStatus(db, user.id) : null;
   const heldRank = st && st.active && st.tier !== 'free' ? tierRank(st.tier) : 0;
   for (const plan of (plans ?? []).filter((p) => (tiers as string[]).includes(p.tier) && tierRank(p.tier) > heldRank)) {
     if (!user) {
-      if (plan.price_iqd === null || (plan.tier === 'pro' && pause.paused)) {
+      if (winterPaused) {
+        options.push({ ok: false, code: MEMBERSHIPS_PAUSED_CODE, message: MEMBERSHIPS_PAUSED_MESSAGE, plan: planPublic(plan, pause) });
+      } else if (plan.price_iqd === null || (plan.tier === 'pro' && pause.paused)) {
         options.push({ ok: false, code: plan.price_iqd === null ? 'PLAN_UNPRICED' : 'PRO_PAUSED', plan: planPublic(plan, pause) });
       } else {
         options.push({
@@ -1716,6 +1768,16 @@ membershipsRoutes.post('/admin/pro-pause', async (c) => {
     throw new HttpError(503, 'The PRO pause needs a database update that has not been applied yet', 'SCHEMA_PENDING');
   }
   const nowIso = new Date().toISOString();
+  // «مهرجان الشتاء» (DECISIONS row 386): while the event holds every membership frozen, resuming PRO would
+  // start the clocks the event stopped. The owner resumes PRO after the event (the event's own thaw then
+  // hands a PRO row the PRO pause still holds back to that pause, worker/lib/winterEvent.ts `thawEvent`).
+  if (!pause && membershipsPausedBy(await getWinterEvent(db), nowIso)) {
+    throw new HttpError(
+      409,
+      'لا يمكن استئناف PRO أثناء مهرجان الشتاء — الاشتراكات كلها موقوفة حتى نهايته / PRO cannot be resumed during the Winter Event — every membership is paused until it ends',
+      'WINTER_EVENT_PAUSE_ACTIVE'
+    );
+  }
   const before = await getProPause(db);
   const value: ProPauseConfig = pause ? { paused: true, since: before.paused ? before.since ?? nowIso : nowIso } : { paused: false, since: null };
   await db
@@ -1726,6 +1788,14 @@ membershipsRoutes.post('/admin/pro-pause', async (c) => {
   // cached home, shelves and listing with it — what the settings PUT does for
   // the same key (worker/lib/edgePolicy.ts `pathsChangedBySetting`; P2 review).
   await afterSettingsWrite(c, PRO_PAUSE_KEY);
+  if (!pause) {
+    // «مهرجان الشتاء» (row 386): a PRO row the ENDED event still holds (nobody has read the account since)
+    // is first credited the event's own time and handed to this pause at the event's end, so the resume
+    // below gives it the rest — never the event's days counted from the PRO pause's clock.
+    const winter = await getWinterEvent(db);
+    const at = thawPointFor(winter, nowIso);
+    if (at) await thawEvent(db, freezeStampOf(winter), at, { proPaused: before.paused });
+  }
   const moved = pause ? await pauseProMemberships(db, nowIso) : await resumeProMemberships(db, nowIso);
   await audit(db, admin.id, pause ? 'membership.pro_pause' : 'membership.pro_resume', 'pro', {
     before,
@@ -1733,6 +1803,121 @@ membershipsRoutes.post('/admin/pro-pause', async (c) => {
     memberships: moved,
   });
   return c.json({ success: true, pro_pause: value, memberships: moved });
+});
+
+/**
+ * «مهرجان الشتاء» — THE OWNER'S SWITCH (owner 2026-12-05; DECISIONS row 386).
+ *
+ * GET reads the stored event, whether it is in force now, and how many
+ * memberships it holds frozen — and settles the freeze in bulk on the way
+ * (idempotent: freezing skips a frozen row, thawing names the stamp), so an
+ * event that started at midnight or ended by its own date is fully applied the
+ * next time the owner opens the card, not only account by account.
+ *
+ * PUT is the owner's alone (a verified owner, like the filament limits). It
+ * validates strictly, then moves the clocks with the switch:
+ *   - the freeze goes OFF (switch off, pause perk off, an end date in the past)
+ *     → every row it froze is thawed by the time it was held;
+ *   - the freeze goes ON for a start already passed → every running row is
+ *     frozen as of the start. If THIS start already froze and thawed rows once
+ *     (the owner switched it off and on again), the event restarts NOW instead,
+ *     so no day is given back twice;
+ *   - the start of a RUNNING freeze cannot be moved (409): stop it first.
+ * Both writes are audited with the counts they moved.
+ */
+async function settleWinterFreeze(db: D1Database, cfg: WinterEventConfig, nowIso: string): Promise<{ frozen: number; thawed: number }> {
+  const stamp = freezeStampOf(cfg);
+  if (membershipsPausedBy(cfg, nowIso)) return { frozen: await freezeForEvent(db, stamp, nowIso), thawed: 0 };
+  if (Date.parse(nowIso) < Date.parse(cfg.starts_at)) return { frozen: 0, thawed: 0 };
+  const end = eventEndIso(cfg, nowIso) ?? nowIso;
+  return { frozen: 0, thawed: await thawEvent(db, stamp, end, { proPaused: (await getProPause(db)).paused }) };
+}
+
+function winterEventView(cfg: WinterEventConfig, nowIso: string, frozenCount: number) {
+  const active = activeEventFrom(cfg, nowIso);
+  return {
+    config: cfg,
+    active: active !== null,
+    state: active ? 'running' : !cfg.enabled ? 'off' : Date.parse(nowIso) < Date.parse(cfg.starts_at) ? 'scheduled' : 'ended',
+    memberships_frozen: frozenCount,
+    freeze_stamp: freezeStampOf(cfg),
+  };
+}
+
+membershipsRoutes.get('/admin/winter-event', async (c) => {
+  const db = c.env.DB;
+  const nowIso = new Date().toISOString();
+  const cfg = await getWinterEvent(db);
+  if (cfg.enabled || cfg.ended_at) await settleWinterFreeze(db, cfg, nowIso);
+  return c.json({ success: true, ...winterEventView(cfg, nowIso, await countEventFrozen(db, freezeStampOf(cfg))) });
+});
+
+membershipsRoutes.put('/admin/winter-event', async (c) => {
+  const admin = c.get('user')!;
+  if (!isOwner(c.env, admin)) throw ownerOnly();
+  if (isUnverifiedOwner(c.env, admin)) throw ownerEmailUnverified();
+  const body = await c.req.json().catch(() => ({}));
+  const checked = validateWinterEvent((body as { value?: unknown }).value ?? body);
+  if (!checked.ok) {
+    const m = checked.error;
+    throw badRequest(`${m.ar} / ${m.en} / ${m.ckb}`, 'WINTER_EVENT_INVALID', { field: checked.field, message: m });
+  }
+  const db = c.env.DB;
+  if (!(await canFreeze(db))) {
+    throw new HttpError(503, 'The membership freeze needs a database update that has not been applied yet', 'SCHEMA_PENDING');
+  }
+  const nowIso = new Date().toISOString();
+  const nowMs = Date.parse(nowIso);
+  const before = await getWinterEvent(db);
+  const beforeFreezing = membershipsPausedBy(before, nowIso);
+  const next: WinterEventConfig = {
+    ...checked.value,
+    ended_at: before.ended_at,
+    updated_at: nowIso,
+    updated_by: admin.id,
+  };
+  if (beforeFreezing && membershipsPausedBy(next, nowIso) && freezeStampOf(next) !== freezeStampOf(before)) {
+    throw new HttpError(
+      409,
+      'لا يمكن تغيير بداية مهرجان قائم — أوقفه أولًا / The start of a running event cannot be moved — switch it off first',
+      'WINTER_EVENT_RUNNING'
+    );
+  }
+  // The owner switched a started event off: the moment is recorded — the frozen days end here.
+  if (before.enabled && !next.enabled && nowMs >= Date.parse(before.starts_at)) next.ended_at = nowIso;
+  if (next.enabled) {
+    const restart =
+      !beforeFreezing &&
+      membershipsPausedBy(next, nowIso) &&
+      next.starts_at === before.starts_at &&
+      (before.ended_at !== null || (before.enabled && nowMs >= Date.parse(before.starts_at)));
+    // Same start, already frozen-and-thawed once: restarting from the old start would credit those days twice.
+    if (restart) next.starts_at = nowIso;
+    next.ended_at = null;
+  }
+  // The rows the OLD config froze are released first, at the moment its freeze ended.
+  let thawed = 0;
+  if (beforeFreezing && !(membershipsPausedBy(next, nowIso) && freezeStampOf(next) === freezeStampOf(before))) {
+    const end = eventEndIso({ ...before, enabled: next.enabled, ended_at: next.ended_at ?? nowIso, ends_at: next.ends_at }, nowIso) ?? nowIso;
+    thawed = await thawEvent(db, freezeStampOf(before), end, { proPaused: (await getProPause(db)).paused });
+  } else if (!beforeFreezing && before.ended_at === null && Date.parse(before.starts_at) <= nowMs) {
+    // An event that ended by its own date and was never settled: its rows go back now, by that date.
+    const end = eventEndIso(before, nowIso);
+    if (end) thawed = await thawEvent(db, freezeStampOf(before), end, { proPaused: (await getProPause(db)).paused });
+  }
+  await db
+    .prepare('INSERT INTO admin_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    .bind(WINTER_EVENT_KEY, JSON.stringify(next))
+    .run();
+  const frozen = membershipsPausedBy(next, nowIso) ? await freezeForEvent(db, freezeStampOf(next), nowIso) : 0;
+  // A pricing input changed for every visitor: the memo and the cached home, shelves, listing and public settings.
+  await afterSettingsWrite(c, WINTER_EVENT_KEY);
+  await audit(db, admin.id, 'settings.winter_event', WINTER_EVENT_KEY, { before, after: next, memberships_frozen: frozen, memberships_thawed: thawed });
+  return c.json({
+    success: true,
+    ...winterEventView(next, nowIso, await countEventFrozen(db, freezeStampOf(next))),
+    moved: { frozen, thawed },
+  });
 });
 
 /**
@@ -1854,7 +2039,8 @@ membershipsRoutes.post('/admin/grant', async (c) => {
     .bind(planId)
     .first<{ id: string; tier: 'plus' | 'pro' | 'prime'; duration_months: number }>();
   if (!plan) throw notFound('Plan not found');
-  // A granted PRO card would run while every paid one is frozen.
+  // A granted PRO card would run while every paid one is frozen — and so would any card during the Winter Event.
+  await assertMembershipsOpen(db);
   if (plan.tier === 'pro' && (await getProPause(db)).paused) throw proPausedRefusal();
 
   const launch = await getLaunchConfig(db);

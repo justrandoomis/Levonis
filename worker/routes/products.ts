@@ -52,7 +52,8 @@ import type { ProductDoc } from '../lib/productModel';
 import { resolveUnitPrice, proPolicyFrom, DEFAULT_PRO_POLICY, type MemberFallback } from '../lib/pricing';
 import type { Tier, ProPricingPolicy, ResolvedPrice } from '../lib/pricing';
 import { pricingTierContext } from '../lib/entitlements';
-import { ancestryFor, degradeIfSchemaMissing, fallbackFor, pricingInputsFor } from '../lib/membershipBenefits';
+import { ancestryFor, degradeIfSchemaMissing, eventFallbackFor, fallbackFor, pricingInputsFor } from '../lib/membershipBenefits';
+import { activeEventFrom, eventPerk, type ActiveWinterEvent } from '@levonis/pricing/winterEvent';
 import { anonymousCached, type EdgeLifetime } from '../lib/edgePolicy';
 import { trustedOrigin } from '../lib/appOrigin';
 import { categoryRanks, onShelfNow, priceFeedCsv, type PriceFeedProduct, type ShelfPrice, type ShelfSale } from '../lib/priceFeed';
@@ -253,6 +254,14 @@ export interface PricingCtx {
    * PRO». Absent = not paused (older callers and tests).
    */
   proPaused?: boolean;
+  /**
+   * «مهرجان الشتاء» (DECISIONS row 386): the event in force at `benefitNowIso`,
+   * or null/absent. Its `membershipFreeForAll` perk puts the PRO rule's product
+   * discount and the PRO services discount into every viewer's fallback — a
+   * guest's too — so a card and the product page quote what the cart and the
+   * checkout charge.
+   */
+  event?: ActiveWinterEvent | null;
 }
 
 /** The rule that applies to ONE product for this viewer, in the shape
@@ -261,18 +270,16 @@ export function benefitFallbackFor(
   ctx: PricingCtx,
   doc: { id?: string | null; category_id?: string | null; sub_category_id?: string | null }
 ): MemberFallback {
-  if (!ctx.tierStatus) return { pro: null, prime: null };
-  return fallbackFor(
-    ctx.benefitRules,
-    ctx.tierStatus,
-    {
-      product_id: doc.id ?? null,
-      category_id: doc.category_id ?? null,
-      sub_category_id: doc.sub_category_id ?? null,
-      ancestry: ancestryFor(ctx.catalogAncestry, doc.category_id ?? null, doc.sub_category_id ?? null),
-    },
-    ctx.benefitNowIso
-  );
+  const target = {
+    product_id: doc.id ?? null,
+    category_id: doc.category_id ?? null,
+    sub_category_id: doc.sub_category_id ?? null,
+    ancestry: ancestryFor(ctx.catalogAncestry, doc.category_id ?? null, doc.sub_category_id ?? null),
+  };
+  const base: MemberFallback = ctx.tierStatus ? fallbackFor(ctx.benefitRules, ctx.tierStatus, target, ctx.benefitNowIso) : { pro: null, prime: null };
+  // «مهرجان الشتاء» (DECISIONS row 386): the event's part rides on the same fallback.
+  const event = eventFallbackFor(ctx.benefitRules, ctx.event, ctx.tierStatus, target, ctx.benefitNowIso);
+  return event ? { ...base, event } : base;
 }
 
 /* --------------------------------------------- «المخفَّضة» — what is on offer */
@@ -2028,11 +2035,21 @@ export async function pricingCtxForUser(db: D1Database, userId: string | null): 
   ]);
   const s = inputs.settings;
   const { benefitRules, catalogAncestry: ancestry, proPause } = inputs;
+  const benefitNowIso = new Date().toISOString();
+  /**
+   * «مهرجان الشتاء» (DECISIONS row 386), judged at this request's frozen instant from the memoised
+   * settings (no statement of its own). While the event gives every visitor the PRO rules, or pauses
+   * the memberships, no PRO price is TEASED: the visitor already pays the rule's price, and a PRO
+   * card cannot be bought to reach a typed PRO number — the page would advertise a door that is shut.
+   */
+  const event = activeEventFrom(s.winterEvent, benefitNowIso);
+  const eventHidesPro = eventPerk(event, 'membershipFreeForAll') || eventPerk(event, 'pauseMemberships');
   return {
-    proPaused: proPause.paused,
+    proPaused: proPause.paused || eventHidesPro,
+    event,
     benefitRules,
     catalogAncestry: ancestry,
-    benefitNowIso: new Date().toISOString(),
+    benefitNowIso,
     tier: tierInfo ? tierInfo.tierStatus.tier : 'free',
     tierActive: tierInfo ? tierInfo.pricingTierActive : false,
     membershipActive: tierInfo ? tierInfo.tierStatus.active : false,

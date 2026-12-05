@@ -33,6 +33,7 @@ import type { Env } from '../../types';
 import type { Locale } from '../types';
 import { createRawMessage, type Transport } from '../../creative/anthropic';
 import { SHOP_FACTS } from './shopFacts';
+import { activeEvent, eventPerk, type ActiveWinterEvent } from '../../winterEvent';
 import type { ClaudeImage } from './photo';
 
 /** What `search_products` tells the model about one product: the customer's own card, in words. */
@@ -186,13 +187,33 @@ export function dropUnaskedGreeting(reply: string, customerText: string): string
   return out || reply;
 }
 
-export function systemPrompt(loc: Locale, signedIn: boolean, wiki = false): string {
+/**
+ * «مهرجان الشتاء» (DECISIONS row 386): while it runs, the shop facts' delivery fee, courier tax and
+ * printer advance are not what the checkout asks — the event's perks override them, perk by perk, so the
+ * chat never quotes a fee the checkout then waives. Empty when no event is in force (the prompt, and its
+ * cache, stay exactly as they were).
+ */
+export function winterEventFacts(ev: ActiveWinterEvent | null | undefined): string[] {
+  if (!ev) return [];
+  const lines = [
+    `- «مهرجان الشتاء» (Winter Event) is running now${ev.ends_at ? ` until ${ev.ends_at.slice(0, 10)}` : ''}. These lines OVERRIDE the shop facts above while it runs:`,
+  ];
+  if (eventPerk(ev, 'freeHomeDelivery'))
+    lines.push('- Home delivery is free for every order (the standard delivery fee is waived). Do not quote the delivery fees above. A special personal courier for a printer, if chosen, is still charged.');
+  if (eventPerk(ev, 'noCourierTax')) lines.push('- No cash-on-delivery collection fee (courier tax) is added during the event.');
+  if (eventPerk(ev, 'noPrinterAdvance')) lines.push('- No deposit (عربون) is needed for printer home delivery during the event; do not mention the 50,000 IQD advance.');
+  lines.push('- The checkout screen stays the final reference for every amount.');
+  return lines.length > 2 ? ['', '# Winter Event (temporary)', ...lines] : [];
+}
+
+export function systemPrompt(loc: Locale, signedIn: boolean, wiki = false, winter: ActiveWinterEvent | null = null): string {
   return [
     'You are the support assistant in the chat on levonis-iq.com, the website of Levonis, a 3D printer and printing-supplies shop in Iraq.',
     'You talk to customers on the shop\'s behalf. Speak as the shop. You are an automated assistant, not a person: if asked, say so honestly and offer the team.',
     '',
     '# Shop facts (the only facts about the shop you may state)',
     SHOP_FACTS,
+    ...winterEventFacts(winter),
     '',
     '# Products, prices and stock',
     '- Use the search_products tool for ANY question about a product, a price, stock, a part, a filament or what to buy. Search with short keywords (a model name, a part, a material), in English or Arabic; try a second search with other words if the first finds nothing.',
@@ -365,7 +386,8 @@ export async function runAiTurn(
   }
   const lookup = turn.wiki || !!turn.image;
   const deadline = started + (lookup ? LOOKUP_TURN_BUDGET_MS : TURN_BUDGET_MS);
-  const system = systemPrompt(turn.loc, turn.signedIn, turn.wiki);
+  // The event is read per turn (one indexed row; a failed read is no event): see `winterEventFacts`.
+  const system = systemPrompt(turn.loc, turn.signedIn, turn.wiki, await activeEvent(env).catch(() => null));
   let continues = 0;
   try {
     for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {

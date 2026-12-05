@@ -43,6 +43,7 @@ import { auditStatements } from './audit';
 import { newId } from './crypto';
 import { getSettings } from './settings';
 import { getProPause, type ProPauseConfig } from './tierPause';
+import { eventBenefitStatus, eventPerk, type ActiveWinterEvent } from './winterEvent';
 
 /* ------------------------------ when the feature was never installed ------ */
 
@@ -398,7 +399,7 @@ async function readPricingInputs(db: D1Database): Promise<PricingInputs> {
   const [settings, benefitRules, ancestry, proPause] = await Promise.all([
     // `printerServices` rides along (DECISIONS row 339): the product page's «خصص طابعتك» flag reads it
     // from here, so the page spends no statement of its own. Quotes, the cart and checkout read it fresh.
-    getSettings(db, ['proPricingPolicy', 'preorderTransportDefaults', 'printerServices']).catch(() => ({}) as Record<string, unknown>),
+    getSettings(db, ['proPricingPolicy', 'preorderTransportDefaults', 'printerServices', 'winterEvent']).catch(() => ({}) as Record<string, unknown>),
     activeBenefitRules(db),
     catalogAncestry(db),
     getProPause(db),
@@ -495,6 +496,34 @@ export function fallbackFor(
   // so the unit price and the line correction can never both take it.
   if (!rule || !isUnitExpressible(rule)) return { pro: null, prime: null };
   return status.tier === 'pro' ? { pro: rule, prime: null } : { pro: null, prime: rule };
+}
+
+/**
+ * «مهرجان الشتاء» — THE EVENT'S PART OF A LINE'S FALLBACK (DECISIONS row 386).
+ *
+ * While `membershipFreeForAll` is in force every customer — a guest included —
+ * gets the PRO RULE's product discount and the PRO services discount; outside
+ * it this returns null and the fallback is exactly what it was. The rule is
+ * selected for the event's PRO status (`eventBenefitStatus`), so an account an
+ * admin restricted keeps its restriction. The resolver applies it only to a
+ * line NOT already priced as an active PRO (packages/pricing `resolveUnitPrice`).
+ */
+export function eventFallbackFor(
+  rules: readonly BenefitRule[],
+  ev: ActiveWinterEvent | null | undefined,
+  status: TierStatus | null | undefined,
+  target: BenefitTarget,
+  nowIso: string
+): MemberFallback['event'] {
+  if (!eventPerk(ev, 'membershipFreeForAll')) return null;
+  const eventStatus = eventBenefitStatus(status, ev);
+  const rule = eventStatus ? fallbackFor(rules, eventStatus, target, nowIso).pro : null;
+  return { rule, services: true };
+}
+
+/** The status the PRODUCT-discount half of the rules is resolved with: the event's for everyone, else the member's own. */
+export function productBenefitStatus(status: TierStatus | null | undefined, ev: ActiveWinterEvent | null | undefined): TierStatus | null {
+  return eventPerk(ev, 'membershipFreeForAll') ? eventBenefitStatus(status, ev) : (status ?? null);
 }
 
 /* ------------------------------------------------------------ the order */

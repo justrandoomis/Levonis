@@ -1,0 +1,92 @@
+/**
+ * «مهرجان الشتاء» — the sentences and the admin validator (DECISIONS row 386).
+ *
+ * Apart from ./winterEvent.ts so the storefront's first load (which judges
+ * "is the event on" through that module) does not carry three languages of
+ * copy it may never show: only the lazy screens and the Worker import this.
+ */
+import { WINTER_EVENT_DEFAULT_PERKS, WINTER_EVENT_PERKS, isoOrNull, type WinterEventConfig, type WinterEventPerk, type WinterEventPerks } from './winterEvent';
+
+export interface WinterEventText {
+  ar: string;
+  en: string;
+  ckb: string;
+}
+
+export type WinterEventValidation =
+  | { ok: true; value: Pick<WinterEventConfig, 'enabled' | 'starts_at' | 'ends_at' | 'perks'> }
+  | { ok: false; error: WinterEventText; field: string };
+
+const refuse = (field: string, ar: string, en: string, ckb: string): WinterEventValidation => ({
+  ok: false,
+  field,
+  error: { ar, en, ckb },
+});
+
+/**
+ * The admin's write, STRICT: a typo is refused in three languages, never
+ * stored. Only the four fields the owner edits are accepted; the bookkeeping
+ * (`ended_at`, `updated_*`) is the route's to write.
+ */
+export function validateWinterEvent(raw: unknown): WinterEventValidation {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return refuse('value', 'قيمة غير صالحة', 'The value must be an object', 'نرخەکە دروست نییە');
+  }
+  const o = raw as Record<string, unknown>;
+  for (const k of Object.keys(o)) {
+    if (k !== 'enabled' && k !== 'starts_at' && k !== 'ends_at' && k !== 'perks') {
+      return refuse(k, `حقل غير معروف: ${k}`, `Unknown field: ${k}`, `خانەی نەناسراو: ${k}`);
+    }
+  }
+  if (typeof o.enabled !== 'boolean') {
+    return refuse('enabled', 'المفتاح الرئيسي يجب أن يكون تشغيل أو إيقاف', 'enabled must be true or false', 'کلیلی سەرەکی دەبێت هەڵکراو یان کوژاوە بێت');
+  }
+  const starts = isoOrNull(o.starts_at);
+  if (!starts) {
+    return refuse('starts_at', 'تاريخ البداية غير صالح', 'The start date is not a valid date', 'بەرواری دەستپێک دروست نییە');
+  }
+  let ends: string | null = null;
+  if (o.ends_at !== null && o.ends_at !== undefined && o.ends_at !== '') {
+    ends = isoOrNull(o.ends_at);
+    if (!ends) return refuse('ends_at', 'تاريخ النهاية غير صالح', 'The end date is not a valid date', 'بەرواری کۆتایی دروست نییە');
+    if (Date.parse(ends) <= Date.parse(starts)) {
+      return refuse('ends_at', 'تاريخ النهاية يجب أن يكون بعد البداية', 'The end must be after the start', 'کۆتایی دەبێت دوای دەستپێک بێت');
+    }
+  }
+  const p = o.perks === undefined ? {} : o.perks;
+  if (!p || typeof p !== 'object' || Array.isArray(p)) {
+    return refuse('perks', 'المزايا غير صالحة', 'perks must be an object', 'تایبەتمەندییەکان دروست نین');
+  }
+  const perks = { ...WINTER_EVENT_DEFAULT_PERKS } as WinterEventPerks;
+  for (const [k, v] of Object.entries(p as Record<string, unknown>)) {
+    if (!(WINTER_EVENT_PERKS as readonly string[]).includes(k)) {
+      return refuse(`perks.${k}`, `ميزة غير معروفة: ${k}`, `Unknown perk: ${k}`, `تایبەتمەندیی نەناسراو: ${k}`);
+    }
+    if (typeof v !== 'boolean') {
+      return refuse(`perks.${k}`, `الميزة ${k} يجب أن تكون تشغيل أو إيقاف`, `${k} must be true or false`, `${k} دەبێت هەڵکراو یان کوژاوە بێت`);
+    }
+    perks[k as WinterEventPerk] = v;
+  }
+  return { ok: true, value: { enabled: o.enabled, starts_at: starts, ends_at: ends, perks } };
+}
+
+/** The event's name and the sentences every surface shares, in the three languages. */
+export const WINTER_EVENT_TEXT = {
+  name: { ar: 'مهرجان الشتاء', en: 'Winter Event', ckb: 'فێستیڤاڵی زستان' },
+  freeDelivery: { ar: 'توصيل مجاني — مهرجان الشتاء', en: 'Free delivery — Winter Event', ckb: 'گەیاندنی بێبەرامبەر — فێستیڤاڵی زستان' },
+  noCourierTax: {
+    ar: 'لا رسوم إضافية للتوصيل — مهرجان الشتاء',
+    en: 'No extra delivery fee — Winter Event',
+    ckb: 'هیچ کرێیەکی زیادەی گەیاندن نییە — فێستیڤاڵی زستان',
+  },
+  membershipFree: {
+    ar: 'كل مزايا العضوية مجانية لجميع المستخدمين خلال مهرجان الشتاء',
+    en: 'Every membership benefit is free for everyone during the Winter Event',
+    ckb: 'هەموو سوودەکانی ئەندامێتی بۆ هەموو بەکارهێنەران بێبەرامبەرن لە ماوەی فێستیڤاڵی زستاندا',
+  },
+  membershipsPaused: {
+    ar: 'الاشتراكات متوقفة خلال مهرجان الشتاء، وأيام المشتركين محفوظة وتُستأنف بعده',
+    en: 'Memberships are paused during the Winter Event; members keep their days, which resume after it',
+    ckb: 'ئەندامێتییەکان لە ماوەی فێستیڤاڵی زستاندا ڕاگیراون؛ ڕۆژەکانی ئەندامان پارێزراون و دوای ئەو بەردەوام دەبنەوە',
+  },
+} as const satisfies Record<string, WinterEventText>;

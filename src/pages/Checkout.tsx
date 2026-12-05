@@ -85,6 +85,7 @@ import SummaryInfo from '../components/ui/SummaryInfo';
  * imports at all, so nothing of the Worker runtime enters the bundle.
  */
 import { COD_TAX_BLOCK_IQD, COD_TAX_PER_BLOCK_IQD } from '../../packages/shipping/src/codTax';
+import { WINTER_EVENT_TEXT } from '../../packages/pricing/src/winterEventText';
 import { formatMoney } from '../lib/money';
 import { chooseDeliveryMethod } from '../../packages/shipping/src/printerDeliveryPolicy';
 /**
@@ -272,6 +273,8 @@ interface CheckoutQuoteLineDto {
 interface MembershipBenefitsDto {
   tier: string;
   active: boolean;
+  /** «مهرجان الشتاء» (DECISIONS row 386): the saving below is the event's, not a membership's. */
+  winter_event?: true;
   /** The whole saving on merchandise — the headline, never a summary row. */
   discount_total_iqd: number;
   /** The part already inside the line prices above. */
@@ -311,6 +314,8 @@ interface MembershipBenefitsDto {
     before_exemption_iqd: number;
     exemption_iqd: number;
     charged_iqd: number;
+    /** Who waived it — a membership rule or «مهرجان الشتاء» (DECISIONS row 386). Absent on an older server. */
+    exemption_source?: 'membership' | 'winter_event' | null;
   };
 }
 
@@ -384,6 +389,11 @@ interface CheckoutQuoteDto {
   prepaid_by_wallet?: boolean;
   /** Informational notes — never part of any total. */
   notes?: { printer_home_delivery_iqd: number | null };
+  /**
+   * «مهرجان الشتاء» (DECISIONS row 386) as the server priced THIS quote with it — null with no event,
+   * absent on an older server. The labels below read it; the amounts are the quote's own.
+   */
+  winter_event?: { active: true; starts_at: string; ends_at: string | null; perks: Record<string, boolean> } | null;
   /** Every configured delivery method priced for THIS cart by the server —
    *  so a card can print a true fee before anything is selected.
    *  `fee_iqd: null` + `available: false` = the cart cannot use that method. */
@@ -1727,8 +1737,14 @@ export default function Checkout() {
    * benefit the order will not carry.
    */
   const benefits = quote?.membership_benefits ?? null;
-  const memberActive = !!benefits && benefits.active === true && isPaidTier(benefits.tier);
-  const memberLabel = memberActive && benefits ? tierLabel(benefits.tier) : '';
+  /**
+   * «مهرجان الشتاء» (DECISIONS row 386): the saving is the event's — «كل مزايا العضوية مجانية لجميع
+   * المستخدمين» — for a customer not priced as their own PRO. Its rows are drawn like a member's (the
+   * server deducts the order part all the same, so the column must show it) but say the event's name.
+   */
+  const eventSaving = !!benefits && benefits.winter_event === true;
+  const memberActive = !!benefits && (eventSaving || (benefits.active === true && isPaidTier(benefits.tier)));
+  const memberLabel = memberActive && benefits && isPaidTier(benefits.tier) ? tierLabel(benefits.tier) : '';
   /**
    * §2 — WHICH FIGURE MAY GO IN THE COLUMN.
    *
@@ -1760,7 +1776,8 @@ export default function Checkout() {
    * resolvable `membership_benefits` is exactly the skew they exist to
    * survive.
    */
-  const showCodExemption = memberActive && codTaxExemption > 0;
+  // A tax the WINTER EVENT waived (DECISIONS row 386) is not the membership's to claim.
+  const showCodExemption = memberActive && codTaxExemption > 0 && benefits?.cod_tax?.exemption_source !== 'winter_event';
   const codTaxRowIqd = showCodExemption ? codTaxBeforeExemption : codTaxIqd;
   const shippingWaived = !!quote && quote.shipping.total_iqd < quote.shipping.total_before_waiver_iqd;
   const shippingNeedsConfig = !!quote && quote.shipping.needs_config.length > 0;
@@ -2450,6 +2467,19 @@ export default function Checkout() {
             ))}
           </span>
         </label>
+        {/* «مهرجان الشتاء» (DECISIONS row 386): the delivery policy says the delivery costs, the courier
+            tax and the printer advance fall on the customer; while the event waives them the published
+            text stays as it is (an edit would force a new version and a re-acceptance —
+            tests/policyHashLedger.test.ts), and this line beside its link says what the event changes. */}
+        {quote?.winter_event && (quote.winter_event.perks.freeHomeDelivery || quote.winter_event.perks.noCourierTax || quote.winter_event.perks.noPrinterAdvance) && (
+          <p className="text-[11px] text-emerald-400 font-light leading-relaxed" data-checkout-winter-policy-note>
+            {loc(
+              'خلال مهرجان الشتاء يتحمل المتجر ما تُسقطه هذه الفاتورة من أجور التوصيل وضريبة شركة التوصيل وعربون الطابعة، رغم ما تذكره سياسة التوصيل.',
+              'During the Winter Event the store bears the delivery fee, courier tax and printer advance this invoice drops, whatever the delivery policy says.',
+              'لە ماوەی فێستیڤاڵی زستاندا فرۆشگاکە ئەو کرێی گەیاندن و باجی کۆمپانیای گەیاندن و پارەی پێشەکی پرینتەرە دەگرێتە ئەستۆ کە ئەم پسوولەیە لای دەبات، هەرچەندە سیاسەتی گەیاندن شتێکی تر دەڵێت.'
+            )}
+          </p>
+        )}
         {consentResetNote && (
           <p className="text-xs text-amber-400/90 font-light flex items-start gap-2">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" strokeWidth={1.5} />
@@ -2884,6 +2914,9 @@ export default function Checkout() {
                 // The wallet rule waives the CHOSEN method's tariff only, so
                 // its sentence belongs on the selected card alone.
                 const walletWaiver = selected && selectedQuote?.waiver_source === 'wallet';
+                // «مهرجان الشتاء» (DECISIONS row 386): the event's free home delivery reaches the engine as its
+                // 'promotion' waiver — named here, never left as an unexplained «مجاناً».
+                const eventWaiver = selected && selectedQuote?.waiver_source === 'promotion' && !!quote?.winter_event;
                 /**
                  * A method that does NOT end at the customer's door — read
                  * through the method's own `home_delivery` flag, with the
@@ -2961,9 +2994,12 @@ export default function Checkout() {
                         ) : selectedQuote && !isPickupMethod ? (
                           <p
                             data-wallet-free-delivery={walletWaiver ? '' : undefined}
-                            className={`mt-1 text-[11px] font-medium ${memberWaiver || walletWaiver ? 'text-emerald-400' : 'text-text-secondary'}`}
+                            data-winter-free-delivery={eventWaiver ? '' : undefined}
+                            className={`mt-1 text-[11px] font-medium ${memberWaiver || walletWaiver || eventWaiver ? 'text-emerald-400' : 'text-text-secondary'}`}
                           >
-                            {walletWaiver
+                            {eventWaiver
+                              ? loc(WINTER_EVENT_TEXT.freeDelivery.ar, WINTER_EVENT_TEXT.freeDelivery.en, WINTER_EVENT_TEXT.freeDelivery.ckb)
+                              : walletWaiver
                               ? loc('توصيل عادي مجاني — للدفع الكامل من محفظة Levo', 'Free standard delivery — paid in full from Levo Wallet', 'گەیاندنی ئاسایی بەخۆڕایی — بۆ پارەدانی تەواو لە جزدانی Levo')
                               : memberWaiver
                               ? loc('ميزة توصيل الأعضاء مطبّقة', 'Member delivery benefit applied', 'سوودی گەیاندنی ئەندام جێبەجێ کرا')
@@ -3456,11 +3492,13 @@ export default function Checkout() {
                 {memberOrderDiscount > 0 && (
                   <div className="flex justify-between items-center text-gold/90" data-checkout-member-discount>
                     <span className="font-light">
-                      {loc(
-                        `خصم عضوية ${memberLabel}`,
-                        `${memberLabel} membership discount`,
-                        `داشکاندنی ئەندامێتی ${memberLabel}`
-                      )}
+                      {eventSaving
+                        ? loc('خصم مزايا العضوية — مهرجان الشتاء', 'Membership benefits discount — Winter Event', 'داشکاندنی سوودەکانی ئەندامێتی — فێستیڤاڵی زستان')
+                        : loc(
+                            `خصم عضوية ${memberLabel}`,
+                            `${memberLabel} membership discount`,
+                            `داشکاندنی ئەندامێتی ${memberLabel}`
+                          )}
                     </span>
                     <span className="font-normal tabular-nums">-{money(memberOrderDiscount)}</span>
                   </div>
@@ -3470,7 +3508,13 @@ export default function Checkout() {
                     className="mt-1 text-[11.5px] leading-relaxed text-gold/90 tabular-nums"
                     data-checkout-member-saving
                   >
-                    {memberOrderDiscount > 0 && memberUnitDiscount > 0
+                    {eventSaving
+                      ? loc(
+                          `وفّرت ${money(memberSavingTotal)} — مزايا العضوية مجانية للجميع خلال مهرجان الشتاء`,
+                          `Saved ${money(memberSavingTotal)} — membership benefits are free for everyone during the Winter Event`,
+                          `${money(memberSavingTotal)} پاشەکەوتت کرد — سوودەکانی ئەندامێتی لە فێستیڤاڵی زستاندا بۆ هەمووان بێبەرامبەرن`
+                        )
+                      : memberOrderDiscount > 0 && memberUnitDiscount > 0
                       ? loc(
                           `وفّرت ${money(memberSavingTotal)} بعضوية ${memberLabel} — منها ${money(memberUnitDiscount)} مطبّقة في أسعار المنتجات أعلاه`,
                           `Saved ${money(memberSavingTotal)} with your ${memberLabel} membership — ${money(memberUnitDiscount)} of it is already in the prices above`,
@@ -3607,6 +3651,12 @@ export default function Checkout() {
                   {quote?.wallet_free_delivery?.applied && !quoteLoading ? (
                     <p className="mt-1 text-[11.5px] leading-relaxed text-emerald-400" data-checkout-wallet-delivery>
                       {loc('توصيل عادي مجاني — للدفع الكامل من محفظة Levo', 'Free standard delivery — paid in full from Levo Wallet', 'گەیاندنی ئاسایی بەخۆڕایی — بۆ پارەدانی تەواو لە جزدانی Levo')}
+                    </p>
+                  ) : null}
+                  {/* «مهرجان الشتاء» (DECISIONS row 386): the event waived it — the engine's 'promotion'. */}
+                  {quote?.shipping.waiver_source === 'promotion' && quote.winter_event && !quoteLoading ? (
+                    <p className="mt-1 text-[11.5px] leading-relaxed text-emerald-400" data-checkout-winter-delivery>
+                      {loc(WINTER_EVENT_TEXT.freeDelivery.ar, WINTER_EVENT_TEXT.freeDelivery.en, WINTER_EVENT_TEXT.freeDelivery.ckb)}
                     </p>
                   ) : null}
                 </>
@@ -3788,6 +3838,14 @@ export default function Checkout() {
                   {loc('تم إعفاؤك من ضريبة الدفع عند الاستلام', 'You are exempt from the cash-on-delivery tax', 'لە باجی پارەدان لە کاتی گەیاندن بەخشرایت')}
                 </p>
               </div>
+            )}
+
+            {/* «مهرجان الشتاء» — noCourierTax (DECISIONS row 386): the event waived the courier's tax on this cash
+                order. Nothing is charged, so no tax row is drawn above; one quiet line says why it is absent. */}
+            {!showCodExemption && codTaxExemption > 0 && benefits?.cod_tax?.exemption_source === 'winter_event' && !quoteLoading && (
+              <p className="text-[11.5px] leading-relaxed text-emerald-400" data-checkout-winter-cod-tax>
+                {loc(WINTER_EVENT_TEXT.noCourierTax.ar, WINTER_EVENT_TEXT.noCourierTax.en, WINTER_EVENT_TEXT.noCourierTax.ckb)}
+              </p>
             )}
 
             {/*

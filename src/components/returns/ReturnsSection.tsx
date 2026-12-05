@@ -75,6 +75,7 @@ const STRINGS = {
     intro: (n: number) => `يمكن طلب الإرجاع خلال ${arDays(n)} من الاستلام الفعلي للمنتج المتأثر.`,
     windowClosed: (n: number) => `انتهت نافذة الإرجاع (${arDays(n)} من الاستلام) لهذا الطلب.`,
     freeReturn: 'طلب PRO: الإرجاع بلا أجرة إعادة شحن وبلا رسوم إعادة تخزين، ما دام المنتج بحالة قابلة للإرجاع.',
+    eventReturn: 'طلب من مهرجان الشتاء: لهذا الطلب 14 يومًا للإرجاع بدل السبعة المذكورة في سياسة الإرجاع، بلا أجرة إعادة شحن وبلا رسوم إعادة تخزين، ما دام المنتج بحالة قابلة للإرجاع.',
     windowUnknown: 'لم نتمكن من تحديد تاريخ الاستلام الفعلي لهذا الطلب، لذا لا نستطيع حساب الأيام المتبقية هنا. يمكنك إرسال الطلب وسيحكم النظام على المدة عند الاستلام.',
     itemClosed: 'انتهت نافذة الإرجاع لهذا المنتج.',
     daysLeft: (n: number) => `${daysLeftLabel(n, 'ar')} لطلب الإرجاع`,
@@ -130,6 +131,7 @@ const STRINGS = {
     intro: (n: number) => `A return can be requested within ${n} days of the actual delivery of the affected item.`,
     windowClosed: (n: number) => `The ${n}-day return window (from delivery) for this order has closed.`,
     freeReturn: 'PRO order: the return carries no return-delivery charge and no restocking fee, as long as the item is in returnable condition.',
+    eventReturn: 'Winter Event order: this order has 14 days to return instead of the seven in the returns policy, with no return-delivery charge and no restocking fee, as long as the item is in returnable condition.',
     windowUnknown: 'We could not determine the actual delivery date of this order, so the days left cannot be shown here. You can still submit a request — the server judges the window when it is filed.',
     itemClosed: 'The return window for this item has closed.',
     daysLeft: (n: number) => `${daysLeftLabel(n, 'en')} to request a return`,
@@ -185,6 +187,7 @@ const STRINGS = {
     intro: (n: number) => `داوای گەڕاندنەوە لە ماوەی ${n} ڕۆژ لە وەرگرتنی ڕاستەقینەی کاڵاکە دەکرێت.`,
     windowClosed: (n: number) => `ماوەی گەڕاندنەوە (${n} ڕۆژ لە وەرگرتن) بۆ ئەم داواکارییە تەواو بووە.`,
     freeReturn: 'داواکاری PRO: گەڕاندنەوە بێ کرێی گەڕاندنەوەی بار و بێ کرێی دووبارە کۆگاکردنە، بە مەرجێک کاڵاکە لە دۆخێکی گەڕاندنەوەپێکراودا بێت.',
+    eventReturn: 'داواکاری فێستیڤاڵی زستان: ئەم داواکارییە لە جیاتی حەوت ڕۆژەکەی سیاسەتی گەڕاندنەوە، 14 ڕۆژی بۆ گەڕاندنەوە هەیە، بێ کرێی گەڕاندنەوەی بار و بێ کرێی دووبارە کۆگاکردن، بە مەرجێک کاڵاکە لە دۆخێکی گەڕاندنەوەپێکراودا بێت.',
     windowUnknown: 'نەمانتوانی بەرواری ڕاستەقینەی وەرگرتنی ئەم داواکارییە دیاری بکەین، بۆیە ڕۆژە ماوەکان لێرە نیشان نادرێن. هێشتا دەتوانیت داواکە بنێریت — ڕاژەکار ماوەکە لە کاتی ناردن هەڵدەسەنگێنێت.',
     itemClosed: 'ماوەی گەڕاندنەوە بۆ ئەم کاڵایە تەواو بووە.',
     daysLeft: (n: number) => `${daysLeftLabel(n, 'ckb')} بۆ داوای گەڕاندنەوە`,
@@ -241,7 +244,8 @@ const STRINGS = {
 const DEFAULT_WINDOW_DAYS = 7;
 
 /** What GET /api/returns?orderId= says about this order's returns (worker/lib/returnWindow.ts). */
-interface ReturnTermsDto { window_days: number; free_return: boolean }
+/** `winter_event`: the 14 days come from «مهرجان الشتاء» (DECISIONS row 386), not from PRO. */
+interface ReturnTermsDto { window_days: number; free_return: boolean; winter_event?: true }
 /** One serviced printer line of the order: may the customer ask it back here, and the refusal's code when not. */
 interface ReturnLineDto { order_item_id: string; eligible: boolean; reason?: string }
 
@@ -426,8 +430,12 @@ export default function ReturnsSection({ order, units }: { order: OrderLike; uni
             </p>
           )}
           <p className="text-xs text-text-muted">{S.intro(windowDays)}</p>
+          {/* «مهرجان الشتاء» (DECISIONS row 386): the policy text (version 5) still says seven days; this note,
+              from the server's own terms for THIS order, says the event extended them — no policy bump. */}
           {terms?.free_return ? (
-            <p className="text-xs text-success" data-return-free>{S.freeReturn}</p>
+            <p className="text-xs text-success" data-return-free={terms.winter_event ? 'winter-event' : 'pro'}>
+              {terms.winter_event ? S.eventReturn : S.freeReturn}
+            </p>
           ) : null}
 
           {/* Existing cases */}

@@ -54,6 +54,7 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../../AuthContext';
+import { useWinterPerk } from '../../hooks/useWinterEvent';
 import { authPathWithSupportRef } from '../../lib/supportRef';
 import { TIER_ORDER, tierLabel, type AnyTier } from '../subscription/tierMeta';
 import { CirclePlay, Check, ChevronDown, ClipboardCheck, Crown, Heart, Package, Shield, ShoppingCart, SlidersHorizontal, Spool, Truck, X } from 'lucide-react';
@@ -472,7 +473,9 @@ export default function CustomizeSheet({ open, onClose, onApply, onApplyAndAdd, 
   const unit = figures?.unit ?? null;
   // The line's printer quantity: the page's (or the cart line's) — what the kit and the add-ons are priced for.
   const printerQty = Math.max(1, Math.trunc(Number(kitsFor?.qty) || 1));
-  const dFee = figures ? figures.sel.delivery_fee_iqd : null;
+  // «مهرجان الشتاء» (DECISIONS row 386): the checkout waives Economy while it runs — the sheet says so.
+  const winterFreeEconomy = useWinterPerk('freeHomeDelivery');
+  const dFee = figures ? (winterFreeEconomy && draft.delivery === 'economy' && figures.sel.delivery_fee_iqd !== null ? 0 : figures.sel.delivery_fee_iqd) : null;
   /** The PRO services discount on this draft (owner, 2026-11-19): a server figure, only shown. */
   const proSaved = figures ? proSavingOf(figures.sel, draft.delivery) : 0;
   /** Anything the folded «تفاصيل السعر» would list. */
@@ -899,10 +902,10 @@ export default function CustomizeSheet({ open, onClose, onApply, onApplyAndAdd, 
 
         {/* How the printer arrives: Economy, Personal, or — when the owner offers it — the free warehouse pickup with its note. */}
         {row('delivery', <Truck className="w-5 h-5" aria-hidden="true" />, s.delivery, s.deliveryChoose,
-          draft.delivery === null ? '—' : shown(deliveryFee(offer, draft.delivery)),
+          draft.delivery === null ? '—' : shown(deliveryFee(offer, draft.delivery, winterFreeEconomy)),
           <>
             {list(s.delivery, deliveryChoices(offer).map((d) => {
-              const fee = deliveryFee(offer, d);
+              const fee = deliveryFee(offer, d, winterFreeEconomy);
               return {
                 id: d as string,
                 label: d === 'economy' ? s.deliveryEconomy : d === 'personal' ? s.deliveryPersonal : s.deliveryPickup,

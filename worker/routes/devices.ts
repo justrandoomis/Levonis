@@ -77,6 +77,7 @@ import { addMonths } from '../lib/membershipOps';
 import { audit } from '../lib/audit';
 import { rateLimit, rateLimitKey } from '../lib/ratelimit';
 import { getTierStatus, benefits } from '../lib/entitlements';
+import { activeEvent as activeWinterEvent, eventPerk } from '../lib/winterEvent';
 import { RECEIPT_NO_RE } from '../lib/warranty';
 import {
   effectiveDevicePolicy,
@@ -1062,7 +1063,13 @@ deviceRoutes.post('/units/:unitId/claims', async (c) => {
   }
   // PRO priority service, snapshotted at creation exactly as support tickets
   // do — the one warranty perk the membership carries.
-  const priority = benefits.priorityService(await getTierStatus(c.env.DB, user.id)) ? 1 : 0;
+  // «مهرجان الشتاء» (DECISIONS row 386): the priority lane is a membership benefit the event gives everyone —
+  // unless a restriction case gates `priorityService` on this account, as for a member.
+  const [claimTier, winter] = await Promise.all([getTierStatus(c.env.DB, user.id), activeWinterEvent(c.env)]);
+  const priority =
+    benefits.priorityService(claimTier) || (eventPerk(winter, 'membershipFreeForAll') && !(claimTier.gated_benefits ?? []).includes('priorityService'))
+      ? 1
+      : 0;
 
   // Private attachment keys uploaded through POST /claims/upload only.
   const rawAttachments = Array.isArray(body.attachments) ? body.attachments : [];

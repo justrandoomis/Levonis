@@ -143,6 +143,8 @@ import { printerProductIds } from '../lib/printerIdentity';
 import { catalogIndexFor } from '../lib/catalogPresentation';
 import { MAINTENANCE_ROOT_ID, maintenanceFor, type MaintenanceTarget } from '../lib/printerFits';
 import { printerHomeDeliveryAdvanceIqd } from '../lib/printerAdvance';
+// «مهرجان الشتاء» (DECISIONS row 386): delivery, courier tax and printer advance perks (fork W1).
+import { activeEventFromSettings, eventPerk, type ActiveWinterEvent } from '../lib/winterEvent';
 import { giniSplit, giniHoldUntil, giniStateOf } from '../lib/gini';
 import { refuseNonPrinterWarranty } from '../lib/warrantyPlans';
 import { lineOrderType, saleAvailability } from './products';
@@ -179,6 +181,7 @@ import {
   currentBenefitVersionId,
   degradeIfSchemaMissing,
   isSchemaMissing,
+  productBenefitStatus,
   resolveOrderBenefits,
   resolveProductBenefits,
 } from '../lib/membershipBenefits';
@@ -2215,6 +2218,18 @@ export interface CheckoutComputation {
   codTaxBeforeExemptionIqd: number;
   codTaxExemptionIqd: number;
   codTaxExemptionRuleId: string | null;
+  /**
+   * WHO waived the cash-on-delivery tax: a membership benefit rule, «مهرجان
+   * الشتاء» (DECISIONS row 386 — noCourierTax), or nobody. Recorded beside the
+   * amounts so a zero on an invoice explains itself.
+   */
+  codTaxExemptionSource: 'membership' | 'winter_event' | null;
+  /**
+   * «مهرجان الشتاء» (DECISIONS row 386) as THIS checkout judged it, once, from
+   * the settings batch it priced with — null when no event was in force. The
+   * quote, the order row and Quick Buy read this one answer.
+   */
+  winterEvent: ActiveWinterEvent | null;
   /** §19: the membership's whole effect on this order, for the snapshot. */
   benefits: CheckoutBenefits;
   policies: PolicyRef[];
@@ -2554,7 +2569,12 @@ export async function computeCheckout(
     'deliveryPolicy',
     // «حد الفلامنت الشهري» (0245): pieces of one filament kind per window, per plan.
     'filamentMonthlyLimits',
+    // «مهرجان الشتاء» (DECISIONS row 386): judged ONCE below, from this batch, so the delivery waiver, the
+    // courier tax and the printer advance cannot read the switch at two different instants.
+    'winterEvent',
   ]);
+  /** The event in force for THIS checkout (null = none). Every perk below reads this one answer. */
+  const winterEvent = activeEventFromSettings(settings);
   const delivery = (settings.checkoutDeliveryMethods as DeliveryMethod[]).find((m) => m.id === input.deliveryMethodId);
   if (!delivery) throw badRequest('Please choose a valid delivery method');
   let payment: CheckoutPaymentMethod | null = null;
@@ -2563,7 +2583,14 @@ export async function computeCheckout(
     if (!payment) throw badRequest('Please choose a valid payment method');
   }
   const exchangeRate = options.source?.exchangeRate ?? (await officialRate) ?? 1400;
-  const shippingConfig = shippingConfigFrom(settings.shippingPolicy);
+  /**
+   * «مهرجان الشتاء» — noPrinterAdvance (DECISIONS row 386): the engine's printer delivery-fee advance
+   * (`printer_advance_required`) is switched off for the event's orders, so no fee component asks to be
+   * paid beforehand and `advance_due_iqd` is 0. The 50,000 printer advance is zeroed below.
+   */
+  const shippingConfig: ShippingConfig = eventPerk(winterEvent, 'noPrinterAdvance')
+    ? { ...shippingConfigFrom(settings.shippingPolicy), printer_advance_required: false }
+    : shippingConfigFrom(settings.shippingPolicy);
 
   // Effective tier from the memberships ledger — never the client, never the
   // legacy users.* cache — and the PRO purchase context judged at the address
@@ -2599,12 +2626,23 @@ export async function computeCheckout(
    * the configuration these figures came from.
    */
   const benefitNowIso = new Date().toISOString();
-  const pricingCtx = pricingContextFrom(settings, {
-    rules: tierStatus.active ? benefitRules : [],
-    status: tierStatus,
-    ancestry: benefitAncestry,
-    nowIso: benefitNowIso,
-  });
+  /**
+   * «مهرجان الشتاء» (DECISIONS row 386): while `membershipFreeForAll` is on, every customer holds the
+   * PRO product rules and the PRO services discount — so the rules are kept for a non-member too, and
+   * the context carries THIS checkout's one judgement of the event (`winterEvent` above).
+   */
+  const eventFreeForAll = eventPerk(winterEvent, 'membershipFreeForAll');
+  const pricingCtx = {
+    ...pricingContextFrom(settings, {
+      rules: tierStatus.active || eventFreeForAll ? benefitRules : [],
+      status: tierStatus,
+      ancestry: benefitAncestry,
+      nowIso: benefitNowIso,
+    }),
+    event: winterEvent,
+  };
+  /** The status the PRODUCT half of the rules is resolved with; the order half stays the member's own. */
+  const productStatus = productBenefitStatus(tierStatus, winterEvent) ?? tierStatus;
   // Load and price the cart lines server-side.
   //
   // THROUGH THE SAME DOOR THE CART READS. This statement names the same
@@ -3474,7 +3512,8 @@ export async function computeCheckout(
           sub_category_id: (row.sub_category_id as string | null) ?? null,
           // A printer-discounted line is read like an offer-priced one (D10): a rule sees the price before.
           regular_unit_iqd: benefitRegularUnit(resolved, printerDiscount),
-          applied_rule_id: tierStatus.tier === 'pro' ? resolved.member_rule.pro : resolved.member_rule.prime,
+          // «مهرجان الشتاء» (DECISIONS row 386): a rule the event applied is credited by its own id.
+          applied_rule_id: resolved.event_rule_id ?? (tierStatus.tier === 'pro' ? resolved.member_rule.pro : resolved.member_rule.prime),
           offer_before_unit_iqd: typeof resolved.offer_before_iqd === 'number' ? resolved.offer_before_iqd : null,
         },
         physical_dimensions: resolveSelectionPhysicalDimensions(
@@ -3605,7 +3644,15 @@ export async function computeCheckout(
    * The REFERRER's own reward (`referral_rewards`, campaign 'printer') is a
    * different payment to a different person and is not touched.
    */
-  const independentFreeDelivery = false;
+  /**
+   * «مهرجان الشتاء» IS SUCH A PROMOTION (owner, 2026-12-05; DECISIONS row 386 —
+   * freeHomeDelivery): while it runs, «تكلفة التوصيل إلى البيت» is 0 for every
+   * customer. The engine waives the method's tariff (and Economy printer
+   * delivery) under `waiver_source: 'promotion'`; a printer's Personal delivery
+   * stays a premium the customer chose, and the pre-order transport commission
+   * is the goods' journey, priced on the line — neither is touched.
+   */
+  const independentFreeDelivery = eventPerk(winterEvent, 'freeHomeDelivery');
 
   // Store pickup: no last-mile delivery happens, so no delivery fees at all.
   const isPickup = delivery.id === 'pickup';
@@ -3752,7 +3799,8 @@ export async function computeCheckout(
     );
     const productBenefits = resolveProductBenefits({
       rules: pricingCtx.benefitRules,
-      status: tierStatus,
+      // «مهرجان الشتاء»: the event's PRO status for the PRODUCT rules only (DECISIONS row 386).
+      status: productStatus,
       lines: benefitLines,
       nowIso: benefitNowIso,
     });
@@ -4243,7 +4291,9 @@ export async function computeCheckout(
      * this number was introduced to remove.
      */
     const isGiniOrder = isGini(input.paymentMethodId);
-    const printerAdvance = isGiniOrder
+    // «مهرجان الشتاء» — noPrinterAdvance (DECISIONS row 386): no 50,000 is asked of anyone while it runs.
+    const noPrinterAdvance = eventPerk(winterEvent, 'noPrinterAdvance');
+    const printerAdvance = isGiniOrder || noPrinterAdvance
       ? 0
       : printerHomeDeliveryAdvanceIqd({
           hasPrinterLine: p.lines.some((l) => l.is_printer),
@@ -4254,7 +4304,9 @@ export async function computeCheckout(
 
     // THE PRINTER ADVANCE IS PER PRINTER (the owner, 2026-10-18; DECISIONS row 253): the note's amount (50,000)
     // for each printer unit in the order — `printerUnits` above.
-    requiredAdvance = Math.min(Math.max(requiredAdvance, shipping.advance_due_iqd, printerAdvance), afterPoints);
+    // The engine's fee advance is 0 too under the event (`printer_advance_required` off above); read as 0 here
+    // as well, so a quote computed from an older shipping figure can never ask for it.
+    requiredAdvance = Math.min(Math.max(requiredAdvance, noPrinterAdvance ? 0 : shipping.advance_due_iqd, printerAdvance), afterPoints);
     /**
      * NOTHING IS REQUIRED IN ADVANCE FOR A GINI ORDER, from any rule.
      *
@@ -4442,7 +4494,15 @@ export async function computeCheckout(
       { blockIqd: Number(settings.codTaxBlockIqd), perBlockIqd: Number(settings.codTaxPerBlockIqd) }
     );
     const taxBenefit = orderBenefitsAt(shipping.waiver_basis_iqd).tax;
-    const codTaxExemptionIqd = taxBenefit.cod_exempt ? codTaxBeforeExemptionIqd : 0;
+    /**
+     * «مهرجان الشتاء» — noCourierTax (DECISIONS row 386): «ضريبة شركة التوصيل» is 0 for every customer while
+     * the event runs. Exempted the same way a membership exempts it — calculated in full, then waived, both
+     * recorded — so the courier's cash sheet still reconciles; the source says it was the event.
+     */
+    const eventCodExempt = eventPerk(winterEvent, 'noCourierTax') && codTaxBeforeExemptionIqd > 0;
+    const codTaxExemptionIqd = taxBenefit.cod_exempt || eventCodExempt ? codTaxBeforeExemptionIqd : 0;
+    const codTaxExemptionSource: CheckoutComputation['codTaxExemptionSource'] =
+      codTaxExemptionIqd <= 0 ? null : taxBenefit.cod_exempt ? 'membership' : 'winter_event';
     const codTaxIqd = Math.max(0, codTaxBeforeExemptionIqd - codTaxExemptionIqd);
     const financedIqd = isBnpl(input.paymentMethodId) ? payableBeforeCodTax : 0;
 
@@ -4583,7 +4643,8 @@ export async function computeCheckout(
       codTaxIqd,
       codTaxBeforeExemptionIqd,
       codTaxExemptionIqd,
-      codTaxExemptionRuleId: codTaxExemptionIqd > 0 ? taxBenefit.rule_id : null,
+      codTaxExemptionRuleId: codTaxExemptionSource === 'membership' ? taxBenefit.rule_id : null,
+      codTaxExemptionSource,
       financedIqd,
       /**
        * §5 — WHAT GINI SETTLED AND WHAT IS LEFT FOR THE DOOR, from the basis
@@ -4664,6 +4725,8 @@ export async function computeCheckout(
       .filter((l) => l.product_id && !l.kit && !l.addon && !l.gift && !l.mystery_spool)
       .map((l) => ({ product_id: String(l.product_id), qty: l.qty })),
     phones: [(address as { phone?: unknown }).phone],
+    // «مهرجان الشتاء» (DECISIONS row 386): `noFilamentLimit` — nothing is limited, no query is spent.
+    event: winterEvent,
   });
 
   const policies = await getRequiredCheckoutPolicies(c.env);
@@ -4756,6 +4819,8 @@ export async function computeCheckout(
     codTaxBeforeExemptionIqd: settled.codTaxBeforeExemptionIqd,
     codTaxExemptionIqd: settled.codTaxExemptionIqd,
     codTaxExemptionRuleId: settled.codTaxExemptionRuleId,
+    codTaxExemptionSource: settled.codTaxExemptionSource,
+    winterEvent,
     benefits: settled.benefits,
     policies,
     printerGiftConfig: settings.printerGiftConfig,
@@ -5148,11 +5213,20 @@ function quotePayload(comp: CheckoutComputation, input: CheckoutInput) {
        * exact failure the advance was made enforceable to end.
        */
       notes: {
+        // «مهرجان الشتاء» — noPrinterAdvance (DECISIONS row 386): nothing is asked, so nothing is announced.
         printer_home_delivery_iqd:
-          !comp.isPickup && !isGini(input.paymentMethodId) && comp.lines.some((l) => l.is_printer)
+          !comp.isPickup && !isGini(input.paymentMethodId) && !eventPerk(comp.winterEvent, 'noPrinterAdvance') && comp.lines.some((l) => l.is_printer)
             ? comp.printerNoteIqd
             : null,
       },
+      /**
+       * «مهرجان الشتاء» (DECISIONS row 386) as this quote was priced with it: null with no event, else the
+       * perks in force — the screen labels a 0 delivery fee «توصيل مجاني — مهرجان الشتاء» and a waived
+       * courier tax from this, never from its own clock.
+       */
+      winter_event: comp.winterEvent
+        ? { active: true as const, starts_at: comp.winterEvent.starts_at, ends_at: comp.winterEvent.ends_at, perks: comp.winterEvent.perks }
+        : null,
       shipping: comp.shipping,
       /** The part of the delivery fee a delivery code may take: all of it but a printer's
        *  Personal delivery (never discounted, DECISIONS row 339) — what the code preview is checked on. */
@@ -5257,6 +5331,12 @@ function quotePayload(comp: CheckoutComputation, input: CheckoutInput) {
       membership_benefits: {
         tier: comp.benefits.tier,
         active: comp.benefits.tier_active,
+        // «مهرجان الشتاء» (DECISIONS row 386): the saving is the event's — the screen names it so, not «PRO».
+        // An active PRO keeps their own label — the cart's test too (`productBenefitStatus` hands an
+        // active PRO their own status back).
+        ...(eventPerk(comp.winterEvent, 'membershipFreeForAll') && !(comp.tierStatus.active && comp.tierStatus.tier === 'pro')
+          ? { winter_event: true as const }
+          : {}),
         discount_total_iqd: comp.benefits.discount_total_iqd,
         unit_discount_iqd: comp.benefits.unit_discount_iqd,
         order_discount_iqd: comp.benefits.line_discount_iqd,
@@ -5274,6 +5354,8 @@ function quotePayload(comp: CheckoutComputation, input: CheckoutInput) {
           before_exemption_iqd: comp.codTaxBeforeExemptionIqd,
           exemption_iqd: comp.codTaxExemptionIqd,
           charged_iqd: comp.codTaxIqd,
+          // 'membership' | 'winter_event' | null — who waived it (DECISIONS row 386).
+          exemption_source: comp.codTaxExemptionSource,
         },
       },
       /**
@@ -5569,6 +5651,8 @@ export async function placeOrder(
       subsidy_iqd: comp.shipping.membership_subsidy_iqd,
       subsidy_capped: comp.shipping.membership_subsidy_capped,
       waiver_source: comp.shipping.waiver_source,
+      // The 'promotion' that waived it, when it was «مهرجان الشتاء» (DECISIONS row 386).
+      ...(comp.independentFreeDelivery && comp.winterEvent ? { promotion: 'winter_event' as const } : {}),
     },
     /**
      * The wallet free-delivery rule as it decided THIS order — which rule,
@@ -5588,7 +5672,17 @@ export async function placeOrder(
       before_exemption_iqd: comp.codTaxBeforeExemptionIqd,
       exemption_iqd: comp.codTaxExemptionIqd,
       charged_iqd: comp.codTaxIqd,
+      // Who waived it: a membership rule or «مهرجان الشتاء» (DECISIONS row 386).
+      exemption_source: comp.codTaxExemptionSource,
     },
+    /**
+     * «مهرجان الشتاء» — «كل مزايا العضوية مجانية لجميع المستخدمين» (DECISIONS row 386), FROZEN on the
+     * order: the 14-day free return (worker/lib/returnWindow.ts `returnTermsFor`) and the priority lane
+     * are properties of THIS order, so they outlive the event exactly as a membership's do.
+     */
+    ...(eventPerk(comp.winterEvent, 'membershipFreeForAll')
+      ? { winter_event: { membership_free_for_all: true as const, free_return_14: true as const, priority: true as const, starts_at: comp.winterEvent!.starts_at } }
+      : {}),
   });
   // WHICH waiver produced the free delivery is recorded apart from the fact of
   // it. The referral waiver that used to set this is withdrawn, so the column
@@ -5597,7 +5691,13 @@ export async function placeOrder(
   const referralWaived = comp.shipping.waiver_source === 'promotion' ? 1 : 0;
   // PRO preparation/support priority is membership-wide. The 12-hour SLA is
   // narrower and is snapshot separately only where method/address/cart pass.
-  const priority = benefits.priorityService(comp.tierStatus) ? 1 : 0;
+  // «مهرجان الشتاء» (DECISIONS row 386): every event order rides the priority lane — not the 12-hour SLA.
+  // A restriction case on `priorityService` still holds the account back.
+  const priority =
+    benefits.priorityService(comp.tierStatus) ||
+    (eventPerk(comp.winterEvent, 'membershipFreeForAll') && !(comp.tierStatus.gated_benefits ?? []).includes('priorityService'))
+      ? 1
+      : 0;
   const fulfillmentService = comp.priorityDelivery.eligible ? 'pro_priority_12h' : priority ? 'pro_priority' : 'standard';
 
   // The delivery-method snapshot keeps its original fields (backward

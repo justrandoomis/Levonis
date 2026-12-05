@@ -26,6 +26,7 @@ import { safeParse } from './types';
 import { TIER_RANK, type Tier } from './pricing';
 import { normalizePhone } from './phone';
 import { PAUSED_PRO_ACTS_AS, freezeMembership, frozenRemainingDays, getProPause, isPausedAtMissing, thawMembership } from './tierPause';
+import { freezeForEvent, freezeStampOf, membershipsPausedBy, normalizeWinterEvent, thawEvent, thawPointFor, virtualThawExpiry } from './winterEvent';
 
 export interface LaunchConfig {
   launch_at: string | null;
@@ -58,9 +59,20 @@ export interface MembershipRow {
   paused_at?: string | null;
 }
 
-/** A PRO membership frozen by the pause — shown to the member, never a benefit. */
+/**
+ * A membership whose clock is stopped — shown to the member, never a benefit.
+ *
+ * Two pauses can stop it (DECISIONS row 386):
+ *   'pro_pause'    the PRO pause (0145, worker/lib/tierPause.ts): a PRO card,
+ *                  and it ACTS AS PREMIUM while it waits;
+ *   'winter_event' «مهرجان الشتاء» (worker/lib/winterEvent.ts): any tier, and
+ *                  the member keeps their own tier and every benefit — only the
+ *                  days stop, and they come back in full after the event.
+ */
 export interface PausedMembership {
-  tier: 'pro';
+  tier: 'plus' | 'prime' | 'pro';
+  /** Which pause stopped it. Absent on a server older than row 386 = 'pro_pause'. */
+  reason: 'pro_pause' | 'winter_event';
   /** When its clock stopped. */
   since: string;
   /** Whole days it still holds — returned to it, in full, on resume. */
@@ -77,9 +89,10 @@ export interface TierStatus {
    *  support, warranty, repayment or login. */
   gated_benefits: string[];
   /**
-   * The member's PRO card while PRO is paused (0145). `tier` above is then
-   * what the frozen card ACTS AS (PREMIUM), and `expires_at` is null: a
-   * frozen clock has no end date until it resumes.
+   * The member's card while its clock is stopped. Under the PRO pause (0145)
+   * `tier` above is what the frozen PRO card ACTS AS (PREMIUM); under the
+   * Winter Event (row 386) it is the card's own tier. Either way `expires_at`
+   * is null: a frozen clock has no end date until it resumes.
    */
   paused?: PausedMembership | null;
 }
@@ -232,6 +245,24 @@ async function statusesFor(db: D1Database, userIds: unknown[]): Promise<Map<stri
   const idsJson = JSON.stringify(ids);
   const inIds = `(SELECT value FROM json_each(?))`;
   const nowIso = new Date().toISOString();
+  /**
+   * «مهرجان الشتاء» (DECISIONS row 386), WITHOUT A STATEMENT OF ITS OWN. The
+   * switch comes from the isolate's pricing inputs (worker/lib/membershipBenefits.ts
+   * `pricingInputsFor`, the same 30-second memo every priced page already
+   * warmed — imported lazily: that module imports this one), and nothing is
+   * written here: while the event pauses the memberships the sweep below only
+   * ends cards that ran out BEFORE the event began (`expiryCutoff`), and a
+   * running card not yet frozen is counted as frozen — what `getTierStatus`
+   * makes it on the account's next read. After the event, a row the lazy thaw
+   * has not reached yet is judged by the expiry it WILL have
+   * (`virtualThawExpiry`).
+   */
+  const { pricingInputsFor } = await import('./membershipBenefits');
+  const winter = normalizeWinterEvent((await pricingInputsFor(db)).settings.winterEvent);
+  const winterStamp = freezeStampOf(winter);
+  const winterPaused = membershipsPausedBy(winter, nowIso);
+  const winterThawAt = winterPaused ? null : thawPointFor(winter, nowIso);
+  const expiryCutoff = winterPaused && winterStamp < nowIso ? winterStamp : nowIso;
   // A frozen PRO membership (0145) never expires while it waits. A database
   // that has not run 0145 has no frozen row and no column to name.
   let pausable = true;
@@ -242,7 +273,7 @@ async function statusesFor(db: D1Database, userIds: unknown[]): Promise<Map<stri
           WHERE state = 'active' AND expires_at IS NOT NULL AND expires_at < ? AND paused_at IS NULL
             AND user_id IN ${inIds}`
       )
-      .bind(nowIso, idsJson)
+      .bind(expiryCutoff, idsJson)
       .run();
   } catch (e) {
     if (!isPausedAtMissing(e)) throw e;
@@ -253,7 +284,7 @@ async function statusesFor(db: D1Database, userIds: unknown[]): Promise<Map<stri
           WHERE state = 'active' AND expires_at IS NOT NULL AND expires_at < ?
             AND user_id IN ${inIds}`
       )
-      .bind(nowIso, idsJson)
+      .bind(expiryCutoff, idsJson)
       .run();
   }
 
@@ -268,7 +299,7 @@ async function statusesFor(db: D1Database, userIds: unknown[]): Promise<Map<stri
               WHERE state = 'active' AND (expires_at IS NULL OR expires_at >= ?)
                 AND user_id IN ${inIds}`
       )
-      .bind(nowIso, idsJson)
+      .bind(expiryCutoff, idsJson)
       .all<{ user_id: string; tier: Exclude<Tier, 'free'>; expires_at: string | null; paused_at: string | null }>(),
     db
       .prepare(`SELECT user_id, benefit_flags FROM restriction_cases WHERE state = 'active' AND user_id IN ${inIds}`)
@@ -282,16 +313,29 @@ async function statusesFor(db: D1Database, userIds: unknown[]): Promise<Map<stri
     for (const flag of safeParse<unknown[]>(row.benefit_flags, [])) if (typeof flag === 'string') flags.add(flag);
     flagsByUser.set(row.user_id, flags);
   }
+  // The PRO pause's switch, read only when an event-frozen PRO card needs it (both pauses at once).
+  const proPaused = memberships.some((row) => row.tier === 'pro' && row.paused_at === winterStamp)
+    ? (await getProPause(db)).paused
+    : false;
   for (const row of memberships) {
-    // The same answer `getTierStatus` gives one account: a frozen PRO card
-    // counts as PREMIUM (worker/lib/tierPause.ts).
-    const tier: Exclude<Tier, 'free'> = row.tier === 'pro' && row.paused_at ? PAUSED_PRO_ACTS_AS : row.tier;
+    // A row the event froze, once the event no longer holds it: counted with the expiry its thaw will give it.
+    const eventStale = winterThawAt !== null && row.paused_at === winterStamp;
+    const effectiveExpiry = eventStale ? virtualThawExpiry(row.expires_at, winterStamp, winterThawAt) : row.expires_at;
+    if (eventStale && effectiveExpiry !== null && effectiveExpiry < nowIso) continue;
+    // Not frozen yet, but the event holds it: frozen as of the start on the account's next read.
+    const eventHeld = winterPaused && pausable && !row.paused_at;
+    const frozen = (!!row.paused_at && !eventStale) || eventHeld;
+    // The same answer `getTierStatus` gives one account: a PRO card the PRO
+    // pause froze counts as PREMIUM (worker/lib/tierPause.ts); one the event
+    // froze keeps its tier unless the PRO pause is on too.
+    const tier: Exclude<Tier, 'free'> =
+      row.tier === 'pro' && frozen && !eventHeld && (row.paused_at !== winterStamp || proPaused) ? PAUSED_PRO_ACTS_AS : row.tier;
     const previous = statusByUser.get(row.user_id);
     if (previous && TIER_RANK[previous.tier] >= TIER_RANK[tier]) continue;
     statusByUser.set(row.user_id, {
       tier,
       active: true,
-      expires_at: row.paused_at ? null : row.expires_at,
+      expires_at: frozen ? null : effectiveExpiry,
       pending_launch: null,
       gated_benefits: [...(flagsByUser.get(row.user_id) ?? [])],
     });
@@ -343,15 +387,44 @@ export async function getTierStatus(db: D1Database, userId: string): Promise<Tie
     readMemberships(),
     db.prepare("SELECT benefit_flags FROM restriction_cases WHERE user_id = ? AND state = 'active'")
       .bind(userId).all<{ benefit_flags: string }>(),
-    db.prepare('SELECT membership_tier, subscription_plan, subscription_expiry FROM users WHERE id = ?')
-      .bind(userId).first<{ membership_tier: string; subscription_plan: string; subscription_expiry: number }>(),
+    // «مهرجان الشتاء» (DECISIONS row 386) rides on the cached-tier read as a scalar subquery: this is on
+    // every signed-in read, and its statement count is a measured budget (tests/d1Waves.test.ts).
+    db.prepare(`SELECT membership_tier, subscription_plan, subscription_expiry,
+                       (SELECT value FROM admin_settings WHERE key = 'winterEvent') AS winter_event
+                  FROM users WHERE id = ?`)
+      .bind(userId).first<{ membership_tier: string; subscription_plan: string; subscription_expiry: number; winter_event: string | null }>(),
   ]);
+  const winter = normalizeWinterEvent(cachedUser?.winter_event ?? null);
 
   // SELECT * also tells us whether 0145 exists without a schema probe. A
   // frozen PRO never expires. A real expiry keeps the conditional write and
   // re-read, including a renewal that races with that write.
   const pausable = results.every((row) => Object.hasOwn(row, 'paused_at'));
   let rows = results;
+
+  /**
+   * «مهرجان الشتاء» — THE EVENT'S FREEZE, BEFORE THE EXPIRY (DECISIONS row 386).
+   * While the event pauses the memberships, a running row of this account is
+   * frozen as of the event's START (worker/lib/winterEvent.ts), so a card whose
+   * expiry fell inside the event is held, not ended, whenever it is first read.
+   * Once the event no longer holds it, the row is thawed by exactly the time it
+   * was held. Rows the PRO pause froze carry their own stamp and are untouched.
+   */
+  const winterStamp = freezeStampOf(winter);
+  if (pausable && results.length > 0) {
+    if (membershipsPausedBy(winter, nowIso)) {
+      if (rows.some((r) => r.state === 'active' && !r.paused_at && (r.expires_at === null || Date.parse(r.expires_at) > Date.parse(winterStamp)))) {
+        await freezeForEvent(db, winterStamp, nowIso, [userId]);
+        rows = (await readMemberships()).results;
+      }
+    } else if (rows.some((r) => r.paused_at === winterStamp)) {
+      const at = thawPointFor(winter, nowIso);
+      if (at) {
+        await thawEvent(db, winterStamp, at, { proPaused: (await getProPause(db)).paused, userId });
+        rows = (await readMemberships()).results;
+      }
+    }
+  }
   if (rows.some((row) => row.state === 'active' && row.expires_at !== null && row.expires_at < nowIso && row.paused_at == null)) {
     await db.prepare(
       "UPDATE memberships SET state = 'expired' WHERE user_id = ? AND state = 'active' AND expires_at IS NOT NULL AND expires_at < ?" +
@@ -373,17 +446,28 @@ export async function getTierStatus(db: D1Database, userId: string): Promise<Tie
   let paused: PausedMembership | null = null;
   if (pausable && active && active.tier === 'pro') {
     const pause = await getProPause(db);
+    // A row the EVENT froze is the event's to thaw, never the PRO pause's.
+    const eventFrozen = active.paused_at === winterStamp;
     if (pause.paused && !active.paused_at) {
       await freezeMembership(db, active.id, nowIso);
       active = { ...active, paused_at: nowIso };
-    } else if (!pause.paused && active.paused_at) {
+    } else if (!pause.paused && active.paused_at && !eventFrozen) {
       await thawMembership(db, active.id, active.paused_at, nowIso);
       const fresh = await db.prepare('SELECT * FROM memberships WHERE id = ?').bind(active.id).first<MembershipRow>();
       if (fresh) active = fresh;
     }
-    if (active.paused_at) {
-      paused = { tier: 'pro', since: active.paused_at, remaining_days: frozenRemainingDays(active.paused_at, active.expires_at) };
+    // ACTS AS PREMIUM only under the PRO pause: its own freeze, or the event's while PRO is paused too.
+    if (active.paused_at && (active.paused_at !== winterStamp || pause.paused)) {
+      paused = { tier: 'pro', reason: 'pro_pause', since: active.paused_at, remaining_days: frozenRemainingDays(active.paused_at, active.expires_at) };
     }
+  }
+  if (!paused && pausable && active && active.paused_at && active.paused_at === winterStamp) {
+    paused = {
+      tier: active.tier,
+      reason: 'winter_event',
+      since: active.paused_at,
+      remaining_days: frozenRemainingDays(active.paused_at, active.expires_at),
+    };
   }
 
   // Active restriction cases gate specific benefits (admin decision with
@@ -398,7 +482,7 @@ export async function getTierStatus(db: D1Database, userId: string): Promise<Tie
   }
 
   const status: TierStatus = {
-    tier: active ? (paused ? PAUSED_PRO_ACTS_AS : active.tier) : 'free',
+    tier: active ? (paused?.reason === 'pro_pause' ? PAUSED_PRO_ACTS_AS : active.tier) : 'free',
     active: !!active,
     expires_at: paused ? null : active?.expires_at ?? null,
     pending_launch: pending ? { tier: pending.tier, duration_months: pending.duration_months } : null,

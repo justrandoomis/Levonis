@@ -365,7 +365,7 @@ async function openReturn(c: Context<AppContext>, exception: { reason: string } 
   const itemSql = (conditionExpr: string) =>
     `SELECT oi.id, oi.order_id, oi.qty AS item_qty, oi.name_snapshot, oi.bundle_parent_item_id,
             o.user_id, o.status, o.delivered_at, o.stage, o.shipping_type, o.seller_type,
-            o.membership_tier_snapshot,
+            o.membership_tier_snapshot, o.benefit_snapshot,
             ${conditionExpr} AS product_condition_doc
        FROM order_items oi
        JOIN orders o ON o.id = oi.order_id
@@ -387,6 +387,8 @@ async function openReturn(c: Context<AppContext>, exception: { reason: string } 
       shipping_type: string | null;
       seller_type: string | null;
       membership_tier_snapshot: string | null;
+      /** «مهرجان الشتاء» (DECISIONS row 386): an event order's 14 days are frozen here. */
+      benefit_snapshot: string | null;
       product_condition_doc: string | null;
     }>();
   let item: Awaited<ReturnType<typeof readItem>>;
@@ -572,7 +574,8 @@ async function openReturn(c: Context<AppContext>, exception: { reason: string } 
   if (!Number.isFinite(deliveredMs)) throw badRequest('Delivery time for this item could not be read — contact support');
   // 7 days, or 14 for an order bought under an active PRO (owner, 2026-11-19). PRO's fourteen days need a
   // warranty on a serviced printer (row 365): a printer sold without one is measured against the ordinary seven.
-  const terms = returnTermsFor(noWarrantyLine ? null : item.membership_tier_snapshot);
+  // «مهرجان الشتاء» (DECISIONS row 386): an order bought during the event carries PRO's fourteen days.
+  const terms = returnTermsFor(noWarrantyLine ? null : item.membership_tier_snapshot, noWarrantyLine ? null : item.benefit_snapshot);
   const withinWindow = now <= deliveredMs + returnWindowMs(terms);
   // The owner's exception records the window instead of refusing on it (see `openReturn`).
   if (!withinWindow && !exception) {
@@ -896,10 +899,10 @@ returnRoutes.get('/', async (c) => {
   // the days left with the server's figure, never a copy of the rule.
   let terms: ReturnTerms | null = null;
   if (orderId) {
-    const order = await c.env.DB.prepare('SELECT membership_tier_snapshot FROM orders WHERE id = ? AND user_id = ?')
+    const order = await c.env.DB.prepare('SELECT membership_tier_snapshot, benefit_snapshot FROM orders WHERE id = ? AND user_id = ?')
       .bind(orderId, user.id)
-      .first<{ membership_tier_snapshot: string | null }>();
-    if (order) terms = returnTermsFor(order.membership_tier_snapshot);
+      .first<{ membership_tier_snapshot: string | null; benefit_snapshot: string | null }>();
+    if (order) terms = returnTermsFor(order.membership_tier_snapshot, order.benefit_snapshot);
   }
   // THE ORDER'S SERVICED PRINTER LINES (row 365): whether each may be asked back through this flow, and why
   // not — a printer sold without a warranty is not. Absent on an order with no serviced printer, so every
@@ -928,7 +931,7 @@ returnRoutes.get('/', async (c) => {
 returnRoutes.get('/admin/queue', requireAdmin, async (c) => {
   const state = str(c.req.query('state'), 'state', { max: 20, required: false });
   let sql = `SELECT rc.*, oi.name_snapshot, oi.image_snapshot, oi.option_snapshot, u.email, u.username,
-                    o.membership_tier_snapshot
+                    o.membership_tier_snapshot, o.benefit_snapshot
                FROM return_cases rc
                JOIN order_items oi ON oi.id = rc.order_item_id
                LEFT JOIN orders o ON o.id = rc.order_id
@@ -939,7 +942,7 @@ returnRoutes.get('/admin/queue', requireAdmin, async (c) => {
     params.push(state);
   }
   sql += ' ORDER BY rc.requested_at DESC LIMIT 200';
-  const { results } = await c.env.DB.prepare(sql).bind(...params).all<ReturnCaseRow & { membership_tier_snapshot?: string | null }>();
+  const { results } = await c.env.DB.prepare(sql).bind(...params).all<ReturnCaseRow & { membership_tier_snapshot?: string | null; benefit_snapshot?: string | null }>();
   // «بلا ضمان — لا إرجاع مجاني» (row 365): a case on a printer sold through the services without a warranty
   // exists only by the owner's exception — the desk is told the fact and the owner's written reason. Both
   // fields are absent on every other case.
@@ -969,7 +972,7 @@ returnRoutes.get('/admin/queue', requireAdmin, async (c) => {
         user_id: r.user_id,
         // Bought under PRO (owner, 2026-11-19): no return delivery and no restocking fee is charged to this customer
         // — never for a printer sold without a warranty (row 365).
-        free_return: !sold && returnTermsFor(r.membership_tier_snapshot).free_return,
+        free_return: !sold && returnTermsFor(r.membership_tier_snapshot, r.benefit_snapshot).free_return,
         ...(sold ? { no_warranty: true, owner_exception: exceptions.get(r.id) ?? null } : {}),
       });
     }),

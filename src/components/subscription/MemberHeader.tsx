@@ -15,6 +15,13 @@ import { LevoCard } from './LevoCard';
 import { PRO_PAUSE_WORDS, daysKeptLabel, isPaidTier, tierLabel, type AnyTier, type PaidTier } from './tierMeta';
 import type { PausedMembership } from './types';
 
+/** «مهرجان الشتاء» (DECISIONS row 386): the member's frozen days, in the owner's promise. */
+const WINTER_FROZEN_WORDS = {
+  ar: 'أيامك محفوظة: عضويتك متوقفة خلال مهرجان الشتاء وتُستأنف بعده كاملة، ومزاياها تبقى لك.',
+  en: 'Your days are kept: your membership is paused during the Winter Event and resumes in full after it — its benefits stay yours.',
+  ckb: 'ڕۆژەکانت پارێزراون: ئەندامێتییەکەت لە ماوەی فێستیڤاڵی زستاندا ڕاگیراوە و دواتر بە تەواوی بەردەوام دەبێتەوە، سوودەکانیشی هەر بۆ تۆن.',
+} as const;
+
 export interface MemberHeaderProps {
   user: { id: string; name?: string | null; username?: string | null } | null;
   tier: AnyTier;
@@ -33,7 +40,10 @@ export interface MemberHeaderProps {
 export function MemberHeader({ user, tier, expiresAt, pending, paused = null, onManage }: MemberHeaderProps) {
   const { t, loc, lang } = useLanguage();
   const member = !!user && (isPaidTier(tier) || !!paused);
-  const shownTier: PaidTier | null = paused ? 'pro' : isPaidTier(tier) ? tier : null;
+  // The PRO pause shows the PRO card owned (not the PREMIUM it acts as); the
+  // Winter Event's freeze keeps the tier, so the card is the one it names.
+  const shownTier: PaidTier | null = paused ? paused.tier : isPaidTier(tier) ? tier : null;
+  const winterFrozen = paused?.reason === 'winter_event';
 
   return (
     <header className="pt-6 sm:pt-10">
@@ -44,14 +54,24 @@ export function MemberHeader({ user, tier, expiresAt, pending, paused = null, on
             <p className="text-[12px] font-semibold text-text-muted">{t('yourMembership')}</p>
             <p className="mt-0.5 flex flex-wrap items-center gap-2 text-[1.05rem] sm:text-[1.25rem] font-extrabold text-text-primary">
               <span dir="ltr">{tierLabel(shownTier)}</span>
-              {paused && (
+              {paused && !winterFrozen && (
                 <span className="inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-[11px] font-bold text-warning">
                   <Wrench className="h-3 w-3" aria-hidden />
                   {loc('صيانة', 'Maintenance', 'چاککردنەوە')}
                 </span>
               )}
             </p>
-            {paused && (
+            {paused && winterFrozen && (
+              <div role="status" data-winter-frozen className="mt-1 max-w-md space-y-0.5">
+                <p className="text-[12.5px] sm:text-[13.5px] leading-relaxed text-text-primary">
+                  {loc(WINTER_FROZEN_WORDS.ar, WINTER_FROZEN_WORDS.en, WINTER_FROZEN_WORDS.ckb)}
+                </p>
+                {paused.remaining_days !== null && (
+                  <p className="text-[12px] font-semibold text-text-primary tabular-nums">{daysKeptLabel(paused.remaining_days, lang)}</p>
+                )}
+              </div>
+            )}
+            {paused && !winterFrozen && (
               <div role="status" data-pro-paused className="mt-1 max-w-md space-y-0.5">
                 <p className="text-[12.5px] sm:text-[13.5px] leading-relaxed text-text-primary">
                   {loc(PRO_PAUSE_WORDS.maintenance.ar, PRO_PAUSE_WORDS.maintenance.en, PRO_PAUSE_WORDS.maintenance.ckb)}

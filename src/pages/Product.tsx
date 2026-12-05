@@ -45,6 +45,7 @@ import { useLanguage } from '../LanguageContext';
 import ShippingConflictDialog from '../components/cart/ShippingConflictDialog';
 import { useAuth } from '../AuthContext';
 import { useWallet } from '../WalletContext';
+import { useWinterPerk } from '../hooks/useWinterEvent';
 import {
   ArrowRight, ArrowLeft, ShoppingCart, Star, Sparkles, Check, Share2, Heart, Clock, Package,
   ChevronDown, FileText, Settings2, ShieldCheck, Truck,
@@ -333,6 +334,8 @@ const STRINGS = {
     appliedPriceOf: (tier: string) => `سعر ${tier}`,
     memberPriceOf: (tier: string) => `سعر أعضاء ${tier}`,
     savedWithTier: (amount: string, tier: string) => `وفّرت ${amount} بعضوية ${tier}`,
+    eventName: 'مهرجان الشتاء',
+    savedWithEvent: (amount: string) => `وفّرت ${amount} في مهرجان الشتاء`,
     upgradeTo: (tier: string) => `الترقية إلى ${tier}`,
     subscribe: 'اشترك الآن', updatingPrice: 'يجري تحديث السعر…',
     priceUnavailable: 'أكمل الاختيار لعرض السعر النهائي',
@@ -415,6 +418,8 @@ const STRINGS = {
     appliedPriceOf: (tier: string) => `${tier} price`,
     memberPriceOf: (tier: string) => `${tier} member price`,
     savedWithTier: (amount: string, tier: string) => `Saved ${amount} with ${tier} membership`,
+    eventName: 'Winter Event',
+    savedWithEvent: (amount: string) => `Saved ${amount} in the Winter Event`,
     upgradeTo: (tier: string) => `Upgrade to ${tier}`,
     subscribe: 'Subscribe', updatingPrice: 'Updating price…',
     priceUnavailable: 'Complete your selection to see the final price',
@@ -496,6 +501,8 @@ const STRINGS = {
     appliedPriceOf: (tier: string) => `نرخی ${tier}`,
     memberPriceOf: (tier: string) => `نرخی ئەندامانی ${tier}`,
     savedWithTier: (amount: string, tier: string) => `پاشەکەوتت کرد ${amount} — ئەندامێتی ${tier}`,
+    eventName: 'فێستیڤاڵی زستان',
+    savedWithEvent: (amount: string) => `پاشەکەوتت کرد ${amount} — فێستیڤاڵی زستان`,
     upgradeTo: (tier: string) => `بەشداری ${tier} بکە`,
     subscribe: 'بەشداربە', updatingPrice: 'نرخ نوێ دەکرێتەوە…',
     priceUnavailable: 'هەڵبژاردنەکەت تەواو بکە بۆ بینینی نرخی کۆتایی',
@@ -1169,8 +1176,13 @@ export default function Product() {
   const pageRef = useRef<HTMLDivElement>(null);
   const pageHeaderRef = useRef<HTMLDivElement>(null);
   // The printer home-delivery note amount — the owner's public setting. null
-  // when unset: the note is never shown with an invented figure.
+  // when unset: the note is never shown with an invented figure. Hidden while «مهرجان الشتاء» waives the
+  // advance (DECISIONS row 386): the server asks for nothing then, so nothing is announced.
+  const winterNoAdvance = useWinterPerk('noPrinterAdvance');
+  // «مهرجان الشتاء» — membershipFreeForAll (DECISIONS row 386): a PRO-rule price the viewer gets from the event.
+  const winterMembersFree = useWinterPerk('membershipFreeForAll');
   const printerNoteIqd = (() => {
+    if (winterNoAdvance) return null;
     const n = publicSettings?.printerHomeDeliveryNoteIqd;
     return typeof n === 'number' && Number.isInteger(n) && n > 0 ? n : null;
   })();
@@ -3185,6 +3197,12 @@ export default function Product() {
     shownPrice && (shownPrice.tier === 'pro' || shownPrice.tier === 'prime') ? shownPrice.tier : null;
   const appliedMemberLabel = appliedMemberTier ? tierLabel(appliedMemberTier) : '';
   /**
+   * «مهرجان الشتاء» (DECISIONS row 386): the server priced this viewer with the PRO RULE because the event gives
+   * every customer the membership benefits — not because they hold PRO. The badge and the saving say so, rather
+   * than «سعر PRO» / «وفّرت … بعضوية PRO» to a customer who has no membership.
+   */
+  const eventPriced = winterMembersFree && appliedMemberTier === 'pro' && !isPro;
+  /**
    * UNDER A LIVE OFFER TOO. The quote, the opening price and `price_levels`
    * all price the same window the cart charges (worker/routes/products.ts
    * `withLiveOffer`, Pricing V2 V2-0 C2), so `regular` is the offer's price for
@@ -3496,7 +3514,7 @@ export default function Product() {
       ) : (
         <Star aria-hidden="true" className="w-3 h-3 fill-gold" />
       )}
-      {s.appliedPriceOf(appliedMemberLabel)}
+      {s.appliedPriceOf(eventPriced ? s.eventName : appliedMemberLabel)}
     </span>
   ) : offerBefore !== null ? (
     /* A live offer set this price (§8.3): «سعر العرض», never the plain «السعر» — or its occasion's own
@@ -3588,7 +3606,7 @@ export default function Product() {
                   data-testid="product-member-saving"
                   className={`${appliedMemberTier === 'pro' ? 'text-coral' : 'text-gold'} text-[12.5px] font-bold tabular-nums`}
                 >
-                  {s.savedWithTier(money(memberSavingIqd), appliedMemberLabel)}
+                  {eventPriced ? s.savedWithEvent(money(memberSavingIqd)) : s.savedWithTier(money(memberSavingIqd), appliedMemberLabel)}
                 </span>
               ) : null}
             </div>
@@ -3611,7 +3629,7 @@ export default function Product() {
                   data-testid="product-member-saving"
                   className={`${appliedMemberTier === 'pro' ? 'text-coral' : 'text-gold'} text-[12.5px] font-bold tabular-nums`}
                 >
-                  {s.savedWithTier(money(memberSavingIqd), appliedMemberLabel)}
+                  {eventPriced ? s.savedWithEvent(money(memberSavingIqd)) : s.savedWithTier(money(memberSavingIqd), appliedMemberLabel)}
                 </span>
               ) : null}
             </div>

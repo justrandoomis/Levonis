@@ -13,6 +13,9 @@ import { shippingTypeLabel, type ShippingType } from '../lib/shippingType';
 import { methodDesc, methodTitle } from '../lib/methodText';
 import { deliveryCharge, type DeliveryPolicy } from '../../packages/shipping/src/storeDelivery';
 import { calculateCodTaxIqd } from '../../packages/shipping/src/codTax';
+import { useWinterEvent } from '../hooks/useWinterEvent';
+import { eventPerk } from '../../packages/pricing/src/winterEvent';
+import { WINTER_EVENT_TEXT } from '../../packages/pricing/src/winterEventText';
 import { asLang, monthsLabel } from '../components/orders/format';
 import Note from '../components/ui/Note';
 import { QuantityInput } from '../components/ui/QuantityInput';
@@ -166,11 +169,15 @@ const SUPPORT_STRINGS = {
   },
 } as const;
 
-/** The printer home-delivery note, beside a printer line (owner mandate: a note, never a fee). */
+/**
+ * The printer home-delivery note, beside a printer line. It used to say «يُدفع عند الاستلام» — paid at the
+ * door — while the checkout takes it from the WALLET before the order exists (worker/lib/printerAdvance.ts),
+ * which is what the product page and the checkout say. The same sentence as theirs now (DECISIONS row 386).
+ */
 const PRINTER_NOTE = {
-  ar: (v: string) => `عند طلب توصيل الطابعة إلى المنزل يُدفع ${v} عند الاستلام.`,
-  en: (v: string) => `When home delivery is requested for a printer, ${v} is paid on delivery.`,
-  ckb: (v: string) => `کاتێک گەیاندنی پرینتەر بۆ ماڵەوە داوا دەکرێت، ${v} لە کاتی گەیاندن دەدرێت.`,
+  ar: (v: string) => `عند طلب توصيل الطابعة إلى المنزل يُدفع ${v} لكل طابعة مقدماً من المحفظة.`,
+  en: (v: string) => `When home delivery is requested for a printer, ${v} per printer is paid in advance from your wallet.`,
+  ckb: (v: string) => `کاتێک گەیاندنی پرینتەر بۆ ماڵەوە داوا دەکرێت، بۆ هەر پرینتەرێک ${v} پێشوەخت لە جزدانەکەتەوە دەدرێت.`,
 } as const;
 
 /**
@@ -354,6 +361,8 @@ interface CartMembership {
   lines: MembershipLine[];
   free_shipping: MembershipShipping[];
   cod_tax_exempt: boolean;
+  /** «مهرجان الشتاء» (DECISIONS row 386): the product saving above is the event's, not a membership's. */
+  winter_event?: true;
 }
 
 /**
@@ -472,8 +481,18 @@ export default function Cart() {
   const { t, lang, dir, loc } = useLanguage();
   const sc = SUPPORT_STRINGS[lang] ?? SUPPORT_STRINGS.ar;
   const { cartShippingMethods, checkoutDeliveryMethods, pointBalance, settings } = useWallet();
+  /**
+   * «مهرجان الشتاء» (DECISIONS row 386), judged from the public settings with the server's own function:
+   * no printer advance is asked (so none is announced), the home delivery fee is 0 and no courier tax is
+   * added at the door. The checkout quote stays the authority on every figure.
+   */
+  const winterEvent = useWinterEvent();
+  const winterNoAdvance = eventPerk(winterEvent, 'noPrinterAdvance');
+  const winterFreeDelivery = eventPerk(winterEvent, 'freeHomeDelivery');
+  const winterNoCourierTax = eventPerk(winterEvent, 'noCourierTax');
   // The owner's configured note amount; null = nothing to show, never a guess.
   const printerNoteIqd = (() => {
+    if (winterNoAdvance) return null;
     const n = settings?.printerHomeDeliveryNoteIqd;
     return typeof n === 'number' && Number.isInteger(n) && n > 0 ? n : null;
   })();
@@ -1443,8 +1462,15 @@ export default function Cart() {
   /** The membership that is actually worth something on this screen, and the
    *  name a customer reads for it — `prime` is PREMIUM, and `tierMeta` is the
    *  only thing in the store that says so. */
-  const activeMembership = membership && membership.active && isPaidTier(membership.tier) ? membership : null;
-  const memberLabel = activeMembership ? tierLabel(activeMembership.tier) : '';
+  /**
+   * «مهرجان الشتاء» (DECISIONS row 386): the server resolved the PRODUCT saving with the event's PRO
+   * rules — every customer's, member or not — and says so (`winter_event`). The saving is then named as
+   * the event's, and drawn for a non-member too, or the summary would not add up to the total.
+   */
+  const eventMembership = membership?.winter_event === true;
+  const paidMembership = !!membership && membership.active && isPaidTier(membership.tier);
+  const activeMembership = membership && (paidMembership || eventMembership) ? membership : null;
+  const memberLabel = paidMembership && membership ? tierLabel(membership.tier) : '';
 
   /**
    * THE MEMBERSHIP'S LINE, PAIRED BACK TO THE ROW IT WAS RESOLVED FOR.
@@ -1514,7 +1540,11 @@ export default function Cart() {
   // checkout quote's: the thresholds live
   // in the server's shipping policy and are not repeated here, because a
   // browser-side copy of them had already drifted from the real rule once.
-  const shipping = selectedCount > 0 ? cartDeliveryEstimate(selectedItems, deliveryTariff) : 0;
+  // «مهرجان الشتاء» — freeHomeDelivery (DECISIONS row 386): the checkout waives the home delivery fee for
+  // everyone while the event runs, so the cart's preview says 0 (and «توصيل مجاني — مهرجان الشتاء»). A
+  // governorate the courier cannot reach stays null — the event makes delivery free, never possible.
+  const estimatedShipping = selectedCount > 0 ? cartDeliveryEstimate(selectedItems, deliveryTariff) : 0;
+  const shipping = winterFreeDelivery && estimatedShipping !== null ? 0 : estimatedShipping;
 
   /**
    * «كوبوناتك» (DECISIONS row 298): a quiet read, nothing shown until it answers, and
@@ -1555,7 +1585,8 @@ export default function Cart() {
   const pointsDiscount = usePoints ? Math.min(pointBalance, Math.max(0, merchandise - couponGoods)) : 0;
   const total = merchandise - couponGoods + (shipping ?? 0) - couponDelivery - pointsDiscount;
   /** What cash at the door would add to `total` (the quote of the checkout is the authority); nothing for a member the rule exempts. */
-  const codTaxAhead = activeMembership?.cod_tax_exempt ? 0 : calculateCodTaxIqd(total, { blockIqd: settings?.codTaxBlockIqd, perBlockIqd: settings?.codTaxPerBlockIqd });
+  // «مهرجان الشتاء» — noCourierTax (DECISIONS row 386): nothing is added at the door while it runs.
+  const codTaxAhead = activeMembership?.cod_tax_exempt || winterNoCourierTax ? 0 : calculateCodTaxIqd(total, { blockIqd: settings?.codTaxBlockIqd, perBlockIqd: settings?.codTaxPerBlockIqd });
   /**
    * THE SAME FIGURES IN THE SHOP'S DOLLARS (DECISIONS row 248): Σ each selected line's dollar price ×
    * quantity, and ONE conversion of everything else the dinar figure holds (lines without a dollar
@@ -2075,10 +2106,16 @@ export default function Cart() {
               is this file's own «پاشەکەوتت کرد» (the summary bar) with
               the Referrals page's «ئەندامێتی PRO»; only the Latin tier
               name is a variable, as it is in every language. */}
-          {memberSaving > 0 && memberLabel && (
+          {memberSaving > 0 && (memberLabel || eventMembership) && (
             <p className="-mt-1 mb-2 text-[11.5px] leading-relaxed text-gold/90" data-cart-member-saving={item.id}>
               <span className="tabular-nums">
-                {loc(
+                {eventMembership
+                  ? loc(
+                      `وفّرت ${money(memberSaving)} — مزايا العضوية مجانية في مهرجان الشتاء`,
+                      `Saved ${money(memberSaving)} — membership benefits are free in the Winter Event`,
+                      `${money(memberSaving)} پاشەکەوتت کرد — سوودەکانی ئەندامێتی لە فێستیڤاڵی زستاندا بێبەرامبەرن`
+                    )
+                  : loc(
                   `وفّرت ${money(memberSaving)} بعضوية ${memberLabel}`,
                   `Saved ${money(memberSaving)} with ${memberLabel} membership`,
                   `پاشەکەوتت کرد ${money(memberSaving)} — ئەندامێتی ${memberLabel}`
@@ -3030,11 +3067,13 @@ export default function Cart() {
               prices and the part this order takes off. The row above carries
               only what the membership did not do, so the column still adds up
               to the total (§2). */}
-          {memberNamedSaving > 0 && memberLabel && (
+          {memberNamedSaving > 0 && (memberLabel || eventMembership) && (
             <div className="flex justify-between items-center text-gold/90" data-cart-member-discount>
               <div className="flex items-center gap-1">
                 <span className="text-[14px]">
-                  {loc(
+                  {eventMembership
+                    ? loc('خصم مزايا العضوية — مهرجان الشتاء', 'Membership benefits discount — Winter Event', 'داشکاندنی سوودەکانی ئەندامێتی — فێستیڤاڵی زستان')
+                    : loc(
                     `خصم عضوية ${memberLabel}`,
                     `${memberLabel} membership discount`,
                     `داشکاندنی ئەندامێتی ${memberLabel}`
@@ -3086,6 +3125,12 @@ export default function Cart() {
               )}
             </span>
           </div>
+          {/* «مهرجان الشتاء» (DECISIONS row 386): why the delivery reads free for everyone. */}
+          {winterFreeDelivery && shipping === 0 && selectedCount > 0 && (
+            <p className="-mt-1 text-[12px] leading-relaxed text-emerald-400" data-cart-winter-delivery>
+              {loc(WINTER_EVENT_TEXT.freeDelivery.ar, WINTER_EVENT_TEXT.freeDelivery.en, WINTER_EVENT_TEXT.freeDelivery.ckb)}
+            </p>
+          )}
           {couponDelivery > 0 && (
             <div className="flex justify-between items-center text-success" data-cart-coupon-delivery>
               <span className="text-[14px]">{cartCouponText('summaryDelivery', asLang(lang))}</span>

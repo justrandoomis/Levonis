@@ -183,6 +183,7 @@ const AR: PsStrings = {
     ALREADY_PREPAID: 'محجوزة لك مسبقاً',
     PLAN_UNPRICED: 'لم يُحدَّد سعرها بعد',
     PRO_PAUSED: 'متوقفة مؤقتاً',
+    MEMBERSHIPS_PAUSED_WINTER_EVENT: 'متوقفة خلال مهرجان الشتاء',
     MEMBERSHIP_ORDER_PENDING: 'بانتظار طلبك السابق',
     MEMBERSHIP_NOT_OFFERED: 'غير متاحة الآن',
   },
@@ -268,6 +269,7 @@ const EN: PsStrings = {
     ALREADY_PREPAID: 'Already reserved for you',
     PLAN_UNPRICED: 'Not priced yet',
     PRO_PAUSED: 'Paused for now',
+    MEMBERSHIPS_PAUSED_WINTER_EVENT: 'Paused during the Winter Event',
     MEMBERSHIP_ORDER_PENDING: 'Waiting on your earlier order',
     MEMBERSHIP_NOT_OFFERED: 'Not offered now',
   },
@@ -353,6 +355,7 @@ const CKB: PsStrings = {
     ALREADY_PREPAID: 'پێشتر بۆت گیراوە',
     PLAN_UNPRICED: 'هێشتا نرخی دیاری نەکراوە',
     PRO_PAUSED: 'بۆ ماوەیەک ڕاگیراوە',
+    MEMBERSHIPS_PAUSED_WINTER_EVENT: 'لە ماوەی فێستیڤاڵی زستاندا ڕاگیراوە',
     MEMBERSHIP_ORDER_PENDING: 'چاوەڕێی داواکارییە پێشووەکەتە',
     MEMBERSHIP_NOT_OFFERED: 'ئێستا پێشکەش ناکرێت',
   },
@@ -487,6 +490,12 @@ export const SERVICES_ERRORS: Record<string, Record<PsLang, string>> = {
     ar: 'لم يُحدَّد سعر هذه العضوية بعد، فلا تُشترى الآن — أزلها أو اختر غيرها.',
     en: 'This membership has no price yet, so it cannot be bought now — remove it or choose another.',
     ckb: 'هێشتا نرخی ئەم ئەندامێتییە دیاری نەکراوە، بۆیە ئێستا ناکڕدرێت — لای ببە یان یەکێکی تر هەڵبژێرە.',
+  },
+  // «مهرجان الشتاء» (DECISIONS row 386): no membership of any tier is sold while the event pauses them.
+  MEMBERSHIPS_PAUSED_WINTER_EVENT: {
+    ar: 'الاشتراكات متوقفة خلال مهرجان الشتاء، وكل مزايا العضوية مجانية للجميع الآن — أزل العضوية من الطلب.',
+    en: 'Memberships are paused during the Winter Event, and every membership benefit is free for everyone now — remove the membership from the order.',
+    ckb: 'ئەندامێتییەکان لە ماوەی فێستیڤاڵی زستاندا ڕاگیراون و ئێستا هەموو سوودەکانی ئەندامێتی بۆ هەمووان بێبەرامبەرن — ئەندامێتییەکە لە داواکارییەکە لاببە.',
   },
   PRO_PAUSED: {
     ar: 'الاشتراك الجديد في هذه العضوية متوقف مؤقتاً — أزلها أو اختر غيرها.',

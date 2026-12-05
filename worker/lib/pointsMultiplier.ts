@@ -111,7 +111,10 @@ function tierSql(user: string, now: string, pausable = true): string {
   // `pausable = false` is the pre-0145 statement, for a database that has no
   // `paused_at` to name (tierPause.ts, `isPausedAtMissing`): nothing there can
   // be frozen, so PRO is simply PRO.
-  const proRank = pausable ? `(CASE WHEN m.paused_at IS NOT NULL THEN 2 ELSE 3 END)` : '3';
+  // «مهرجان الشتاء» (DECISIONS row 386): a row the EVENT froze carries the event's start as its
+  // `paused_at` and keeps its own tier (only its days stop) — it is not a PRO card the PRO pause froze.
+  const winterStamp = `(SELECT CASE WHEN json_valid(s.value) THEN json_extract(s.value, '$.starts_at') END FROM admin_settings s WHERE s.key = 'winterEvent')`;
+  const proRank = pausable ? `(CASE WHEN m.paused_at IS NOT NULL AND m.paused_at IS NOT ${winterStamp} THEN 2 ELSE 3 END)` : '3';
   const frozen = pausable ? ' OR m.paused_at IS NOT NULL' : '';
   return `(SELECT COALESCE(
              MAX(CASE m.tier

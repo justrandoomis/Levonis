@@ -63,6 +63,12 @@ export interface PlansResponse {
   pro_extras?: ProExtras | null;
   /** The filament purchase limit per plan, as the checkout enforces it (absent on an older server). */
   filament_limits?: FilamentLimits;
+  /**
+   * «مهرجان الشتاء» (DECISIONS row 386), as the server judges it now: whether
+   * it runs, and which perks. While `memberships_paused` nothing is sold.
+   * Absent on an older server = no event.
+   */
+  winter_event?: { active: boolean; memberships_paused: boolean; membership_free_for_all: boolean; no_filament_limit: boolean };
 }
 
 /** Pieces of ONE filament product per `window_days`, per plan; null = unlimited. */
@@ -95,9 +101,15 @@ export interface ApiMembership {
   paused_at?: string | null;
 }
 
-/** A PRO card frozen by the pause — its days kept, its PRO benefits waiting. */
+/**
+ * A card whose clock is stopped. 'pro_pause' (0145): a PRO card, its PRO
+ * benefits waiting. 'winter_event' («مهرجان الشتاء», DECISIONS row 386): any
+ * tier, every benefit kept — only the days stop. Absent `reason` (an older
+ * server) = 'pro_pause'.
+ */
 export interface PausedMembership {
-  tier: 'pro';
+  tier: PaidTier;
+  reason?: 'pro_pause' | 'winter_event';
   since: string;
   remaining_days: number | null;
 }

@@ -1,6 +1,7 @@
 import { normalizeHomeBento, type HomeBento } from './homeBento';
 import { WALLET_FREE_DELIVERY_DEFAULT, normalizeWalletFreeDelivery, type WalletFreeDeliveryConfig } from './walletFreeDelivery';
 import { FILAMENT_LIMITS_DEFAULT, normalizeFilamentLimits, type FilamentLimitsConfig } from './filamentLimits';
+import { WINTER_EVENT_DEFAULT, normalizeWinterEvent, type WinterEventConfig } from '@levonis/pricing/winterEvent';
 import { safeParse } from './types';
 import { DELIVERY_POLICY_FALLBACK, normalizeDeliveryPolicy, type DeliveryPolicy } from './storeDelivery';
 import { DEFAULT_WARRANTY_CONFIG, type WarrantyConfig } from './warrantyConfig';
@@ -435,6 +436,15 @@ export const SETTING_DEFAULTS = {
    */
   filamentMonthlyLimits: FILAMENT_LIMITS_DEFAULT as FilamentLimitsConfig,
   /**
+   * «مهرجان الشتاء» (owner 2026-12-05; DECISIONS row 386): the master switch,
+   * the window and the six perks. Read through `normalizeWinterEvent`
+   * (anything unreadable = no event) and judged by `activeEventFrom`
+   * (packages/pricing/src/winterEvent.ts); written ONLY through
+   * PUT /api/memberships/admin/winter-event, the owner's, which also freezes
+   * and thaws the memberships — the generic settings door refuses it.
+   */
+  winterEvent: WINTER_EVENT_DEFAULT as WinterEventConfig,
+  /**
    * «إدارة التوصيل» (owner, 2026-10-18): the store's standard-delivery
    * policy — default price, governorate exceptions and the rule groups by
    * section / product. Read through `normalizeDeliveryPolicy`, written through
@@ -854,6 +864,10 @@ export const PUBLIC_SETTING_KEYS: SettingKey[] = [
   // explains it before a quote exists: switches, methods, section ids and
   // minimums — the published offer, nothing internal.
   'walletFreeDelivery',
+  // «مهرجان الشتاء» (DECISIONS row 386): the switch, the window and the perks —
+  // the storefront hides the fees, the advance and the limits it waives and
+  // dims the membership page from it. The published offer, nothing internal.
+  'winterEvent',
   // NOTE: proPricingPolicy, preorderTransportDefaults, launchConfig and
   // printerGiftConfig are intentionally NOT public — internal policy data.
 ];
@@ -1065,6 +1079,9 @@ function normalizedSetting<K extends SettingKey>(key: K, value: unknown): (typeo
   }
   if (key === 'filamentMonthlyLimits') {
     return normalizeFilamentLimits(value) as (typeof SETTING_DEFAULTS)[K];
+  }
+  if (key === 'winterEvent') {
+    return normalizeWinterEvent(value) as (typeof SETTING_DEFAULTS)[K];
   }
   /**
    * Merged like `bnplPolicy`, and then once more one level down. The stored
