@@ -6274,6 +6274,28 @@ export const HOME_LATEST_LIMIT = 20;
 export const HOME_CATALOG_ONLY_MAX = 5;
 
 /** The new-arrivals rows (read `sellable_now DESC, created_at DESC`): every priced row, then the capped catalog-only fill. */
+/**
+ * ONE GETX ON THE LATEST SHELF (owner, 2026-12-05, DECISIONS row 388: «on
+ * Latest product make the getex 2kv only [other getx do not show on Latest
+ * product]»). The 26 GETX UPS units (row 378) were all created on one day, so
+ * they filled every card of «أحدث المنتجات». Of that brand only the 2 kVA
+ * online unit the owner picked stays on the shelf; the others are still
+ * listed, searchable and in their UPS section — this filters the home shelf
+ * only.
+ */
+export const HOME_LATEST_ONLY_OF_BRAND: Readonly<Record<string, string>> = {
+  brd_48a5c3371229413989e3: 'prd_getx92202a19gxt2000c', // GETX → GXT-2000-CON, 2000VA (2kVA) online
+};
+
+function homeLatestBrandSql(): { sql: string; params: string[] } {
+  const entries = Object.entries(HOME_LATEST_ONLY_OF_BRAND);
+  if (entries.length === 0) return { sql: '', params: [] };
+  return {
+    sql: entries.map(() => ' AND (products.brand_id IS NULL OR products.brand_id <> ? OR products.id = ?)').join(''),
+    params: entries.flat(),
+  };
+}
+
 export function homeLatest<T extends Record<string, unknown>>(rows: readonly T[]): T[] {
   const priced = rows.filter((r) => sellableNowOf(r));
   const room = Math.max(0, Math.min(HOME_CATALOG_ONLY_MAX, HOME_LATEST_LIMIT - priced.length));
@@ -6367,12 +6389,13 @@ async function homePage(c: Context<AppContext>): Promise<Response> {
       (q) => db.prepare(q).bind(...reach.params).all<Record<string, unknown>>()
     );
   });
+  const latestBrand = homeLatestBrandSql();
   const latestPromise = runListed(
     db,
     `SELECT *, ${L.sellableFlag('products')} AS sellable_now FROM products
-      WHERE ${L.visible('products')} AND (products.composition = '' OR ${L.sellable('products')})
+      WHERE ${L.visible('products')} AND (products.composition = '' OR ${L.sellable('products')})${latestBrand.sql}
       ORDER BY sellable_now DESC, created_at DESC LIMIT ${HOME_LATEST_LIMIT}`,
-    (q) => db.prepare(q).all<Record<string, unknown>>()
+    (q) => db.prepare(q).bind(...latestBrand.params).all<Record<string, unknown>>()
   );
 
   // Only the product rows gate their relations. The old all-screen barrier

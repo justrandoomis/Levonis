@@ -256,7 +256,7 @@ const LIVE_STORED = [
 
 test('the admin list is the page’s sections: hero and ticker pinned first, the rest movable', () => {
   assert.deepEqual(HOME_SECTIONS.map((s) => s.id), [
-    'hero', 'ads_panel', 'categories', 'printer_finder', 'latest_products', 'editorial_banners', 'in_stock', 'services',
+    'hero', 'ads_panel', 'categories', 'printer_finder', 'in_stock', 'editorial_banners', 'latest_products', 'services',
   ]);
   assert.deepEqual(HOME_SECTIONS.filter((s) => s.pinned).map((s) => s.id), ['hero', 'ads_panel']);
 });
@@ -264,8 +264,8 @@ test('the admin list is the page’s sections: hero and ticker pinned first, the
 test('an old stored list maps onto the current sections without losing a hide choice', () => {
   const rows = normalizeHomeSections([...LIVE_STORED, { id: 'ads_panel', isVisible: false }, { id: 'editorial_banners', isVisible: false }]);
   assert.deepEqual(rows.map((r) => r.id), [
-    'hero', 'ads_panel', 'categories', 'editorial_banners', 'in_stock', 'printer_finder', 'latest_products', 'services',
-  ], 'pinned first; the stored order for what was stored; new sections appended — «متوفر الآن» right after the banners');
+    'hero', 'ads_panel', 'categories', 'editorial_banners', 'latest_products', 'printer_finder', 'in_stock', 'services',
+  ], 'pinned first; the stored order for what was stored; the rest placed after their anchors — «أحدث المنتجات» right after the banners, «متوفر الآن» right after the finder');
   assert.equal(rows.find((r) => r.id === 'editorial_banners')?.isVisible, false, 'a hidden section stays hidden');
   assert.equal(rows.find((r) => r.id === 'ads_panel')?.isVisible, true, 'the first entry for an id wins');
   assert.equal(rows.find((r) => r.id === 'printer_finder')?.isVisible, true, 'a never-saved section is shown');
@@ -274,11 +274,19 @@ test('an old stored list maps onto the current sections without losing a hide ch
   assert.equal(slideGroupVisible([], 'first_banner'), true);
 });
 
-test('«متوفر الآن» lands just below the banners in an order the owner saved before it existed', () => {
+test('the live stored list draws «متوفر الآن» above the banners and «أحدث المنتجات» below them (owner, 2026-12-05, row 388)', () => {
+  // The live `homeSections` row predates home v2: it names ads_panel and
+  // categories only, so every other section takes its default place.
+  assert.deepEqual(normalizeHomeSections(LIVE_STORED).map((r) => r.id), [
+    'hero', 'ads_panel', 'categories', 'printer_finder', 'in_stock', 'editorial_banners', 'latest_products', 'services',
+  ]);
+});
+
+test('«متوفر الآن» lands just below the printer finder in an order the owner saved before it existed', () => {
   const saved = ['categories', 'printer_finder', 'latest_products', 'editorial_banners', 'services'].map((id) => ({ id, isVisible: true }));
   assert.deepEqual(normalizeHomeSections(saved).map((r) => r.id), [
-    'hero', 'ads_panel', 'categories', 'printer_finder', 'latest_products', 'editorial_banners', 'in_stock', 'services',
-  ]);
+    'hero', 'ads_panel', 'categories', 'printer_finder', 'in_stock', 'latest_products', 'editorial_banners', 'services',
+  ], 'a saved place for «أحدث المنتجات» still wins');
   const moved = [...saved.filter((s) => s.id !== 'services'), { id: 'in_stock', isVisible: false }, { id: 'services', isVisible: true }];
   const rows = normalizeHomeSections([moved[4], ...moved.slice(0, 4), moved[5]]);
   assert.equal(rows.find((r) => r.id === 'in_stock')?.isVisible, false, 'once saved, its own switch and place win');

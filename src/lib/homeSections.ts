@@ -57,10 +57,12 @@ export const HOME_SECTIONS: readonly HomeSectionDef[] = [
   { id: 'ads_panel', titleAr: 'الشريط المتحرك (الإعلانات)', titleEn: 'Announcement ticker', pinned: true },
   { id: 'categories', titleAr: 'تسوق حسب الفئة', titleEn: 'Shop by category' },
   { id: 'printer_finder', titleAr: 'محتار أي طابعة تناسبك؟', titleEn: 'Printer finder' },
-  { id: 'latest_products', titleAr: 'أحدث المنتجات', titleEn: 'Latest products' },
+  // Owner, 2026-12-05 (DECISIONS row 388): «متوفر الآن» and «أحدث المنتجات»
+  // trade places — in stock now up where the latest shelf was, the latest
+  // shelf just below the two banners (where «متوفر الآن» sat since 2026-11-18).
+  { id: 'in_stock', titleAr: 'متوفر الآن', titleEn: 'In stock now', after: 'printer_finder' },
   { id: 'editorial_banners', titleAr: 'البانرات التحريرية', titleEn: 'Editorial banners' },
-  // Owner, 2026-11-18: «متوفر الآن» just below the two banners.
-  { id: 'in_stock', titleAr: 'متوفر الآن', titleEn: 'In stock now', after: 'editorial_banners' },
+  { id: 'latest_products', titleAr: 'أحدث المنتجات', titleEn: 'Latest products', after: 'editorial_banners' },
   { id: 'services', titleAr: 'الخدمات', titleEn: 'Services' },
 ] as const;
 
