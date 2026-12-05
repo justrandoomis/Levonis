@@ -3,6 +3,7 @@ import { Sparkles, Star } from 'lucide-react';
 import { useLanguage } from '../LanguageContext';
 import { type ApiProduct } from '../lib/api';
 import { pairedUsd, splitMoney, useMoney } from '../CurrencyContext';
+import { useWinterEvent } from '../hooks/useWinterEvent';
 import { memberLine } from '../lib/productCard';
 import { ESTIMATE_SHORT, ESTIMATE_TEXT, isEstimated, isUnpriced, UNPRICED_TEXT } from '../lib/priceStatus';
 
@@ -213,6 +214,8 @@ function CompactPrice({ p, saving, occasion }: { p: ApiProduct; saving: CardSavi
   const regular = (p.display_regular_iqd ?? p.price_iqd) as number;
   const applied = p.display_applied_tier ?? 'regular';
   const offerBefore = typeof p.display_offer_before_iqd === 'number' ? p.display_offer_before_iqd : null;
+  // «مهرجان الشتاء» (owner, 2026-12-05): while it runs, the offer's old price wears the winter strike.
+  const winter = useWinterEvent() !== null;
   // «تقديري» takes the row after a live offer's struck price and before the member line (§5.3).
   const estimate = offerBefore === null && isEstimated(p);
   const line = offerBefore === null && !estimate ? memberLine(p) : null;
@@ -255,7 +258,21 @@ function CompactPrice({ p, saving, occasion }: { p: ApiProduct; saving: CardSavi
           <>
             {/* «بدل» — instead of; its own Sorani (F6). */}
             <span className="sr-only">{loc('بدل', 'instead of', 'لە جیاتی')} </span>
-            <bdi dir="ltr" className="text-text-muted line-through tabular-nums">{splitMoney(money(struck, usd.struck))[0]}</bdi>
+            {winter && offerBefore !== null ? (
+              /* The winter strike, drawn here rather than imported (src/components/winter/WinterStrike.tsx):
+                 a shared import would join every product list's preload map, and the product opening is
+                 measured to the byte. */
+              <span className="relative inline-block">
+                <bdi dir="ltr" className="text-text-muted tabular-nums">{splitMoney(money(struck, usd.struck))[0]}</bdi>
+                <svg aria-hidden="true" viewBox="0 0 100 10" preserveAspectRatio="none" className="absolute inset-x-0 w-full" style={{ top: '50%', height: 10, transform: 'translateY(-50%)', overflow: 'visible' }}>
+                  <path d="M1 6.2 L99 3.8" stroke="#7dd3fc" strokeWidth="1.8" vectorEffect="non-scaling-stroke" />
+                  <circle cx="30" cy="3.4" r="1.1" fill="#fff" />
+                  <circle cx="70" cy="2.4" r="1.1" fill="#fff" />
+                </svg>
+              </span>
+            ) : (
+              <bdi dir="ltr" className="text-text-muted line-through tabular-nums">{splitMoney(money(struck, usd.struck))[0]}</bdi>
+            )}
             {/* An occasion's «−N٪» (DECISIONS row 294): beside the price it was taken from, not on the photo —
                 then the occasion itself (its sentence; on a list row, its name). */}
             {offerBefore !== null && saving ? <SavingText saving={saving} /> : null}

@@ -161,7 +161,8 @@ export function readOffers(raw: unknown, lang: OfferLang): PrinterOffers {
       ...(x as unknown as PricedKit),
       items: items as unknown as PricedKit['items'],
       money: moneyOf(x),
-      colours: items.map((i) => colourChoiceOf(rec(i), lang, str(i.product_id))).filter((c): c is ColourChoice => !!c),
+      // A winter-pack spool is keyed by its own `colour_key` (spool1 …): one colour per spool, same product.
+      colours: items.map((i) => colourChoiceOf(rec(i), lang, str(i.colour_key) || str(i.product_id))).filter((c): c is ColourChoice => !!c),
     };
   });
   const addons: OfferAddon[] = (Array.isArray(r.addons) ? r.addons : []).map((a) => {

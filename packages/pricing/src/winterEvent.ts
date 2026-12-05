@@ -1,12 +1,16 @@
 /**
  * «مهرجان الشتاء» — THE WINTER EVENT (owner, 2026-12-05; DECISIONS row 386).
  *
- * ONE SWITCH, FIVE PERKS, ONE ANSWER. The owner's rulings, for EVERY customer
+ * ONE SWITCH, SIX PERKS, ONE ANSWER. The owner's rulings, for EVERY customer
  * while the event runs:
  *
  *   freeHomeDelivery     the local delivery fee «تكلفة التوصيل إلى البيت» is 0
  *                        (the shipping engine's `independentFreeDelivery`, its
- *                        waiver source 'promotion'). The pre-order transport
+ *                        waiver source 'promotion') — ONLY on an order whose
+ *                        items subtotal (after sale prices and discounts, before
+ *                        delivery, VIP and courier tax) is at least
+ *                        `freeDeliveryMinIqd` (owner 2026-12-05: 100,000 by
+ *                        default, edited on the admin card). The pre-order transport
  *                        commission is NOT waived — it is the goods' journey,
  *                        not the last mile.
  *   noCourierTax         the courier's door charge «ضريبة شركة التوصيل» is 0.
@@ -16,6 +20,10 @@
  *   noFilamentLimit      the monthly filament limit is not enforced anywhere.
  *   pauseMemberships     every tier's sale stops, and every running member's
  *                        days are frozen for the event and given back after it.
+ *   winterFilamentPack   with any printer, eSUN PLA+ 1 kg spools as a pack of
+ *                        1 or 4 at a fixed 21,000 a spool (24,000 struck), a
+ *                        colour per spool; it replaces the eSUN kits while it
+ *                        runs (./winterFilamentPack.ts, round 2).
  *
  * NO MEMBERSHIP BENEFIT IS GIVEN AWAY (owner, 2026-12-05, final ruling): a
  * non-member gets no PRO services discount, no 14-day return, no PRO rule or
@@ -41,6 +49,7 @@ export const WINTER_EVENT_PERKS = [
   'noPrinterAdvance',
   'noFilamentLimit',
   'pauseMemberships',
+  'winterFilamentPack',
 ] as const;
 
 export type WinterEventPerk = (typeof WINTER_EVENT_PERKS)[number];
@@ -55,6 +64,11 @@ export interface WinterEventConfig {
   ends_at: string | null;
   perks: WinterEventPerks;
   /**
+   * The items subtotal from which `freeHomeDelivery` applies (whole dinars). Below it the normal delivery fee
+   * is charged. Owner, 2026-12-05: 100,000 by default.
+   */
+  freeDeliveryMinIqd: number;
+  /**
    * The moment the owner switched a started event off (null otherwise). It is
    * what the frozen memberships are thawed by: their days stopped at
    * `starts_at` and run again from here. Written by the admin route only.
@@ -62,6 +76,16 @@ export interface WinterEventConfig {
   ended_at: string | null;
   updated_at: string | null;
   updated_by: string | null;
+}
+
+/** The free-delivery minimum when the stored value names none (owner, 2026-12-05). */
+export const WINTER_EVENT_FREE_DELIVERY_MIN_IQD = 100_000;
+/** The highest minimum the admin card accepts. */
+export const WINTER_EVENT_FREE_DELIVERY_MIN_MAX_IQD = 100_000_000;
+
+/** A whole, non-negative number of dinars within the card's range, or null. */
+export function freeDeliveryMinOf(v: unknown): number | null {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= WINTER_EVENT_FREE_DELIVERY_MIN_MAX_IQD ? v : null;
 }
 
 /** 2026-12-07 00:00 in Baghdad (UTC+3, no daylight saving). */
@@ -73,6 +97,7 @@ export const WINTER_EVENT_DEFAULT_PERKS: Readonly<WinterEventPerks> = Object.fre
   noPrinterAdvance: true,
   noFilamentLimit: true,
   pauseMemberships: true,
+  winterFilamentPack: true,
 });
 
 /** A database without the row runs no event: the switch is a decision, never a default. */
@@ -81,6 +106,7 @@ export const WINTER_EVENT_DEFAULT: Readonly<WinterEventConfig> = Object.freeze({
   starts_at: WINTER_EVENT_FIRST_START,
   ends_at: null,
   perks: WINTER_EVENT_DEFAULT_PERKS,
+  freeDeliveryMinIqd: WINTER_EVENT_FREE_DELIVERY_MIN_IQD,
   ended_at: null,
   updated_at: null,
   updated_by: null,
@@ -92,6 +118,8 @@ export interface ActiveWinterEvent {
   starts_at: string;
   ends_at: string | null;
   perks: WinterEventPerks;
+  /** See `WinterEventConfig.freeDeliveryMinIqd`. */
+  freeDeliveryMinIqd: number;
 }
 
 export const isoOrNull = (v: unknown): string | null => {
@@ -130,6 +158,7 @@ export function normalizeWinterEvent(raw: unknown): WinterEventConfig {
     starts_at: starts,
     ends_at: ends,
     perks,
+    freeDeliveryMinIqd: freeDeliveryMinOf(o.freeDeliveryMinIqd) ?? WINTER_EVENT_FREE_DELIVERY_MIN_IQD,
     ended_at: isoOrNull(o.ended_at),
     updated_at: isoOrNull(o.updated_at),
     updated_by: typeof o.updated_by === 'string' && o.updated_by.trim() ? o.updated_by.trim().slice(0, 80) : null,
@@ -151,11 +180,20 @@ export function activeEventFrom(raw: unknown, now: number | string | Date): Acti
   if (!Number.isFinite(t)) return null;
   if (t < Date.parse(cfg.starts_at)) return null;
   if (cfg.ends_at !== null && t >= Date.parse(cfg.ends_at)) return null;
-  return { id: 'winter', starts_at: cfg.starts_at, ends_at: cfg.ends_at, perks: { ...cfg.perks } };
+  const min = freeDeliveryMinOf(cfg.freeDeliveryMinIqd) ?? WINTER_EVENT_FREE_DELIVERY_MIN_IQD;
+  return { id: 'winter', starts_at: cfg.starts_at, ends_at: cfg.ends_at, perks: { ...cfg.perks }, freeDeliveryMinIqd: min };
 }
 
 function isConfig(v: unknown): v is WinterEventConfig {
   return !!v && typeof v === 'object' && 'perks' in v && 'starts_at' in v && 'enabled' in v && 'ended_at' in v;
+}
+
+/**
+ * Does the event's free home delivery cover an order with this items subtotal (after sale prices and
+ * discounts, before delivery, VIP and courier tax)? The ONE comparison the server and every screen use.
+ */
+export function eventFreeDeliveryCovers(ev: ActiveWinterEvent | null | undefined, itemsSubtotalIqd: number): boolean {
+  return !!ev && ev.perks.freeHomeDelivery === true && itemsSubtotalIqd >= ev.freeDeliveryMinIqd;
 }
 
 /** One perk of the event in force (false when there is no event). */

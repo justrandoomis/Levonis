@@ -16,6 +16,7 @@ import { calculateCodTaxIqd } from '../../packages/shipping/src/codTax';
 import { useWinterEvent } from '../hooks/useWinterEvent';
 import { eventPerk } from '../../packages/pricing/src/winterEvent';
 import { WINTER_EVENT_TEXT } from '../../packages/pricing/src/winterEventText';
+import { WINTER_FREE, WinterFreeDeliveryBar, WinterWaived } from '../components/winter/WinterStrike';
 import { asLang, monthsLabel } from '../components/orders/format';
 import Note from '../components/ui/Note';
 import { QuantityInput } from '../components/ui/QuantityInput';
@@ -493,6 +494,11 @@ export default function Cart() {
     if (winterNoAdvance) return null;
     const n = settings?.printerHomeDeliveryNoteIqd;
     return typeof n === 'number' && Number.isInteger(n) && n > 0 ? n : null;
+  })();
+  /** The deposit the event waives (owner, 2026-12-05): struck in ice where the note was, then «مجاني». */
+  const winterDepositIqd = (() => {
+    const n = settings?.printerHomeDeliveryNoteIqd;
+    return winterNoAdvance && typeof n === 'number' && Number.isInteger(n) && n > 0 ? n : null;
   })();
   const printerNoteText = PRINTER_NOTE[lang] ?? PRINTER_NOTE.ar;
   const codHint = COD_HINT[asLang(lang)];
@@ -1535,7 +1541,18 @@ export default function Cart() {
   // everyone while the event runs, so the cart preview says 0 (and «توصيل مجاني — مهرجان الشتاء»). A
   // governorate the courier cannot reach stays null — the event makes delivery free, never possible.
   const estimatedShipping = selectedCount > 0 ? cartDeliveryEstimate(selectedItems, deliveryTariff) : 0;
-  const shipping = winterFreeDelivery && estimatedShipping !== null ? 0 : estimatedShipping;
+  /**
+   * The event's free delivery has a MINIMUM (owner, 2026-12-05): the items subtotal the server judges — the
+   * applied prices less the membership's order-level part, before coupon, delivery, VIP and courier tax
+   * (orders.ts `memberMerchandise`) — must reach the SERVED `freeDeliveryMinIqd`. Below it the fee stands.
+   */
+  const winterBasis = Math.max(
+    0,
+    selectedItems.reduce((sum, item) => sum + (item.breakdown ? item.breakdown.applied_iqd : item.unit_price_iqd) * item.qty, 0) - memberOffTheOrder
+  );
+  const winterMin = winterEvent?.freeDeliveryMinIqd ?? 0;
+  const winterFreeReached = winterFreeDelivery && winterBasis >= winterMin;
+  const shipping = winterFreeReached && estimatedShipping !== null ? 0 : estimatedShipping;
 
   /**
    * «كوبوناتك» (DECISIONS row 298): a quiet read, nothing shown until it answers, and
@@ -1578,6 +1595,9 @@ export default function Cart() {
   /** What cash at the door would add to `total` (the quote of the checkout is the authority); nothing for a member the rule exempts. */
   // «مهرجان الشتاء» — noCourierTax (DECISIONS row 386): nothing is added at the door while it runs.
   const codTaxAhead = activeMembership?.cod_tax_exempt || winterNoCourierTax ? 0 : calculateCodTaxIqd(total, { blockIqd: settings?.codTaxBlockIqd, perBlockIqd: settings?.codTaxPerBlockIqd });
+  /** What the event waives of that tax: shown struck in ice, then «مجاني» (owner, 2026-12-05). */
+  const winterCodTaxWaived =
+    winterNoCourierTax && !activeMembership?.cod_tax_exempt ? calculateCodTaxIqd(total, { blockIqd: settings?.codTaxBlockIqd, perBlockIqd: settings?.codTaxPerBlockIqd }) : 0;
   /**
    * THE SAME FIGURES IN THE SHOP'S DOLLARS (DECISIONS row 248): Σ each selected line's dollar price ×
    * quantity, and ONE conversion of everything else the dinar figure holds (lines without a dollar
@@ -1670,8 +1690,12 @@ export default function Cart() {
       qualifies: threshold === null || deliveryBasis > threshold,
       shortBy: threshold === null ? 0 : Math.max(1, threshold - deliveryBasis + 1),
       subsidy: answered[0].max_subsidy_iqd,
-      /** Named only where the rule does NOT cover every method on offer. */
-      methodNames: covered.length === answered.length ? [] : covered.map((s) => deliveryMethodName(s.method)),
+      /** Named only where the rule does NOT cover every method on offer. «توصيل VIP»'s extra (owner, 2026-12-05) is
+       *  never waived, so while it is offered the covered methods are always named — only those still offered. */
+      methodNames:
+        covered.length === answered.length && !checkoutDeliveryMethods.some((m) => m.id === 'vip')
+          ? []
+          : covered.filter((s) => checkoutDeliveryMethods.some((m) => m.id === s.method)).map((s) => deliveryMethodName(s.method)),
     };
   })();
 
@@ -2329,6 +2353,12 @@ export default function Cart() {
             <Note tone="zinc" compact animate={false} icon={<Truck className="w-3.5 h-3.5" />} className="mb-2 !border-x-0 !border-e-0 !border-y-0 !rounded-none !bg-transparent !py-1.5 !ps-2.5 !pe-0 !text-[11px] text-text-muted" testId="cart-printer-note">
               {printerNoteText(money(printerNoteIqd))}
             </Note>
+          )}
+          {item.is_printer && winterDepositIqd !== null && (
+            <div className="mb-2 flex items-center justify-between gap-3 text-[11px]" data-cart-winter-deposit>
+              <span className="text-text-muted">{loc('عربون توصيل الطابعة', 'Printer delivery deposit', 'پێشەکیی گەیاندنی پرینتەر')}</span>
+              <WinterWaived amount={money(winterDepositIqd)} free={WINTER_FREE[asLang(lang)]} />
+            </div>
           )}
 
           {/* The price moved since this cart was opened. The new one is
@@ -3101,6 +3131,9 @@ export default function Cart() {
             <span className="text-text-primary text-[14px] font-medium">
               {shipping === null ? (
                 <span className="text-text-secondary" data-cart-delivery-unavailable>{loc('غير متاح', 'Unavailable', 'بەردەست نییە')}</span>
+              ) : winterFreeReached && (estimatedShipping ?? 0) > 0 ? (
+                // «مهرجان الشتاء»: the normal fee struck in ice, then «مجاني».
+                <WinterWaived amount={money(estimatedShipping ?? 0)} free={WINTER_FREE[asLang(lang)]} />
               ) : shipping === 0 ? (
                 <span className="text-gold">{loc('مجاني', 'Free', 'بەخۆڕایی')}</span>
               ) : (
@@ -3108,11 +3141,14 @@ export default function Cart() {
               )}
             </span>
           </div>
-          {/* «مهرجان الشتاء» (DECISIONS row 386): why the delivery reads free for everyone. */}
-          {winterFreeDelivery && shipping === 0 && selectedCount > 0 && (
+          {/* «مهرجان الشتاء» (DECISIONS row 386): why the delivery reads free, and how far the minimum is. */}
+          {winterFreeReached && shipping === 0 && selectedCount > 0 && (
             <p className="-mt-1 text-[12px] leading-relaxed text-emerald-400" data-cart-winter-delivery>
               {loc(WINTER_EVENT_TEXT.freeDelivery.ar, WINTER_EVENT_TEXT.freeDelivery.en, WINTER_EVENT_TEXT.freeDelivery.ckb)}
             </p>
+          )}
+          {winterFreeDelivery && selectedCount > 0 && estimatedShipping !== null && (
+            <WinterFreeDeliveryBar basis={winterBasis} min={winterMin} lang={asLang(lang)} money={money} />
           )}
           {couponDelivery > 0 && (
             <div className="flex justify-between items-center text-success" data-cart-coupon-delivery>
@@ -3213,6 +3249,12 @@ export default function Cart() {
           )}
           {/* «ضريبة شركة التوصيل» depends on how the customer pays, chosen at the checkout. Above the block the owner sets, cash
               at the door costs more than this total, and the cart says so at the very rate the checkout charges. */}
+          {winterCodTaxWaived > 0 && (
+            <div className="flex justify-between items-center gap-3 text-[12px]" data-cart-winter-cod-tax>
+              <span className="text-text-secondary">{loc('ضريبة شركة التوصيل (الدفع عند الاستلام)', 'Delivery company tax (cash on delivery)', 'باجی کۆمپانیای گەیاندن (پارەدان لە کاتی گەیاندن)')}</span>
+              <WinterWaived amount={money(winterCodTaxWaived)} free={WINTER_FREE[asLang(lang)]} />
+            </div>
+          )}
           {codTaxAhead > 0 && (
             <p data-cart-cod-tax className="text-[12px] leading-relaxed text-text-secondary">
               {loc(

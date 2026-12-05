@@ -140,8 +140,8 @@ const AR: PsStrings = {
   details: 'عرض التفاصيل',
   justWarning: 'ستشتري الطابعة بدون خدمات Levonis الاختيارية وبدون ضمان تجاري إضافي. حقوقك القانونية كمستهلك تبقى قائمة.',
   justAck: 'أفهم وأوافق',
-  delivery: 'التوصيل', deliveryEconomy: 'اقتصادي', deliveryPersonal: 'شخصي (الوسيط)',
-  deliveryEconomySub: 'توصيل عادي مع الشحنات', deliveryPersonalSub: 'مندوب خاص وعناية أكبر بالطابعة',
+  delivery: 'التوصيل', deliveryEconomy: 'اقتصادي', deliveryPersonal: 'VIP',
+  deliveryEconomySub: 'توصيل عادي مع الشحنات', deliveryPersonalSub: 'حماية كاملة للطرد الخارجي من أي ضرر',
   deliveryChoose: 'اختر طريقة التوصيل',
   sheetTitle: 'تخصيص بنفسي', sheetSub: 'اختر الخدمات المناسبة لك',
   warranty: 'الضمان', warrantySub: 'اختر مدة الضمان', none: 'بدون', months: (n) => `${n} شهر`,
@@ -226,8 +226,8 @@ const EN: PsStrings = {
   details: 'View details',
   justWarning: 'You are buying the printer without optional Levonis services or additional commercial warranty. Your statutory consumer rights still apply.',
   justAck: 'I understand and agree',
-  delivery: 'Delivery', deliveryEconomy: 'Economy', deliveryPersonal: 'Personal (Al-Waseet)',
-  deliveryEconomySub: 'Regular delivery with other parcels', deliveryPersonalSub: 'Dedicated courier, extra care',
+  delivery: 'Delivery', deliveryEconomy: 'Economy', deliveryPersonal: 'VIP',
+  deliveryEconomySub: 'Regular delivery with other parcels', deliveryPersonalSub: 'Full protection of the outer package from any damage',
   deliveryChoose: 'Choose a delivery option',
   sheetTitle: 'Customize myself', sheetSub: 'Choose the services you want',
   warranty: 'Warranty', warrantySub: 'Choose how long', none: 'None', months: (n) => `${n} months`,
@@ -312,8 +312,8 @@ const CKB: PsStrings = {
   details: 'وردەکارییەکان',
   justWarning: 'پرینتەرەکە بەبێ خزمەتگوزارییە ئارەزوومەندانەکانی Levonis و بەبێ گەرەنتی بازرگانی زیادە دەکڕیت. مافە یاساییەکانت وەک بەکاربەر هەر دەمێننەوە.',
   justAck: 'تێدەگەم و ڕازیم',
-  delivery: 'گەیاندن', deliveryEconomy: 'ئابووری', deliveryPersonal: 'تایبەت (الوسيط)',
-  deliveryEconomySub: 'گەیاندنی ئاسایی لەگەڵ بارەکانی تر', deliveryPersonalSub: 'نێردەری تایبەت و چاودێری زیاتر',
+  delivery: 'گەیاندن', deliveryEconomy: 'ئابووری', deliveryPersonal: 'VIP',
+  deliveryEconomySub: 'گەیاندنی ئاسایی لەگەڵ بارەکانی تر', deliveryPersonalSub: 'پاراستنی تەواوی پاکێجی دەرەوە لە هەر زیانێک',
   deliveryChoose: 'جۆری گەیاندن هەڵبژێرە',
   sheetTitle: 'خۆم ڕێکی دەخەم', sheetSub: 'ئەو خزمەتگوزارییانە هەڵبژێرە کە دەتەوێت',
   warranty: 'گەرەنتی', warrantySub: 'ماوەی گەرەنتی هەڵبژێرە', none: 'هیچ', months: (n) => `${n} مانگ`,
@@ -443,9 +443,9 @@ export const SERVICES_ERRORS: Record<string, Record<PsLang, string>> = {
     ckb: 'بۆ هەر پرینتەرێک جۆری گەیاندن هەڵبژێرە.',
   },
   SERVICES_DELIVERY_METHOD: {
-    ar: 'الطابعة مع خدماتها تُوصَّل إلى المنزل بالتوصيل العادي أو تُستلم من المتجر — اختر أحدهما لإتمام الطلب.',
-    en: 'A printer with its services is delivered to your home by standard delivery or collected from the store — choose one of them to place the order.',
-    ckb: 'پرینتەر لەگەڵ خزمەتگوزارییەکانی بە گەیاندنی ئاسایی دەگەیەنرێتە ماڵەوە یان لە فرۆشگا وەردەگیرێت — یەکێکیان هەڵبژێرە بۆ تەواوکردنی داواکاری.',
+    ar: 'الطابعة مع خدماتها تُوصَّل إلى المنزل بالتوصيل العادي أو بتوصيل VIP أو تُستلم من المتجر — اختر إحدى هذه الطرق لإتمام الطلب.',
+    en: 'A printer with its services is delivered to your home by standard or VIP delivery, or collected from the store — choose one of them to place the order.',
+    ckb: 'پرینتەر لەگەڵ خزمەتگوزارییەکانی بە گەیاندنی ئاسایی یان VIP دەگەیەنرێتە ماڵەوە یان لە فرۆشگا وەردەگیرێت — یەکێکیان هەڵبژێرە بۆ تەواوکردنی داواکارییەکە.',
   },
   CART_SERVICES_CONFLICT: {
     ar: 'هذه الطابعة في سلتك بباقة مختلفة — غيّر الباقة من السلة.',
@@ -483,6 +483,12 @@ export const SERVICES_ERRORS: Record<string, Record<PsLang, string>> = {
     ar: 'تغيّرت باقة الفيلامنت لهذه الطابعة — اخترها من جديد.',
     en: 'The filament kit for this printer has changed — choose it again.',
     ckb: 'پاکێجی فیلامێنتی ئەم پرینتەرە گۆڕاوە — دووبارە هەڵیبژێرە.',
+  },
+  // «مهرجان الشتاء» (round 2): an owner kit chosen before the event, while the winter pack replaces the kits.
+  KIT_WINTER_PACK_ONLY: {
+    ar: 'خلال مهرجان الشتاء تحلّ باقة فلامنت الشتاء محل باقات الفيلامنت — أزل هذه الباقة واختر باقة الشتاء.',
+    en: 'During the Winter Festival the winter filament pack replaces the filament kits — remove this kit and choose the winter pack.',
+    ckb: 'لە ماوەی فێستیڤاڵی زستاندا پاکێجی فیلامێنتی زستان جێگەی پاکێجەکانی فیلامێنت دەگرێتەوە — ئەم پاکێجە لاببە و پاکێجی زستان هەڵبژێرە.',
   },
   // The order-options / quote codes a chosen plan can carry (the contract change of the phase 2 review):
   // the sheet, the add, the cart and the checkout all say them; the same words as src/lib/refusalStrings.ts.

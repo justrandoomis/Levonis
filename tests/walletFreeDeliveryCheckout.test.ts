@@ -174,13 +174,15 @@ test('a filament order paid from the wallet is free from the first dinar; an acc
   assert.equal(n.wallet_free_delivery.applied, false);
 });
 
-test('personal delivery and store pickup are never covered by default', async () => {
+// «توصيل VIP» replaced Personal (DECISIONS row 386). The wallet rule judges VIP as standard delivery (coordinator
+// ruling, 2026-12-05): it frees VIP's normal part, never the 8,000 extra.
+test('VIP delivery: the rule frees its normal part only; store pickup is never covered', async () => {
   const raw = world();
   cart(raw, 'p_pla');
-  const personal = await quote(raw, { deliveryMethodId: 'personal' });
-  assert.ok(personal.shipping.total_iqd > 0, 'personal delivery keeps its fee');
-  assert.equal(personal.shipping.waiver_source, 'none');
-  assert.equal(personal.wallet_free_delivery.applied, false);
+  const vip = await quote(raw, { deliveryMethodId: 'vip' });
+  assert.equal(vip.shipping.total_iqd, 8_000, 'VIP: the standard 5,000 waived as standard is, the 8,000 extra paid');
+  assert.equal(vip.shipping.waiver_source, 'wallet');
+  assert.equal(vip.wallet_free_delivery.applied, true);
   const pickup = await quote(raw, { deliveryMethodId: 'pickup' });
   assert.equal(pickup.shipping.total_iqd, 0);
   assert.equal(pickup.wallet_free_delivery.applied, false, 'nothing to waive at a pickup');
@@ -201,15 +203,17 @@ test('the admin switch, methods and minimums decide — validated strictly and a
   await bad({ ...base, rules: [{ catalog_id: 'cat_materials_fdm', min_products_iqd: -1 }] }, 'WALLET_FREE_DELIVERY_INVALID');
   await bad({ ...base, rules: [{ catalog_id: 'cat_does_not_exist', min_products_iqd: 0 }] }, 'WALLET_FREE_DELIVERY_SECTION');
 
-  // Personal delivery switched on: the same filament order is now free by personal delivery too.
+  // Personal switched on in the rule (still accepted for old configurations). «توصيل VIP», which replaced
+  // Personal (DECISIONS row 386), is judged as standard: its normal part free, its extra never.
   const withPersonal = { ...base, methods: ['standard', 'personal'] };
   const ok = await put(admin, '/api/admin/settings/walletFreeDelivery', { value: withPersonal });
   assert.equal(ok.status, 200, JSON.stringify(await json(ok.clone())));
   const audit = row<{ detail: string }>(raw, "SELECT detail FROM audit_log WHERE action = 'settings.update' AND target = 'walletFreeDelivery' ORDER BY rowid DESC LIMIT 1");
   assert.ok(audit && JSON.parse(audit.detail).value.methods.includes('personal'), 'the audit keeps the whole rule');
-  const personal = await quote(raw, { deliveryMethodId: 'personal' });
-  assert.equal(personal.shipping.total_iqd, 0);
+  const personal = await quote(raw, { deliveryMethodId: 'vip' });
+  assert.equal(personal.shipping.total_iqd, 8_000, 'VIP judged as standard: the normal 5,000 free, the 8,000 extra paid');
   assert.equal(personal.shipping.waiver_source, 'wallet');
+  assert.equal((await quote(raw)).shipping.waiver_source, 'wallet', 'standard delivery is still the free one');
 
   // Switched off: nothing is waived anywhere.
   await put(admin, '/api/admin/settings/walletFreeDelivery', { value: { ...withPersonal, enabled: false } });

@@ -40,6 +40,7 @@ import {
   presetSelection, priceServices, publishIssues, servicesAtCheckout, servicesOffer, settledSelectionText,
   type PrinterServicesConfig, type ServiceSelection,
 } from '../packages/pricing/src/printerServices';
+import { SETTING_DEFAULTS } from '../worker/lib/settings';
 
 const A1 = { warranty_family: 'a1', delivery_class: 'd1' } as const;
 const clone = (): PrinterServicesConfig => JSON.parse(JSON.stringify(DEFAULT_PRINTER_SERVICES));
@@ -459,12 +460,18 @@ test('a stored choice the list no longer offers is still cleared by a re-add (th
 });
 
 test('checkout methods for a serviced printer: any courier method but home is answered unavailable, in words; other carts and lists without the switches are unchanged', async () => {
+  // «توصيل VIP» replaced Personal (DECISIONS row 386): the courier method that stays closed to a serviced printer
+  // is now one the owner adds beside standard, VIP and pickup — `express` here — and VIP itself is open.
+  const express = { id: 'express', titleAr: 'سريع', titleEn: 'Express', descAr: '', descEn: '', price_iqd: 12000, icon: 'Truck', home_delivery: true };
   const fees = async (config: PrinterServicesConfig, productId: string | null) => {
     const { db, raw } = setup(config);
     raw.prepare(
       `INSERT INTO products (id,slug,name,name_ar,price_iqd,prime_price_iqd,pro_price_iqd,status,stock,options,colors,selling_type,sale_types,warranty_plans,ops_policy,images)
        VALUES ('p_pla','pla-basic','PLA Basic','PLA أساسي',25000,NULL,NULL,'active',500,'[]','[]','direct_sale','["direct_sale"]','[]','{}','[]')`
     ).run();
+    raw.prepare(`INSERT OR REPLACE INTO admin_settings (key, value) VALUES ('checkoutDeliveryMethods', ?)`).run(
+      JSON.stringify([...(SETTING_DEFAULTS.checkoutDeliveryMethods as unknown[]), express])
+    );
     const a = appAs(db, 'buyer');
     const added = productId
       ? await post(a, '/api/cart/items', { productId, qty: 1, services: pkg(config, 'smart', deliveryChooseAtOf(config) === 'checkout' ? null : 'economy') })
@@ -472,25 +479,29 @@ test('checkout methods for a serviced printer: any courier method but home is an
     assert.equal(added.status, 200, JSON.stringify(await json(added.clone())).slice(0, 300));
     const oq = await json(await post(a, '/api/orders/quote', orderBody()));
     assert.equal(oq.success, true, JSON.stringify(oq).slice(0, 300));
-    const refused = productId ? await json(await post(a, '/api/orders', orderBody({ deliveryMethodId: 'personal' }))) : null;
+    const refused = productId ? await json(await post(a, '/api/orders', orderBody({ deliveryMethodId: 'express' }))) : null;
     raw.close();
     return { list: oq.quote.delivery_method_fees as Array<Record<string, unknown>>, refused };
   };
-  const personal = (list: Array<Record<string, unknown>>) => list.find((f) => f.id === 'personal');
-  const paused = { id: 'personal', fee_iqd: null, available: false, reason: 'printer_personal_paused',
-    message: { ar: 'التوصيل الشخصي متوقف مؤقتاً للطابعات', en: 'Personal delivery is paused for printers for now', ckb: 'گەیاندنی تایبەت بۆ پرینتەرەکان بۆ ماوەیەک ڕاگیراوە' } };
-  // Decided at checkout, and Personal disabled with the choice on the product page: both paused.
+  const extra = (list: Array<Record<string, unknown>>) => list.find((f) => f.id === 'express');
+  const paused = { id: 'express', fee_iqd: null, available: false, reason: 'printer_personal_paused',
+    message: {
+      ar: 'طريقة التوصيل هذه غير متاحة للطابعات — اختر التوصيل العادي أو توصيل VIP أو الاستلام من المتجر',
+      en: 'This delivery method is not available for printers — choose standard delivery, VIP delivery or store pickup',
+      ckb: 'ئەم شێوازی گەیاندنە بۆ پرینتەر بەردەست نییە — گەیاندنی ئاسایی، گەیاندنی VIP یان وەرگرتن لە فرۆشگا هەڵبژێرە',
+    } };
   for (const config of [liveConfig(atCheckout), liveConfig((x) => { x.delivery.personal_active = false; }), liveConfig((x) => { x.delivery.choose_at = 'checkout'; })]) {
     const { list, refused } = await fees(config, 'p_a1');
-    assert.deepEqual(personal(list), paused);
-    assert.deepEqual(list.filter((f) => f.id !== 'personal').map((f) => [f.id, f.available]), [['standard', true], ['pickup', true]]);
+    assert.deepEqual(extra(list), paused);
+    assert.deepEqual(list.filter((f) => f.id !== 'express').map((f) => [f.id, f.available]), [['standard', true], ['vip', true], ['pickup', true]]);
+    assert.equal(list.find((f) => f.id === 'vip')!.fee_iqd, Number(list.find((f) => f.id === 'standard')!.fee_iqd) + 8_000, 'VIP: the printer’s normal (Economy) delivery + the 8,000 extra');
     assert.equal(refused!.code, 'SERVICES_DELIVERY_METHOD', 'and the order door still refuses it');
   }
   // Without the switches, and for a cart with no serviced printer under them: the answer of before.
-  const before = personal((await fees(liveConfig(), 'p_a1')).list)!;
+  const before = extra((await fees(liveConfig(), 'p_a1')).list)!;
   assert.equal('reason' in before || 'message' in before, false);
   const plainOld = (await fees(liveConfig(), null)).list;
   const plainNew = (await fees(liveConfig(atCheckout), null)).list;
   assert.deepEqual(plainNew, plainOld, 'a cart with no serviced printer is unchanged');
-  assert.equal('reason' in personal(plainNew)!, false);
+  assert.equal('reason' in extra(plainNew)!, false);
 });

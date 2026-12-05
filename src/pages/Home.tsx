@@ -47,6 +47,7 @@ import { HOME_PATH, settleJson, takePrimed } from '../lib/bootFetch';
 import { afterCriticalPaint } from '../lib/afterCriticalPaint';
 import DeferredHomeSection from '../components/home/DeferredHomeSection';
 import { WalletContext } from '../WalletContext';
+import { judgeWinterEvent } from '../hooks/useWinterEvent';
 
 /** One key: the home shelves are the same request for everybody signed in
  *  the same way, and AuthContext drops the lot when that changes. */
@@ -55,7 +56,15 @@ const HOME_CACHE_KEY = 'home';
 export default function Home() {
   const { loc, lang } = useLanguage();
   // The switch only — the window, the perks and the art are the lazy slot's to judge.
-  const winterSwitchOn = (React.useContext(WalletContext)?.settings?.winterEvent as { enabled?: unknown } | undefined)?.enabled === true;
+  const winterRaw = React.useContext(WalletContext)?.settings?.winterEvent;
+  const winterSwitchOn = (winterRaw as { enabled?: unknown } | undefined)?.enabled === true;
+  /**
+   * «مهرجان الشتاء» slides (`event: 'winter'`, DECISIONS row 386) start and stop with the event by
+   * themselves: judged HERE, at render, by the client's reading of the event (`judgeWinterEvent`,
+   * held to the server's `activeEventFrom` by tests/winterEventClientHook.test.ts) — never by a cached
+   * answer, so an edge-cached /api/home cannot show one before 00:00 Baghdad or after the end.
+   */
+  const winterActive = winterSwitchOn && judgeWinterEvent(winterRaw, Date.now()) !== null;
 
   const [settings, setSettings] = useState<PublicSettings | null>(null);
   const [categories, setCategories] = useState<HomeTaxon[]>([]);
@@ -186,7 +195,7 @@ export default function Home() {
   // that theme (light and dark artwork of the same slide).
   const { theme } = useTheme();
   const heroBanners = [...slides('first_banner'), ...slides('second_banner')].filter(
-    (b) => (!b.lang || b.lang === lang) && (!b.theme || b.theme === theme)
+    (b) => (!b.lang || b.lang === lang) && (!b.theme || b.theme === theme) && (b.event !== 'winter' || winterActive)
   );
   const homeAds = sectionVisible('ads_panel') ? settings?.homeAds ?? [] : [];
 

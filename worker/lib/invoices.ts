@@ -4,6 +4,7 @@ import { newId } from './crypto';
 import { isStamped } from './emailStamp';
 import { membershipDiscountAtLine } from './orderMembership';
 import { offerFigures } from './customerPricing';
+import { winterPackOrderNameOf } from '@levonis/pricing/winterFilamentPack';
 import { enqueue, processOutbox } from './outbox';
 import {
   renderOrderInvoiceEmail,
@@ -216,7 +217,9 @@ function lineFromItem(it: OrderItemRow, lang: InvoiceLang = 'ar'): InvoiceSnapsh
   // Read from the line's own frozen snapshot, never a 0175 column, so an
   // invoice is built the same on a database behind the migration.
   const gift = pricing?.gift && typeof pricing.gift.gift_id === 'string' ? pricing.gift : null;
-  const variantText = it.option_snapshot || '';
+  // «مهرجان الشتاء»: a winter-pack spool line says the pack's name before its colour (never the pack's id).
+  const pack = winterPackOrderNameOf((it as { kit_id?: unknown }).kit_id);
+  const variantText = [pack ? pack[lang] : '', it.option_snapshot || ''].filter(Boolean).join(' · ');
   return {
     order_item_id: it.id,
     product_id: it.product_id,

@@ -34,6 +34,7 @@ import { resetPolicyCorpusMemo } from '../worker/lib/policySync';
 import { autoPublishFromEnv } from './fixtures/autoPublish';
 import { DEFAULT_PRINTER_SERVICES, presetSelection, EMPTY_SELECTION, type ServiceSelection } from '../packages/pricing/src/printerServices';
 import { forgetPricingInputs } from '../worker/lib/membershipBenefits';
+import { SETTING_DEFAULTS } from '../worker/lib/settings';
 
 const OPS = JSON.stringify({ serialized: true, warranty_base_months: 12 });
 
@@ -387,7 +388,15 @@ test('store pickup: the printer delivery choice is dropped, nothing is charged f
   const { db, raw } = setup();
   const a = appAs(db, 'buyer');
   assert.equal((await post(a, '/api/cart/items', { productId: 'p_a1', qty: 1, services: smart('personal') })).status, 200);
-  const personal = await post(a, '/api/orders', orderBody({ deliveryMethodId: 'personal' }));
+  // «توصيل VIP» replaced Personal (DECISIONS row 386) and carries a printer; the method still refused is one the
+  // owner adds beside standard, VIP and pickup.
+  raw.prepare(`INSERT OR REPLACE INTO admin_settings (key, value) VALUES ('checkoutDeliveryMethods', ?)`).run(
+    JSON.stringify([
+      ...(SETTING_DEFAULTS.checkoutDeliveryMethods as unknown[]),
+      { id: 'express', titleAr: 'سريع', titleEn: 'Express', descAr: '', descEn: '', price_iqd: 12000, icon: 'Truck', home_delivery: true },
+    ])
+  );
+  const personal = await post(a, '/api/orders', orderBody({ deliveryMethodId: 'express' }));
   const refused = await json(personal);
   assert.equal(personal.status, 400, JSON.stringify(refused));
   assert.equal(refused.code, 'SERVICES_DELIVERY_METHOD');

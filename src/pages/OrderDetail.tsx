@@ -5,6 +5,7 @@ import { useLanguage } from '../LanguageContext';
 import { useWallet } from '../WalletContext';
 import { useWinterPerk } from '../hooks/useWinterEvent';
 import { activeEventFrom } from '../../packages/pricing/src/winterEvent';
+import { WINTER_FREE, WinterWaived } from '../components/winter/WinterStrike';
 import { api, orderItemUsdBase } from '../lib/api';
 import Note from '../components/ui/Note';
 import BundleContents from '../components/bundles/BundleContents';
@@ -282,11 +283,11 @@ export default function OrderDetail() {
   // «مهرجان الشتاء» (DECISIONS row 386): no advance is asked while it runs — and none was asked of an
   // order placed while it ran (judged below from the order's own date), so neither is told about one.
   const winterNoAdvance = useWinterPerk('noPrinterAdvance');
-  const printerNoteIqd = (() => {
-    if (winterNoAdvance) return null;
+  const printerAdvanceIqd = (() => {
     const n = settings?.printerHomeDeliveryNoteIqd;
     return typeof n === 'number' && Number.isInteger(n) && n > 0 ? n : null;
   })();
+  const printerNoteIqd = winterNoAdvance ? null : printerAdvanceIqd;
 
   const tab = useMemo(() => parseTab(new URLSearchParams(location.search).get('tab')), [location.search]);
   const setTab = (t: Tab) =>
@@ -761,11 +762,13 @@ export default function OrderDetail() {
                       // 0242 (phase 4): a kit or add-on line packed with its printer says so, how its colour was
                       // decided, and — when no struck offer price says it already — its price before the owner's discount.
                       const attached = it as unknown as {
-                        kit?: { color_mode?: string | null } | null;
+                        kit?: { color_mode?: string | null; title?: { ar?: string; en?: string; ckb?: string } | null } | null;
                         addon?: { color_mode?: string | null } | null;
                         printer_discount?: { before_unit_iqd: number; discount_unit_iqd: number } | null;
                       };
                       if (attached.addon) extras.push(loc('إضافة مع الطابعة', 'Add-on with the printer', 'زیادکراو لەگەڵ پرینتەرەکە'));
+                      // «مهرجان الشتاء»: a winter-pack spool says the pack's own name (the server's `kit.title`).
+                      else if (attached.kit?.title?.ar) extras.push(loc(attached.kit.title.ar, attached.kit.title.en || attached.kit.title.ar, attached.kit.title.ckb || attached.kit.title.ar));
                       else if (attached.kit) extras.push(loc('ضمن باقة الفيلامنت', 'Part of the filament kit', 'بەشێک لە پاکێجی فیلامێنت'));
                       const colourMode = attached.kit?.color_mode ?? attached.addon?.color_mode;
                       if (colourMode === 'chosen') extras.push(loc('لون اخترته', 'Your chosen colour', 'ڕەنگی هەڵبژاردەی خۆت'));
@@ -787,6 +790,15 @@ export default function OrderDetail() {
                         it.is_printer === true &&
                         printerNoteIqd !== null &&
                         activeEventFrom(settings?.winterEvent, order.created_at)?.perks.noPrinterAdvance !== true &&
+                        order.delivery_method?.id !== 'pickup' &&
+                        order.status !== 'delivered' &&
+                        order.status !== 'cancelled';
+                      // «مهرجان الشتاء» (owner, 2026-12-05): where that note was, the deposit the event waived on an
+                      // order placed while it ran — struck in ice, then «مجاني».
+                      const showWinterDeposit =
+                        it.is_printer === true &&
+                        printerAdvanceIqd !== null &&
+                        activeEventFrom(settings?.winterEvent, order.created_at)?.perks.noPrinterAdvance === true &&
                         order.delivery_method?.id !== 'pickup' &&
                         order.status !== 'delivered' &&
                         order.status !== 'cancelled';
@@ -907,6 +919,12 @@ export default function OrderDetail() {
                             <Note tone="gold" compact animate={false} icon={<Truck className="w-3.5 h-3.5" aria-hidden />} className="mt-3" testId="order-printer-note">
                               {s.printerNote(money(printerNoteIqd))}
                             </Note>
+                          )}
+                          {showWinterDeposit && (
+                            <div className="mt-3 flex items-center justify-between gap-3 text-[12px]" data-order-winter-deposit>
+                              <span className="text-text-secondary">{loc('عربون توصيل الطابعة', 'Printer delivery deposit', 'پێشەکیی گەیاندنی پرینتەر')}</span>
+                              <WinterWaived amount={money(printerAdvanceIqd ?? 0)} free={WINTER_FREE[lang === 'en' ? 'en' : lang === 'ckb' ? 'ckb' : 'ar']} />
+                            </div>
                           )}
 
                           {order.status === 'delivered' && it.product_id && (

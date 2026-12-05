@@ -96,9 +96,9 @@ export const REFUSAL_STRINGS: Record<string, RefusalStrings> = {
     ckb: 'بۆ هەر پرینتەرێک جۆری گەیاندن هەڵبژێرە.',
   },
   SERVICES_DELIVERY_METHOD: {
-    ar: 'الطابعة مع خدماتها تُوصَّل إلى المنزل بالتوصيل العادي أو تُستلم من المتجر — اختر أحدهما لإتمام الطلب.',
-    en: 'A printer with its services is delivered to your home by standard delivery or collected from the store — choose one of them to place the order.',
-    ckb: 'پرینتەر لەگەڵ خزمەتگوزارییەکانی بە گەیاندنی ئاسایی دەگەیەنرێتە ماڵەوە یان لە فرۆشگا وەردەگیرێت — یەکێکیان هەڵبژێرە بۆ تەواوکردنی داواکاری.',
+    ar: 'الطابعة مع خدماتها تُوصَّل إلى المنزل بالتوصيل العادي أو بتوصيل VIP أو تُستلم من المتجر — اختر إحدى هذه الطرق لإتمام الطلب.',
+    en: 'A printer with its services is delivered to your home by standard or VIP delivery, or collected from the store — choose one of them to place the order.',
+    ckb: 'پرینتەر لەگەڵ خزمەتگوزارییەکانی بە گەیاندنی ئاسایی یان VIP دەگەیەنرێتە ماڵەوە یان لە فرۆشگا وەردەگیرێت — یەکێکیان هەڵبژێرە بۆ تەواوکردنی داواکارییەکە.',
   },
   // Phase 6 (DECISIONS row 362): a printer set to «collect from the warehouse» ordered with another method.
   SERVICES_PICKUP_METHOD: {
@@ -168,6 +168,12 @@ export const REFUSAL_STRINGS: Record<string, RefusalStrings> = {
     ar: 'تغيّرت باقة الفيلامنت لهذه الطابعة — اخترها من جديد.',
     en: 'The filament kit for this printer has changed — choose it again.',
     ckb: 'پاکێجی فیلامێنتی ئەم پرینتەرە گۆڕاوە — دووبارە هەڵیبژێرە.',
+  },
+  // «مهرجان الشتاء» (round 2): an owner kit chosen before the event, while the winter pack replaces the kits.
+  KIT_WINTER_PACK_ONLY: {
+    ar: 'خلال مهرجان الشتاء تحلّ باقة فلامنت الشتاء محل باقات الفيلامنت — أزل هذه الباقة واختر باقة الشتاء.',
+    en: 'During the Winter Festival the winter filament pack replaces the filament kits — remove this kit and choose the winter pack.',
+    ckb: 'لە ماوەی فێستیڤاڵی زستاندا پاکێجی فیلامێنتی زستان جێگەی پاکێجەکانی فیلامێنت دەگرێتەوە — ئەم پاکێجە لاببە و پاکێجی زستان هەڵبژێرە.',
   },
   KIT_LINE_LOCKED: {
     ar: 'منتجات باقة الفيلامنت تتبع طابعتها — غيّر الباقة أو أزلها من الطابعة.',

@@ -110,7 +110,7 @@ const GINI_DEFAULTS: GiniPolicy = {
 const GINI_HOLD_MIN_HOURS = 1;
 const GINI_HOLD_MAX_HOURS = 168;
 
-const DELIVERY_ICONS = ['Truck', 'User', 'Store', 'CreditCard', 'Banknote'];
+const DELIVERY_ICONS = ['Truck', 'Sparkles', 'User', 'Store', 'CreditCard', 'Banknote'];
 
 type SaveState = 'idle' | 'saving' | 'saved' | 'error';
 
@@ -499,6 +499,16 @@ export default function AdminStoreSettings() {
                   <Trash2 className="w-5 h-5" />
                 </button>
               </div>
+              {/* «توصيل VIP» (owner, 2026-12-05): this price is the EXTRA added on top of the normal delivery fee. */}
+              {row.value.id === 'vip' && (
+                <p className="text-xs text-text-muted md:col-span-2" data-admin-vip-extra-help>
+                  {loc(
+                    'توصيل VIP: هذا المبلغ إضافة فوق سعر التوصيل العادي (حسب المحافظة والطابعة). لا يُخصم منه شيء — لا عرض ولا عضوية ولا محفظة ولا كود.',
+                    'VIP delivery: this amount is an extra added on top of the normal delivery fee (by governorate and printer). Nothing takes anything off it — no offer, membership, wallet or code.',
+                    'گەیاندنی VIP: ئەم بڕە زیادەیە لەسەر نرخی گەیاندنی ئاسایی (بەپێی پارێزگا و پرینتەر). هیچ شتێک لێی کەم ناکاتەوە — نە ئۆفەر، نە ئەندامێتی، نە جزدان، نە کۆد.'
+                  )}
+                </p>
+              )}
             </div>
           ))}
           <SaveButton state={deliveryState} onClick={saveDeliveryMethods} error={deliveryError} />

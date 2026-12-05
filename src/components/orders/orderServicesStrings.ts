@@ -43,7 +43,7 @@ export function orderServicesStrings(loc: Loc) {
     academyRecordedMine: loc('فيديوهات تعليمية مسجلة', 'Recorded training videos', 'ڤیدیۆی فێرکاریی تۆمارکراو'),
     delivery: loc('التسليم', 'Hand-over', 'ڕادەستکردن'),
     deliveryEconomy: loc('توصيل إلى المنزل', 'Home delivery', 'گەیاندن بۆ ماڵەوە'),
-    deliveryPersonal: loc('توصيل شخصي إلى المنزل', 'Personal home delivery', 'گەیاندنی تایبەت بۆ ماڵەوە'),
+    deliveryPersonal: loc('توصيل VIP إلى المنزل', 'VIP home delivery', 'گەیاندنی VIP بۆ ماڵەوە'),
     deliveryPickup: loc('استلام من المخزن — لا تُسلَّم للمندوب', 'Collected from the store — do not hand to the courier', 'لە کۆگا وەردەگیرێت — مەیدە بە گەیەنەر'),
     deliveryPickupMine: loc('تستلمها من المخزن', 'You collect it from the store', 'خۆت لە کۆگا وەریدەگریت'),
     deliveryFee: (iqd: string) => loc(`${iqd} للطابعة`, `${iqd} per printer`, `${iqd} بۆ هەر پرینتەرێک`),

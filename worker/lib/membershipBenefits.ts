@@ -544,6 +544,11 @@ export interface BenefitLineInput {
    * order, so the cart, every quote and the order name the same line (DECISIONS row 298).
    */
   tie_key?: string;
+  /**
+   * «مهرجان الشتاء» — a FIXED-PRICE line (the winter filament pack: 21,000 a spool, flat for everyone):
+   * no rule applies to it, it spends no rule's budget and it is credited no saving.
+   */
+  fixed_price?: boolean;
 }
 
 export interface ResolvedBenefits {
@@ -595,7 +600,7 @@ export function resolveProductBenefits(input: {
    * 100,000 between them, and the per-line figures below — which the order
    * snapshot freezes — add up to exactly that.
    */
-  const ruleOf = input.lines.map((line) =>
+  const ruleOf = input.lines.map((line) => line.fixed_price ? null :
     ruleFor(
       rules,
       status,
@@ -637,6 +642,7 @@ export function resolveProductBenefits(input: {
     })
   );
   const lines = input.lines.map((line, i) => {
+    if (line.fixed_price) return { product_id: line.product_id, ...NO_LINE_BENEFIT };
     const computed = computedOf[i]!;
     const offerSaving = offerSavingOf[i]!;
     if (computed.applied_at === 'line' && offerSaving > 0) {

@@ -101,7 +101,13 @@ export interface ShippingItem {
   };
 }
 
-export type ProductDeliveryMethod = 'standard' | 'personal';
+/**
+ * 'vip' («توصيل VIP», owner 2026-12-05; DECISIONS row 386): a checkout method of its own — the normal
+ * (standard) delivery of the order PLUS an extra (`vipExtraIqd`, the method's `price_iqd`, 8,000 by default) for
+ * full outer-package protection and extra care. It replaces the paused Personal delivery as the paid upgrade;
+ * nothing waives the extra — see the `vip` branch of `quoteShipping`.
+ */
+export type ProductDeliveryMethod = 'standard' | 'personal' | 'vip';
 
 export interface ProductDeliveryRule {
   enabled: boolean;
@@ -119,7 +125,7 @@ export interface ProductDeliveryOptions {
 export interface ShippingComponent {
   /** 'rule' is a delivery-policy group (storeDelivery.ts). 'product' and
    *  'category' are retired and stay only so old order snapshots still type. */
-  kind: 'ordinary' | 'rule' | 'product' | 'category' | 'protected' | 'printer_small' | 'printer_large' | 'carton' | 'printer_service';
+  kind: 'ordinary' | 'rule' | 'product' | 'category' | 'protected' | 'printer_small' | 'printer_large' | 'carton' | 'printer_service' | 'vip';
   /** A printer_service component: the printer's delivery class (printerServices.ts). */
   delivery_class?: string;
   /** A printer_service component: the customer's choice. */
@@ -235,7 +241,9 @@ export interface MembershipShippingDecision {
  */
 export function couponDeliveryBase(quote: Pick<ShippingQuote, 'total_iqd' | 'components'>): number {
   const personal = quote.components.reduce(
-    (n, comp) => n + (comp.kind === 'printer_service' && comp.printer_delivery === 'personal' && !comp.waived ? comp.fee_iqd : 0),
+    (n, comp) =>
+      n +
+      (((comp.kind === 'printer_service' && comp.printer_delivery === 'personal') || comp.kind === 'vip') && !comp.waived ? comp.fee_iqd : 0),
     0
   );
   return Math.max(0, quote.total_iqd - personal);
@@ -276,6 +284,8 @@ export function quoteShipping(input: {
   walletFreeDelivery?: boolean;
   /** The customer asked for the parcel to be protected. */
   protectedDelivery?: boolean;
+  /** «توصيل VIP»: the extra added on top of the normal delivery (the VIP method's own `price_iqd`). */
+  vipExtraIqd?: number;
   /**
    * THE ADMIN'S CONFIGURED FREE-DELIVERY RULE for this member, already
    * resolved (tier, date window, threshold, eligible methods) by
@@ -311,6 +321,28 @@ export function quoteShipping(input: {
   // (storeDelivery.ts). The size-class/carton tariff below is the legacy
   // no-method quote, kept for old pure callers only.
   const standardShipment = input.deliveryMethod === 'standard';
+  /**
+   * «توصيل VIP» (owner, 2026-12-05; DECISIONS row 386): an EXTRA on top of the normal delivery. The order is
+   * priced exactly as standard delivery would price it for this customer — per governorate, the printers'
+   * own Economy classes, every waiver standard delivery earns (the Winter Event's free home delivery from its
+   * minimum, a membership rule, the wallet rule) — and then ONE `vip` component of `vipExtraIqd` (8,000 by
+   * default) is added. The extra carries full outer-package protection and extra care, the same speed as
+   * standard. NOTHING takes anything off it: it is added after every waiver, the wallet never takes it
+   * (`walletTakes`), and a delivery code never reaches it (`couponDeliveryBase`).
+   */
+  if (input.deliveryMethod === 'vip') {
+    const normal = quoteShipping({ ...input, deliveryMethod: 'standard', protectedDelivery: false });
+    const extra = Math.max(0, Math.trunc(input.vipExtraIqd ?? 0));
+    if (normal.delivery_unavailable) return normal;
+    const vip: ShippingComponent = { kind: 'vip', fee_iqd: extra, waived: false, units: 1, method: 'vip', advance_required: false };
+    return {
+      ...normal,
+      components: [...normal.components, vip],
+      total_iqd: normal.total_iqd + extra,
+      total_before_waiver_iqd: normal.total_before_waiver_iqd + extra,
+      reasons: [...normal.reasons, 'VIP delivery — the extra on top of the normal delivery fee is never waived.'],
+    };
+  }
 
   const printers = { printer_small: 0, printer_large: 0 };
   let ordinaryUnits = 0;
@@ -570,7 +602,7 @@ export function quoteShipping(input: {
   const wallet = input.walletFreeDelivery === true && input.deliveryMethod !== undefined;
   // A printer's Personal delivery is a premium the customer chose: no free-delivery rule takes it (DECISIONS row 339).
   const walletTakes = (comp: ShippingComponent) =>
-    wallet && comp.kind !== 'protected' && !(comp.kind === 'printer_service' && comp.printer_delivery === 'personal');
+    wallet && comp.kind !== 'protected' && comp.kind !== 'vip' && !(comp.kind === 'printer_service' && comp.printer_delivery === 'personal');
   const waivedSum = components.reduce((n, comp) => n + (comp.waived ? comp.fee_iqd : 0), 0);
   const ceiling = (proEligible || primeEligible) && rule ? rule.max_subsidy_iqd : null;
   const cap = ceiling === null ? null : Math.max(0, Math.trunc(ceiling));

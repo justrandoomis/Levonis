@@ -20,6 +20,7 @@
 import { notFound } from '../../http';
 import { deliversToHome, getSettings } from '../../settings';
 import { normalizeHomeBanners } from '../../homeContent';
+import { activeEventFromSettings } from '../../winterEvent';
 import { resolveSiteMedia, SERVICE_SLOTS } from '../../siteMedia';
 import { PLATFORM_NAME } from '../../webManifest';
 import { POLICY_DOCUMENTS, POLICY_SECTIONS, getPolicyDocument, policySectionOf } from '../../policies';
@@ -343,8 +344,12 @@ const BANNER_SCHEMA = object(
   'A banner the owner published.'
 );
 
-export function bannerDtos(raw: unknown, slot: string, urls: PublicUrls) {
-  const list = normalizeHomeBanners(raw)[slot] ?? [];
+/**
+ * `winterActive`: whether «مهرجان الشتاء» is in force — its slides (`event: 'winter'`, DECISIONS row 386)
+ * are left out otherwise, as the storefront leaves them out.
+ */
+export function bannerDtos(raw: unknown, slot: string, urls: PublicUrls, winterActive = false) {
+  const list = (normalizeHomeBanners(raw)[slot] ?? []).filter((b) => b.event !== 'winter' || winterActive);
   return list.map((b) => ({
     image: urls.media(b.image),
     link: b.link ? (b.link.startsWith('/') ? urls.web(b.link) : /^https:\/\//i.test(b.link) ? b.link : null) : null,
@@ -377,15 +382,19 @@ const MEDIA_SCHEMA = object(
 
 async function media(req: PublicRequest) {
   const { db, urls } = req;
-  const settings = await getSettings(db, ['homeBanners', 'mainPageMedia']);
+  const settings = await getSettings(db, ['homeBanners', 'mainPageMedia', 'winterEvent']);
+  const winterActive = activeEventFromSettings(settings) !== null;
   const resolved = resolveSiteMedia(settings.mainPageMedia);
   const link = (l: string) => (!l ? null : l.startsWith('/') ? urls.web(l) : /^https:\/\//i.test(l) ? l : null);
   const serviceSlots = new Set(SERVICE_SLOTS.map((s) => s.slot));
   return {
     data: {
       logo: urls.media(SITE_LOGO),
-      hero_slides: [...bannerDtos(settings.homeBanners, 'first_banner', urls), ...bannerDtos(settings.homeBanners, 'second_banner', urls)],
-      editorial_banners: bannerDtos(settings.homeBanners, 'editorial_banners', urls),
+      hero_slides: [
+        ...bannerDtos(settings.homeBanners, 'first_banner', urls, winterActive),
+        ...bannerDtos(settings.homeBanners, 'second_banner', urls, winterActive),
+      ],
+      editorial_banners: bannerDtos(settings.homeBanners, 'editorial_banners', urls, winterActive),
       home_photos: resolved
         .filter((m) => m.group === 'home' && m.target && m.theme)
         .map((m) => ({ place: String(m.target), theme: m.theme as 'light' | 'dark', image: urls.media(m.url) }))

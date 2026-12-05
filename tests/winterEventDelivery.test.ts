@@ -199,12 +199,13 @@ test('during the event: an account whose case gates freeDelivery / codTaxExempti
   await Promise.allSettled(pending);
 });
 
-test('during the event: an ordinary (non-printer) home delivery is free too', async () => {
-  for (const [state, fee] of [['none', 5_000], ['active', 0]] as const) {
+// The free-delivery MINIMUM (owner, 2026-12-05): 100,000 by default — four PLA spools reach it, one does not.
+test('during the event: an ordinary (non-printer) home delivery is free too, from the 100,000 minimum', async () => {
+  for (const [state, qty, fee] of [['none', 4, 5_000], ['active', 4, 0], ['active', 1, 5_000]] as const) {
     const { db, raw } = setup(state);
-    cartLine(raw, 'ci1', 'buyer', 'p_pla');
+    cartLine(raw, 'ci1', 'buyer', 'p_pla', qty);
     const q = (await json(await post(appAs(db, 'buyer'), '/api/orders/quote', quoteBody('addr_b', 'cash')))).quote;
-    assert.equal(q.shipping.total_iqd, fee, state);
+    assert.equal(q.shipping.total_iqd, fee, `${state} × ${qty}`);
   }
 });
 
@@ -307,7 +308,7 @@ test('the support chat prompt: the event overrides the fee facts only while it r
   const on = activeEventFrom({ enabled: true, starts_at: iso(now - HOUR), ends_at: null, perks: DELIVERY_PERKS }, now);
   assert.ok(on);
   const facts = winterEventFacts(on).join('\n');
-  assert.match(facts, /Home delivery is free/);
+  assert.match(facts, /home delivery is free on orders whose items total 100,000 IQD or more/);
   assert.match(facts, /No cash-on-delivery collection fee/);
   assert.match(facts, /No deposit/);
   assert.ok(systemPrompt('ar', false, false, on).includes('# Winter Event (temporary)'));

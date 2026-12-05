@@ -86,6 +86,7 @@ import SummaryInfo from '../components/ui/SummaryInfo';
  */
 import { COD_TAX_BLOCK_IQD, COD_TAX_PER_BLOCK_IQD } from '../../packages/shipping/src/codTax';
 import { WINTER_EVENT_TEXT } from '../../packages/pricing/src/winterEventText';
+import { WINTER_FREE, WinterFreeDeliveryBar, WinterWaived } from '../components/winter/WinterStrike';
 import { formatMoney } from '../lib/money';
 import { chooseDeliveryMethod } from '../../packages/shipping/src/printerDeliveryPolicy';
 /**
@@ -158,7 +159,7 @@ interface ShippingQuoteDto {
     advance_required: boolean;
     product_id?: string;
     product_name?: string;
-    delivery_method?: 'standard' | 'personal';
+    delivery_method?: 'standard' | 'personal' | 'vip';
     quantity_step?: number;
     /** «إدارة التوصيل» group components: the group's name and how it charges. */
     rule_name?: { ar: string; en: string; ckb: string };
@@ -386,12 +387,22 @@ interface CheckoutQuoteDto {
    *  pre-order it is — nothing is collected at the door. */
   prepaid_by_wallet?: boolean;
   /** Informational notes — never part of any total. */
-  notes?: { printer_home_delivery_iqd: number | null };
+  notes?: { printer_home_delivery_iqd: number | null; printer_home_delivery_waived_iqd?: number | null };
   /**
    * «مهرجان الشتاء» (DECISIONS row 386) as the server priced THIS quote with it — null with no event,
    * absent on an older server. The labels below read it; the amounts are the quote's own.
    */
-  winter_event?: { active: true; starts_at: string; ends_at: string | null; perks: Record<string, boolean> } | null;
+  winter_event?: {
+    active: true;
+    starts_at: string;
+    ends_at: string | null;
+    perks: Record<string, boolean>;
+    /** The free-delivery minimum (owner, 2026-12-05) and this order against it — the server's own figures. */
+    free_delivery_min_iqd?: number;
+    free_delivery_basis_iqd?: number;
+    free_delivery_applies?: boolean;
+    free_delivery_short_iqd?: number;
+  } | null;
   /** Every configured delivery method priced for THIS cart by the server —
    *  so a card can print a true fee before anything is selected.
    *  `fee_iqd: null` + `available: false` = the cart cannot use that method. */
@@ -1116,6 +1127,9 @@ export default function Checkout() {
     if (method.id === 'pickup') return true;
     // Phase 7 follow-up: a method the server answers as paused for a serviced printer is never a card to choose.
     if (quote?.delivery_method_fees?.some((fee) => fee.id === method.id && fee.reason === 'printer_personal_paused')) return false;
+    // «توصيل VIP» (DECISIONS row 386) goes wherever standard delivery goes: a product the store does not deliver
+    // by courier is not delivered by VIP either. The server repeats this at the door.
+    if (method.id === 'vip') return items.every((item) => item.delivery_availability?.standard !== false);
     if (method.id !== 'standard' && method.id !== 'personal') {
       return !items.some((item) => item.delivery_availability !== undefined);
     }
@@ -1327,6 +1341,7 @@ export default function Checkout() {
       case 'Wallet': return <Wallet className={className} strokeWidth={1.5} />;
       case 'Banknote': return <Banknote className={className} strokeWidth={1.5} />;
       case 'CalendarClock': return <CalendarClock className={className} strokeWidth={1.5} />;
+      case 'Sparkles': return <Sparkles className={className} strokeWidth={1.5} />;
       default: return <CheckCircle2 className={className} strokeWidth={1.5} />;
     }
   };
@@ -3581,6 +3596,12 @@ export default function Checkout() {
               value={
                 quoteLoading ? (
                   <span className="text-text-muted font-light text-xs">{S.quoteLoading}</span>
+                ) : shippingIqd === 0 && quote?.shipping.waiver_source === 'promotion' && quote.winter_event && quote.shipping.total_before_waiver_iqd > 0 ? (
+                  // «مهرجان الشتاء»: the normal fee struck in ice, then «مجاني» (owner, 2026-12-05).
+                  <WinterWaived amount={money(quote.shipping.total_before_waiver_iqd)} free={WINTER_FREE[lang === 'en' ? 'en' : lang === 'ckb' ? 'ckb' : 'ar']} />
+                ) : quote?.shipping.waiver_source === 'promotion' && quote.winter_event && quote.shipping.total_before_waiver_iqd > shippingIqd ? (
+                  // VIP during the event: the normal part is free, the VIP extra is still paid — struck total, then the extra.
+                  <WinterWaived amount={money(quote.shipping.total_before_waiver_iqd)} free={money(shippingIqd)} />
                 ) : shippingIqd === 0 ? (
                   <span className="text-emerald-400 font-normal">
                     {shippingWaived && quote && quote.shipping.total_before_waiver_iqd > 0 && (
@@ -3643,6 +3664,18 @@ export default function Checkout() {
                       {loc(WINTER_EVENT_TEXT.freeDelivery.ar, WINTER_EVENT_TEXT.freeDelivery.en, WINTER_EVENT_TEXT.freeDelivery.ckb)}
                     </p>
                   ) : null}
+                  {/* The event's free delivery has a minimum (owner, 2026-12-05): the server's figures, filling toward it. */}
+                  {quote?.winter_event?.perks.freeHomeDelivery && quote.winter_event.free_delivery_min_iqd !== undefined && !quoteLoading &&
+                  !quote.is_pickup ? (
+                    <div className="mt-2" data-checkout-winter-min>
+                      <WinterFreeDeliveryBar
+                        basis={quote.winter_event.free_delivery_basis_iqd ?? 0}
+                        min={quote.winter_event.free_delivery_min_iqd}
+                        lang={lang === 'en' ? 'en' : lang === 'ckb' ? 'ckb' : 'ar'}
+                        money={money}
+                      />
+                    </div>
+                  ) : null}
                 </>
               }
             >
@@ -3663,6 +3696,8 @@ export default function Checkout() {
                       carton: ['كرتونة كمية إضافية', 'Extra quantity carton', 'کارتۆنی بڕی زیادە'],
                       product: ['توصيل حسب المنتج', 'Product delivery', 'گەیاندن بەپێی بەرهەم'],
                       rule: ['توصيل حسب قاعدة التوصيل', 'Delivery rule', 'گەیاندن بەپێی یاسای گەیاندن'],
+                      // «توصيل VIP» (owner, 2026-12-05): the extra on top of the normal delivery lines above it.
+                      vip: ['إضافة توصيل VIP', 'VIP delivery extra', 'زیادەی گەیاندنی VIP'],
                     };
                     const name: [string, string, string] = component.rule_name
                       ? [component.rule_name.ar, component.rule_name.en, component.rule_name.ckb]
@@ -3827,9 +3862,16 @@ export default function Checkout() {
             {/* «مهرجان الشتاء» — noCourierTax (DECISIONS row 386): the event waived the courier's tax on this cash
                 order. Nothing is charged, so no tax row is drawn above; one quiet line says why it is absent. */}
             {!showCodExemption && codTaxExemption > 0 && benefits?.cod_tax?.exemption_source === 'winter_event' && !quoteLoading && (
-              <p className="text-[11.5px] leading-relaxed text-emerald-400" data-checkout-winter-cod-tax>
-                {loc(WINTER_EVENT_TEXT.noCourierTax.ar, WINTER_EVENT_TEXT.noCourierTax.en, WINTER_EVENT_TEXT.noCourierTax.ckb)}
-              </p>
+              <div className="space-y-1" data-checkout-winter-cod-tax>
+                {/* The waived tax, struck in ice, then «مجاني» (owner, 2026-12-05). */}
+                <div className="flex justify-between items-center gap-3">
+                  <span className="font-light text-text-secondary">{loc('ضريبة شركة التوصيل', 'Delivery company tax', 'باجی کۆمپانیای گەیاندن')}</span>
+                  <WinterWaived amount={money(codTaxExemption)} free={WINTER_FREE[lang === 'en' ? 'en' : lang === 'ckb' ? 'ckb' : 'ar']} />
+                </div>
+                <p className="text-[11.5px] leading-relaxed text-emerald-400">
+                  {loc(WINTER_EVENT_TEXT.noCourierTax.ar, WINTER_EVENT_TEXT.noCourierTax.en, WINTER_EVENT_TEXT.noCourierTax.ckb)}
+                </p>
+              </div>
             )}
 
             {/*
@@ -3950,6 +3992,14 @@ export default function Checkout() {
                   </span>
                 )}
               </Note>
+            )}
+
+            {/* «مهرجان الشتاء» — noPrinterAdvance: where the deposit note was, the deposit struck in ice, then «مجاني». */}
+            {(quote?.notes?.printer_home_delivery_waived_iqd ?? 0) > 0 && summaryLines.some((l) => l.isPrinter) && (
+              <div className="flex justify-between items-center gap-3 text-xs" data-checkout-winter-deposit>
+                <span className="font-light text-text-secondary">{loc('عربون توصيل الطابعة', 'Printer delivery deposit', 'پێشەکیی گەیاندنی پرینتەر')}</span>
+                <WinterWaived amount={money(quote?.notes?.printer_home_delivery_waived_iqd ?? 0)} free={WINTER_FREE[lang === 'en' ? 'en' : lang === 'ckb' ? 'ckb' : 'ar']} />
+              </div>
             )}
 
             {shippingNeedsConfig && (

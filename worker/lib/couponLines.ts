@@ -133,6 +133,11 @@ export interface CouponLineSource {
   is_component: boolean;
   /** A gift line pays nothing and takes no promotion. */
   is_gift: boolean;
+  /**
+   * «مهرجان الشتاء» — a winter filament pack line (owner, 2026-12-05; DECISIONS row 386): its 21,000 a spool is
+   * fixed, so NO coupon takes anything off it — not even a code marked as stacking with other discounts.
+   */
+  is_fixed_price?: boolean;
   /** The membership saving still to come off this whole line (applied at the line). */
   member_line_discount_iqd: number;
   /** A membership price, an offer window or a bundle saving already discounted it. */
@@ -159,7 +164,7 @@ export function couponLinesOf(
 ): CouponLine[] {
   const out: CouponLine[] = [];
   for (const l of lines) {
-    if (l.is_gift || l.is_component) continue;
+    if (l.is_gift || l.is_component || l.is_fixed_price) continue;
     const qty = whole(l.qty);
     const applied = whole(l.applied_iqd);
     if (qty <= 0 || applied <= 0) continue;

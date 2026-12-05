@@ -7,12 +7,14 @@
  * with a date attached (the seven-day hold, then settlement), the second is
  * a payment that already happened.
  */
+import type { ReactNode } from 'react';
 import { Coins, Clock, CheckCircle2, Ban } from 'lucide-react';
 import { orderItemUsdBase, type ApiOrder, type ApiOrderItem, type OrderFinancial } from '../../lib/api';
 import { useLanguage } from '../../LanguageContext';
 import { asLang, formatDate } from './format';
 import { couponPoolLabel } from '../../../packages/contracts/src/couponPool';
 import { useMoney } from '../../CurrencyContext';
+import { WINTER_FREE, WinterWaived } from '../winter/WinterStrike';
 
 const STRINGS = {
   ar: {
@@ -132,7 +134,7 @@ export function feeKindsOf(items: ApiOrderItem[] | undefined): FeeKind[] {
   return (['direct', 'transport', 'warranty'] as FeeKind[]).filter((k) => kinds.has(k));
 }
 
-function Row({ label, value, strong = false, muted = false, negative = false }: { label: string; value: string; strong?: boolean; muted?: boolean; negative?: boolean }) {
+function Row({ label, value, strong = false, muted = false, negative = false }: { label: string; value: ReactNode; strong?: boolean; muted?: boolean; negative?: boolean }) {
   return (
     <div className="flex items-baseline justify-between gap-3 py-1.5">
       <dt className={`text-[13px] min-w-0 ${strong ? 'text-text-primary font-bold' : muted ? 'text-text-muted' : 'text-text-secondary'}`}>{label}</dt>
@@ -187,9 +189,21 @@ export default function PaymentBreakdown({ order, financial }: { order: ApiOrder
         {f.points_value_iqd > 0 && <Row label={`${s.pointsUsed} (${f.points_used})`} value={money(f.points_value_iqd)} negative />}
         <Row
           label={s.shipping}
-          value={f.shipping_iqd === 0 ? (f.delivery_waived ? `${s.free} · ${s.waived}` : s.free) : money(f.shipping_iqd)}
+          value={
+            (f.winter_waived?.delivery_iqd ?? 0) > 0 ? (
+              // «مهرجان الشتاء»: the normal fee struck in ice, then «مجاني» — or, on VIP, the extra still paid.
+              <WinterWaived amount={money(f.winter_waived?.delivery_iqd ?? 0)} free={f.shipping_iqd === 0 ? WINTER_FREE[asLang(lang)] : money(f.shipping_iqd)} />
+            ) : f.shipping_iqd === 0 ? (
+              f.delivery_waived ? `${s.free} · ${s.waived}` : s.free
+            ) : (
+              money(f.shipping_iqd)
+            )
+          }
         />
         {f.cod_tax_iqd > 0 && <Row label={s.codTax} value={money(f.cod_tax_iqd)} />}
+        {f.cod_tax_iqd === 0 && (f.winter_waived?.cod_tax_iqd ?? 0) > 0 && (
+          <Row label={s.codTax} value={<WinterWaived amount={money(f.winter_waived?.cod_tax_iqd ?? 0)} free={WINTER_FREE[asLang(lang)]} />} />
+        )}
         {/* A customer-approved price change (0140): a line of its own, so the
             rows above still add up to the total. */}
         {(f.price_adjustment_iqd ?? 0) > 0 && <Row label={s.priceAdjustment} value={`+ ${money(f.price_adjustment_iqd ?? 0)}`} />}

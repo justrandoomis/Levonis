@@ -23,6 +23,9 @@ const cases: Array<[string, unknown]> = [
   ['no start → the first start', { enabled: true, perks: { freeHomeDelivery: 'yes' } }],
   ['stored as a JSON string', JSON.stringify({ enabled: true, starts_at: '2026-12-06T21:00:00Z', ends_at: null, perks: { pauseMemberships: false } })],
   ['enabled not exactly true', { enabled: 'true', starts_at: START }],
+  // The free-delivery minimum (owner, 2026-12-05): served as edited, or as the 100,000 default when absent/broken.
+  ['an edited free-delivery minimum', { enabled: true, starts_at: START, ends_at: null, perks: {}, freeDeliveryMinIqd: 150_000 }],
+  ['a broken minimum reads as the default', { enabled: true, starts_at: START, ends_at: null, perks: {}, freeDeliveryMinIqd: -1 }],
 ];
 const instants = ['2026-12-06T20:59:59.999Z', START, '2026-12-20T10:00:00.000Z', '2027-01-01T00:00:00.000Z', '2027-06-01T00:00:00.000Z'];
 
@@ -44,5 +47,6 @@ test('the window: before the start nothing, from the start everything, at the en
   const v = normalizeWinterEvent({ enabled: true, starts_at: START, ends_at: '2027-01-01T00:00:00.000Z', perks: {} });
   assert.equal(judgeWinterEvent(v, at('2026-12-06T20:59:59.999Z')), null);
   assert.equal(judgeWinterEvent(v, at(START))?.perks.freeHomeDelivery, true);
+  assert.equal(judgeWinterEvent(v, at(START))?.freeDeliveryMinIqd, 100_000, 'the threshold is the served value');
   assert.equal(judgeWinterEvent(v, at('2027-01-01T00:00:00.000Z')), null);
 });

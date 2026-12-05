@@ -276,7 +276,7 @@ test('deliversToHome: an explicit flag wins, and absent it the existing id test 
 test('the three seeded methods carry the flag, and the policy is public because Checkout needs it before an order exists', () => {
   const byId = new Map(SETTING_DEFAULTS.checkoutDeliveryMethods.map((m) => [m.id, m]));
   assert.equal(byId.get('standard')?.home_delivery, true);
-  assert.equal(byId.get('personal')?.home_delivery, true);
+  assert.equal(byId.get('vip')?.home_delivery, true, '«توصيل VIP» replaced Personal (DECISIONS row 386)');
   assert.equal(byId.get('pickup')?.home_delivery, false);
   assert.ok(PUBLIC_SETTING_KEYS.includes('deliveryDayPolicy'), 'the picker is drawn before there is an order to read it off');
 });

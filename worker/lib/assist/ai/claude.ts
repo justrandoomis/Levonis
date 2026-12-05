@@ -199,7 +199,9 @@ export function winterEventFacts(ev: ActiveWinterEvent | null | undefined): stri
     `- «مهرجان الشتاء» (Winter Event) is running now${ev.ends_at ? ` until ${ev.ends_at.slice(0, 10)}` : ''}. These lines OVERRIDE the shop facts above while it runs:`,
   ];
   if (eventPerk(ev, 'freeHomeDelivery'))
-    lines.push('- Home delivery is free for every order (the standard delivery fee is waived). Do not quote the delivery fees above. A special personal courier for a printer, if chosen, is still charged.');
+    lines.push(
+      `- Standard home delivery is free on orders whose items total ${ev.freeDeliveryMinIqd.toLocaleString('en-US')} IQD or more (after sale prices and discounts, before delivery). Below that, the normal delivery fee applies. VIP delivery (توصيل VIP) is the normal delivery plus a fixed VIP extra (full outer-package protection and extra care, same speed): when the normal part is free, the VIP extra is still paid; nothing takes anything off the extra.`
+    );
   if (eventPerk(ev, 'noCourierTax')) lines.push('- No cash-on-delivery collection fee (courier tax) is added during the event.');
   if (eventPerk(ev, 'noPrinterAdvance')) lines.push('- No deposit (عربون) is needed for printer home delivery during the event; do not mention the 50,000 IQD advance.');
   lines.push('- The checkout screen stays the final reference for every amount.');

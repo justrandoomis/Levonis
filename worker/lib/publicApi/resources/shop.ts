@@ -17,6 +17,7 @@ import { listing } from '../../listing';
 import { notFound } from '../../http';
 import { catalogIndexFor } from '../../catalogPresentation';
 import { getSettings } from '../../settings';
+import { activeEventFromSettings } from '../../winterEvent';
 import { homeCategoryTree } from '../../catalogMembership';
 import { featuredIds, flashDealIds } from '../../homeShelves';
 import { loadCompositionBySlug, displayOverride, type ResolvedBundle } from '../../bundleRead';
@@ -129,7 +130,7 @@ async function home(req: PublicRequest) {
   const { db, urls } = req;
   const ctx = pricingCtxForUser(db, null);
   const [settings, tree, idx, latest, flashIds, featIds] = await Promise.all([
-    getSettings(db, ['homeSections', 'homeBanners', 'homeAds']),
+    getSettings(db, ['homeSections', 'homeBanners', 'homeAds', 'winterEvent']),
     homeCategoryTree(db),
     catalogIndexFor(db).catch(() => null),
     listCatalogProducts(db, { limit: '12', offset: '0' }, ctx),
@@ -138,6 +139,8 @@ async function home(req: PublicRequest) {
   ]);
   const sectionsSetting = Array.isArray(settings.homeSections) ? (settings.homeSections as Rec[]) : [];
   const hidden = new Set(sectionsSetting.filter((s) => s && s.isVisible === false).map((s) => String(s.id)));
+  // «مهرجان الشتاء» slides only while the event is in force (DECISIONS row 386).
+  const winterActive = activeEventFromSettings(settings) !== null;
   const pathOf = (id: string, slug: string) => (idx?.byId.has(id) ? idx.path(id) : `/categories/${slug}`);
   const pictures = (n: { image_url?: string; light_image_url?: string; mobile_image_url?: string; light_mobile_image_url?: string }) => ({
     card: {
@@ -157,8 +160,8 @@ async function home(req: PublicRequest) {
         .filter((s) => s && typeof s.id === 'string')
         .map((s) => ({ key: String(s.id), title: localized(s.titleAr, s.titleEn, ''), visible: s.isVisible !== false })),
       hero_slides: [
-        ...(hidden.has('first_banner') ? [] : bannerDtos(settings.homeBanners, 'first_banner', urls)),
-        ...(hidden.has('second_banner') ? [] : bannerDtos(settings.homeBanners, 'second_banner', urls)),
+        ...(hidden.has('first_banner') ? [] : bannerDtos(settings.homeBanners, 'first_banner', urls, winterActive)),
+        ...(hidden.has('second_banner') ? [] : bannerDtos(settings.homeBanners, 'second_banner', urls, winterActive)),
       ],
       ticker: hidden.has('ads_panel') ? [] : ads.map((a) => (typeof a.text === 'string' ? a.text.trim() : '')).filter(Boolean),
       sections: tree.map((n) => ({
@@ -180,7 +183,7 @@ async function home(req: PublicRequest) {
       latest_products: latestCards.map((card) => productCardDto(card, latest.rows.get(String(card.id)), { urls, idx, brands })),
       flash_deals: flash,
       featured_products: featured,
-      editorial_banners: hidden.has('editorial_banners') ? [] : bannerDtos(settings.homeBanners, 'editorial_banners', urls),
+      editorial_banners: hidden.has('editorial_banners') ? [] : bannerDtos(settings.homeBanners, 'editorial_banners', urls, winterActive),
     },
     web: urls.web('/'),
   };

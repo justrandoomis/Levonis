@@ -562,43 +562,51 @@ test('an eligible PRO checkout finances with BNPL and freezes the 12-hour fulfil
       VALUES ('pro','approved',300000,'boss');
   `);
   cartLine(raw, 'ci_pro_bnpl', 'pro', 'p_a1', '');
+  // The PRO 12-hour rule is unchanged (DECISIONS row 386): it covers the methods the owner lists. The shipped list
+  // names Personal, which «توصيل VIP» replaced at checkout, so this test lists VIP the way the owner would.
+  raw.prepare(`INSERT OR REPLACE INTO admin_settings (key, value) VALUES ('proPriorityDelivery', ?)`).run(
+    JSON.stringify({ enabled: true, max_hours: 12, delivery_method_ids: ['vip'], shipping_types: ['direct'], governorates: [] })
+  );
   const pro = appAs(db, 'pro');
   const quote = (await json(await post(
     pro,
     '/api/orders/quote',
-    quoteBody('addr_p', 'bnpl', { deliveryMethodId: 'personal' })
+    quoteBody('addr_p', 'bnpl', { deliveryMethodId: 'vip' })
   ))).quote;
   assert.deepEqual(quote.allowed_payment_methods, ['wallet', 'cash', 'bnpl', 'gini']);
   assert.equal(quote.bnpl.eligible, true);
-  assert.equal(quote.bnpl.financed_iqd, 150_000);
+  assert.equal(quote.bnpl.financed_iqd, 158_000);
   assert.equal(quote.due_on_delivery_iqd, 0);
-  assert.equal(quote.shipping.total_iqd, 0, 'eligible PRO delivery is waived at the approved address');
+  // «توصيل VIP» (DECISIONS row 386): its normal part is freed by the PRO rule as standard delivery would be; the
+  // 8,000 extra is never waived (owner, 2026-12-05).
+  assert.equal(quote.shipping.total_iqd, 8_000, 'VIP: the normal part free for this PRO member, the 8,000 extra paid');
+  assert.equal(quote.shipping.components.find((c: { kind: string }) => c.kind === 'vip').waived, false);
   assert.equal(quote.priority_delivery.eligible, true);
   assert.equal(quote.priority_delivery.max_hours, 12);
 
   const placed = await json(await post(
     pro,
     '/api/orders',
-    orderBody('addr_p', 'bnpl', { deliveryMethodId: 'personal' })
+    orderBody('addr_p', 'bnpl', { deliveryMethodId: 'vip' })
   ));
   assert.equal(placed.success, true, JSON.stringify(placed));
   assert.equal(placed.order.payment_method_id, 'bnpl');
   assert.equal(placed.order.fulfillment_service, 'pro_priority_12h');
   assert.equal(placed.order.priority, 1);
   assert.ok(placed.order.priority_due_at);
-  assert.equal(placed.order.bnpl_due_iqd, 150_000);
+  assert.equal(placed.order.bnpl_due_iqd, 158_000);
   assert.ok(placed.order.bnpl_due_at);
   assert.equal(placed.order.due_on_delivery_iqd, 0);
   assert.equal(placed.order.financial.payment_state, 'bnpl_due');
   assert.equal(
     (raw.prepare("SELECT amount_iqd FROM bnpl_ledger WHERE order_id=? AND kind='charge'").get(placed.order.id) as { amount_iqd: number }).amount_iqd,
-    150_000
+    158_000
   );
   const stored = raw.prepare('SELECT fulfillment_service, priority_due_at, bnpl_due_iqd FROM orders WHERE id=?')
     .get(placed.order.id) as { fulfillment_service: string; priority_due_at: string; bnpl_due_iqd: number };
   assert.equal(stored.fulfillment_service, 'pro_priority_12h');
   assert.ok(stored.priority_due_at);
-  assert.equal(stored.bnpl_due_iqd, 150_000);
+  assert.equal(stored.bnpl_due_iqd, 158_000);
   await Promise.allSettled(pending);
 });
 

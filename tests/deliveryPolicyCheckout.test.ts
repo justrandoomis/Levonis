@@ -61,9 +61,10 @@ test('a stopped governorate refuses standard in three languages; pickup still wo
   raw.close();
 });
 
-test('the door holds for EVERY home-delivery method: personal cannot reach a stopped governorate or a «لا يُوصَّل» product', async () => {
+// «توصيل VIP» replaced Personal (DECISIONS row 386): the other home-delivery method the door must hold for.
+test('the door holds for EVERY home-delivery method: VIP cannot reach a stopped governorate or a «لا يُوصَّل» product', async () => {
   const stoppedGov = fixture({ governorate: 'anbar', policy: (p) => (p.governorates = { anbar: { stopped: true } }) });
-  const viaPersonal = await post(stoppedGov.app, '/api/orders', order({ ...stoppedGov.body, deliveryMethodId: 'personal' }));
+  const viaPersonal = await post(stoppedGov.app, '/api/orders', order({ ...stoppedGov.body, deliveryMethodId: 'vip' }));
   assert.equal(viaPersonal.status, 400);
   assert.equal((await json(viaPersonal)).code, 'DELIVERY_GOVERNORATE_STOPPED');
   assert.equal(row(stoppedGov.raw, 'SELECT COUNT(*) AS n FROM orders')?.n, 0);
@@ -75,12 +76,12 @@ test('the door holds for EVERY home-delivery method: personal cannot reach a sto
         { id: 'g_stopped', name: { ar: 'لا يُوصَّل', en: 'Not delivered', ckb: 'ناگەیەندرێت' }, enabled: true, mode: 'stopped', fee_iqd: 0, block_size: 1, catalog_ids: [], product_ids: ['spool'] },
       ]),
   });
-  const refused = await post(stoppedProduct.app, '/api/orders/quote', { ...stoppedProduct.body, deliveryMethodId: 'personal' });
+  const refused = await post(stoppedProduct.app, '/api/orders/quote', { ...stoppedProduct.body, deliveryMethodId: 'vip' });
   assert.equal(refused.status, 400);
   const r = await json(refused);
   assert.equal(r.code, 'DELIVERY_METHOD_UNAVAILABLE');
   assert.deepEqual(r.details?.unavailable_product_ids, ['spool']);
-  assert.equal(r.details?.delivery_method_id, 'personal');
+  assert.equal(r.details?.delivery_method_id, 'vip');
   stoppedProduct.raw.close();
 });
 

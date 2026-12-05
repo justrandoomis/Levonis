@@ -45,6 +45,11 @@ const PERK_LABEL: Record<WinterEventPerk, [string, string, string]> = {
   noCourierTax: ['لا ضريبة شركة التوصيل', 'No courier tax', 'هیچ باجی کۆمپانیای گەیاندن نییە'],
   noPrinterAdvance: ['لا عربون 50,000 للطابعات ولا مقدّم أجور توصيلها', 'No 50,000 printer advance and no printer delivery-fee advance', 'هیچ پێشەکیی 50,000 بۆ چاپکەر و هیچ پێشەکیی کرێی گەیاندنی نییە'],
   noFilamentLimit: ['لا حد شهري للفلامنت', 'No monthly filament limit', 'هیچ سنووری مانگانەی فیلامێنت نییە'],
+  winterFilamentPack: [
+    'باقة فلامنت الشتاء: مع أي طابعة بكرات eSUN PLA+ ‏1 كغم (1 أو 4) بسعر 21,000 للبكرة، ولون لكل بكرة',
+    'Winter filament pack: eSUN PLA+ 1 kg spools (1 or 4) with any printer at 21,000 a spool, a colour per spool',
+    'پاکێجی فیلامێنتی زستان: لەگەڵ هەر پرینتەرێک ڕۆڵی eSUN PLA+ ‏1 کگم (1 یان 4) بە 21,000 بۆ هەر ڕۆڵێک، ڕەنگێک بۆ هەر ڕۆڵێک',
+  ],
   pauseMemberships: [
     'إيقاف كل الاشتراكات وتجميد أيام المشتركين حتى نهاية المهرجان',
     'Pause every membership and freeze members’ days until the event ends',
@@ -62,6 +67,8 @@ export default function WinterEventCard() {
     starts: toBaghdadInput(WINTER_EVENT_DEFAULT.starts_at),
     ends: '',
     perks: { ...WINTER_EVENT_DEFAULT.perks },
+    // The free-delivery minimum (owner, 2026-12-05), as typed — validated on save.
+    minIqd: String(WINTER_EVENT_DEFAULT.freeDeliveryMinIqd),
   }));
   const [state, setState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [error, setError] = useState<string | null>(null);
@@ -69,7 +76,13 @@ export default function WinterEventCard() {
   const adopt = useCallback((v: View) => {
     const cfg = normalizeWinterEvent(v.config);
     setView({ ...v, config: cfg });
-    setForm({ enabled: cfg.enabled, starts: toBaghdadInput(cfg.starts_at), ends: toBaghdadInput(cfg.ends_at), perks: { ...cfg.perks } });
+    setForm({
+      enabled: cfg.enabled,
+      starts: toBaghdadInput(cfg.starts_at),
+      ends: toBaghdadInput(cfg.ends_at),
+      perks: { ...cfg.perks },
+      minIqd: String(cfg.freeDeliveryMinIqd),
+    });
   }, []);
 
   useEffect(() => {
@@ -97,11 +110,23 @@ export default function WinterEventCard() {
       setError(loc('اكتب تاريخ بداية صحيحًا (والنهاية إن وُجدت).', 'Enter a valid start (and end, if any).', 'بەروارێکی دروستی دەستپێک بنووسە (و کۆتایی ئەگەر هەبێت).'));
       return;
     }
+    const minIqd = Number(form.minIqd.replace(/[,\s]/g, ''));
+    if (!Number.isInteger(minIqd) || minIqd < 0 || minIqd > 100_000_000) {
+      setState('error');
+      setError(
+        loc(
+          'الحد الأدنى للتوصيل المجاني رقم صحيح من 0 إلى 100,000,000 د.ع.',
+          'The free-delivery minimum is a whole number of IQD from 0 to 100,000,000.',
+          'کەمترین بڕ بۆ گەیاندنی بێبەرامبەر ژمارەیەکی تەواوە لە 0 تا 100,000,000 د.ع.'
+        )
+      );
+      return;
+    }
     setState('saving');
     setError(null);
     try {
       const r = await api.put<View>('/api/memberships/admin/winter-event', {
-        value: { enabled: form.enabled, starts_at: starts, ends_at: ends, perks: form.perks },
+        value: { enabled: form.enabled, starts_at: starts, ends_at: ends, perks: form.perks, freeDeliveryMinIqd: minIqd },
       });
       adopt(r);
       setState('saved');
@@ -157,6 +182,17 @@ export default function WinterEventCard() {
             onChange={(e) => edit({ ends: e.target.value })} data-winter-event-ends />
         </label>
       </div>
+      <label className="block space-y-2 mb-4">
+        <span className="block text-sm font-bold text-text-secondary">
+          {loc(
+            'الحد الأدنى للتوصيل المجاني (د.ع) — قيمة المنتجات بعد الخصومات وقبل التوصيل',
+            'Free-delivery minimum (IQD) — the items after discounts, before delivery',
+            'کەمترین بڕ بۆ گەیاندنی بێبەرامبەر (د.ع) — نرخی بەرهەمەکان دوای داشکاندن و پێش گەیاندن'
+          )}
+        </span>
+        <input className="lv-input tabular-nums disabled:opacity-50" type="text" inputMode="numeric" dir="ltr" value={form.minIqd} disabled={disabled}
+          onChange={(e) => edit({ minIqd: e.target.value })} data-winter-event-min />
+      </label>
       <fieldset className="space-y-2" disabled={disabled}>
         <legend className="text-sm font-bold text-text-secondary mb-1">{loc('المزايا', 'Perks', 'تایبەتمەندییەکان')}</legend>
         {WINTER_EVENT_PERKS.map((perk) => (

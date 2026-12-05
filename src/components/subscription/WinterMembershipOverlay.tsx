@@ -16,7 +16,8 @@
  */
 import { Sparkles } from 'lucide-react';
 import { useLanguage } from '../../LanguageContext';
-import { WINTER_EVENT_TEXT } from '../../../packages/pricing/src/winterEventText';
+import { WINTER_EVENT_TEXT, withFreeDeliveryMin } from '../../../packages/pricing/src/winterEventText';
+import { useWinterEvent } from '../../hooks/useWinterEvent';
 import { daysKeptLabel } from './tierMeta';
 import type { PausedMembership } from './types';
 
@@ -29,6 +30,8 @@ export function WinterMembershipOverlay({ paused = null }: WinterMembershipOverl
   const { loc, lang } = useLanguage();
   const say = (t: { ar: string; en: string; ckb: string }) => loc(t.ar, t.en, t.ckb);
   const frozenDays = paused?.reason === 'winter_event' ? paused.remaining_days : null;
+  // The free-delivery minimum the message names is the served one (DECISIONS row 386, round 2).
+  const minIqd = useWinterEvent()?.freeDeliveryMinIqd;
   return (
     <div className="pointer-events-none absolute inset-0 z-20 flex items-start justify-center px-4 pt-16 sm:pt-32">
       <section
@@ -43,7 +46,7 @@ export function WinterMembershipOverlay({ paused = null }: WinterMembershipOverl
         </div>
         <p className="text-[12px] font-bold uppercase tracking-wide text-text-muted">{say(WINTER_EVENT_TEXT.name)}</p>
         <h2 id="winter-membership-title" className="mt-2 text-[1.2rem] sm:text-[1.45rem] font-extrabold leading-snug text-text-primary">
-          {say(WINTER_EVENT_TEXT.overlayMessage)}
+          {withFreeDeliveryMin(say(WINTER_EVENT_TEXT.overlayMessage), minIqd)}
         </h2>
         <p className="mt-3 text-[13.5px] leading-relaxed text-text-secondary">{say(WINTER_EVENT_TEXT.membershipsPaused)}</p>
         {frozenDays !== null && (

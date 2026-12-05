@@ -133,7 +133,7 @@ export const S = {
   pvLive: ['دورة مباشرة', 'Live course', 'خولی ڕاستەوخۆ'],
   pvDelivery: ['التوصيل', 'Delivery', 'گەیاندن'],
   pvEconomy: ['اقتصادي', 'Economy', 'ئابووری'],
-  pvPersonal: ['شخصي', 'Personal', 'تایبەت'],
+  pvPersonal: ['VIP', 'VIP', 'VIP'],
   pvPackages: ['الباقات الجاهزة', 'Ready packages', 'پاکێجە ئامادەکراوەکان'],
   pvJust: ['الطابعة فقط', 'Printer only', 'تەنها پرینتەر'],
   pvMembership: ['العضوية مع الطابعة', 'Membership with the printer', 'ئەندامێتی لەگەڵ پرینتەر'],
@@ -218,7 +218,9 @@ export const S = {
     'کاتێک چالاکە: پرسیاری «پرینتەرەکە چۆن دەگاتە دەستت؟» لە پەڕەی بەرهەم و لە «خۆم ڕێکی دەخەم» نامێنێت. لە تەواوکردنی داواکاریدا: «گەیاندن بۆ ماڵەوە» بە نرخی «ئابووری»ی پۆلی پرینتەرەکە هەژمار دەکرێت، و «وەرگرتن لە فرۆشگا» کرێی گەیاندنی نییە. کاتێک ڕاگیراوە: کڕیار وەک پێشوو لە پەڕەی بەرهەم گەیاندن هەڵدەبژێرێت.',
   ],
   chooseAtOn: ['يُحدَّد عند إتمام الطلب', 'Decided at checkout', 'لە تەواوکردنی داواکاری دیاری دەکرێت'],
-  personalSwitch: ['التوصيل الشخصي (الوسيط) معروض للزبائن', 'Personal delivery (Al-Waseet) is offered to customers', 'گەیاندنی تایبەت (ئەلوەسیت) بۆ کڕیاران پێشکەش دەکرێت'],
+  // «توصيل VIP» (DECISIONS row 386): the old per-printer Personal prices, named VIP. The checkout's own VIP
+  // method (one flat fee per order) is priced in store settings → delivery methods.
+  personalSwitch: ['توصيل VIP بأسعار الطابعة (الشخصي سابقاً) معروض للزبائن', 'Per-printer VIP delivery (formerly Personal) is offered to customers', 'گەیاندنی VIP بە نرخی پرینتەر (پێشتر تایبەت) بۆ کڕیاران پێشکەش دەکرێت'],
   personalHint: [
     'عند الإيقاف: لا يُعرض «شخصي» للزبون في أي مكان، ومن كان قد اختاره في سلته يُحسب له «اقتصادي» دون رفض، ولا يشمله خصم PRO. أسعار «شخصي» تبقى محفوظة هنا وتعود كما هي عند إعادة التفعيل.',
     'Off: Personal is shown to customers nowhere, a cart that already chose it is charged Economy without being refused, and the PRO discount does not cover it. The Personal prices stay stored here and return as they are when you switch it back on.',

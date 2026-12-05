@@ -42,6 +42,16 @@ type PhaseTwoLine = { id: string; kit?: { printer_item_id: string; kit_id: strin
  * The printer line a KIT OR ADD-ON line is packed with (row 364). It used to read the kit only, so an
  * add-on — «تُغلَّف معها» — was listed as a separate line a packer could put in another box.
  */
+/**
+ * The kit group's caption: «مهرجان الشتاء» — a winter pack by its own name (the server's `kit.title`, e.g.
+ * «باقة فلامنت الشتاء ×4»; each line below says its colour), any other kit as the filament kit.
+ */
+const kitCaption = (first: unknown, loc: (ar: string, en: string, ckb: string) => string): string => {
+  const t = (first as { kit?: { title?: { ar?: string; en?: string; ckb?: string } | null } | null } | undefined)?.kit?.title;
+  return t?.ar
+    ? `${loc(t.ar, t.en || t.ar, t.ckb || t.ar)} — ${loc('تُغلَّف مع الطابعة', 'packed with the printer', 'لەگەڵ پرینتەرەکە دەپێچرێتەوە')}`
+    : loc('باقة الفيلامنت — تُغلَّف مع الطابعة', 'Filament kit — packed with the printer', 'پاکێجی فیلامێنت — لەگەڵ پرینتەرەکە دەپێچرێتەوە');
+};
 const kitParentOf = (it: unknown): string | null => (it as PhaseTwoLine).kit?.printer_item_id ?? (it as PhaseTwoLine).addon?.printer_item_id ?? null;
 /**
  * 0242 (phase 4; DECISIONS row 355): how a kit or add-on line's colour was decided, the add-on's
@@ -270,7 +280,7 @@ export default function OrderDetailModal({ orderId, onClose }: { orderId: string
       case 'points': return `${loc('نقاط', 'Points', 'خاڵ')} (${fin?.points_used ?? 0})`;
       case 'printer_delivery':
         return breakdown?.delivery.printer_delivery === 'personal'
-          ? loc('توصيل الطابعة إلى المنزل (شخصي)', 'Printer home delivery (Personal)', 'گەیاندنی پرینتەر بۆ ماڵەوە (تایبەت)')
+          ? loc('توصيل الطابعة إلى المنزل (VIP)', 'Printer home delivery (VIP)', 'گەیاندنی پرینتەر بۆ ماڵەوە (VIP)')
           : loc('توصيل الطابعة إلى المنزل', 'Printer home delivery', 'گەیاندنی پرینتەر بۆ ماڵەوە');
       case 'delivery':
         return (breakdown?.delivery.printer_units ?? 0) > 0
@@ -953,7 +963,7 @@ export default function OrderDetailModal({ orderId, onClose }: { orderId: string
                             <Package className="h-4 w-4 shrink-0 text-text-secondary" aria-hidden />
                             {sv.packedWith}
                           </p>
-                          {([['kit', kitLines, loc('باقة الفيلامنت — تُغلَّف مع الطابعة', 'Filament kit — packed with the printer', 'پاکێجی فیلامێنت — لەگەڵ پرینتەرەکە دەپێچرێتەوە')], ['addon', addonLines, sv.addons]] as const).map(([kind, lines, caption]) =>
+                          {([['kit', kitLines, kitCaption(kitLines[0], loc)], ['addon', addonLines, sv.addons]] as const).map(([kind, lines, caption]) =>
                             lines.length === 0 ? null : (
                               <div key={kind} data-order-attached={kind}>
                                 <p className="text-[12px] font-bold text-text-secondary mb-1">{caption}</p>

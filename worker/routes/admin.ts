@@ -4884,6 +4884,11 @@ adminRoutes.put('/settings/:key', async (c) => {
       if (typeof item !== 'object' || item === null || typeof (item as { id?: unknown }).id !== 'string') {
         throw badRequest(`Every ${key} entry needs a string id`);
       }
+      // «توصيل VIP» (DECISIONS row 386): its price — the extra on top of the normal delivery — is a whole, non-negative number of dinars.
+      const price = (item as { price_iqd?: unknown }).price_iqd;
+      if (key === 'checkoutDeliveryMethods' && (item as { id: string }).id === 'vip' && !(Number.isInteger(price) && (price as number) >= 0 && (price as number) <= 1_000_000)) {
+        throw badRequest('VIP delivery extra must be a whole number of dinars between 0 and 1,000,000');
+      }
     }
   } else if (key === 'payoutMethods') {
     // THE WITHDRAWAL CHANNELS. Normalised by the SAME function the setting is

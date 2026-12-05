@@ -184,20 +184,20 @@ test('BNPL and Gini are refused for an estimated line with PRICE_ESTIMATE_PAYMEN
   const db = asD1(raw);
   // Without the estimate the PRO is offered BNPL here (the control) …
   raw.exec("UPDATE cart_items SET product_id = 'p_pre' WHERE id = 'ci_pro'");
-  const control = (await quote(db, { addressId: 'addr_o', paymentMethodId: undefined, deliveryMethodId: 'personal' }, PRO)).body.quote;
+  const control = (await quote(db, { addressId: 'addr_o', paymentMethodId: undefined, deliveryMethodId: 'vip' }, PRO)).body.quote;
   assert.ok(control.allowed_payment_methods.includes('bnpl'), JSON.stringify(control.allowed_payment_methods));
   raw.exec("UPDATE cart_items SET product_id = 'p_pre2' WHERE id = 'ci_pro'");
   // … and with it, not.
-  const open = (await quote(db, { addressId: 'addr_o', paymentMethodId: undefined, deliveryMethodId: 'personal' }, PRO)).body.quote;
+  const open = (await quote(db, { addressId: 'addr_o', paymentMethodId: undefined, deliveryMethodId: 'vip' }, PRO)).body.quote;
   assert.deepEqual(open.allowed_payment_methods, ['wallet', 'cash']);
   assert.equal(open.bnpl.eligible, false);
 
   for (const [method, extra] of [['bnpl', {}], ['gini', { giniOrderNo: '123456' }]] as const) {
-    const q = await quote(db, { addressId: 'addr_o', paymentMethodId: method, deliveryMethodId: 'personal', ...extra }, PRO);
+    const q = await quote(db, { addressId: 'addr_o', paymentMethodId: method, deliveryMethodId: 'vip', ...extra }, PRO);
     assert.equal(q.status, 400, method);
     assert.equal(q.body.code, 'PRICE_ESTIMATE_PAYMENT_NOT_ALLOWED', method);
     assert.deepEqual(q.body.details.allowed_payment_methods, ['wallet', 'cash']);
-    const o = await order(db, { addressId: 'addr_o', paymentMethodId: method, deliveryMethodId: 'personal', ...ACK, ...extra }, PRO);
+    const o = await order(db, { addressId: 'addr_o', paymentMethodId: method, deliveryMethodId: 'vip', ...ACK, ...extra }, PRO);
     assert.equal(o.status, 400, method);
     assert.equal(o.body.code, 'PRICE_ESTIMATE_PAYMENT_NOT_ALLOWED', method);
   }

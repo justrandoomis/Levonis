@@ -118,12 +118,13 @@ export function occasionOnPage<T extends OccasionOffer>(offer: T | null | undefi
  * Latin (an English-locale phone reading the Arabic or Sorani site): «−17٪ 900,000 د.ع | د.ع 750,000».
  * A dollar reading («$1,050.00») has no unit and is isolated whole.
  */
-export function StruckMoney({ iqd, usdCents, className = '' }: { iqd: number; usdCents?: number | null; className?: string }) {
+export function StruckMoney({ iqd, usdCents, className = '', ice }: { iqd: number; usdCents?: number | null; className?: string; ice?: boolean }) {
   const { money } = useMoney();
   // The shop's dollar price when the caller has one for this figure (DECISIONS row 248).
   const [amount, unit] = splitMoney(money(iqd, usdCents));
   return (
-    <span className={[className, 'line-through tabular-nums'].filter(Boolean).join(' ')}>
+    // «مهرجان الشتاء» (owner, 2026-12-05): `ice` strikes it in the event's icy blue — inline, no new CSS.
+    <span className={[className, 'line-through tabular-nums'].filter(Boolean).join(' ')} style={ice ? { textDecorationColor: '#7dd3fc' } : undefined}>
       <bdi dir="ltr">{amount}</bdi>
       {unit ? ` ${unit}` : null}
     </span>
@@ -136,6 +137,7 @@ export function OfferSaving({
   beforeUsdCents,
   percentUsd,
   className = '',
+  ice,
 }: {
   /** The struck amount (a unit price, or unit × qty on a line total). */
   beforeIqd: number;
@@ -148,6 +150,8 @@ export function OfferSaving({
   beforeUsdCents?: number | null;
   percentUsd?: number | null;
   className?: string;
+  /** «مهرجان الشتاء» is running: the struck price wears the winter strike. */
+  ice?: boolean;
 }) {
   const { lang } = useLanguage();
   const { converted } = useMoney();
@@ -159,7 +163,7 @@ export function OfferSaving({
   return (
     <span data-offer-saving className={`inline-flex min-w-0 items-center gap-1.5 ${className}`}>
       <span className="sr-only">{INSTEAD_OF[l]} </span>
-      <StruckMoney iqd={beforeIqd} usdCents={dollarPair ? beforeUsdCents : null} className="truncate text-[11px] text-text-muted" />
+      <StruckMoney iqd={beforeIqd} usdCents={dollarPair ? beforeUsdCents : null} className="truncate text-[11px] text-text-muted" ice={ice} />
       {n !== null ? (
         <OfferBadge tone="saving">
           <bdi dir="ltr" aria-hidden>

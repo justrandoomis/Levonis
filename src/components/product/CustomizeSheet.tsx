@@ -692,11 +692,13 @@ export default function CustomizeSheet({ open, onClose, onApply, onApplyAndAdd, 
     const picked = (pid: string) => {
       const v = x4.kitColors?.[pid] ?? RANDOM;
       if (v === RANDOM) return o4.randomColour;
-      return kits.data.kits.flatMap((k) => k.colours).find((c) => c.product_id === pid)?.colors.find((c) => c.id === v)?.name ?? o4.randomColour;
+      return kits.data.kits.flatMap((k) => k.colours).find((c) => c.key === pid)?.colors.find((c) => c.id === v)?.name ?? o4.randomColour;
     };
     const name = (k: (typeof kits.data.kits)[number], i: PricedKit['items'][number]) => {
-      const custom = k.colours.some((c) => c.product_id === i.product_id);
-      const variant = custom ? picked(i.product_id) : i.variant;
+      // A winter-pack spool is picked under its own key (spool1 …); every other item under its product id.
+      const key = (i as { colour_key?: string }).colour_key || i.product_id;
+      const custom = k.colours.some((c) => c.key === key);
+      const variant = custom ? picked(key) : i.variant;
       return `${lang === 'en' ? i.name : i.name_ar || i.name}${variant ? ` (${variant})` : ''} ×${i.qty_per_printer}${i.available ? '' : ` — ${s.kitItemOut}`}`;
     };
     return (

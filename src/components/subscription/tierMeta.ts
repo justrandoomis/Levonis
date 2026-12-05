@@ -183,7 +183,7 @@ export const ENTITLEMENT_LABELS: Record<string, { ar: string; en: string; ckb: s
   premiumDelivery: { ar: 'توصيل PREMIUM المجاني', en: 'PREMIUM free delivery', ckb: 'گەیاندنی بێبەرامبەری PREMIUM' },
   bnpl: { ar: 'اشترِ الآن وادفع لاحقًا', en: 'Buy now, pay later', ckb: 'ئێستا بکڕە و دواتر بدە' },
   priorityDelivery12h: { ar: 'تجهيز وتوصيل خلال 12 ساعة', en: '12-hour preparation and delivery', ckb: 'خزمەتی ١٢ کاتژمێر' },
-  proServicesDiscount: { ar: 'خصم على خدمات الطابعات والتوصيل الشخصي', en: 'Discount on printer services and Personal delivery', ckb: 'داشکاندن بۆ خزمەتگوزارییەکانی چاپکەر و گەیاندنی تایبەت' },
+  proServicesDiscount: { ar: 'خصم على خدمات الطابعات وتوصيل VIP للطابعة', en: 'Discount on printer services and per-printer VIP delivery', ckb: 'داشکاندن بۆ خزمەتگوزارییەکانی چاپکەر و گەیاندنی VIP ی چاپکەر' },
   proFreeReturn14: { ar: 'إرجاع خلال 14 يومًا بلا رسوم', en: '14-day return with no fees', ckb: 'گەڕاندنەوە لە ماوەی 14 ڕۆژدا بێ کرێ' },
 };
 

@@ -1871,6 +1871,8 @@ membershipsRoutes.put('/admin/winter-event', async (c) => {
   const beforeFreezing = membershipsPausedBy(before, nowIso);
   const next: WinterEventConfig = {
     ...checked.value,
+    // The free-delivery minimum (owner, 2026-12-05): a write that does not name it keeps the stored one.
+    freeDeliveryMinIqd: checked.value.freeDeliveryMinIqd ?? before.freeDeliveryMinIqd,
     ended_at: before.ended_at,
     updated_at: nowIso,
     updated_by: admin.id,

@@ -45,6 +45,12 @@ export interface HomeBanner {
   lang?: 'ar' | 'en' | 'ckb';
   /** Shown only on this site theme (light and dark artwork of one slide). Absent = both. */
   theme?: 'light' | 'dark';
+  /**
+   * Shown only while this event is in force (DECISIONS row 386): «مهرجان الشتاء»'s slides start and
+   * stop with the event by themselves. The storefront decides at render time (src/pages/Home.tsx,
+   * `judgeWinterEvent`), so no cached answer can show one outside the event. Absent = always.
+   */
+  event?: 'winter';
   link: string;
   /** Hero headline over the image. All three may be empty — then no text. */
   title: LocalizedText;
@@ -68,7 +74,12 @@ export interface HomeSection {
   isVisible: boolean;
 }
 
-export const MAX_BANNERS_PER_SLOT = 10;
+/**
+ * 20 (owner, 2026-12-05; DECISIONS row 386): the first slide group holds the six Winter Event slides
+ * and the six Winter Sale slides (ar/en/ckb × light/dark each), the second the six services slides —
+ * each visitor, filtered to their language and theme (src/pages/Home.tsx), rotates through three.
+ */
+export const MAX_BANNERS_PER_SLOT = 20;
 export const MAX_SECTION_ITEMS = 30;
 const MAX_TEXT = 200;
 const MAX_SUBTITLE = 400;
@@ -135,6 +146,7 @@ export function normalizeBanner(raw: unknown): HomeBanner | null {
   const imageBackground = safeImage(o.imageBackground);
   const lang = o.lang === 'ar' || o.lang === 'en' || o.lang === 'ckb' ? o.lang : undefined;
   const theme = o.theme === 'light' || o.theme === 'dark' ? o.theme : undefined;
+  const event = o.event === 'winter' ? o.event : undefined;
   return {
     id: typeof o.id === 'string' && o.id ? o.id.slice(0, 60) : nextId('bn'),
     image,
@@ -143,6 +155,7 @@ export function normalizeBanner(raw: unknown): HomeBanner | null {
     ...(imageBackground ? { imageBackground } : {}),
     ...(lang ? { lang } : {}),
     ...(theme ? { theme } : {}),
+    ...(event ? { event } : {}),
     link: safeLink(o.link),
     title,
     subtitle,

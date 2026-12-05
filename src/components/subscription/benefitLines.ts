@@ -114,7 +114,7 @@ function methodLabel(id: DeliveryMethodId, loc: Loc): string {
   // does with the configured titles.
   return id === 'standard'
     ? loc('التوصيل العادي', 'Standard delivery', 'گەیاندنی ئاسایی')
-    : loc('التوصيل الشخصي', 'Personal delivery');
+    : loc('توصيل VIP', 'VIP delivery', 'گەیاندنی VIP');
 }
 
 /**

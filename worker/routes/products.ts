@@ -158,6 +158,7 @@ import { pricedPlans, WARRANTY_NOT_PRINTER } from '../lib/warrantyPlans';
 import { enrolledClasses, offerForLine, pricedServicesView, productEnrolled, publishedFromSetting, publishedPrinterServices } from '../lib/printerServices';
 import { settleServicesAnchor } from '../lib/pricing';
 import { addonPublic, kitPricing, kitPublic, resolveAddon, resolveKit, type ColourWishes } from '../lib/printerKits';
+import { winterPacksPublic, withWinterPacks } from '../lib/winterFilamentPack';
 import { storeBundlesFor } from '../lib/printerOffers';
 import { addonsForPrinter, kitsForPrinter, parseSelection, servicesOfferFor, SERVICES_WITH_LEGACY_WARRANTY } from '@levonis/pricing/printerServices';
 import {
@@ -248,6 +249,8 @@ export interface PricingCtx {
   /** Frozen per request so two quotes in one response cannot disagree about
    *  whether a dated rule was live. */
   benefitNowIso: string;
+  /** «مهرجان الشتاء»: the winter filament pack is offered now (worker/lib/winterFilamentPack.ts). */
+  winterPack?: boolean;
   /**
    * PRO, PAUSED (migration 0145, worker/lib/tierPause.ts): no PRO price is
    * published — not on a card's teaser, not in the product page's «سعر أعضاء
@@ -2034,8 +2037,10 @@ export async function pricingCtxForUser(db: D1Database, userId: string | null): 
    * while the event pauses every membership no PRO price is TEASED — a PRO card cannot be bought to
    * reach it, and the page would advertise a door that is shut.
    */
-  const eventPausesMemberships = eventPerk(activeEventFrom(s.winterEvent, Date.now()), 'pauseMemberships');
+  const eventNow = activeEventFrom(s.winterEvent, Date.now());
+  const eventPausesMemberships = eventPerk(eventNow, 'pauseMemberships');
   return {
+    winterPack: eventPerk(eventNow, 'winterFilamentPack'),
     proPaused: proPause.paused || eventPausesMemberships,
     benefitRules,
     catalogAncestry: ancestry,
@@ -5919,11 +5924,14 @@ productRoutes.get('/:slug/kits', async (c) => {
     if (k && v && k.length <= 60 && v.length <= 60) colours[k] = v;
   }
   const printer = { productId: String(row.id), optionValueIds: ids, fulfillmentType, transportMethod, qty };
+  // «مهرجان الشتاء» (round 2): while the winter pack is offered, its two sizes take the place of the owner's
+  // kits (the memoised settings: no statement of its own); the owner's list is untouched and returns after.
+  const winterPack = eventPerk(activeEventFrom((await pricingInputsFor(c.env.DB)).settings.winterEvent, Date.now()), 'winterFilamentPack');
   // One pricing context for every item of every kit and add-on (review S15).
-  const offered = kitsForPrinter(config, printer.productId, ids);
+  const offered = winterPack ? [] : kitsForPrinter(config, printer.productId, ids);
   const offeredAddons = addonsForPrinter(config, printer.productId, ids);
-  const pricing = offered.length || offeredAddons.length ? kitPricing(c) : null;
-  const kits = [];
+  const pricing = winterPack || offered.length || offeredAddons.length ? kitPricing(c) : null;
+  const kits: unknown[] = winterPack ? await winterPacksPublic(c, printer, pricing!, colours) : [];
   for (const kit of offered) kits.push(kitPublic(await resolveKit(c, kit, printer, pricing!, colours)));
   const addons = [];
   for (const addon of offeredAddons) addons.push(addonPublic(await resolveAddon(c, addon, printer, pricing!, colours[addon.id])));
@@ -6205,7 +6213,8 @@ productRoutes.post('/:slug/quote', async (c) => {
           printer_services: {
             // Phase 6: `offer.anchor` only when the anchor applies to THIS line's price; the selection then
             // carries `anchor_fee_iqd` and `net_fee_iqd` (the quote's unit already includes them).
-            offer: offerForLine(servicesOfferFor(servicesConfig, servicesClasses, String(row.id), priceValueIds), priced),
+            // «مهرجان الشتاء»: while the winter pack is offered, its two sizes stand in for the owner's kits.
+            offer: offerForLine(withWinterPacks(servicesOfferFor(servicesConfig, servicesClasses, String(row.id), priceValueIds), ctx.winterPack), priced),
             selection: priced.services ? pricedServicesView(priced.services) : null,
           },
         }

@@ -83,9 +83,9 @@ export function servicesDiscountLine(pct: number, loc: Loc, personal = true): st
     );
   }
   return loc(
-    `خصم ${pct}% على الضمان وليفو كير والتغليف الإضافي والتوصيل الشخصي وخدمات الطابعات`,
-    `${pct}% off the warranty, Levo Care, extra packaging, Personal delivery and printer services`,
-    `${pct}% داشکاندن بۆ گەرەنتی، لیڤۆ کێر، پێچانەوەی زیادە، گەیاندنی تایبەت و خزمەتگوزارییەکانی چاپکەر`
+    `خصم ${pct}% على الضمان وليفو كير والتغليف الإضافي وتوصيل VIP للطابعة وخدمات الطابعات`,
+    `${pct}% off the warranty, Levo Care, extra packaging, per-printer VIP delivery and printer services`,
+    `${pct}% داشکاندن بۆ گەرەنتی، لیڤۆ کێر، پێچانەوەی زیادە، گەیاندنی VIP ی چاپکەر و خزمەتگوزارییەکانی چاپکەر`
   );
 }
 
@@ -180,9 +180,9 @@ export function buildCompare({ tiers, contract, benefits, features, points, proE
           'گەرەنتی درێژکراوە، لیڤۆ کێر، پێچانەوەی زیادە، پشکنین پێش ناردن و ئەکادیمیا دەگرێتەوە، لە ناونیشانی بنەڕەتیی پەسەندکراوت.'
         ) :
         loc(
-          'يشمل الضمان الممتد وليفو كير والتغليف الإضافي والفحص قبل الشحن والأكاديمية والتوصيل الشخصي للطابعة، على عنوانك الافتراضي المعتمد.',
-          'Covers the extended warranty, Levo Care, extra packaging, the pre-dispatch inspection, the academy and the printer’s Personal delivery, at your approved default address.',
-          'گەرەنتی درێژکراوە، لیڤۆ کێر، پێچانەوەی زیادە، پشکنین پێش ناردن، ئەکادیمیا و گەیاندنی تایبەتی چاپکەر دەگرێتەوە، لە ناونیشانی بنەڕەتیی پەسەندکراوت.'
+          'يشمل الضمان الممتد وليفو كير والتغليف الإضافي والفحص قبل الشحن والأكاديمية وتوصيل VIP للطابعة، على عنوانك الافتراضي المعتمد.',
+          'Covers the extended warranty, Levo Care, extra packaging, the pre-dispatch inspection, the academy and the printer’s VIP delivery, at your approved default address.',
+          'گەرەنتی درێژکراوە، لیڤۆ کێر، پێچانەوەی زیادە، پشکنین پێش ناردن، ئەکادیمیا و گەیاندنی VIP ی چاپکەر دەگرێتەوە، لە ناونیشانی بنەڕەتیی پەسەندکراوت.'
         )
       ),
     });

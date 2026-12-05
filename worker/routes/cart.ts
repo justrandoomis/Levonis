@@ -38,7 +38,7 @@ import { queueMetaAddToCart } from '../lib/metaCapi';
 import { AddToCartV1 } from '@levonis/contracts/events/v1/AddToCart';
 import { getSetting, getSettings } from '../lib/settings';
 import { activeEvent as activeWinterEvent } from '../lib/winterEvent';
-import { eventPerk } from '@levonis/pricing/winterEvent';
+import { activeEventFrom, eventPerk } from '@levonis/pricing/winterEvent';
 import { resolveDeliveryGroup, type DeliveryPolicy, type DeliveryRuleGroup } from '../lib/storeDelivery';
 import { normalizeGovernorate } from '../lib/iraqGovernorates';
 import { canonicalProductMediaUrl, parseProductRow, publicColor, publicOption, publicPreorderRoutes, type ProductDoc } from '../lib/productModel';
@@ -191,6 +191,8 @@ import { parseConditionDoc } from '../lib/condition';
 import { addonLinesMatch, addonUnavailableOf, kitLinesMatch, kitNotOffered, kitPricing, kitUnavailable, offeredAddon, offeredKit, resolveAddon, resolveKit, RANDOM_COLOUR, type ColourWishes, type ResolvedAddon, type ResolvedKit } from '../lib/printerKits';
 import { addonNotOffered, addonUnavailable, applyPrinterDiscount, attachedLineOf, benefitRegularUnit, printerDiscountView, printerLineDiscount, repickRandomColour, type AppliedPrinterDiscount } from '../lib/printerOffers';
 import { membershipPlanById, orderMembershipQuotePayload, quoteOrderMembership } from './memberships';
+import { resolveWinterPack, winterPackNotOffered, winterPackProductId, winterPackUnavailable, withWinterPacks } from '../lib/winterFilamentPack';
+import { spoolKey, winterPackId, winterPackLinesMatch, winterPackSize, winterPackTitle, type WinterPackSize } from '@levonis/pricing/winterFilamentPack';
 import { addonsOf, anchorFeeFor, parseSelection, settledSelectionText, servicesOfferFor, kitsForPrinter, offeredMembershipTiers, CART_MEMBERSHIP_CONFLICT, EXTRAS_NOT_PRINTER, KIT_LINE_LOCKED, KIT_UNAVAILABLE, MEMBERSHIP_NOT_OFFERED, type FilamentKit, SERVICES_CODES, SERVICES_NOT_OFFERED, SERVICES_REQUIRED, type PrinterClasses, type PrinterServicesConfig } from '@levonis/pricing/printerServices';
 
 /** The cart line's printer-services block (absent for every other line). */
@@ -200,7 +202,9 @@ function cartServicesView(
   /** From resolveCartLine — the same relation-ordered value ids pricing used. */
   classes: PrinterClasses | null,
   sel: CartSelection,
-  resolved: ResolvedPrice
+  resolved: ResolvedPrice,
+  /** «مهرجان الشتاء»: the winter pack stands in for the owner's kits. */
+  winterPack?: boolean
 ): Record<string, unknown> {
   if (!config || !classes) return {};
   const p = resolved.services;
@@ -208,7 +212,7 @@ function cartServicesView(
   const stored = sel.services ? parseSelection(settledSelectionText(config, sel.services)) : null;
   return {
     printer_services: {
-      offer: offerForLine(servicesOfferFor(config, classes, productId, sel.optionValueIds ?? []), resolved),
+      offer: offerForLine(withWinterPacks(servicesOfferFor(config, classes, productId, sel.optionValueIds ?? []), winterPack), resolved),
       // Phase 6: a line with no choice that the price anchor priced as the Smart package shows that package.
       selection: stored ?? (p?.defaulted ? p.selection : null),
       priced: p ? pricedServicesView(p) : null,
@@ -309,6 +313,12 @@ export interface PricingContext {
    * enrolled printer against the same list.
    */
   printerServices?: PrinterServicesConfig | null;
+  /**
+   * «مهرجان الشتاء» — the winter filament pack is offered now (the event runs and its
+   * `winterFilamentPack` perk is on), judged from the same settings read; false when the read
+   * did not carry `winterEvent`.
+   */
+  winterPack?: boolean;
 }
 
 /**
@@ -374,13 +384,14 @@ export function pricingContextFrom(
     catalogAncestry: benefits?.ancestry ?? null,
     nowIso: benefits?.nowIso ?? new Date().toISOString(),
     printerServices: publishedFromSetting(settings.printerServices),
+    winterPack: 'winterEvent' in settings && eventPerk(activeEventFrom(settings.winterEvent, Date.now()), 'winterFilamentPack'),
   };
 }
 
 export async function loadPricingContext(db: D1Database, status?: TierStatus | null): Promise<PricingContext> {
   const member = !!status && status.active;
   const [settings, rules, ancestry] = await Promise.all([
-    getSettings(db, ['proPricingPolicy', 'preorderTransportDefaults', 'printerServices']),
+    getSettings(db, ['proPricingPolicy', 'preorderTransportDefaults', 'printerServices', 'winterEvent']),
     // A guest earns no benefit, so their request does not pay for either query.
     member ? activeBenefitRules(db) : Promise.resolve([] as BenefitRule[]),
     member ? catalogAncestry(db) : Promise.resolve(null),
@@ -399,7 +410,7 @@ export async function loadPricingContext(db: D1Database, status?: TierStatus | n
  */
 async function loadPricingParts(db: D1Database) {
   const [settings, rules, ancestry] = await Promise.all([
-    getSettings(db, ['proPricingPolicy', 'preorderTransportDefaults', 'printerServices']),
+    getSettings(db, ['proPricingPolicy', 'preorderTransportDefaults', 'printerServices', 'winterEvent']),
     activeBenefitRules(db),
     catalogAncestry(db),
   ]);
@@ -1335,6 +1346,8 @@ async function loadCart(c: Context<AppContext>) {
       offer_before_unit_iqd: typeof resolved.offer_before_iqd === 'number' ? resolved.offer_before_iqd : null,
       qty: Number(row.qty) || 0,
       tie_key: String(row.cart_item_id),
+      // «مهرجان الشتاء»: the winter pack is a fixed price — no membership rule touches it.
+      ...(printerDiscount?.fixed_price ? { fixed_price: true } : {}),
     });
     // Would cash on delivery change THIS line's price? Only when the product
     // carries a direct premium this customer pays — the same rule the checkout
@@ -1418,7 +1431,7 @@ async function loadCart(c: Context<AppContext>) {
       is_printer: isPrinter,
       // «خصص طابعتك» (0234): an enrolled printer's offer, its chosen package and
       // what that adds — or `needs_choice` when the line has none yet.
-      ...cartServicesView(String(row.id), ctx.printerServices ?? null, servicesClasses, sel, resolved),
+      ...cartServicesView(String(row.id), ctx.printerServices ?? null, servicesClasses, sel, resolved, ctx.winterPack),
       // 0235: a filament-kit line names its printer line and kit (its quantity follows the printer); 0242: an
       // add-on line its add-on; both say who picked the colour and the owner's discount inside the unit price.
       ...attachedLineView(row, printerDiscount),
@@ -1546,7 +1559,7 @@ async function loadCart(c: Context<AppContext>) {
   };
 
   // 0235: the printer's membership choice and each printer line's kit.
-  const printer_extras = await cartPrinterExtras(c, items as Array<Record<string, unknown>>, ctx.printerServices ?? null);
+  const printer_extras = await cartPrinterExtras(c, items as Array<Record<string, unknown>>, ctx.printerServices ?? null, ctx.winterPack);
   return {
     items,
     unavailable_lines: unavailableLines,
@@ -1589,6 +1602,8 @@ interface CartCouponItem {
   breakdown?: { applied_iqd?: unknown } | null;
   /** Phase 6 (rule C): only on an anchored printer line bought below the Smart package — the unit a discount may read. */
   goods_base_unit_iqd?: unknown;
+  /** 0235: a filament-kit line's kit (a winter pack's id makes the line coupon-exempt). */
+  kit_line?: { kit_id?: unknown } | null;
 }
 
 /** The ticked line ids a request names: a list (a body) or comma-separated (a query). */
@@ -1641,6 +1656,8 @@ async function cartCouponLines(
         is_parent: it.kind === 'bundle' || it.kind === 'mystery',
         is_component: false,
         is_gift: it.kind === 'gift',
+        // «مهرجان الشتاء»: the winter pack's fixed 21,000 a spool — no coupon takes anything off it.
+        is_fixed_price: winterPackSize(it.kit_line?.kit_id) !== null,
         member_line_discount_iqd: fact?.member_line_discount_iqd ?? 0,
         already_discounted: fact?.already_discounted ?? false,
         tie_key: String(it.id ?? ''),
@@ -3014,8 +3031,11 @@ async function planPrinterExtras(
   const pricing = (kitId ?? null) !== null || (choice.addonIds?.length ?? 0) > 0 ? kitPricing(c) : null;
   if (kitId !== undefined) {
     if (kitId === null) out.kit = null;
-    else {
-      const kit = offeredKit(config, printer, kitId);
+    else if (winterPackSize(kitId) !== null) {
+      out.kit = await planWinterPack(c, winterPackSize(kitId) as WinterPackSize, printer, pricing!, kitColors);
+    } else {
+      // «مهرجان الشتاء»: while the winter pack is offered it takes the place of the owner's kits.
+      const kit = (await pricing!).ctx.winterPack ? null : offeredKit(config, printer, kitId);
       if (!kit) throw kitNotOffered(kitId);
       const perUnit = Math.max(0, ...kit.items.map((i) => i.qty));
       if (perUnit * Math.max(1, printer.qty) > KIT_LINE_QTY_CEILING) throw kitQtyRefusal(kit.id, perUnit);
@@ -3054,6 +3074,23 @@ async function planPrinterExtras(
   return out;
 }
 
+/**
+ * «مهرجان الشتاء» — the winter filament pack on one printer (worker/lib/winterFilamentPack.ts): offered only
+ * while the event and its perk are on and the catalogue holds eSUN PLA+; each spool's colour as posted
+ * (`kitColors.spool1` …, missing = random), the colour groups judged at the printer's quantity, type and route.
+ */
+async function planWinterPack(
+  c: Context<AppContext>, size: WinterPackSize, printer: Parameters<typeof resolveWinterPack>[3], pricing: ReturnType<typeof kitPricing>, colours: ColourWishes
+): Promise<{ kit: FilamentKit; resolved: ResolvedKit }> {
+  const kitId = winterPackId(size);
+  const productId = (await pricing).ctx.winterPack ? await winterPackProductId(c.env.DB) : null;
+  if (!productId) throw winterPackNotOffered(kitId);
+  if (size * Math.max(1, printer.qty) > KIT_LINE_QTY_CEILING) throw kitQtyRefusal(kitId, size);
+  const pack = await resolveWinterPack(c, size, productId, printer, pricing, colours);
+  if (!pack.available || !pack.kit || !pack.resolved) throw winterPackUnavailable(pack);
+  return { kit: pack.kit, resolved: pack.resolved };
+}
+
 type StoredAddonLine = { product_id: string; option_value_ids: string[]; color_id: string; qty: number; mode: string };
 
 /** The colour wish a stored attached line carries: 'chosen' → its colour, 'random' → random, else none. */
@@ -3089,12 +3126,20 @@ async function storedAddonLines(c: Context<AppContext>, printerCartItemId: strin
 async function storedKitColours(c: Context<AppContext>, printerCartItemId: string): Promise<{ kitId: string | null; colours: ColourWishes }> {
   let rows: Array<Record<string, unknown>> = [];
   try {
-    rows = (await c.env.DB.prepare('SELECT product_id, color_id, kit_id, kit_color_mode FROM cart_items WHERE user_id = ? AND kit_parent_id = ? AND kit_id IS NOT NULL')
+    rows = (await c.env.DB.prepare('SELECT product_id, color_id, kit_id, kit_color_mode, kit_unit_qty FROM cart_items WHERE user_id = ? AND kit_parent_id = ? AND kit_id IS NOT NULL ORDER BY rowid')
       .bind(c.get('user')!.id, printerCartItemId).all<Record<string, unknown>>()).results ?? [];
   } catch (e) {
     if (!isSchemaMissing(e)) throw e;
   }
   const colours: ColourWishes = {};
+  // «مهرجان الشتاء»: a winter pack's spools keep their colours — each line gives its colour to as many spools as
+  // it holds per printer, in the order the lines were written (the order the spools were first picked in).
+  const packSize = rows.length ? winterPackSize(String(rows[0].kit_id ?? '')) : null;
+  if (packSize !== null) {
+    let n = 0;
+    for (const r of rows) for (let k = 0; k < (Number(r.kit_unit_qty) || 0) && n < packSize; k++) colours[spoolKey(++n)] = String(r.color_id ?? '');
+    return { kitId: String(rows[0].kit_id), colours };
+  }
   for (const r of rows) {
     if (r.kit_color_mode === 'chosen' && r.color_id) colours[String(r.product_id)] = String(r.color_id);
     else if (r.kit_color_mode === 'random') colours[String(r.product_id)] = RANDOM_COLOUR;
@@ -3270,7 +3315,7 @@ export function attachedLineView(row: Record<string, unknown>, applied: AppliedP
 }
 
 /** The printer line's extras as GET /api/cart shows them (0235); {} on a database without them. */
-async function cartPrinterExtras(c: Context<AppContext>, items: Array<Record<string, unknown>>, config: PrinterServicesConfig | null) {
+async function cartPrinterExtras(c: Context<AppContext>, items: Array<Record<string, unknown>>, config: PrinterServicesConfig | null, winterPack?: boolean) {
   const user = c.get('user')!;
   let choice: { plan_id: string; printer_cart_item_id: string } | null = null;
   try {
@@ -3315,14 +3360,20 @@ async function cartPrinterExtras(c: Context<AppContext>, items: Array<Record<str
     const lines = byParent.get(String(it.id));
     if (lines?.length) {
       const kitId = String((lines[0].kit_line as { kit_id?: string }).kit_id ?? '');
-      const kit = config ? kitsForPrinter(config, String(it.productId), (it.option_value_ids as string[]) ?? []).find((k) => k.id === kitId) ?? null : null;
+      // «مهرجان الشتاء»: the winter pack is current only while it is offered (its lines: any colours, the pack's spools).
+      const packSize = winterPackSize(kitId);
+      const kit = packSize === null && config ? kitsForPrinter(config, String(it.productId), (it.option_value_ids as string[]) ?? []).find((k) => k.id === kitId) ?? null : null;
       it.kit = {
         kit_id: kitId,
-        title: kit?.title ?? null,
+        title: packSize !== null ? winterPackTitle(packSize) : kit?.title ?? null,
         line_ids: lines.map((l) => l.id),
         ...money(lines, 'kit_line'),
         // false = the owner changed or withdrew this kit: the checkout refuses (KIT_CHANGED) until it is chosen again.
-        current: !!kit && kitLinesMatch(kit, Number(it.qty) || 1, lines.map(asAttached)),
+        current: packSize !== null
+          ? !!winterPack && winterPackLinesMatch(packSize, String(lines[0].productId), Number(it.qty) || 1, lines.map(asAttached))
+          : !winterPack && !!kit && kitLinesMatch(kit, Number(it.qty) || 1, lines.map(asAttached)),
+        // An owner kit while the winter pack is offered: the checkout refuses it (KIT_WINTER_PACK_ONLY).
+        ...(packSize === null && winterPack ? { winter_pack_only: true } : {}),
       };
     }
     const addonLines = addonsByParent.get(String(it.id));

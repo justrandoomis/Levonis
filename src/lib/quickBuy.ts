@@ -118,6 +118,8 @@ export type QuickBuySessionState = 'open' | 'submitted' | 'cancelled' | 'failed'
 /** The wallet waiver: `label` in the request's language when applied, `labels` in all three. */
 export interface QuickBuyFreeDelivery {
   applied: boolean;
+  /** «مهرجان الشتاء» waived it (DECISIONS row 386): the normal fee is struck in ice, then «مجاني». */
+  winter?: boolean;
   label: string | Partial<Record<'ar' | 'en' | 'ckb', string>> | null;
   labels?: Partial<Record<'ar' | 'en' | 'ckb', string>>;
 }
@@ -136,6 +138,8 @@ export interface QuickBuySessionView {
   discount_iqd: number;
   shipping_iqd: number;
   shipping_before_iqd: number;
+  /** «مهرجان الشتاء»: the free-delivery minimum not reached yet, and how much is missing (server figures). */
+  winter_free_delivery_min?: { min_iqd: number; short_iqd: number } | null;
   free_delivery: QuickBuyFreeDelivery;
   total_iqd: number;
   /** What the wallet holds for it now; 0 once it is no longer open. */

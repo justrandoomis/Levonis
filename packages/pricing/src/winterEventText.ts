@@ -5,7 +5,15 @@
  * "is the event on" through that module) does not carry three languages of
  * copy it may never show: only the lazy screens and the Worker import this.
  */
-import { WINTER_EVENT_DEFAULT_PERKS, WINTER_EVENT_PERKS, isoOrNull, type WinterEventConfig, type WinterEventPerk, type WinterEventPerks } from './winterEvent';
+import {
+  WINTER_EVENT_DEFAULT_PERKS,
+  WINTER_EVENT_PERKS,
+  freeDeliveryMinOf,
+  isoOrNull,
+  type WinterEventConfig,
+  type WinterEventPerk,
+  type WinterEventPerks,
+} from './winterEvent';
 
 export interface WinterEventText {
   ar: string;
@@ -14,7 +22,7 @@ export interface WinterEventText {
 }
 
 export type WinterEventValidation =
-  | { ok: true; value: Pick<WinterEventConfig, 'enabled' | 'starts_at' | 'ends_at' | 'perks'> }
+  | { ok: true; value: Pick<WinterEventConfig, 'enabled' | 'starts_at' | 'ends_at' | 'perks'> & { freeDeliveryMinIqd?: number } }
   | { ok: false; error: WinterEventText; field: string };
 
 const refuse = (field: string, ar: string, en: string, ckb: string): WinterEventValidation => ({
@@ -34,7 +42,7 @@ export function validateWinterEvent(raw: unknown): WinterEventValidation {
   }
   const o = raw as Record<string, unknown>;
   for (const k of Object.keys(o)) {
-    if (k !== 'enabled' && k !== 'starts_at' && k !== 'ends_at' && k !== 'perks') {
+    if (k !== 'enabled' && k !== 'starts_at' && k !== 'ends_at' && k !== 'perks' && k !== 'freeDeliveryMinIqd') {
       return refuse(k, `حقل غير معروف: ${k}`, `Unknown field: ${k}`, `خانەی نەناسراو: ${k}`);
     }
   }
@@ -67,7 +75,22 @@ export function validateWinterEvent(raw: unknown): WinterEventValidation {
     }
     perks[k as WinterEventPerk] = v;
   }
-  return { ok: true, value: { enabled: o.enabled, starts_at: starts, ends_at: ends, perks } };
+  // The free-delivery minimum (owner, 2026-12-05): whole dinars, 0 … 100,000,000; absent = unchanged (the route
+  // keeps the stored one, which reads as the 100,000 default until the owner edits it).
+  let freeDeliveryMinIqd: number | undefined;
+  if (o.freeDeliveryMinIqd !== undefined) {
+    const min = freeDeliveryMinOf(o.freeDeliveryMinIqd);
+    if (min === null) {
+      return refuse(
+        'freeDeliveryMinIqd',
+        'الحد الأدنى للتوصيل المجاني يجب أن يكون رقماً صحيحاً من 0 إلى 100,000,000 د.ع',
+        'The free-delivery minimum must be a whole number of IQD from 0 to 100,000,000',
+        'کەمترین بڕ بۆ گەیاندنی بێبەرامبەر دەبێت ژمارەیەکی تەواو بێت لە 0 تا 100,000,000 د.ع',
+      );
+    }
+    freeDeliveryMinIqd = min;
+  }
+  return { ok: true, value: { enabled: o.enabled, starts_at: starts, ends_at: ends, perks, ...(freeDeliveryMinIqd !== undefined ? { freeDeliveryMinIqd } : {}) } };
 }
 
 /** The event's name and the sentences every surface shares, in the three languages. */
@@ -83,10 +106,14 @@ export const WINTER_EVENT_TEXT = {
    * THE MEMBERSHIP PAGE'S MESSAGE (WinterMembershipOverlay) and the home story's — the owner's own words
    * (2026-12-05), kept HERE only so they can be tuned in one place.
    */
+  /*
+   * Round 2 (owner, 2026-12-05): free delivery from the minimum — written at the shipped 100,000; a screen
+   * that knows the served minimum passes the text through `withFreeDeliveryMin`.
+   */
   overlayMessage: {
-    ar: 'خلال مهرجان الشتاء: توصيل مجاني وفلامنت بلا حدود للجميع — لا حاجة لاشتراك',
-    en: 'During the Winter Event: free delivery and unlimited filament for everyone — no subscription needed',
-    ckb: 'لە ماوەی فیستیڤاڵی زستاندا: گەیاندنی بێبەرامبەر و فیلامێنتی بێسنوور بۆ هەمووان — پێویست بە بەشداریکردن ناکات',
+    ar: 'خلال مهرجان الشتاء: توصيل مجاني للطلبات من 100,000 د.ع فأكثر وفلامنت بلا حدود للجميع — لا حاجة لاشتراك',
+    en: 'During the Winter Event: free delivery on orders of 100,000 IQD or more and unlimited filament for everyone — no subscription needed',
+    ckb: 'لە ماوەی فێستیڤاڵی زستاندا: گەیاندنی بێبەرامبەر بۆ داواکاریی 100,000 د.ع و زیاتر و فیلامێنتی بێسنوور بۆ هەمووان — پێویست بە بەشداریکردن ناکات',
   },
   membershipsPaused: {
     ar: 'الاشتراكات متوقفة خلال مهرجان الشتاء، وأيام المشتركين محفوظة وتُستأنف بعده',
@@ -94,3 +121,11 @@ export const WINTER_EVENT_TEXT = {
     ckb: 'ئەندامێتییەکان لە ماوەی فێستیڤاڵی زستاندا ڕاگیراون؛ ڕۆژەکانی ئەندامان پارێزراون و دوای ئەو بەردەوام دەبنەوە',
   },
 } as const satisfies Record<string, WinterEventText>;
+
+/**
+ * A sentence written at the shipped 100,000 minimum, told the SERVED one (the owner edits it on the card).
+ * Unchanged when the minimum is unknown or is the shipped one.
+ */
+export function withFreeDeliveryMin(text: string, minIqd: number | null | undefined): string {
+  return typeof minIqd === 'number' && Number.isInteger(minIqd) && minIqd >= 0 ? text.split('100,000').join(minIqd.toLocaleString('en-US')) : text;
+}

@@ -417,7 +417,10 @@ test('the setting is public (checkout draws the note before an order exists) and
 test('only a courier method: not pickup, not the store’s own same-day «توصيل شخصي»; a method added later is a courier one', () => {
   const byId = new Map(SETTING_DEFAULTS.checkoutDeliveryMethods.map((m) => [m.id, m]));
   assert.equal(leavesWithCourier(byId.get('standard')), true);
-  assert.equal(leavesWithCourier(byId.get('personal')), false, 'our own driver, the same day');
+  // «توصيل VIP» (DECISIONS row 386) replaced Personal in the shipped list and goes with the courier;
+  // an old order still on `personal` keeps its same-day reading.
+  assert.equal(leavesWithCourier(byId.get('vip')), true, 'VIP leaves with the courier');
+  assert.equal(leavesWithCourier({ id: 'personal' }), false, 'our own driver, the same day');
   assert.equal(leavesWithCourier(byId.get('pickup')), false);
   assert.equal(leavesWithCourier({ id: 'express' }), true, 'the owner’s rule is «all orders»');
   assert.equal(leavesWithCourier({ id: 'branch_two', home_delivery: false }), false);
@@ -433,7 +436,7 @@ test('the shipped standard card no longer names a duration the note would contra
   }
   assert.notEqual(standard.descCkb, standard.descAr);
   // The other two cards carry no note, so their words stand: «نفس اليوم» is our own driver, pickup has no road.
-  assert.equal(SETTING_DEFAULTS.checkoutDeliveryMethods.find((m) => m.id === 'personal')?.descAr, 'نفس اليوم');
+  assert.equal(SETTING_DEFAULTS.checkoutDeliveryMethods.find((m) => m.id === 'vip')?.descAr, 'إضافة فوق سعر التوصيل العادي: حماية كاملة للطرد الخارجي وعناية إضافية');
   assert.equal(SETTING_DEFAULTS.checkoutDeliveryMethods.find((m) => m.id === 'pickup')?.descAr, 'جاهز خلال ساعتين');
 });
 

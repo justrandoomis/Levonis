@@ -588,25 +588,27 @@ export function courierDeliveryOf(services: PricedServices): 'economy' | 'person
 /** A printer set to warehouse pickup ordered with another delivery method (phase 6). */
 export { SERVICES_PICKUP_METHOD } from '@levonis/pricing/printerServices';
 export const SERVICES_PICKUP_METHOD_TEXT = {
-  ar: 'اخترت استلام الطابعة من المخزن — اختر «الاستلام من المتجر» طريقةً للتوصيل، أو غيّر توصيل الطابعة إلى اقتصادي أو شخصي من السلة',
-  en: 'You chose to collect the printer from the warehouse — choose store pickup as the delivery method, or change the printer’s delivery to Economy or Personal in the cart',
-  ckb: 'هەڵتبژاردووە پرینتەرەکە لە کۆگا وەربگریت — «وەرگرتن لە فرۆشگا» وەک شێوازی گەیاندن هەڵبژێرە، یان لە سەبەتەکەدا گەیاندنی پرینتەرەکە بگۆڕە بۆ ئابووری یان تایبەت',
+  ar: 'اخترت استلام الطابعة من المخزن — اختر «الاستلام من المتجر» طريقةً للتوصيل، أو غيّر توصيل الطابعة إلى اقتصادي أو VIP من السلة',
+  en: 'You chose to collect the printer from the warehouse — choose store pickup as the delivery method, or change the printer’s delivery to Economy or VIP in the cart',
+  ckb: 'هەڵتبژاردووە پرینتەرەکە لە کۆگا وەربگریت — «وەرگرتن لە فرۆشگا» وەک شێوازی گەیاندن هەڵبژێرە، یان لە سەبەتەکەدا گەیاندنی پرینتەرەکە بگۆڕە بۆ ئابووری یان VIP',
 } as const;
 export const SERVICES_PICKUP_METHOD_MESSAGE =
   `${SERVICES_PICKUP_METHOD_TEXT.ar} / ${SERVICES_PICKUP_METHOD_TEXT.en} / ${SERVICES_PICKUP_METHOD_TEXT.ckb}`;
 
 /** Phase 7 follow-up: why a courier method other than home delivery is not offered for a serviced printer while Personal is disabled. */
+// «توصيل VIP» replaced Personal (DECISIONS row 386): this now answers only a method the owner added beside
+// standard, VIP and pickup, so it names the three that do carry a printer.
 export const PRINTER_PERSONAL_PAUSED_TEXT = {
-  ar: 'التوصيل الشخصي متوقف مؤقتاً للطابعات',
-  en: 'Personal delivery is paused for printers for now',
-  ckb: 'گەیاندنی تایبەت بۆ پرینتەرەکان بۆ ماوەیەک ڕاگیراوە',
+  ar: 'طريقة التوصيل هذه غير متاحة للطابعات — اختر التوصيل العادي أو توصيل VIP أو الاستلام من المتجر',
+  en: 'This delivery method is not available for printers — choose standard delivery, VIP delivery or store pickup',
+  ckb: 'ئەم شێوازی گەیاندنە بۆ پرینتەر بەردەست نییە — گەیاندنی ئاسایی، گەیاندنی VIP یان وەرگرتن لە فرۆشگا هەڵبژێرە',
 } as const;
 
 /** The refusal of a serviced printer on a method that is neither standard delivery nor store pickup. */
 export const SERVICES_DELIVERY_METHOD_TEXT = {
-  ar: 'الطابعة مع خدماتها تُوصَّل إلى المنزل بالتوصيل العادي أو تُستلم من المتجر — اختر التوصيل العادي أو الاستلام من المتجر',
-  en: 'A printer with its services is delivered to your home by standard delivery or collected from the store — choose standard delivery or store pickup',
-  ckb: 'چاپکەر لەگەڵ خزمەتگوزارییەکانی بە گەیاندنی ئاسایی دەگەیەنرێتە ماڵەوە یان لە فرۆشگاکە وەردەگیرێت — گەیاندنی ئاسایی یان وەرگرتن لە فرۆشگا هەڵبژێرە',
+  ar: 'الطابعة مع خدماتها تُوصَّل إلى المنزل بالتوصيل العادي أو بتوصيل VIP أو تُستلم من المتجر — اختر إحدى هذه الطرق',
+  en: 'A printer with its services is delivered to your home by standard or VIP delivery, or collected from the store — choose one of these',
+  ckb: 'چاپکەر لەگەڵ خزمەتگوزارییەکانی بە گەیاندنی ئاسایی یان VIP دەگەیەنرێتە ماڵەوە یان لە فرۆشگاکە وەردەگیرێت — یەکێک لەمانە هەڵبژێرە',
 } as const;
 export const SERVICES_DELIVERY_METHOD_MESSAGE =
   `${SERVICES_DELIVERY_METHOD_TEXT.ar} / ${SERVICES_DELIVERY_METHOD_TEXT.en} / ${SERVICES_DELIVERY_METHOD_TEXT.ckb}`;
@@ -620,9 +622,10 @@ export const SERVICES_DELIVERY_METHOD_MESSAGE =
  * (SERVICES_DELIVERY_METHOD).
  */
 export function servicesForMethod(services: PricedServices, methodId: string): Record<string, unknown> | PricedServices | null {
-  if (methodId === 'standard') return services;
+  // «توصيل VIP» (owner, 2026-12-05): the printer keeps its normal Economy delivery and fee; VIP's extra is
+  // a separate component of the shipping quote.
+  if (methodId === 'standard' || methodId === 'vip') return services;
   if (methodId !== 'pickup') return null;
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const { delivery_fee_iqd: _dropped, ...rest } = services;
   return { ...rest, selection: { ...services.selection, delivery: 'pickup' } };
 }

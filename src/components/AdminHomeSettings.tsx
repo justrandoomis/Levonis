@@ -38,6 +38,7 @@ interface Banner {
   imageBackground?: string;
   lang?: 'ar' | 'en' | 'ckb';
   theme?: 'light' | 'dark';
+  event?: 'winter';
   link: string;
   // Hero copy, one string per language. NEVER machine-translated: the owner
   // writes each one, and the storefront falls back to whichever language they
@@ -1304,6 +1305,23 @@ function BannerSettings({ titleEn, titleAr, banners, onChange, onSave, saveState
                   <option value="">{loc('الفاتح والداكن', 'Light and dark', 'ڕووناک و تاریک')}</option>
                   <option value="light">{loc('الفاتح فقط', 'Light only', 'تەنها ڕووناک')}</option>
                   <option value="dark">{loc('الداكن فقط', 'Dark only', 'تەنها تاریک')}</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-text-muted uppercase mb-1">
+                  {loc('متى تظهر', 'When it shows', 'کەی دەردەکەوێت')}
+                </label>
+                <select
+                  className="lv-input text-sm"
+                  value={b.event ?? ''}
+                  onChange={(e) => {
+                    const event: Banner['event'] = e.target.value === 'winter' ? 'winter' : undefined;
+                    const nb = banners.map((x, xi) => (xi === i ? { ...x, event } : x));
+                    onChange(nb);
+                  }}
+                >
+                  <option value="">{loc('دائمًا', 'Always', 'هەمیشە')}</option>
+                  <option value="winter">{loc('خلال مهرجان الشتاء فقط', 'Only during the Winter Event', 'تەنها لە ماوەی فێستیڤاڵی زستاندا')}</option>
                 </select>
               </div>
               <div>

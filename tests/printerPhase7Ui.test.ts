@@ -236,10 +236,11 @@ test('the sheet\'s footer shows that total, each part as its own row, and holds 
 test('follow-up: the PRO lines do not advertise Personal delivery while the owner has it disabled — the server says so', async () => {
   const { servicesDiscountLine } = await import('../src/components/subscription/compareModel');
   const tri = (ar: string, en: string, ckb?: string) => [ar, en, ckb ?? ''].join(' | ');
-  assert.match(servicesDiscountLine(50, tri), /التوصيل الشخصي.*Personal delivery.*گەیاندنی تایبەت/, 'offered (and absent): as before');
+  // «توصيل VIP» (DECISIONS row 386): the per-printer premium delivery is named VIP in all three languages.
+  assert.match(servicesDiscountLine(50, tri), /توصيل VIP.*VIP delivery.*گەیاندنی VIP/, 'offered (and absent): as before, named VIP');
   assert.equal(servicesDiscountLine(50, tri, true), servicesDiscountLine(50, tri));
   const off = servicesDiscountLine(50, tri, false);
-  assert.doesNotMatch(off, /الشخصي|Personal|تایبەت/);
+  assert.doesNotMatch(off, /الشخصي|Personal|تایبەت|VIP/);
   assert.match(off, /50%.*50%.*50%/);
   const model = code('src/components/subscription/compareModel.ts');
   assert.match(model, /const personal = proExtras\?\.personal_delivery !== false;/);

@@ -111,8 +111,9 @@ test('a shop saved before the Sorani field reads the shipped Sorani — only whe
   // Our old «2-3 أيام عمل» / '2-3 business days', untouched by the owner, reads as what we ship now
   // (DECISIONS row 324, the review) — in Sorani too, rather than the old Sorani.
   assert.equal(byId.get('standard')?.descCkb, 'لە ڕێگەی کۆمپانیای گەیاندنەوە — کاتەکەی بەپێی پارێزگاکەتە');
-  assert.equal(byId.get('personal')?.titleCkb, undefined, 'a renamed method borrows no translation of the old name');
-  assert.equal(byId.get('personal')?.descCkb, 'هەمان ڕۆژ', 'its description still says what we shipped');
+  // «توصيل VIP» replaced Personal (DECISIONS row 386): the old row is no longer read, VIP comes with its own Sorani.
+  assert.equal(byId.has('personal'), false);
+  assert.equal(byId.get('vip')?.titleCkb, 'گەیاندنی VIP');
   assert.equal(byId.get('pickup')?.titleCkb, 'وەرگرتنی خۆت', 'the owner’s Sorani wins');
   assert.equal(byId.get('pickup')?.descCkb, 'لە ماوەی دوو کاتژمێردا ئامادەیە');
 
@@ -124,8 +125,9 @@ test('a shop saved before the Sorani field reads the shipped Sorani — only whe
 
   // What the reader sees: the Sorani, or the Arabic when the owner wrote none.
   assert.equal(methodTitle(byId.get('standard')!, 'ckb'), 'گەیاندنی ئاسایی');
-  assert.equal(methodTitle(byId.get('personal')!, 'ckb'), 'مندوب خاص');
-  assert.equal(methodTitle(byId.get('personal')!, 'en'), 'Courier');
+  const renamed = { id: 'courier', titleAr: 'مندوب خاص', titleEn: 'Courier', descAr: '', descEn: '', price_iqd: 0, icon: 'User' };
+  assert.equal(methodTitle(renamed, 'ckb'), 'مندوب خاص');
+  assert.equal(methodTitle(renamed, 'en'), 'Courier');
   assert.equal(methodDesc(byId.get('standard')!, 'ar'), 'عبر شركة التوصيل — الموعد حسب محافظتك');
 });
 

@@ -823,7 +823,7 @@ export interface CartItem {
    */
   kit_line?: { printer_cart_item_id: string; kit_id: string; qty_per_printer: number };
   /** On a printer line that carries a kit: its lines and the server's total. `current: false` = re-choose or remove it. */
-  kit?: { kit_id: string; title: { ar: string; en: string; ckb: string } | null; line_ids: string[]; total_iqd: number | null; current: boolean };
+  kit?: { kit_id: string; title: { ar: string; en: string; ckb: string } | null; line_ids: string[]; total_iqd: number | null; current: boolean; winter_pack_only?: boolean };
 }
 
 /** Phase 2 (0235): one membership option as the server quotes it (GET /api/memberships/order-options shape). */
@@ -1615,6 +1615,8 @@ export interface OrderFinancial {
   /** Server-calculated and snapshotted; clients must never recompute it. */
   cod_tax_iqd: number;
   delivery_waived: boolean;
+  /** «مهرجان الشتاء» (owner, 2026-12-05): what the event waived on this order — struck in ice on the order screen. */
+  winter_waived?: { delivery_iqd: number; cod_tax_iqd: number };
   /** Signed sum of customer-approved price adjustments (0140); 0 when none. */
   price_adjustment_iqd?: number;
   total_iqd: number;
@@ -2216,6 +2218,8 @@ export interface HomeBanner {
   lang?: 'ar' | 'en' | 'ckb';
   /** Shown only on this site theme (light and dark artwork of one slide). Absent = both. */
   theme?: 'light' | 'dark';
+  /** Shown only while «مهرجان الشتاء» is in force (worker/lib/homeContent.ts). Absent = always. */
+  event?: 'winter';
   link: string;
   title: LocalizedText;
   subtitle: LocalizedText;

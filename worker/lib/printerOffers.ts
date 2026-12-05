@@ -32,6 +32,7 @@ import {
   ADDON_CHANGED, ADDON_NOT_OFFERED, ADDON_PREORDER_SEPARATE, ADDON_UNAVAILABLE, ADDON_WITHOUT_PRINTER, KIT_COLOR_UNAVAILABLE, MAX_STORE_BUNDLES,
   type PrinterDiscount, type PrinterServicesConfig,
 } from '@levonis/pricing/printerServices';
+import { winterPackSize, WINTER_PACK_BEFORE_UNIT_IQD, WINTER_PACK_UNIT_IQD } from '@levonis/pricing/winterFilamentPack';
 
 // ------------------------------------------------------------ the attached line
 
@@ -71,12 +72,27 @@ export interface PrinterLineDiscount {
   /** Units one printer unit gets of this kit / add-on: a fixed discount is split over them (floor). */
   units: number;
   revision: number;
+  /**
+   * «مهرجان الشتاء» — the winter filament pack (round 2): the unit is SOLD AT this fixed price (21,000) and
+   * shown struck at `beforeUnitIqd` (24,000), whatever the product's own price or offer says.
+   */
+  fixedUnitIqd?: number;
+  beforeUnitIqd?: number;
 }
 
 /** The discount a kit line or an add-on line carries now, read from the PUBLISHED list by its id. */
 export function printerLineDiscount(config: PrinterServicesConfig | null | undefined, row: Record<string, unknown>): PrinterLineDiscount | null {
-  if (!config) return null;
   const attached = attachedLineOf(row);
+  // The winter pack's lines carry their fixed price from their kit id alone (the checkout refuses a pack
+  // line once the event or its perk is off, so the price is never charged outside it).
+  const packSize = attached?.kind === 'kit' ? winterPackSize(attached.id) : null;
+  if (attached && packSize !== null) {
+    return {
+      kind: 'kit', id: attached.id, discount: { mode: 'fixed_iqd', value: 0 }, units: packSize, revision: 0,
+      fixedUnitIqd: WINTER_PACK_UNIT_IQD, beforeUnitIqd: WINTER_PACK_BEFORE_UNIT_IQD,
+    };
+  }
+  if (!config) return null;
   if (!attached || !attached.id) return null;
   const revision = Number(config.revision) || 0;
   if (attached.kind === 'kit') {
@@ -102,6 +118,8 @@ export interface AppliedPrinterDiscount {
   before_unit_iqd: number;
   discount_unit_iqd: number;
   revision: number;
+  /** The winter pack: a fixed unit price, not a discount off the product's own (see `fixedUnitIqd`). */
+  fixed_price?: true;
 }
 
 /**
@@ -116,6 +134,7 @@ export interface AppliedPrinterDiscount {
  */
 export function applyPrinterDiscount<T extends ResolvedPrice>(resolved: T, d: PrinterLineDiscount | null): { resolved: T; applied: AppliedPrinterDiscount | null } {
   if (!d || resolved.errors.length > 0) return { resolved, applied: null };
+  if (d.fixedUnitIqd !== undefined) return applyFixedUnitPrice(resolved, d, d.fixedUnitIqd);
   const before = Math.max(0, Math.trunc(resolved.applied_iqd));
   const off = unitDiscount(d.discount, before, d.units);
   if (off <= 0) return { resolved, applied: null };
@@ -135,6 +154,30 @@ export function applyPrinterDiscount<T extends ResolvedPrice>(resolved: T, d: Pr
 }
 
 /**
+ * THE WINTER PACK'S FIXED PRICE: the goods part becomes exactly `fixed` (the
+ * product's own price, sale or offer moves nothing — it may even sit below),
+ * the fees on top stay as they were, and the struck price is the pack's own
+ * «before» (24,000), never the product's.
+ */
+function applyFixedUnitPrice<T extends ResolvedPrice>(resolved: T, d: PrinterLineDiscount, fixed: number): { resolved: T; applied: AppliedPrinterDiscount | null } {
+  const own = Math.max(0, Math.trunc(resolved.applied_iqd));
+  const price = Math.max(0, Math.trunc(fixed));
+  const struck = Math.max(price, Math.trunc(d.beforeUnitIqd ?? price));
+  const { applied_usd_cents: _a, unit_subtotal_usd_cents: _u, ...rest } = resolved;
+  const out = {
+    ...rest,
+    applied_iqd: price,
+    unit_subtotal_iqd: Math.max(0, Math.trunc(resolved.unit_subtotal_iqd) - own + price),
+    offer_before_iqd: struck,
+  } as T;
+  delete (out as { offer_before_usd_cents?: number }).offer_before_usd_cents;
+  return {
+    resolved: out,
+    applied: { kind: d.kind, id: d.id, mode: 'fixed_iqd', value: struck - price, before_unit_iqd: struck, discount_unit_iqd: struck - price, revision: d.revision, fixed_price: true },
+  };
+}
+
+/**
  * The REGULAR unit a membership rule reads on a discounted line: the regular
  * price less the printer discount (the «offer regular»), while the line's
  * `offer_before_iqd` carries the price before — so a rule applied at the line
@@ -142,6 +185,8 @@ export function applyPrinterDiscount<T extends ResolvedPrice>(resolved: T, d: Pr
  */
 export function benefitRegularUnit(resolved: Pick<ResolvedPrice, 'regular_iqd' | 'applied_iqd'>, applied: AppliedPrinterDiscount | null): number {
   if (!applied) return resolved.regular_iqd;
+  // The winter pack: a fixed price no rule moves (the benefit line also carries `fixed_price`) — regular = charged.
+  if (applied.fixed_price) return resolved.applied_iqd;
   return Math.max(resolved.applied_iqd, resolved.regular_iqd - applied.discount_unit_iqd);
 }
 

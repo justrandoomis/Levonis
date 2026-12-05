@@ -19,6 +19,33 @@ import { DEFAULT_DELIVERY_HANDOVER, resolveDeliveryHandover, type DeliveryHandov
 
 /** Typed access to the admin_settings key/value store, with safe defaults. */
 
+/**
+ * «توصيل VIP» REPLACES PERSONAL ON A CONFIGURED SHOP TOO (owner, 2026-12-05; DECISIONS row 386). A stored
+ * method list is the owner's, so it is read as stored except for two things: the old Personal method
+ * (`personal`, «توصيل شخصي») is no longer offered, and VIP is added right after standard delivery when the
+ * list does not have it — at the shipped 8,000 until the owner prices it. A VIP row the owner edited is kept
+ * exactly as edited. Anything that is not a list is passed through for the caller's own fallback.
+ */
+export function withVipDelivery(value: unknown): unknown {
+  if (!Array.isArray(value)) return value;
+  const vip = (SETTING_DEFAULTS.checkoutDeliveryMethods as DeliveryMethod[]).find((m) => m.id === 'vip');
+  const rows = value
+    .filter((m) => !(m && typeof m === 'object' && (m as { id?: unknown }).id === 'personal'))
+    // A VIP price that is not a whole, non-negative number of dinars reads as the shipped 8,000 — never as the
+    // ordinary tariff the checkout would otherwise fall back to.
+    .map((m) => {
+      if (!m || typeof m !== 'object' || (m as { id?: unknown }).id !== 'vip') return m;
+      const price = (m as { price_iqd?: unknown }).price_iqd;
+      return Number.isInteger(price) && (price as number) >= 0 ? m : { ...(m as object), price_iqd: vip?.price_iqd ?? 8000 };
+    });
+  if (rows.some((m) => m && typeof m === 'object' && (m as { id?: unknown }).id === 'vip')) return rows;
+  if (!vip) return rows;
+  const at = rows.findIndex((m) => m && typeof m === 'object' && (m as { id?: unknown }).id === 'standard');
+  const out = [...rows];
+  out.splice(at >= 0 ? at + 1 : out.length, 0, { ...vip });
+  return out;
+}
+
 export interface DeliveryMethod {
   id: string;
   titleAr: string;
@@ -328,7 +355,27 @@ export const SETTING_DEFAULTS = {
   // A stored row keeps whatever the owner saved (EARLIER_SHIPPED below).
   checkoutDeliveryMethods: [
     { id: 'standard', titleAr: 'توصيل عادي', titleEn: 'Standard Delivery', titleCkb: 'گەیاندنی ئاسایی', descAr: 'عبر شركة التوصيل — الموعد حسب محافظتك', descEn: 'By courier — timing depends on your governorate', descCkb: 'لە ڕێگەی کۆمپانیای گەیاندنەوە — کاتەکەی بەپێی پارێزگاکەتە', price_iqd: 5000, icon: 'Truck', home_delivery: true },
-    { id: 'personal', titleAr: 'توصيل شخصي', titleEn: 'Personal Delivery', titleCkb: 'گەیاندنی کەسی', descAr: 'نفس اليوم', descEn: 'Same day delivery', descCkb: 'هەمان ڕۆژ', price_iqd: 10000, icon: 'User', home_delivery: true },
+    /**
+     * «توصيل VIP» (owner, 2026-12-05; DECISIONS row 386) — replaces the paused Personal delivery, PERMANENTLY
+     * and on every order (with a printer or without). An EXTRA on top of the normal delivery fee: the order is
+     * priced as standard delivery (per governorate, a printer's own Economy fee, every waiver standard earns)
+     * and `price_iqd` — the owner's one setting, 8,000 by default, edited where every method's price is (Admin →
+     * store settings → delivery methods) — is added. Nothing waives the extra (packages/shipping `quoteShipping`,
+     * the `vip` branch). Same speed as standard; it buys full outer-package protection and extra care, so the
+     * «توصيل محمي» add-on is withdrawn while it is offered.
+     */
+    {
+      id: 'vip',
+      titleAr: 'توصيل VIP',
+      titleEn: 'VIP Delivery',
+      titleCkb: 'گەیاندنی VIP',
+      descAr: 'إضافة فوق سعر التوصيل العادي: حماية كاملة للطرد الخارجي وعناية إضافية',
+      descEn: 'Added on top of the normal delivery fee: full outer-package protection and extra care',
+      descCkb: 'زیادە لەسەر نرخی گەیاندنی ئاسایی: پاراستنی تەواوی پاکێجی دەرەوە و ئاگاداری زیاتر',
+      price_iqd: 8000,
+      icon: 'Sparkles',
+      home_delivery: true,
+    },
     { id: 'pickup', titleAr: 'استلام من المخزن', titleEn: 'Store Pickup', titleCkb: 'وەرگرتن لە کۆگا', descAr: 'جاهز خلال ساعتين', descEn: 'Ready in 2 hours', descCkb: 'لە ماوەی دوو کاتژمێردا ئامادەیە', price_iqd: 0, icon: 'Store', home_delivery: false },
   ] as DeliveryMethod[],
   checkoutPaymentMethods: [
@@ -1050,7 +1097,7 @@ function normalizedSetting<K extends SettingKey>(key: K, value: unknown): (typeo
   }
   if (key === 'checkoutDeliveryMethods' || key === 'cartShippingMethods') {
     return withShippedSorani(
-      value,
+      key === 'checkoutDeliveryMethods' ? withVipDelivery(value) : value,
       SETTING_DEFAULTS[key] as unknown as Record<string, unknown>[],
       key === 'checkoutDeliveryMethods' ? EARLIER_SHIPPED_DELIVERY_DESCRIPTIONS : []
     ) as (typeof SETTING_DEFAULTS)[K];

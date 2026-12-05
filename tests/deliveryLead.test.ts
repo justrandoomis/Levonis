@@ -43,10 +43,12 @@ test('the owner’s table: a day on the road for every method, none for the stor
   // The same-day ids are the shipped methods' own: «توصيل شخصي — نفس اليوم» and the pickup.
   const methods = SETTING_DEFAULTS.checkoutDeliveryMethods;
   const byId = new Map(methods.map((m) => [m.id, m]));
-  assert.equal(byId.get('personal')?.descAr, 'نفس اليوم');
   assert.equal(deliversToHome(byId.get('pickup')!), false, 'the pickup is the method with no door');
-  assert.equal(deliversToHome(byId.get('personal')!), true, 'and `personal` ends at the door like `standard`: only the id tells them apart');
-  for (const id of Object.keys(DELIVERY_LEAD.method_days)) assert.ok(byId.has(id), `${id} is a shipped method`);
+  assert.equal(deliversToHome({ id: 'personal' }), true, 'and `personal` ends at the door like `standard`: only the id tells them apart');
+  // «توصيل VIP» replaced Personal in the shipped list (DECISIONS row 386); `personal` stays here for the
+  // orders already placed on it, and VIP takes the courier day.
+  assert.equal(byId.has('vip'), true);
+  for (const id of Object.keys(DELIVERY_LEAD.method_days)) assert.ok(byId.has(id) || id === 'personal', `${id} is a shipped method`);
 
   const shelf = { stage: 'preparing', status: 'processing' };
   assert.equal(leadDaysFor({ ...shelf, delivery_method_id: 'standard' }), 1, 'the courier: a day on the road');

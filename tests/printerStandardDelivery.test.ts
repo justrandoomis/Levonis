@@ -144,7 +144,8 @@ test('an older client still sending the acceptance is ignored, never frozen; rep
 });
 
 test('membership-free printer delivery places with no acknowledgment on any method', async () => {
-  for (const method of ['standard', 'personal', 'pickup']) {
+  // «توصيل VIP» replaced Personal (DECISIONS row 386).
+  for (const method of ['standard', 'vip', 'pickup']) {
     const { raw, app, body } = fixture('printer', { prime: true });
     const input = { ...body, deliveryMethodId: method };
     const q = await json(await post(app, '/api/orders/quote', input));
@@ -161,15 +162,19 @@ test('membership-free printer delivery places with no acknowledgment on any meth
   }
 });
 
-test('unconfigured personal printer shipping is unavailable rather than falsely advertised as free', async () => {
+// «توصيل VIP» replaced Personal (DECISIONS row 386): the normal delivery + its extra (owner, 2026-12-05), so an unpriced
+// printer class no longer makes the premium method unavailable — and VIP always moves with standard.
+test('VIP prices a printer as standard + 8,000, also where the per-class printer shipping is unconfigured', async () => {
   const { raw, app, body } = fixture('printer', { size: 'printer_small' });
   const q = await json(await post(app, '/api/orders/quote', body));
-  assert.deepEqual(q.quote.delivery_method_fees.find((m: { id: string }) => m.id === 'personal'), { id: 'personal', fee_iqd: null, available: false, reason: 'needs_configuration' });
+  assert.equal(q.quote.delivery_method_fees.some((m: { id: string }) => m.id === 'personal'), false);
+  assert.deepEqual(q.quote.delivery_method_fees.find((m: { id: string }) => m.id === 'vip'), { id: 'vip', fee_iqd: 28000, available: true });
   assert.deepEqual(q.quote.delivery_method_fees.find((m: { id: string }) => m.id === 'standard'), { id: 'standard', fee_iqd: 20000, available: true });
   const configured = { ...SETTING_DEFAULTS.shippingPolicy, printer_small_iqd: 25000 };
   raw.prepare('INSERT OR REPLACE INTO admin_settings(key,value) VALUES(?,?)').run('shippingPolicy', JSON.stringify(configured));
   const changed = await json(await post(app, '/api/orders/quote', body));
-  assert.equal(changed.quote.delivery_method_fees.find((m: { id: string }) => m.id === 'personal').available, true);
+  const changedStandard = changed.quote.delivery_method_fees.find((m: { id: string }) => m.id === 'standard').fee_iqd;
+  assert.deepEqual(changed.quote.delivery_method_fees.find((m: { id: string }) => m.id === 'vip'), { id: 'vip', fee_iqd: changedStandard + 8000, available: true });
   raw.close();
 });
 

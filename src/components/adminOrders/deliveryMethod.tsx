@@ -22,13 +22,15 @@ type Snapshot = ApiOrder['delivery_method'] | null | undefined;
 const BY_ID: Record<string, { ar: string; en: string; Icon: LucideIcon }> = {
   standard: { ar: 'توصيل عادي', en: 'Standard delivery', Icon: Truck },
   personal: { ar: 'توصيل شخصي', en: 'Personal delivery', Icon: Bike },
+  // «توصيل VIP» (DECISIONS row 386): the normal delivery plus a fixed extra, protected outer packaging included.
+  vip: { ar: 'توصيل VIP', en: 'VIP delivery', Icon: Bike },
   pickup: { ar: 'استلام من المخزن', en: 'Store pickup', Icon: Store },
 };
 
 /** The method's id, when the snapshot carries one this screen knows. */
-export function deliveryMethodId(method: Snapshot): 'standard' | 'personal' | 'pickup' | null {
+export function deliveryMethodId(method: Snapshot): 'standard' | 'personal' | 'vip' | 'pickup' | null {
   const id = method?.id;
-  return id === 'standard' || id === 'personal' || id === 'pickup' ? id : null;
+  return id === 'standard' || id === 'personal' || id === 'vip' || id === 'pickup' ? id : null;
 }
 
 /**
@@ -55,7 +57,7 @@ export function DeliveryMethodBadge({ method, lang, className = '' }: { method: 
   const id = deliveryMethodId(method);
   const Icon = BY_ID[id ?? '']?.Icon ?? Truck;
   const tone =
-    id === 'personal'
+    id === 'personal' || id === 'vip'
       ? 'lv-chip border-transparent [--chip:var(--color-info)]'
       : 'border-border-subtle bg-surface-raised text-text-secondary';
   return (

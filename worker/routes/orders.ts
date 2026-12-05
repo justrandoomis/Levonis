@@ -145,6 +145,14 @@ import { MAINTENANCE_ROOT_ID, maintenanceFor, type MaintenanceTarget } from '../
 import { printerHomeDeliveryAdvanceIqd } from '../lib/printerAdvance';
 // «مهرجان الشتاء» (DECISIONS row 386): delivery, courier tax and printer advance perks.
 import { activeEventFromSettings, eventGrantAllowed, eventPerk, type ActiveWinterEvent } from '../lib/winterEvent';
+import { winterPackProductId } from '../lib/winterFilamentPack';
+import { winterPackLinesMatch, winterPackOrderNameOf, winterPackSize, KIT_WINTER_PACK_ONLY } from '@levonis/pricing/winterFilamentPack';
+
+/** «مهرجان الشتاء»: a winter-pack kit line carries the pack's readable name (`title`, ar/en/ckb); {} otherwise. */
+const winterPackTitled = (kitId: unknown) => {
+  const title = winterPackOrderNameOf(kitId);
+  return title ? { title } : {};
+};
 import { giniSplit, giniHoldUntil, giniStateOf } from '../lib/gini';
 import { refuseNonPrinterWarranty } from '../lib/warrantyPlans';
 import { lineOrderType, saleAvailability } from './products';
@@ -378,6 +386,21 @@ function financialSnapshot(
   const paid = giniPaid + (collected === null ? walletIqd : collected);
   const outstanding = Math.max(0, total - paid);
   const support = safeParse<Record<string, unknown> | null>(o.support_snapshot, null);
+  /**
+   * «مهرجان الشتاء» (owner, 2026-12-05): what the event waived on THIS order, read from its own frozen benefit
+   * snapshot — the normal delivery fee and the courier tax — so the order screen strikes them in ice, then
+   * «مجاني». Absent on every order the event did not touch.
+   */
+  const benefitSnap = safeParse<{
+    shipping?: { promotion?: string; fee_before_benefit_iqd?: number };
+    cod_tax?: { exemption_iqd?: number; exemption_source?: string };
+  } | null>(o.benefit_snapshot, null);
+  // The fee before the event, struck; on «توصيل VIP» the order still paid the VIP extra (shipping_iqd > 0).
+  const winterBefore = Math.max(0, Math.trunc(Number(benefitSnap?.shipping?.fee_before_benefit_iqd) || 0));
+  const winterDelivery =
+    benefitSnap?.shipping?.promotion === 'winter_event' && winterBefore > (Number(o.shipping_iqd) || 0) ? winterBefore : 0;
+  const winterCodTax =
+    benefitSnap?.cod_tax?.exemption_source === 'winter_event' ? Math.max(0, Math.trunc(Number(benefitSnap.cod_tax.exemption_iqd) || 0)) : 0;
 
   return {
     // Goods vs fees — the points-eligible basis is merchandise only.
@@ -391,6 +414,7 @@ function financialSnapshot(
     shipping_iqd: Number(o.shipping_iqd) || 0,
     cod_tax_iqd: codTax,
     delivery_waived: !!o.delivery_waived,
+    ...(winterDelivery > 0 || winterCodTax > 0 ? { winter_waived: { delivery_iqd: winterDelivery, cod_tax_iqd: winterCodTax } } : {}),
     /** Signed sum of customer-approved price adjustments (migration 0140) — a line, never folded into the items. */
     price_adjustment_iqd: Math.trunc(Number(o.price_adjustment_iqd) || 0),
     total_iqd: total,
@@ -983,7 +1007,7 @@ export function orderPublic(
         ...(typeof it.kit_parent_item_id === 'string' && it.kit_parent_item_id
           ? typeof it.addon_id === 'string' && it.addon_id
             ? { addon: { printer_item_id: it.kit_parent_item_id, addon_id: it.addon_id, color_mode: orderColourMode(it.kit_color_mode) } }
-            : { kit: { printer_item_id: it.kit_parent_item_id, kit_id: it.kit_id ?? null, color_mode: orderColourMode(it.kit_color_mode) } }
+            : { kit: { printer_item_id: it.kit_parent_item_id, kit_id: it.kit_id ?? null, color_mode: orderColourMode(it.kit_color_mode), ...winterPackTitled(it.kit_id) } }
           : {}),
         ...orderPrinterDiscountView(it.printer_discount_iqd, it.pricing_snapshot),
         /**
@@ -1961,6 +1985,8 @@ export interface ComputedLine {
     applied_rule_id: string | null;
     /** D10: the line's regular price before a live offer lowered it, or null. See `BenefitLineInput`. */
     offer_before_unit_iqd?: number | null;
+    /** «مهرجان الشتاء»: the winter pack's fixed price — no rule applies. See `BenefitLineInput`. */
+    fixed_price?: boolean;
   };
   /** What the membership actually took off this line, frozen onto the order. */
   membership_discount_iqd?: number;
@@ -2160,7 +2186,11 @@ export interface CheckoutComputation {
    *  `available: false` means the cart cannot use that method at all. */
   deliveryMethodFees: Array<{ id: string; fee_iqd: number | null; available: boolean; reason?: string; message?: { ar: string; en: string; ckb: string } }>;
   isPickup: boolean;
+  /** «توصيل VIP» is one of the shop's methods (DECISIONS row 386): the protected add-on is then withdrawn. */
+  vipOffered: boolean;
   independentFreeDelivery: boolean;
+  /** The items subtotal the event's free-delivery minimum was judged on (DECISIONS row 386). */
+  winterFreeDeliveryBasisIqd: number;
   /** «توصيل عادي مجاني — للدفع الكامل من محفظة Levo»: the verdict the final
    *  quote was priced with, and whether paying in full from the wallet WOULD
    *  earn it (the checkout's hint). */
@@ -2379,9 +2409,12 @@ function orderPrinterDiscountView(totalIqd: unknown, pricingSnapshot: unknown) {
 export function printerPackingNote(lines: readonly ComputedLine[], printerCartItemId: string): string {
   const label = (l: ComputedLine) => `${l.name_ar || l.name}${l.variant ? ` (${l.variant})` : ''} ×${l.qty}${
     l.kit_color_mode === 'chosen' ? ' (لون اختاره الزبون)' : l.kit_color_mode === 'random' ? ' (لون عشوائي — اختاره النظام من المخزون)' : ''}`;
-  const kit = lines.filter((l) => l.kit?.parent_cart_item_id === printerCartItemId).map(label).join('، ');
+  const kitLines = lines.filter((l) => l.kit?.parent_cart_item_id === printerCartItemId);
+  const kit = kitLines.map(label).join('، ');
   const addons = lines.filter((l) => l.addon?.parent_cart_item_id === printerCartItemId).map(label).join('، ');
-  const parts = [kit ? `يُغلَّف معها باقة الفيلامنت: ${kit}` : '', addons ? `${kit ? 'الإضافات' : 'يُغلَّف معها من الإضافات'}: ${addons}` : ''].filter(Boolean);
+  // «مهرجان الشتاء»: the winter pack is named as such (never its id); each line says its colour.
+  const pack = winterPackOrderNameOf(kitLines[0]?.kit?.kit_id);
+  const parts = [kit ? `يُغلَّف معها ${pack ? pack.ar : 'باقة الفيلامنت'}: ${kit}` : '', addons ? `${kit ? 'الإضافات' : 'يُغلَّف معها من الإضافات'}: ${addons}` : ''].filter(Boolean);
   return parts.join('؛ ');
 }
 
@@ -2406,7 +2439,9 @@ async function checkoutPrinterExtras(
   input: CheckoutInput,
   lines: ComputedLine[],
   setting: unknown,
-  allocate: boolean
+  allocate: boolean,
+  /** «مهرجان الشتاء»: the winter filament pack is offered (this checkout's one event answer). */
+  winterPack = false
 ): Promise<{ membership: CheckoutMembership | null; unavailable: UnavailableMembership | null }> {
   const config = publishedFromSetting(setting);
   const isAttached = (l: ComputedLine) => !!l.kit || !!l.addon;
@@ -2433,10 +2468,27 @@ async function checkoutPrinterExtras(
     if (!printer) {
       throw badRequest('A filament kit is bought together with its printer — tick the printer too.', KIT_WITHOUT_PRINTER, { cart_item_id: kitLines[0].cart_item_id });
     }
-    const kit = printer.services_snapshot ? offeredKit(config, { productId: printer.product_id, optionValueIds: printer.option_value_ids }, kitLines[0].kit!.kit_id) : null;
+    const packSize = winterPackSize(kitLines[0].kit!.kit_id);
+    const kit = packSize === null && printer.services_snapshot ? offeredKit(config, { productId: printer.product_id, optionValueIds: printer.option_value_ids }, kitLines[0].kit!.kit_id) : null;
     // The kit ships the way its printer ships (review S11): the same resolved order type and route.
     const shipsLikePrinter = kitLines.every((l) => (l.order_type ?? null) === (printer.order_type ?? null)
       && transportOf(l.transport_snapshot) === transportOf(printer.transport_snapshot));
+    if (packSize !== null) {
+      // «مهرجان الشتاء»: the winter pack, bought only while it is offered — eSUN PLA+ lines in any colours
+      // making the pack's spools per printer unit (worker/lib/winterFilamentPack.ts); its price is fixed.
+      const packProduct = winterPack && printer.services_snapshot ? await winterPackProductId(c.env.DB) : null;
+      if (!packProduct || !shipsLikePrinter || new Set(kitLines.map((l) => l.kit!.kit_id)).size !== 1
+        || !winterPackLinesMatch(packSize, packProduct, printer.qty, kitLines.map((l) => ({ product_id: l.product_id, option_value_ids: l.option_value_ids, color_id: l.color_id, qty: l.qty })))) {
+        throw new HttpError(409, 'The filament kit of this printer changed — choose it again.', KIT_CHANGED, { cart_item_id: parentId });
+      }
+      continue;
+    }
+    // An owner kit chosen before the event: while the pack is offered it is not sold — choose the pack instead.
+    if (winterPack) {
+      throw new HttpError(409, 'During the Winter Festival the winter filament pack replaces the filament kits — remove this kit and choose the winter pack.', KIT_WINTER_PACK_ONLY, {
+        cart_item_id: parentId, kit_id: kitLines[0].kit!.kit_id,
+      });
+    }
     if (!kit || !shipsLikePrinter || new Set(kitLines.map((l) => l.kit!.kit_id)).size !== 1
       || !kitLinesMatch(kit, printer.qty, kitLines.map((l) => ({ product_id: l.product_id, option_value_ids: l.option_value_ids, color_id: l.color_id, qty: l.qty })))) {
       throw new HttpError(409, 'The filament kit of this printer changed — choose it again.', KIT_CHANGED, { cart_item_id: parentId });
@@ -3502,6 +3554,7 @@ export async function computeCheckout(
           regular_unit_iqd: benefitRegularUnit(resolved, printerDiscount),
           applied_rule_id: tierStatus.tier === 'pro' ? resolved.member_rule.pro : resolved.member_rule.prime,
           offer_before_unit_iqd: typeof resolved.offer_before_iqd === 'number' ? resolved.offer_before_iqd : null,
+          ...(printerDiscount?.fixed_price ? { fixed_price: true } : {}),
         },
         physical_dimensions: resolveSelectionPhysicalDimensions(
           doc,
@@ -3645,6 +3698,11 @@ export async function computeCheckout(
   // Store pickup: no last-mile delivery happens, so no delivery fees at all.
   const isPickup = delivery.id === 'pickup';
   /**
+   * «توصيل VIP» (DECISIONS row 386) includes the protected outer packaging, so while the shop offers it the
+   * separate «توصيل محمي» add-on is withdrawn everywhere: not offered by the quote and never charged.
+   */
+  const vipOffered = (settings.checkoutDeliveryMethods as DeliveryMethod[]).some((m) => m.id === 'vip');
+  /**
    * THE DELIVERY POLICY'S DOOR (every home-delivery method, not only
    * standard): a governorate where delivery is stopped, or a product in a
    * «لا يُوصَّل» group, cannot be delivered by any courier, so it refuses the
@@ -3676,8 +3734,16 @@ export async function computeCheckout(
   // The selected delivery method's configured price is the ORDINARY tariff
   // for this order (standard = the confirmed 5,000 IQD default); printer and
   // carton components come from the owner-configured shippingPolicy on top.
-  const methodOrdinary = Number.isInteger(delivery.price_iqd) && (delivery.price_iqd as number) >= 0
-    ? (delivery.price_iqd as number)
+  /**
+   * «توصيل VIP» (owner, 2026-12-05): VIP's own `price_iqd` is the EXTRA on top of the normal delivery, never the
+   * order's tariff — a VIP order is priced on the standard method's tariff and the extra is added by the engine.
+   */
+  const standardMethod = (settings.checkoutDeliveryMethods as DeliveryMethod[]).find((m) => m.id === 'standard');
+  const tariffMethod = (m: DeliveryMethod): Partial<Pick<DeliveryMethod, 'price_iqd'>> => (m.id === 'vip' ? (standardMethod ?? {}) : m);
+  const vipExtraOf = (m: DeliveryMethod): number =>
+    m.id === 'vip' && Number.isInteger(m.price_iqd) && (m.price_iqd as number) >= 0 ? (m.price_iqd as number) : 0;
+  const methodOrdinary = Number.isInteger(tariffMethod(delivery).price_iqd) && (tariffMethod(delivery).price_iqd as number) >= 0
+    ? (tariffMethod(delivery).price_iqd as number)
     : shippingConfig.ordinary_iqd;
   const configForOrder: ShippingConfig = { ...shippingConfig, ordinary_iqd: methodOrdinary };
   /**
@@ -3691,7 +3757,8 @@ export async function computeCheckout(
    * figures still moved on every click — the very defect the preview exists to
    * remove.
    */
-  const configForMethod = (m: DeliveryMethod): ShippingConfig => {
+  const configForMethod = (method: DeliveryMethod): ShippingConfig => {
+    const m = tariffMethod(method);
     const ordinary =
       Number.isInteger(m.price_iqd) && (m.price_iqd as number) >= 0
         ? (m.price_iqd as number)
@@ -3741,7 +3808,7 @@ export async function computeCheckout(
   // and frozen here (cart path only: Quick Buy sells no enrolled printer).
   const extras = options.source?.lines
     ? { membership: null, unavailable: null }
-    : await checkoutPrinterExtras(c, user, input, priced.lines, settings.printerServices, options.allocate === true);
+    : await checkoutPrinterExtras(c, user, input, priced.lines, settings.printerServices, options.allocate === true, eventPerk(winterEvent, 'winterFilamentPack'));
   const orderMembership = extras.membership;
   const membershipIqd = orderMembership?.charge_iqd ?? 0;
 
@@ -3782,6 +3849,7 @@ export async function computeCheckout(
             offer_before_unit_iqd: l.benefit.offer_before_unit_iqd ?? null,
             qty: l.qty,
             tie_key: l.cart_item_id,
+            ...(l.benefit.fixed_price ? { fixed_price: true } : {}),
           }]
         : []
     );
@@ -3816,6 +3884,13 @@ export async function computeCheckout(
     /** Merchandise as every downstream rule should see it (§12: after product
      *  discounts). */
     const memberMerchandise = Math.max(0, merchandise - lineDiscount);
+    /**
+     * «مهرجان الشتاء» free home delivery has a MINIMUM (owner, 2026-12-05): the items subtotal — after sale
+     * prices and product/membership discounts, before delivery, VIP and the courier tax — must reach the
+     * event's `freeDeliveryMinIqd` (100,000 by default). Below it the normal delivery fee is charged. One
+     * figure for every method and every re-settle, so the cards and the order agree.
+     */
+    const eventFreeDelivery = independentFreeDelivery && memberMerchandise >= (winterEvent?.freeDeliveryMinIqd ?? 0);
 
     /**
      * «توصيل عادي مجاني — للدفع الكامل من محفظة Levo» (owner brief 2026-10-06
@@ -3853,7 +3928,9 @@ export async function computeCheckout(
     const walletVerdictAt = (methodId: string, pointsUsedIqd: number, paymentMethodId: string = input.paymentMethodId) =>
       walletFreeDeliveryVerdict({
         config: walletRuleConfig,
-        deliveryMethodId: methodId,
+        // «توصيل VIP» (owner, 2026-12-05; DECISIONS row 386): the wallet rule judges VIP as standard delivery — it
+        // may free VIP's normal part, never the extra (the engine's `walletTakes` leaves the `vip` component).
+        deliveryMethodId: methodId === 'vip' ? 'standard' : methodId,
         paymentMethodId,
         pointsUsedIqd,
         lines: walletRuleLines,
@@ -3880,7 +3957,8 @@ export async function computeCheckout(
         rules: pricingCtx.benefitRules,
         status: tierStatus,
         shippingBasisIqd: basisIqd,
-        deliveryMethod: methodId === 'standard' || methodId === 'personal' ? methodId : null,
+        // «توصيل VIP»'s normal part is standard delivery: a member rule judges it as standard (never the extra).
+        deliveryMethod: methodId === 'standard' || methodId === 'personal' ? methodId : methodId === 'vip' ? 'standard' : null,
         nowIso: benefitNowIso,
       });
     /**
@@ -3898,16 +3976,22 @@ export async function computeCheckout(
         items: quoteItems,
         deliveryPolicy,
         governorate: deliveryGovernorate,
+        // «توصيل VIP» (owner, 2026-12-05): priced as standard delivery, plus its never-waived extra.
         deliveryMethod:
-          methodId === 'standard' || methodId === 'personal' ? (methodId as ProductDeliveryMethod) : undefined,
+          methodId === 'standard' || methodId === 'personal' || methodId === 'vip' ? (methodId as ProductDeliveryMethod) : undefined,
         merchandiseIqd: basisIqd,
         primeMerchandiseIqd: primeBasisIqd,
         tier: tierStatus.tier,
         tierActive: tierStatus.active,
         ...shippingEntitlements,
         atApprovedDefaultAddress: atApprovedDefault,
-        independentFreeDelivery,
+        independentFreeDelivery: eventFreeDelivery,
+        // VIP: judged as standard by the wallet rule (`walletVerdictAt`), so it may free the normal part; the
+        // extra is never taken (the engine's `walletTakes`).
         walletFreeDelivery: methodId !== 'pickup' && walletVerdictAt(methodId, walletRulePoints).eligible,
+        vipExtraIqd: methodId === 'vip'
+          ? vipExtraOf((settings.checkoutDeliveryMethods as DeliveryMethod[]).find((m) => m.id === 'vip') ?? delivery)
+          : 0,
         // The PRO rule's own basis is `basisIqd`; PREMIUM's is the after-points
         // figure the caller passes as `primeMerchandiseIqd` (§5), so the rule
         // is tested against whichever number this member's tier is judged on.
@@ -3917,7 +4001,8 @@ export async function computeCheckout(
         ).shipping,
         // Store pickup has no last mile, so nothing to protect; the flag is
         // dropped rather than charged for a delivery that does not happen.
-        protectedDelivery: input.protectedDelivery && methodId !== 'pickup',
+        // VIP already includes the protected outer packaging (DECISIONS row 386): never a second charge for it.
+        protectedDelivery: input.protectedDelivery && methodId !== 'pickup' && methodId !== 'vip' && !vipOffered,
         config:
           methodId === delivery.id
             ? configForOrder
@@ -3989,6 +4074,9 @@ export async function computeCheckout(
           is_parent: parentLineIds.has(l.id),
           is_component: !!l.bundle_parent_item_id,
           is_gift: !!l.gift,
+          // «مهرجان الشتاء» (DECISIONS row 386): the winter pack is always exactly 21,000 a spool — no coupon,
+          // stacking or not, takes anything off it.
+          is_fixed_price: winterPackSize(l.kit?.kit_id) !== null,
           member_line_discount_iqd: member && member.applied_at === 'line' ? member.total_iqd : 0,
           already_discounted:
             !!offer ||
@@ -4572,7 +4660,8 @@ export async function computeCheckout(
       // be refused at the order (SERVICES_DELIVERY_METHOD), so it is answered here as unavailable, in words, never
       // priced as a card the customer can choose. A cart with no serviced printer, and a list without the two
       // switches, answer exactly as before.
-      if (m.id !== 'standard' && printerCourierOnlyHome) {
+      // «توصيل VIP» (DECISIONS row 386) is the courier upgrade a serviced printer MAY take: its Economy fee plus the extra.
+      if (m.id !== 'standard' && m.id !== 'vip' && printerCourierOnlyHome) {
         return { id: m.id, fee_iqd: null, available: false, reason: 'printer_personal_paused' as const, message: PRINTER_PERSONAL_PAUSED_TEXT };
       }
       // The SAME basis the chosen method's own final quote uses, so the
@@ -4593,6 +4682,8 @@ export async function computeCheckout(
     return {
       shipping,
       deliveryMethodFees,
+      eventFreeDelivery,
+      eventFreeDeliveryBasisIqd: memberMerchandise,
       walletFreeDelivery: {
         verdict: walletVerdict,
         // The QUOTE is the authority on what was waived: an eligible order
@@ -4779,7 +4870,10 @@ export async function computeCheckout(
      */
     deliveryMethodFees: settled.deliveryMethodFees,
     isPickup,
-    independentFreeDelivery,
+    vipOffered,
+    // «مهرجان الشتاء»: true only when the event's free delivery reached this order (its minimum met).
+    independentFreeDelivery: settled.eventFreeDelivery,
+    winterFreeDeliveryBasisIqd: settled.eventFreeDeliveryBasisIqd,
     walletFreeDelivery: settled.walletFreeDelivery,
     couponId: settled.couponId,
     couponTradeIn: settled.couponTradeIn,
@@ -5206,6 +5300,11 @@ function quotePayload(comp: CheckoutComputation, input: CheckoutInput) {
           !comp.isPickup && !isGini(input.paymentMethodId) && !eventPerk(comp.winterEvent, 'noPrinterAdvance') && comp.lines.some((l) => l.is_printer)
             ? comp.printerNoteIqd
             : null,
+        // …and what the event waived in its place (owner, 2026-12-05): the screen strikes it in ice, then «مجاني».
+        printer_home_delivery_waived_iqd:
+          !comp.isPickup && !isGini(input.paymentMethodId) && eventPerk(comp.winterEvent, 'noPrinterAdvance') && comp.lines.some((l) => l.is_printer)
+            ? comp.printerNoteIqd
+            : null,
       },
       /**
        * «مهرجان الشتاء» (DECISIONS row 386) as this quote was priced with it: null with no event, else the
@@ -5213,7 +5312,20 @@ function quotePayload(comp: CheckoutComputation, input: CheckoutInput) {
        * courier tax from this, never from its own clock.
        */
       winter_event: comp.winterEvent
-        ? { active: true as const, starts_at: comp.winterEvent.starts_at, ends_at: comp.winterEvent.ends_at, perks: comp.winterEvent.perks }
+        ? {
+            active: true as const,
+            starts_at: comp.winterEvent.starts_at,
+            ends_at: comp.winterEvent.ends_at,
+            perks: comp.winterEvent.perks,
+            // The free-delivery minimum (owner, 2026-12-05): what it is, the subtotal it was judged on, whether
+            // this order reached it, and how much more would — the cart bar and the checkout read these.
+            free_delivery_min_iqd: comp.winterEvent.freeDeliveryMinIqd,
+            free_delivery_basis_iqd: comp.winterFreeDeliveryBasisIqd,
+            free_delivery_applies: comp.independentFreeDelivery,
+            free_delivery_short_iqd: comp.winterEvent.perks.freeHomeDelivery
+              ? Math.max(0, comp.winterEvent.freeDeliveryMinIqd - comp.winterFreeDeliveryBasisIqd)
+              : 0,
+          }
         : null,
       shipping: comp.shipping,
       /** The part of the delivery fee a delivery code may take: all of it but a printer's
@@ -5241,7 +5353,8 @@ function quotePayload(comp: CheckoutComputation, input: CheckoutInput) {
         ? {
             printer_delivery: {
               choose_at: 'checkout' as const,
-              delivery: comp.isPickup ? ('pickup' as const) : ('economy' as const),
+              // «توصيل VIP» (DECISIONS row 386): the printer rides the order's VIP delivery.
+              delivery: comp.isPickup ? ('pickup' as const) : comp.delivery.id === 'vip' ? ('vip' as const) : ('economy' as const),
               cart_item_ids: comp.lines.filter((l) => l.printer_delivery_at_checkout === true).map((l) => String(l.cart_item_id ?? '')),
             },
           }
@@ -5254,8 +5367,8 @@ function quotePayload(comp: CheckoutComputation, input: CheckoutInput) {
        * answer is free rather than being shown a fee it will never pay.
        */
       protected_delivery: {
-        available: comp.shippingConfig.protected_iqd !== null && !comp.isPickup,
-        selected: input.protectedDelivery && !comp.isPickup,
+        available: comp.shippingConfig.protected_iqd !== null && !comp.isPickup && !comp.vipOffered,
+        selected: input.protectedDelivery && !comp.isPickup && !comp.vipOffered,
         fee_iqd: comp.shippingConfig.protected_iqd,
         waived: comp.shipping.components.some((k) => k.kind === 'protected' && k.waived),
       },

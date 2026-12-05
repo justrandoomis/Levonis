@@ -876,7 +876,7 @@ const T: Record<Locale, Record<string, string>> = {
     deposit_none: 'شاشة الدفع تبين إذا طلبك يحتاج دفع مقدم قبل التوصيل.',
     // «مهرجان الشتاء» (DECISIONS row 386).
     winter_deposit_reply: 'خلال مهرجان الشتاء توصيل الطابعة للبيت ما يحتاج أي دفع مقدم من المحفظة. شاشة الدفع تبقى المرجع للمبلغ النهائي.',
-    winter_shipping_note: 'خلال مهرجان الشتاء التوصيل للبيت مجاني لكل الطلبات.',
+    winter_shipping_note: 'خلال مهرجان الشتاء التوصيل العادي للبيت مجاني للطلبات من {min} فأكثر (قيمة المنتجات قبل التوصيل). توصيل VIP يُدفع دائماً إضافته فوق التوصيل العادي.',
     winter_cod_note: 'خلال مهرجان الشتاء ما تنضاف رسوم الدفع عند الاستلام.',
     product_condition_reply:
       'كل طابعة جديدة نبيعها جديدة ومسلفنة بكرتون الشركة — تفتحها بإيدك — نسخة عالمية ومن وكيل حصراً. الطابعات المستعملة إلها قسم منفصل، وحالة كل وحدة ومدة ضمانها مكتوبة بصفحتها.',
@@ -1051,7 +1051,7 @@ const T: Record<Locale, Record<string, string>> = {
       'Home delivery of a printer needs {amount} paid in advance from your wallet for each printer, before the order is placed. That amount is part of the order’s own price, not an extra fee. Store pickup does not need it, and neither does an instalment order through Gini.',
     deposit_none: 'The checkout screen shows whether your order needs an advance before delivery.',
     winter_deposit_reply: 'During the Winter Event, home delivery of a printer needs no advance from your wallet. The checkout screen stays the authority on the final amount.',
-    winter_shipping_note: 'During the Winter Event, home delivery is free on every order.',
+    winter_shipping_note: 'During the Winter Event, standard home delivery is free on orders of {min} or more (the items before delivery). VIP delivery always pays its extra on top of the normal delivery.',
     winter_cod_note: 'During the Winter Event, no cash-on-delivery fee is added.',
     product_condition_reply:
       'Every new printer we sell is brand new and sealed in the maker’s box — you open it yourself — a global version, from the authorised agent only. Used printers have their own section, and each unit’s condition and warranty are written on its page.',
@@ -1225,7 +1225,7 @@ const T: Record<Locale, Record<string, string>> = {
       'گەیاندنی پرینتەر بۆ ماڵەوە پێویستی بەوەیە {amount} بۆ هەر پرینتەرێک پێشوەختە لە جزدانەکەتەوە بدرێت، پێش ئەوەی داواکارییەکە تۆمار بکرێت. ئەم بڕە بەشێکە لە نرخی خودی داواکارییەکە، نەک کرێیەکی زیادە. وەرگرتن لە کۆگا پێویستی پێی نییە، هەروەها داواکاری بە قیست لە ڕێگەی Gini ـیشەوە.',
     deposit_none: 'پەڕەی پارەدان پیشانی دەدات ئایا داواکارییەکەت پێش گەیاندن پێویستی بە پارەی پێشەکی هەیە.',
     winter_deposit_reply: 'لە ماوەی فێستیڤاڵی زستاندا گەیاندنی پرینتەر بۆ ماڵەوە هیچ پارەیەکی پێشەکی لە جزدانەکەتەوە ناوێت. پەڕەی پارەدان سەرچاوەی بڕی کۆتایی دەمێنێتەوە.',
-    winter_shipping_note: 'لە ماوەی فێستیڤاڵی زستاندا گەیاندن بۆ ماڵەوە بۆ هەموو داواکارییەک بێبەرامبەرە.',
+    winter_shipping_note: 'لە ماوەی فێستیڤاڵی زستاندا گەیاندنی ئاسایی بۆ ماڵەوە بێبەرامبەرە بۆ داواکاری {min} و زیاتر (نرخی بەرهەمەکان پێش گەیاندن). گەیاندنی VIP هەمیشە زیادەکەی خۆی لەسەر گەیاندنی ئاسایی دەدرێت.',
     winter_cod_note: 'لە ماوەی فێستیڤاڵی زستاندا هیچ کرێیەکی پارەدان لە کاتی گەیاندن زیاد ناکرێت.',
     product_condition_reply:
       'هەموو پرینتەرێکی نوێ کە دەیفرۆشین بە تەواوی نوێیە و لە کارتۆنی کۆمپانیاکەدا داخراوە — خۆت دەیکەیتەوە — وەشانی جیهانییە و تەنها لە بریکاری فەرمییەوەیە. پرینتەرە بەکارهاتووەکان بەشێکی جیایان هەیە، و دۆخ و گەرەنتی هەر یەکەیەک لە پەڕەکەیدا نووسراوە.',
@@ -2459,11 +2459,12 @@ function methodTitle(loc: Locale, m: { titleAr: string; titleEn: string }): stri
 async function handleShippingCost(c: Context<AppContext>, loc: Locale): Promise<AssistantReply> {
   const [settings, winter] = await Promise.all([getSettings(c.env.DB, ['checkoutDeliveryMethods']), activeWinterEventForSupport(c.env)]);
   const methods = (settings.checkoutDeliveryMethods as DeliveryMethod[]) ?? [];
-  // «مهرجان الشتاء» (DECISIONS row 386): the checkout waives every home method's tariff while it runs, so
-  // the chat says «مجاني» for them and names why — never the fee the checkout would then take off.
+  // «مهرجان الشتاء» (DECISIONS row 386): the event's free home delivery has a MINIMUM (owner, 2026-12-05), so
+  // the chat keeps each method's own fee and says under them from which items subtotal standard delivery is free.
   const winterFree = eventPerkForSupport(winter, 'freeHomeDelivery');
   const lines = methods.map((m) => {
-    const fee = Number(m.price_iqd) > 0 && !(winterFree && deliversToHome(m)) ? fmtIqd(loc, Number(m.price_iqd)) : tr(loc, 'fee_free');
+    // «توصيل VIP» (owner, 2026-12-05): its price is an EXTRA on top of the normal delivery — written «+8,000».
+    const fee = Number(m.price_iqd) > 0 ? `${m.id === 'vip' ? '+' : ''}${fmtIqd(loc, Number(m.price_iqd))}` : tr(loc, 'fee_free');
     const desc = (loc === 'en' ? m.descEn : m.descAr) || '';
     return desc ? `• ${methodTitle(loc, m)} — ${desc} — ${fee}` : `• ${methodTitle(loc, m)} — ${fee}`;
   });
@@ -2474,7 +2475,7 @@ async function handleShippingCost(c: Context<AppContext>, loc: Locale): Promise<
     intent: 'shipping_cost',
     text:
       tr(loc, 'shipping_cost_reply', { lines: lines.join('\n') }) +
-      (winterFree ? `\n\n${tr(loc, 'winter_shipping_note')}` : '') +
+      (winterFree && winter ? `\n\n${tr(loc, 'winter_shipping_note', { min: fmtIqd(loc, winter.freeDeliveryMinIqd) })}` : '') +
       (eventPerkForSupport(winter, 'noCourierTax') ? `${winterFree ? '\n' : '\n\n'}${tr(loc, 'winter_cod_note')}` : ''),
     cards: await policyReadMore(c, 'delivery', loc),
   };

@@ -74,7 +74,7 @@ export default function SharedPriceListTab({ draft, upd, loc, published, product
   const w12Word = loc('ضمان 12 شهراً', 'Warranty 12 months', 'گەرەنتی 12 مانگ');
   const w24Word = loc('ضمان 24 شهراً', 'Warranty 24 months', 'گەرەنتی 24 مانگ');
   const ecoWord = loc('اقتصادي', 'Economy', 'ئابووری');
-  const perWord = loc('شخصي (الوسيط)', 'Personal (Al-Waseet)', 'تایبەت (ئەلوەسیت)');
+  const perWord = loc('VIP', 'VIP', 'VIP');
   // Phase 7 (DECISIONS row 363): the two delivery switches (absent in a stored list = Personal on, chosen on the product page).
   const personalOn = personalActiveOf(draft);
   const atCheckout = deliveryChooseAtOf(draft) === 'checkout';
@@ -165,7 +165,7 @@ export default function SharedPriceListTab({ draft, upd, loc, published, product
     ? <><bdi>{FAMILY_LABEL[myFamily]}</bdi> · {loc('12 شهراً', '12 months', '12 مانگ')} {fig(draft.warranty.w12[myFamily])} · {loc('24 شهراً', '24 months', '24 مانگ')} {fig(draft.warranty.w24[myFamily])}</>
     : null;
   const dSummary = myClass
-    ? <>{say(loc, CLASS_LABEL[myClass])} · {ecoWord} {fig(deliveryRow(draft, myClass).economy_iqd)} · {loc('شخصي', 'Personal', 'تایبەت')} {personalOn ? fig(deliveryRow(draft, myClass).personal_iqd) : say(loc, S.personalPaused)}{pickup.active ? <> · {say(loc, S.pickupOn)}</> : null}{atCheckout ? <> · {say(loc, S.chooseAtOn)}</> : null}</>
+    ? <>{say(loc, CLASS_LABEL[myClass])} · {ecoWord} {fig(deliveryRow(draft, myClass).economy_iqd)} · {loc('VIP', 'VIP', 'VIP')} {personalOn ? fig(deliveryRow(draft, myClass).personal_iqd) : say(loc, S.personalPaused)}{pickup.active ? <> · {say(loc, S.pickupOn)}</> : null}{atCheckout ? <> · {say(loc, S.chooseAtOn)}</> : null}</>
     : pickup.active ? say(loc, S.pickupOn) : null;
 
   return (
@@ -244,12 +244,12 @@ export default function SharedPriceListTab({ draft, upd, loc, published, product
             {/* The PRO services discount (owner, 2026-11-19): absent in a stored list = 50%. */}
             <div data-pro-services-discount>
               {num(proServicesDiscountPct(draft), (n) => upd((d) => { d.pro_discount_pct = Math.min(PRO_SERVICES_DISCOUNT_MAX_PCT, n ?? 0); }),
-                loc('خصم PRO على الخدمات والتوصيل الشخصي %', 'PRO discount on services and Personal delivery %', 'داشکاندنی PRO بۆ خزمەتگوزارییەکان و گەیاندنی تایبەت %'))}
+                loc('خصم PRO على الخدمات وتوصيل VIP للطابعة %', 'PRO discount on services and per-printer VIP delivery %', 'داشکاندنی PRO بۆ خزمەتگوزارییەکان و گەیاندنی VIP ی پرینتەر %'))}
               <p className="mt-1 text-[11px] text-text-muted">
                 {loc(
-                  'يسري على الضمان وليفو كير والتغليف الإضافي والفحص والأكاديمية والتوصيل الشخصي لمشترك PRO الفعّال. 0 = بلا خصم.',
-                  'Applies to the warranty, Levo Care, extra packaging, inspection, academy and Personal delivery for an active PRO member. 0 = no discount.',
-                  'بۆ گەرەنتی، لیڤۆ کێر، پێچانەوەی زیادە، پشکنین، ئەکادیمیا و گەیاندنی تایبەت بۆ ئەندامی چالاکی PRO جێبەجێ دەبێت. 0 = بێ داشکاندن.',
+                  'يسري على الضمان وليفو كير والتغليف الإضافي والفحص والأكاديمية وتوصيل VIP للطابعة لمشترك PRO الفعّال. 0 = بلا خصم.',
+                  'Applies to the warranty, Levo Care, extra packaging, inspection, academy and per-printer VIP delivery for an active PRO member. 0 = no discount.',
+                  'بۆ گەرەنتی، لیڤۆ کێر، پێچانەوەی زیادە، پشکنین، ئەکادیمیا و گەیاندنی VIP ی پرینتەر بۆ ئەندامی چالاکی PRO جێبەجێ دەبێت. 0 = بێ داشکاندن.',
                 )}
               </p>
             </div>

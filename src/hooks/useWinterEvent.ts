@@ -28,7 +28,8 @@ export function judgeWinterEvent(raw: unknown, now: number): ActiveWinterEvent |
   if (c?.enabled !== true) return null;
   const end = c.ends_at ? Date.parse(c.ends_at) : null;
   if (!(now >= Date.parse(c.starts_at)) || (end !== null && now >= end)) return null;
-  return { id: 'winter', starts_at: c.starts_at, ends_at: c.ends_at, perks: { ...c.perks } };
+  // The free-delivery minimum is the served one (already normalised by the Worker): the hook judges the window only.
+  return { id: 'winter', starts_at: c.starts_at, ends_at: c.ends_at, perks: { ...c.perks }, freeDeliveryMinIqd: c.freeDeliveryMinIqd };
 }
 
 export function useWinterEvent(): ActiveWinterEvent | null {

@@ -207,7 +207,12 @@ export async function sessionView(db: D1Database, s: QuickBuySessionRow, nowMs =
     )
     .bind(s.id)
     .all<QuickBuyItemRow & { product_slug: string | null; product_status: string | null }>();
-  const quote = parseJson<{ wallet_free_delivery?: { applied?: boolean }; winter_free_delivery?: boolean }>(s.quote_json, {});
+  const quote = parseJson<{
+    wallet_free_delivery?: { applied?: boolean };
+    winter_free_delivery?: boolean;
+    winter_free_delivery_min_iqd?: number | null;
+    winter_free_delivery_short_iqd?: number | null;
+  }>(s.quote_json, {});
   // «مهرجان الشتاء» (DECISIONS row 386): the event's free delivery is named as the event's, not the wallet rule's.
   const winterFree = quote.winter_free_delivery === true;
   const address = parseJson<Record<string, unknown>>(s.address_snapshot, {});
@@ -273,9 +278,16 @@ export async function sessionView(db: D1Database, s: QuickBuySessionRow, nowMs =
     discount_iqd: s.discount_iqd,
     shipping_iqd: s.shipping_iqd,
     shipping_before_iqd: s.shipping_before_iqd,
+    // «مهرجان الشتاء»: the free-delivery minimum this order has not reached yet (owner, 2026-12-05).
+    winter_free_delivery_min:
+      !winterFree && typeof quote.winter_free_delivery_min_iqd === 'number' && (quote.winter_free_delivery_short_iqd ?? 0) > 0
+        ? { min_iqd: quote.winter_free_delivery_min_iqd, short_iqd: quote.winter_free_delivery_short_iqd ?? 0 }
+        : null,
     free_delivery: winterFree
       ? {
           applied: true,
+          /** The event's waiver: the card strikes the normal fee in ice, then «مجاني» (owner, 2026-12-05). */
+          winter: true,
           /** «توصيل مجاني — مهرجان الشتاء» (DECISIONS row 386). */
           label: WINTER_EVENT_TEXT.freeDelivery[labelLang],
           labels: WINTER_EVENT_TEXT.freeDelivery,
@@ -545,6 +557,12 @@ function totalsOf(comp: CheckoutComputation) {
       waiver_source: comp.shipping.waiver_source,
       // «مهرجان الشتاء» waived the delivery (the engine's 'promotion'; DECISIONS row 386).
       winter_free_delivery: comp.shipping.waiver_source === 'promotion' && comp.winterEvent !== null,
+      // The event's free-delivery minimum (owner, 2026-12-05) and how far this order is from it — null when the
+      // event offers no free delivery.
+      winter_free_delivery_min_iqd: comp.winterEvent?.perks.freeHomeDelivery ? comp.winterEvent.freeDeliveryMinIqd : null,
+      winter_free_delivery_short_iqd: comp.winterEvent?.perks.freeHomeDelivery
+        ? Math.max(0, comp.winterEvent.freeDeliveryMinIqd - comp.winterFreeDeliveryBasisIqd)
+        : null,
       membership_discount_iqd: comp.benefits.discount_total_iqd,
       exchange_rate: comp.exchangeRate,
     }),

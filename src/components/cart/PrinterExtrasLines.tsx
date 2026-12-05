@@ -54,7 +54,7 @@ export interface PrinterExtrasLinesProps {
   /** The membership chosen with THIS printer, as the server quotes it now. */
   membership?: CartMembershipQuote | null;
   /** The printer's kit: its title, the server's total (after the owner's discount) and before it, whether it still matches the owner's kit. */
-  kit?: { title: Text3 | null; total_iqd: number | null; before_iqd?: number | null; current: boolean } | null;
+  kit?: { title: Text3 | null; total_iqd: number | null; before_iqd?: number | null; current: boolean; winter_pack_only?: boolean } | null;
   kitLines?: KitLineView[];
   /** Phase 4: the add-ons bought with this printer. */
   addons?: AddonView[];
@@ -135,7 +135,7 @@ export default function PrinterExtrasLines({ lang, money, membership = null, kit
   const planId = plan?.id ?? refusal?.plan_id ?? '';
   // A chosen colour that sold out has its own fix on its line; the kit's sentence is for anything else.
   const colourOut = (l: KitLineView) => !!l.blocked && l.colorMode === 'chosen' && !!l.productId;
-  const kitBlocked = kit && !kit.current ? servicesErrorText('KIT_CHANGED', lang) : kitLines.some((l) => l.blocked && !colourOut(l)) ? servicesErrorText('KIT_UNAVAILABLE', lang) : '';
+  const kitBlocked = kit && !kit.current ? servicesErrorText(kit.winter_pack_only ? 'KIT_WINTER_PACK_ONLY' : 'KIT_CHANGED', lang) : kitLines.some((l) => l.blocked && !colourOut(l)) ? servicesErrorText('KIT_UNAVAILABLE', lang) : '';
   const action = (label: string, onClick: (() => void) | undefined, data: string) =>
     onClick ? (
       <button type="button" disabled={busy} onClick={onClick} className="inline-flex min-h-11 items-center text-[12px] font-semibold text-text-primary underline disabled:opacity-50" data-extras-action={data}>

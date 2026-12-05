@@ -528,7 +528,7 @@ test('«كم اجور التوصيل» answers with the fees the checkout charge
   assert.ok(!reply.text.includes('##'), 'the bubble is plain text — a heading marker reaches the customer literally');
   // The methods and the tariffs, read from the row worker/routes/orders.ts
   // prices the order with, so the two surfaces cannot disagree.
-  for (const method of ['توصيل عادي', 'توصيل شخصي', 'استلام من المخزن']) {
+  for (const method of ['توصيل عادي', 'توصيل VIP', 'استلام من المخزن']) {
     assert.ok(reply.text.includes(method), `${method} is missing from the answer`);
   }
   assert.ok(reply.text.includes('5,000 د.ع'), 'the standard tariff, as a number');

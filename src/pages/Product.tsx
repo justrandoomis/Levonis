@@ -45,7 +45,7 @@ import { useLanguage } from '../LanguageContext';
 import ShippingConflictDialog from '../components/cart/ShippingConflictDialog';
 import { useAuth } from '../AuthContext';
 import { useWallet } from '../WalletContext';
-import { useWinterPerk } from '../hooks/useWinterEvent';
+import { useWinterEvent, useWinterPerk } from '../hooks/useWinterEvent';
 import {
   ArrowRight, ArrowLeft, ShoppingCart, Star, Sparkles, Check, Share2, Heart, Clock, Package,
   ChevronDown, FileText, Settings2, ShieldCheck, Truck,
@@ -1173,6 +1173,8 @@ export default function Product() {
   // when unset: the note is never shown with an invented figure. Hidden while «مهرجان الشتاء» waives the
   // advance (DECISIONS row 386): the server asks for nothing then, so nothing is announced.
   const winterNoAdvance = useWinterPerk('noPrinterAdvance');
+  // «مهرجان الشتاء» (owner, 2026-12-05): the offer's old price wears the winter strike while it runs.
+  const winterOn = useWinterEvent() !== null;
   const printerNoteIqd = (() => {
     if (winterNoAdvance) return null;
     const n = publicSettings?.printerHomeDeliveryNoteIqd;
@@ -3580,6 +3582,7 @@ export default function Product() {
             <div data-testid="product-offer-saving" className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
               <OfferSaving
                 beforeIqd={offerBefore}
+                ice={winterOn}
                 percent={shownPrice.savingPercent}
                 beforeUsdCents={shownUsd.struck}
                 percentUsd={shownPrice.savingPercentUsd}

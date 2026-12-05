@@ -77,6 +77,7 @@ import { QuantityInput } from '../ui/QuantityInput';
 import { useConfirm } from '../ui/ConfirmDialog';
 import { addressLine, freeDeliveryLabel, quickBuyItemName, quickBuyItemVariant } from './format';
 import { quickBuyRefusal, quickBuyStrings, type QuickBuyStrings } from './strings';
+import { WINTER_FREE, WinterWaived } from '../winter/WinterStrike';
 
 const STEP_SETTLE_MS = 450;
 
@@ -505,7 +506,10 @@ export default function QuickBuyOrderCard() {
               label={freeLabel}
               tone="success"
               value={
-                <>
+                session.free_delivery.winter && session.shipping_iqd === 0 && session.shipping_before_iqd > 0 ? (
+                  // «مهرجان الشتاء»: the normal fee struck in ice, then «مجاني» (owner, 2026-12-05).
+                  <WinterWaived amount={<bdi>{money(session.shipping_before_iqd)}</bdi>} free={WINTER_FREE[lang === 'en' ? 'en' : lang === 'ckb' ? 'ckb' : 'ar']} />
+                ) : <>
                   {/* Two amounts side by side, each its own island: «د.ع» before a
                       digit would otherwise pull the next figure into it. */}
                   {session.shipping_before_iqd > 0 ? (
@@ -520,6 +524,15 @@ export default function QuickBuyOrderCard() {
           ) : (
             <Row label={t.delivery} value={money(session.shipping_iqd)} />
           )}
+          {session.winter_free_delivery_min ? (
+            <p className="text-[12px] leading-relaxed text-text-secondary" data-quick-buy-winter-min>
+              {lang === 'en'
+                ? `Winter Event: free delivery on orders of ${money(session.winter_free_delivery_min.min_iqd)} or more — add ${money(session.winter_free_delivery_min.short_iqd)} more`
+                : lang === 'ckb'
+                  ? `فێستیڤاڵی زستان: گەیاندنی بێبەرامبەر بۆ داواکاری ${money(session.winter_free_delivery_min.min_iqd)} و زیاتر — ${money(session.winter_free_delivery_min.short_iqd)} زیاد بکە`
+                  : `مهرجان الشتاء: توصيل مجاني للطلبات من ${money(session.winter_free_delivery_min.min_iqd)} فأكثر — أضف ${money(session.winter_free_delivery_min.short_iqd)}`}
+            </p>
+          ) : null}
           <Row label={t.total} value={moneyBoth(session.total_iqd, usdTotal(session.total_iqd, usdBases))} strong />
           <Row label={t.held} value={moneyBoth(session.held_iqd)} />
         </dl>

@@ -9,6 +9,10 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { judgeWinterEvent } from '../src/hooks/useWinterEvent';
+import { normalizeWinterEvent } from '../packages/pricing/src/winterEvent';
 import {
   isBlank,
   normalizeBanner,
@@ -156,6 +160,48 @@ test('normalizeHomeBanners keeps slots, drops junk and caps the count', () => {
   assert.equal('second_banner' in out, false, 'a non-array slot is dropped');
   assert.equal('empty_slot' in out, false, 'a slot left with nothing is dropped, not left empty');
   assert.equal(out.overflow.length, MAX_BANNERS_PER_SLOT);
+});
+
+test('a slide group holds twenty: the event and sale slides (12) fit the first group with room to spare', () => {
+  assert.equal(MAX_BANNERS_PER_SLOT, 20);
+  const tagged = (kind: string) =>
+    ['ar', 'en', 'ckb'].flatMap((lang) => ['light', 'dark'].map((theme) => ({ image: `/${kind}-${lang}-${theme}.webp`, lang, theme })));
+  const out = normalizeHomeBanners({ first_banner: [...tagged('event'), ...tagged('sale')], second_banner: tagged('services') });
+  assert.equal(out.first_banner.length, 12);
+  assert.equal(out.second_banner.length, 6);
+  // What one visitor sees (src/pages/Home.tsx): the first group then the second, filtered to their language and theme.
+  for (const lang of ['ar', 'en', 'ckb']) {
+    for (const theme of ['light', 'dark']) {
+      const seen = [...out.first_banner, ...out.second_banner].filter((b) => (!b.lang || b.lang === lang) && (!b.theme || b.theme === theme));
+      assert.deepEqual(seen.map((b) => b.image.split('-')[0]), ['/event', '/sale', '/services'], `${lang}/${theme}`);
+    }
+  }
+});
+
+test('a slide can be tied to «مهرجان الشتاء»: kept on read and write, shown only while the event is in force', () => {
+  const out = normalizeHomeBanners({
+    first_banner: [
+      { image: '/event.webp', event: 'winter' },
+      { image: '/always.webp' },
+      { image: '/junk.webp', event: 'summer' },
+    ],
+  });
+  assert.equal(out.first_banner[0].event, 'winter', 'kept');
+  assert.equal('event' in out.first_banner[1], false, 'absent = always');
+  assert.equal('event' in out.first_banner[2], false, 'an unknown event is dropped, the slide stays');
+  // The storefront's rule (src/pages/Home.tsx): a winter slide shows only while the event is in force.
+  const START = '2026-12-06T21:00:00.000Z';
+  const END = '2027-01-01T00:00:00.000Z';
+  const shown = (value: unknown, at: string) =>
+    out.first_banner.filter((b) => b.event !== 'winter' || judgeWinterEvent(normalizeWinterEvent(value), Date.parse(at)) !== null).map((b) => b.image);
+  const on = { enabled: true, starts_at: START, ends_at: END, perks: {} };
+  assert.deepEqual(shown(on, '2026-12-06T20:59:59.000Z'), ['/always.webp', '/junk.webp'], 'before the start: hidden');
+  assert.deepEqual(shown(on, '2026-12-10T12:00:00.000Z'), ['/event.webp', '/always.webp', '/junk.webp'], 'during: shown');
+  assert.deepEqual(shown(on, END), ['/always.webp', '/junk.webp'], 'at the end: hidden');
+  assert.deepEqual(shown({ ...on, enabled: false }, '2026-12-10T12:00:00.000Z'), ['/always.webp', '/junk.webp'], 'switched off: hidden');
+  assert.deepEqual(shown(null, '2026-12-10T12:00:00.000Z'), ['/always.webp', '/junk.webp'], 'no event row: hidden');
+  const home = readFileSync(join(process.cwd(), 'src/pages/Home.tsx'), 'utf8');
+  assert.match(home, /b\.event !== 'winter' \|\| winterActive/, 'the hero filter applies the rule');
 });
 
 test('normalizeHomeBanners on garbage returns an empty object, never throws', () => {
