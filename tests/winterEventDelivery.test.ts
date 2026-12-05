@@ -38,7 +38,6 @@ const DELIVERY_PERKS = {
   noCourierTax: true,
   noPrinterAdvance: true,
   noFilamentLimit: false,
-  membershipFreeForAll: false,
   pauseMemberships: false,
 };
 

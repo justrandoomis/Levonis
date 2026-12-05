@@ -1,11 +1,13 @@
 /**
  * «مهرجان الشتاء» OVER THE MEMBERSHIP PAGE (owner 2026-12-05; DECISIONS row 386).
  *
- * While the event runs, every membership benefit is free for everyone and no
- * card is sold (the server refuses every sale: MEMBERSHIPS_PAUSED_WINTER_EVENT).
+ * While the event runs no card is sold — the event's own perks (free delivery,
+ * unlimited filament) need none — and every running card is frozen (the server refuses every sale: MEMBERSHIPS_PAUSED_WINTER_EVENT).
  * The page underneath stays as it is — the cards, the comparison — but dimmed
  * and inert (`aria-hidden` + `inert` on its wrapper, in Subscription.tsx), and
- * this panel says why, in the reader's language.
+ * this panel says why, in the reader's language. Its message is the owner's
+ * own words, kept in ONE place to tune: `WINTER_EVENT_TEXT.overlayMessage`
+ * (packages/pricing/src/winterEventText.ts).
  *
  * THE ANIMATION IS NOT HERE YET. The art comes later from another piece of
  * work; it goes into the element marked `data-winter-art-slot` below, and
@@ -41,7 +43,7 @@ export function WinterMembershipOverlay({ paused = null }: WinterMembershipOverl
         </div>
         <p className="text-[12px] font-bold uppercase tracking-wide text-text-muted">{say(WINTER_EVENT_TEXT.name)}</p>
         <h2 id="winter-membership-title" className="mt-2 text-[1.2rem] sm:text-[1.45rem] font-extrabold leading-snug text-text-primary">
-          {say(WINTER_EVENT_TEXT.membershipFree)}
+          {say(WINTER_EVENT_TEXT.overlayMessage)}
         </h2>
         <p className="mt-3 text-[13.5px] leading-relaxed text-text-secondary">{say(WINTER_EVENT_TEXT.membershipsPaused)}</p>
         {frozenDays !== null && (

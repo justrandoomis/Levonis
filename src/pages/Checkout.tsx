@@ -273,8 +273,6 @@ interface CheckoutQuoteLineDto {
 interface MembershipBenefitsDto {
   tier: string;
   active: boolean;
-  /** «مهرجان الشتاء» (DECISIONS row 386): the saving below is the event's, not a membership's. */
-  winter_event?: true;
   /** The whole saving on merchandise — the headline, never a summary row. */
   discount_total_iqd: number;
   /** The part already inside the line prices above. */
@@ -1737,14 +1735,8 @@ export default function Checkout() {
    * benefit the order will not carry.
    */
   const benefits = quote?.membership_benefits ?? null;
-  /**
-   * «مهرجان الشتاء» (DECISIONS row 386): the saving is the event's — «كل مزايا العضوية مجانية لجميع
-   * المستخدمين» — for a customer not priced as their own PRO. Its rows are drawn like a member's (the
-   * server deducts the order part all the same, so the column must show it) but say the event's name.
-   */
-  const eventSaving = !!benefits && benefits.winter_event === true;
-  const memberActive = !!benefits && (eventSaving || (benefits.active === true && isPaidTier(benefits.tier)));
-  const memberLabel = memberActive && benefits && isPaidTier(benefits.tier) ? tierLabel(benefits.tier) : '';
+  const memberActive = !!benefits && benefits.active === true && isPaidTier(benefits.tier);
+  const memberLabel = memberActive && benefits ? tierLabel(benefits.tier) : '';
   /**
    * §2 — WHICH FIGURE MAY GO IN THE COLUMN.
    *
@@ -3492,13 +3484,11 @@ export default function Checkout() {
                 {memberOrderDiscount > 0 && (
                   <div className="flex justify-between items-center text-gold/90" data-checkout-member-discount>
                     <span className="font-light">
-                      {eventSaving
-                        ? loc('خصم مزايا العضوية — مهرجان الشتاء', 'Membership benefits discount — Winter Event', 'داشکاندنی سوودەکانی ئەندامێتی — فێستیڤاڵی زستان')
-                        : loc(
-                            `خصم عضوية ${memberLabel}`,
-                            `${memberLabel} membership discount`,
-                            `داشکاندنی ئەندامێتی ${memberLabel}`
-                          )}
+                      {loc(
+                        `خصم عضوية ${memberLabel}`,
+                        `${memberLabel} membership discount`,
+                        `داشکاندنی ئەندامێتی ${memberLabel}`
+                      )}
                     </span>
                     <span className="font-normal tabular-nums">-{money(memberOrderDiscount)}</span>
                   </div>
@@ -3508,13 +3498,7 @@ export default function Checkout() {
                     className="mt-1 text-[11.5px] leading-relaxed text-gold/90 tabular-nums"
                     data-checkout-member-saving
                   >
-                    {eventSaving
-                      ? loc(
-                          `وفّرت ${money(memberSavingTotal)} — مزايا العضوية مجانية للجميع خلال مهرجان الشتاء`,
-                          `Saved ${money(memberSavingTotal)} — membership benefits are free for everyone during the Winter Event`,
-                          `${money(memberSavingTotal)} پاشەکەوتت کرد — سوودەکانی ئەندامێتی لە فێستیڤاڵی زستاندا بۆ هەمووان بێبەرامبەرن`
-                        )
-                      : memberOrderDiscount > 0 && memberUnitDiscount > 0
+                    {memberOrderDiscount > 0 && memberUnitDiscount > 0
                       ? loc(
                           `وفّرت ${money(memberSavingTotal)} بعضوية ${memberLabel} — منها ${money(memberUnitDiscount)} مطبّقة في أسعار المنتجات أعلاه`,
                           `Saved ${money(memberSavingTotal)} with your ${memberLabel} membership — ${money(memberUnitDiscount)} of it is already in the prices above`,

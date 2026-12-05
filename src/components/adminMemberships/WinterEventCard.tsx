@@ -45,11 +45,6 @@ const PERK_LABEL: Record<WinterEventPerk, [string, string, string]> = {
   noCourierTax: ['لا ضريبة شركة التوصيل', 'No courier tax', 'هیچ باجی کۆمپانیای گەیاندن نییە'],
   noPrinterAdvance: ['لا عربون 50,000 للطابعات ولا مقدّم أجور توصيلها', 'No 50,000 printer advance and no printer delivery-fee advance', 'هیچ پێشەکیی 50,000 بۆ چاپکەر و هیچ پێشەکیی کرێی گەیاندنی نییە'],
   noFilamentLimit: ['لا حد شهري للفلامنت', 'No monthly filament limit', 'هیچ سنووری مانگانەی فیلامێنت نییە'],
-  membershipFreeForAll: [
-    'مزايا العضوية مجانية للجميع (خصم خدمات PRO، إرجاع 14 يومًا، خصومات قواعد PRO، الأولوية)',
-    'Membership benefits free for everyone (PRO services discount, 14-day return, PRO rule discounts, priority)',
-    'سوودەکانی ئەندامێتی بۆ هەمووان بێبەرامبەرن (داشکاندنی خزمەتگوزارییەکانی PRO، گەڕاندنەوەی 14 ڕۆژ، داشکاندنی یاساکانی PRO، پێشەنگی)',
-  ],
   pauseMemberships: [
     'إيقاف كل الاشتراكات وتجميد أيام المشتركين حتى نهاية المهرجان',
     'Pause every membership and freeze members’ days until the event ends',

@@ -361,8 +361,6 @@ interface CartMembership {
   lines: MembershipLine[];
   free_shipping: MembershipShipping[];
   cod_tax_exempt: boolean;
-  /** «مهرجان الشتاء» (DECISIONS row 386): the product saving above is the event's, not a membership's. */
-  winter_event?: true;
 }
 
 /**
@@ -482,7 +480,7 @@ export default function Cart() {
   const sc = SUPPORT_STRINGS[lang] ?? SUPPORT_STRINGS.ar;
   const { cartShippingMethods, checkoutDeliveryMethods, pointBalance, settings } = useWallet();
   /**
-   * «مهرجان الشتاء» (DECISIONS row 386), judged from the public settings with the server's own function:
+   * «مهرجان الشتاء» (DECISIONS row 386), judged from the public settings with the same function the server uses:
    * no printer advance is asked (so none is announced), the home delivery fee is 0 and no courier tax is
    * added at the door. The checkout quote stays the authority on every figure.
    */
@@ -1462,15 +1460,8 @@ export default function Cart() {
   /** The membership that is actually worth something on this screen, and the
    *  name a customer reads for it — `prime` is PREMIUM, and `tierMeta` is the
    *  only thing in the store that says so. */
-  /**
-   * «مهرجان الشتاء» (DECISIONS row 386): the server resolved the PRODUCT saving with the event's PRO
-   * rules — every customer's, member or not — and says so (`winter_event`). The saving is then named as
-   * the event's, and drawn for a non-member too, or the summary would not add up to the total.
-   */
-  const eventMembership = membership?.winter_event === true;
-  const paidMembership = !!membership && membership.active && isPaidTier(membership.tier);
-  const activeMembership = membership && (paidMembership || eventMembership) ? membership : null;
-  const memberLabel = paidMembership && membership ? tierLabel(membership.tier) : '';
+  const activeMembership = membership && membership.active && isPaidTier(membership.tier) ? membership : null;
+  const memberLabel = activeMembership ? tierLabel(activeMembership.tier) : '';
 
   /**
    * THE MEMBERSHIP'S LINE, PAIRED BACK TO THE ROW IT WAS RESOLVED FOR.
@@ -1541,7 +1532,7 @@ export default function Cart() {
   // in the server's shipping policy and are not repeated here, because a
   // browser-side copy of them had already drifted from the real rule once.
   // «مهرجان الشتاء» — freeHomeDelivery (DECISIONS row 386): the checkout waives the home delivery fee for
-  // everyone while the event runs, so the cart's preview says 0 (and «توصيل مجاني — مهرجان الشتاء»). A
+  // everyone while the event runs, so the cart preview says 0 (and «توصيل مجاني — مهرجان الشتاء»). A
   // governorate the courier cannot reach stays null — the event makes delivery free, never possible.
   const estimatedShipping = selectedCount > 0 ? cartDeliveryEstimate(selectedItems, deliveryTariff) : 0;
   const shipping = winterFreeDelivery && estimatedShipping !== null ? 0 : estimatedShipping;
@@ -2106,16 +2097,10 @@ export default function Cart() {
               is this file's own «پاشەکەوتت کرد» (the summary bar) with
               the Referrals page's «ئەندامێتی PRO»; only the Latin tier
               name is a variable, as it is in every language. */}
-          {memberSaving > 0 && (memberLabel || eventMembership) && (
+          {memberSaving > 0 && memberLabel && (
             <p className="-mt-1 mb-2 text-[11.5px] leading-relaxed text-gold/90" data-cart-member-saving={item.id}>
               <span className="tabular-nums">
-                {eventMembership
-                  ? loc(
-                      `وفّرت ${money(memberSaving)} — مزايا العضوية مجانية في مهرجان الشتاء`,
-                      `Saved ${money(memberSaving)} — membership benefits are free in the Winter Event`,
-                      `${money(memberSaving)} پاشەکەوتت کرد — سوودەکانی ئەندامێتی لە فێستیڤاڵی زستاندا بێبەرامبەرن`
-                    )
-                  : loc(
+                {loc(
                   `وفّرت ${money(memberSaving)} بعضوية ${memberLabel}`,
                   `Saved ${money(memberSaving)} with ${memberLabel} membership`,
                   `پاشەکەوتت کرد ${money(memberSaving)} — ئەندامێتی ${memberLabel}`
@@ -3067,13 +3052,11 @@ export default function Cart() {
               prices and the part this order takes off. The row above carries
               only what the membership did not do, so the column still adds up
               to the total (§2). */}
-          {memberNamedSaving > 0 && (memberLabel || eventMembership) && (
+          {memberNamedSaving > 0 && memberLabel && (
             <div className="flex justify-between items-center text-gold/90" data-cart-member-discount>
               <div className="flex items-center gap-1">
                 <span className="text-[14px]">
-                  {eventMembership
-                    ? loc('خصم مزايا العضوية — مهرجان الشتاء', 'Membership benefits discount — Winter Event', 'داشکاندنی سوودەکانی ئەندامێتی — فێستیڤاڵی زستان')
-                    : loc(
+                  {loc(
                     `خصم عضوية ${memberLabel}`,
                     `${memberLabel} membership discount`,
                     `داشکاندنی ئەندامێتی ${memberLabel}`

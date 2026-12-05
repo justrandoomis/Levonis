@@ -27,9 +27,8 @@ export default function WinterStory() {
         {t(WINTER_EVENT_TEXT.name)}
       </h2>
       <ul className="mt-3 space-y-1.5 text-sm text-text-secondary sm:text-base">
-        <li>{t(WINTER_EVENT_TEXT.freeDelivery)}</li>
+        <li>{t(WINTER_EVENT_TEXT.overlayMessage)}</li>
         <li>{t(WINTER_EVENT_TEXT.noCourierTax)}</li>
-        <li>{t(WINTER_EVENT_TEXT.membershipFree)}</li>
       </ul>
       {/* THE ART SLOT: the scroll animation mounts here (a later change). */}
       <div data-winter-art-slot aria-hidden="true" />

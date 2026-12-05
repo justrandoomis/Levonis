@@ -79,10 +79,14 @@ export const WINTER_EVENT_TEXT = {
     en: 'No extra delivery fee — Winter Event',
     ckb: 'هیچ کرێیەکی زیادەی گەیاندن نییە — فێستیڤاڵی زستان',
   },
-  membershipFree: {
-    ar: 'كل مزايا العضوية مجانية لجميع المستخدمين خلال مهرجان الشتاء',
-    en: 'Every membership benefit is free for everyone during the Winter Event',
-    ckb: 'هەموو سوودەکانی ئەندامێتی بۆ هەموو بەکارهێنەران بێبەرامبەرن لە ماوەی فێستیڤاڵی زستاندا',
+  /**
+   * THE MEMBERSHIP PAGE'S MESSAGE (WinterMembershipOverlay) and the home story's — the owner's own words
+   * (2026-12-05), kept HERE only so they can be tuned in one place.
+   */
+  overlayMessage: {
+    ar: 'خلال مهرجان الشتاء: توصيل مجاني وفلامنت بلا حدود للجميع — لا حاجة لاشتراك',
+    en: 'During the Winter Event: free delivery and unlimited filament for everyone — no subscription needed',
+    ckb: 'لە ماوەی فیستیڤاڵی زستاندا: گەیاندنی بێبەرامبەر و فیلامێنتی بێسنوور بۆ هەمووان — پێویست بە بەشداریکردن ناکات',
   },
   membershipsPaused: {
     ar: 'الاشتراكات متوقفة خلال مهرجان الشتاء، وأيام المشتركين محفوظة وتُستأنف بعده',

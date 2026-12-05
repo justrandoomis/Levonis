@@ -530,12 +530,6 @@ export function resolveBundlePrice(input: {
     applied = prime;
     appliedTier = 'prime';
   }
-  // «مهرجان الشتاء» (DECISIONS row 386): the PRO RULE's price the resolver gave a customer who is not
-  // priced as PRO — the lower of it and their own rung, never a typed PRO number.
-  if (appliedTier !== 'pro' && resolved.event_rule_id !== undefined && resolved.applied_iqd < applied) {
-    applied = Math.max(0, Math.trunc(resolved.applied_iqd));
-    appliedTier = 'pro';
-  }
 
   // The fees the resolver already computed for this line, kept exactly as it
   // computed them: `unit_subtotal − applied` is the commission, the direct

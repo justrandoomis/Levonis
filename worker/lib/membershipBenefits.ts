@@ -43,7 +43,6 @@ import { auditStatements } from './audit';
 import { newId } from './crypto';
 import { getSettings } from './settings';
 import { getProPause, type ProPauseConfig } from './tierPause';
-import { eventBenefitStatus, eventGrantAllowed, eventPerk, type ActiveWinterEvent } from './winterEvent';
 
 /* ------------------------------ when the feature was never installed ------ */
 
@@ -496,36 +495,6 @@ export function fallbackFor(
   // so the unit price and the line correction can never both take it.
   if (!rule || !isUnitExpressible(rule)) return { pro: null, prime: null };
   return status.tier === 'pro' ? { pro: rule, prime: null } : { pro: null, prime: rule };
-}
-
-/**
- * «مهرجان الشتاء» — THE EVENT'S PART OF A LINE'S FALLBACK (DECISIONS row 386).
- *
- * While `membershipFreeForAll` is in force every customer — a guest included —
- * gets the PRO RULE's product discount and the PRO services discount; outside
- * it this returns null and the fallback is exactly what it was. The rule is
- * selected for the event's PRO status (`eventBenefitStatus`), so an account an
- * admin restricted keeps its restriction — `ruleFor` consults 'proPricing' on
- * it — and the services discount is withheld by the same cases that would
- * hold a paying PRO member back (`eventGrantAllowed(status, 'services')`). The resolver applies it only to a
- * line NOT already priced as an active PRO (packages/pricing `resolveUnitPrice`).
- */
-export function eventFallbackFor(
-  rules: readonly BenefitRule[],
-  ev: ActiveWinterEvent | null | undefined,
-  status: TierStatus | null | undefined,
-  target: BenefitTarget,
-  nowIso: string
-): MemberFallback['event'] {
-  if (!eventPerk(ev, 'membershipFreeForAll')) return null;
-  const eventStatus = eventBenefitStatus(status, ev);
-  const rule = eventStatus ? fallbackFor(rules, eventStatus, target, nowIso).pro : null;
-  return { rule, services: eventStatus !== null && eventGrantAllowed(eventStatus, 'services') };
-}
-
-/** The status the PRODUCT-discount half of the rules is resolved with: the event's for everyone, else the member's own. */
-export function productBenefitStatus(status: TierStatus | null | undefined, ev: ActiveWinterEvent | null | undefined): TierStatus | null {
-  return eventPerk(ev, 'membershipFreeForAll') ? eventBenefitStatus(status, ev) : (status ?? null);
 }
 
 /* ------------------------------------------------------------ the order */

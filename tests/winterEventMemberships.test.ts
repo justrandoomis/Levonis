@@ -115,7 +115,7 @@ test('while the event pauses the memberships nothing is quoted, bought or grante
 
   const plans = await json(await app(db, null).request('/api/memberships/plans'));
   assert.equal(plans.winter_event.memberships_paused, true);
-  assert.equal(plans.winter_event.membership_free_for_all, true);
+  assert.equal('membership_free_for_all' in plans.winter_event, false, 'the event gives no membership benefit (owner, 2026-12-05)');
   assert.ok(plans.plans.length > 0 && plans.plans.every((p: { purchasable: boolean }) => p.purchasable === false));
   assert.equal(plans.filament_limits.enabled, false, 'no filament limit is stated during the event');
 

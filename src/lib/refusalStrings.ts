@@ -220,9 +220,9 @@ export const REFUSAL_STRINGS: Record<string, RefusalStrings> = {
   },
   // «مهرجان الشتاء» (DECISIONS row 386): no membership of any tier is sold while the event pauses them.
   MEMBERSHIPS_PAUSED_WINTER_EVENT: {
-    ar: 'الاشتراكات متوقفة خلال مهرجان الشتاء، وكل مزايا العضوية مجانية للجميع الآن — أزل العضوية من الطلب.',
-    en: 'Memberships are paused during the Winter Event, and every membership benefit is free for everyone now — remove the membership from the order.',
-    ckb: 'ئەندامێتییەکان لە ماوەی فێستیڤاڵی زستاندا ڕاگیراون و ئێستا هەموو سوودەکانی ئەندامێتی بۆ هەمووان بێبەرامبەرن — ئەندامێتییەکە لە داواکارییەکە لاببە.',
+    ar: 'الاشتراكات متوقفة خلال مهرجان الشتاء — أزل العضوية من الطلب.',
+    en: 'Memberships are paused during the Winter Event — remove the membership from the order.',
+    ckb: 'ئەندامێتییەکان لە ماوەی فێستیڤاڵی زستاندا ڕاگیراون — ئەندامێتییەکە لە داواکارییەکە لاببە.',
   },
   PRO_PAUSED: {
     ar: 'الاشتراك الجديد في هذه العضوية متوقف مؤقتاً — أزلها أو اختر غيرها.',

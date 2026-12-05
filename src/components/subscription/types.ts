@@ -68,7 +68,7 @@ export interface PlansResponse {
    * it runs, and which perks. While `memberships_paused` nothing is sold.
    * Absent on an older server = no event.
    */
-  winter_event?: { active: boolean; memberships_paused: boolean; membership_free_for_all: boolean; no_filament_limit: boolean };
+  winter_event?: { active: boolean; memberships_paused: boolean; no_filament_limit: boolean };
 }
 
 /** Pieces of ONE filament product per `window_days`, per plan; null = unlimited. */

@@ -1,7 +1,7 @@
 /**
  * «مهرجان الشتاء» — THE WINTER EVENT (owner, 2026-12-05; DECISIONS row 386).
  *
- * ONE SWITCH, SIX PERKS, ONE ANSWER. The owner's rulings, for EVERY customer
+ * ONE SWITCH, FIVE PERKS, ONE ANSWER. The owner's rulings, for EVERY customer
  * while the event runs:
  *
  *   freeHomeDelivery     the local delivery fee «تكلفة التوصيل إلى البيت» is 0
@@ -14,15 +14,14 @@
  *                        delivery-fee advance: the server stops asking for it
  *                        and every note about it hides.
  *   noFilamentLimit      the monthly filament limit is not enforced anywhere.
- *   membershipFreeForAll every customer gets the member SHOPPING benefits of
- *                        the top tier: the PRO services discount, the 14-day
- *                        free return (stamped on the order), the PRO benefit
- *                        rules' product discounts and the priority lane. NOT
- *                        BNPL, stores, badges, ×2 points, nor a typed PRO price
- *                        — the tier is never faked: the per-perk flags below
- *                        are read at each choke point instead.
  *   pauseMemberships     every tier's sale stops, and every running member's
  *                        days are frozen for the event and given back after it.
+ *
+ * NO MEMBERSHIP BENEFIT IS GIVEN AWAY (owner, 2026-12-05, final ruling): a
+ * non-member gets no PRO services discount, no 14-day return, no PRO rule or
+ * PRO price and no priority lane — «membership part should stay small», then
+ * none at all. Members keep their own tier's benefits while their days are
+ * frozen. The per-perk flags are read at each choke point; no tier is faked.
  *
  * This module is PURE (no D1, no clock of its own) so the Worker and the
  * storefront judge "is it on" with the same function and the same instant
@@ -41,7 +40,6 @@ export const WINTER_EVENT_PERKS = [
   'noCourierTax',
   'noPrinterAdvance',
   'noFilamentLimit',
-  'membershipFreeForAll',
   'pauseMemberships',
 ] as const;
 
@@ -74,7 +72,6 @@ export const WINTER_EVENT_DEFAULT_PERKS: Readonly<WinterEventPerks> = Object.fre
   noCourierTax: true,
   noPrinterAdvance: true,
   noFilamentLimit: true,
-  membershipFreeForAll: true,
   pauseMemberships: true,
 });
 

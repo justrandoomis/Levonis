@@ -124,7 +124,7 @@ export default function Subscription() {
         setProExtras(data.pro_extras ?? null);
         setFilamentLimits(data.filament_limits ?? null);
         setProPauseFlag(!!data.pro_pause?.paused);
-        setWinterFromServer(!!data.winter_event?.active && (data.winter_event.memberships_paused || data.winter_event.membership_free_for_all));
+        setWinterFromServer(!!data.winter_event?.active && data.winter_event.memberships_paused);
       })
       .catch((e: unknown) => {
         // A failed fetch is an error, not an empty catalogue.
@@ -182,14 +182,14 @@ export default function Subscription() {
   const standingTier: AnyTier = pausedPro ? pausedPro.tier : currentTier;
 
   /**
-   * «مهرجان الشتاء» (DECISIONS row 386): while every membership benefit is free
-   * for everyone, or the memberships are paused, nothing is sold here. The page
+   * «مهرجان الشتاء» (DECISIONS row 386): while the event pauses the
+   * memberships, nothing is sold here. The page
    * stays — dimmed and inert under WinterMembershipOverlay — and no quote is
    * asked for. The server refuses every sale meanwhile; this is the screen
    * saying so first.
    */
   const winter = useWinterEvent();
-  const winterOn = winterFromServer || eventPerk(winter, 'membershipFreeForAll') || eventPerk(winter, 'pauseMemberships');
+  const winterOn = winterFromServer || eventPerk(winter, 'pauseMemberships');
   /** No filament limit is enforced during the event, so the comparison states none (compareModel reads `enabled: false` as «no row»). */
   const noFilamentLimit = eventPerk(winter, 'noFilamentLimit');
   const shownFilamentLimits = useMemo(

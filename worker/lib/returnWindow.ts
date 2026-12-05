@@ -35,41 +35,13 @@ export interface ReturnTerms {
   window_days: number;
   /** No return delivery and no restocking fee is charged to the customer for this order. */
   free_return: boolean;
-  /**
-   * «مهرجان الشتاء» (DECISIONS row 386): the fourteen fee-free days come from the event the order was
-   * bought during, not from a PRO membership — so the page names the event, and says that the policy's
-   * article 4.2 (seven days) is extended for this order. Absent on every other order.
-   */
-  winter_event?: true;
 }
 
-/**
- * «مهرجان الشتاء» (DECISIONS row 386): was this order bought under the event's
- * «كل مزايا العضوية مجانية لجميع المستخدمين»? Read from the order's own frozen
- * `benefit_snapshot.winter_event.free_return_14` (worker/routes/orders.ts), never
- * from today's switch: an event order keeps its 14 days after the event, and an
- * order bought before it does not gain them. Anything unreadable = no.
- */
-export function boughtUnderWinterEvent(benefitSnapshot: string | null | undefined): boolean {
-  if (typeof benefitSnapshot !== 'string' || !benefitSnapshot.includes('winter_event')) return false;
-  try {
-    const parsed = JSON.parse(benefitSnapshot) as { winter_event?: { free_return_14?: unknown } } | null;
-    return parsed?.winter_event?.free_return_14 === true;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * The return terms of an order, from the tier it was bought under — or from the
- * Winter Event it was bought during (`benefitSnapshot`, DECISIONS row 386), which
- * gives every customer PRO's fourteen fee-free days.
- */
-export function returnTermsFor(tierSnapshot: string | null | undefined, benefitSnapshot?: string | null): ReturnTerms {
+/** The return terms of an order, from the tier it was bought under. */
+export function returnTermsFor(tierSnapshot: string | null | undefined): ReturnTerms {
   const tier = String(tierSnapshot ?? 'free') as keyof typeof TIER_RANK;
-  if ((TIER_RANK[tier] ?? 0) >= TIER_RANK[ENTITLEMENT_MINIMUM_TIER.proFreeReturn14]) return { window_days: PRO_RETURN_WINDOW_DAYS, free_return: true };
-  if (boughtUnderWinterEvent(benefitSnapshot)) return { window_days: PRO_RETURN_WINDOW_DAYS, free_return: true, winter_event: true };
-  return { window_days: RETURN_WINDOW_DAYS, free_return: false };
+  const pro = (TIER_RANK[tier] ?? 0) >= TIER_RANK[ENTITLEMENT_MINIMUM_TIER.proFreeReturn14];
+  return pro ? { window_days: PRO_RETURN_WINDOW_DAYS, free_return: true } : { window_days: RETURN_WINDOW_DAYS, free_return: false };
 }
 
 /** The window in milliseconds. */

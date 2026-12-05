@@ -1129,7 +1129,6 @@ membershipsRoutes.get('/plans', async (c) => {
     winter_event: {
       active: winter !== null,
       memberships_paused: winterPaused,
-      membership_free_for_all: !!winter?.perks.membershipFreeForAll,
       no_filament_limit: !!winter?.perks.noFilamentLimit,
     },
     /**

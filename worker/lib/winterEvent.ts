@@ -71,62 +71,27 @@ export function activeEventFromSettings(settings: Record<string, unknown>, now: 
   return activeEventFrom(settings[WINTER_EVENT_KEY], now);
 }
 
-/* --------------------------------------------- membership shopping benefits */
-
-/**
- * «كل مزايا العضوية مجانية لجميع المستخدمين» — THE STATUS THE BENEFIT RULES ARE
- * RESOLVED WITH, and only them.
- *
- * Never returned by `getTierStatus`, never cached on the user, never used for
- * BNPL, stores, badges, points or a typed PRO price: it is handed to the
- * membership benefit RULES (`fallbackFor`, `resolveProductBenefits`) so a
- * PRO-tier `product_discount` rule reaches every customer during the event.
- * A customer already priced as an active PRO keeps their own status. Active
- * restriction cases still gate it (`gated_benefits` is carried over), so an
- * account an admin restricted for abuse does not get a discount from the event.
- */
-export function eventBenefitStatus(status: TierStatus | null | undefined, ev: ActiveWinterEvent | null | undefined): TierStatus | null {
-  if (!eventPerk(ev, 'membershipFreeForAll')) return status ?? null;
-  if (status && status.active && status.tier === 'pro') return status;
-  return {
-    tier: 'pro',
-    active: true,
-    expires_at: null,
-    pending_launch: null,
-    gated_benefits: status?.gated_benefits ?? [],
-    paused: null,
-  };
-}
+/* --------------------------------------------- restriction cases */
 
 /**
  * AN EVENT PERK NEVER LIFTS A RESTRICTION (security review, 2026-12-05).
  *
- * Every grant the event makes in a membership benefit's place is withheld
- * from an account whose ACTIVE restriction cases gate that benefit
- * (`TierStatus.gated_benefits`, admin decisions) — exactly as a paying PRO
- * member with the same case would be held back. The names are the
- * entitlements a real member's benefit is gated on:
+ * The two perks that stand in for a membership benefit — free home delivery
+ * and the courier-tax exemption — are withheld from an account whose ACTIVE
+ * restriction cases gate that benefit (`TierStatus.gated_benefits`, admin
+ * decisions), exactly as a paying PRO member with the same case is held back:
  *
- *   freeHomeDelivery → `freeDelivery`   (GATE.free_shipping.pro)
+ *   freeHomeDelivery → `freeDelivery`    (GATE.free_shipping.pro)
  *   noCourierTax     → `codTaxExemption` (GATE.cod_tax_exemption.pro)
- *   services         → `proServicesDiscount`, and `proPricing` (a real PRO
- *                      gets the services discount only inside proContext,
- *                      which needs `proPricing` and `noPreorderCommission`)
- *   freeReturn14     → `proFreeReturn14`
- *   priority         → `priorityService`
  *
- * The product rule needs no entry: `ruleFor` already consults
- * `GATE.product_discount.pro` ('proPricing') on the event status, which keeps
- * the account's own `gated_benefits`. A guest has no cases: nothing gated.
- * `noPrinterAdvance` and `noFilamentLimit` are not membership benefits — no
- * restriction case names them — so they have no gate here.
+ * A guest has no cases: nothing gated. `noPrinterAdvance` and
+ * `noFilamentLimit` are not membership benefits — no restriction case names
+ * them — so they have no gate here. The event gives no other membership
+ * benefit (owner's final ruling, 2026-12-05).
  */
 export const EVENT_GRANT_GATES = {
   freeHomeDelivery: ['freeDelivery'],
   noCourierTax: ['codTaxExemption'],
-  services: ['proServicesDiscount', 'proPricing', 'noPreorderCommission'],
-  freeReturn14: ['proFreeReturn14'],
-  priority: ['priorityService'],
 } as const;
 export type EventGrant = keyof typeof EVENT_GRANT_GATES;
 
@@ -245,4 +210,4 @@ export function virtualThawExpiry(expiresAt: string | null, pausedAt: string, en
 /** The refusal every membership sale meets while the event pauses them. */
 export const MEMBERSHIPS_PAUSED_CODE = 'MEMBERSHIPS_PAUSED_WINTER_EVENT' as const;
 export const MEMBERSHIPS_PAUSED_MESSAGE =
-  'الاشتراكات متوقفة خلال مهرجان الشتاء — كل مزايا العضوية مجانية لجميع المستخدمين / Memberships are paused during the Winter Event — every membership benefit is free for everyone';
+  'الاشتراكات متوقفة خلال مهرجان الشتاء / Memberships are paused during the Winter Event';

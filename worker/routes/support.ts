@@ -96,7 +96,7 @@ import { canMoveMoney } from '../lib/adminScope';
 import { canReviewKyc, kycReviewRefusal } from '../lib/staffCapabilities';
 import { maskSerial } from '../lib/deviceOps';
 import { unitCoverage, unitIdentity } from '../lib/deviceCustody';
-import { activeEvent as activeWinterEventForSupport, eventGrantAllowed, eventPerk as eventPerkForSupport } from '../lib/winterEvent';
+import { activeEvent as activeWinterEventForSupport, eventPerk as eventPerkForSupport } from '../lib/winterEvent';
 import { compareProducts, type CompareRow } from '../lib/compareSpecs';
 import {
   PRODUCT_COLUMNS as COMPARE_PRODUCT_COLUMNS,
@@ -3503,14 +3503,8 @@ supportRoutes.post('/tickets', requireAuth, async (c) => {
 
   // REAL PRO priority snapshot: eligible active PRO, unless an active
   // restriction case gates the priorityService benefit.
-  // «مهرجان الشتاء» (DECISIONS row 386): the priority lane is one of the membership benefits the event
-  // gives everyone — unless a restriction case gates `priorityService` on this account.
-  const [tier, winter] = await Promise.all([getTierStatus(c.env.DB, user.id), activeWinterEventForSupport(c.env)]);
-  const priority =
-    benefits.priorityService(tier) ||
-    (eventPerkForSupport(winter, 'membershipFreeForAll') && eventGrantAllowed(tier, 'priority'))
-      ? 1
-      : 0;
+  const tier = await getTierStatus(c.env.DB, user.id);
+  const priority = benefits.priorityService(tier) ? 1 : 0;
 
   /**
    * ONE CONFIRMATION, ONE TICKET — the warranty claim's rule, on the ticket

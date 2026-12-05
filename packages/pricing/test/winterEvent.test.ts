@@ -23,7 +23,7 @@ test('from the start until the end: the event, every perk on by default', () => 
   assert.ok(ev);
   assert.equal(ev.starts_at, START);
   assert.equal(ev.ends_at, END);
-  for (const perk of ['noFilamentLimit', 'pauseMemberships', 'membershipFreeForAll'] as const) assert.equal(eventPerk(ev, perk), true, perk);
+  for (const perk of ['freeHomeDelivery', 'noCourierTax', 'noPrinterAdvance', 'noFilamentLimit', 'pauseMemberships'] as const) assert.equal(eventPerk(ev, perk), true, perk);
   assert.ok(activeEventFrom(on, t(END, -1)));
   assert.ok(activeEventFrom(JSON.stringify(on), t(START, 1)), 'the raw stored string is read too');
 });

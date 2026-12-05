@@ -143,7 +143,7 @@ import { printerProductIds } from '../lib/printerIdentity';
 import { catalogIndexFor } from '../lib/catalogPresentation';
 import { MAINTENANCE_ROOT_ID, maintenanceFor, type MaintenanceTarget } from '../lib/printerFits';
 import { printerHomeDeliveryAdvanceIqd } from '../lib/printerAdvance';
-// «مهرجان الشتاء» (DECISIONS row 386): delivery, courier tax and printer advance perks (fork W1).
+// «مهرجان الشتاء» (DECISIONS row 386): delivery, courier tax and printer advance perks.
 import { activeEventFromSettings, eventGrantAllowed, eventPerk, type ActiveWinterEvent } from '../lib/winterEvent';
 import { giniSplit, giniHoldUntil, giniStateOf } from '../lib/gini';
 import { refuseNonPrinterWarranty } from '../lib/warrantyPlans';
@@ -181,7 +181,6 @@ import {
   currentBenefitVersionId,
   degradeIfSchemaMissing,
   isSchemaMissing,
-  productBenefitStatus,
   resolveOrderBenefits,
   resolveProductBenefits,
 } from '../lib/membershipBenefits';
@@ -2626,23 +2625,12 @@ export async function computeCheckout(
    * the configuration these figures came from.
    */
   const benefitNowIso = new Date().toISOString();
-  /**
-   * «مهرجان الشتاء» (DECISIONS row 386): while `membershipFreeForAll` is on, every customer holds the
-   * PRO product rules and the PRO services discount — so the rules are kept for a non-member too, and
-   * the context carries THIS checkout's one judgement of the event (`winterEvent` above).
-   */
-  const eventFreeForAll = eventPerk(winterEvent, 'membershipFreeForAll');
-  const pricingCtx = {
-    ...pricingContextFrom(settings, {
-      rules: tierStatus.active || eventFreeForAll ? benefitRules : [],
-      status: tierStatus,
-      ancestry: benefitAncestry,
-      nowIso: benefitNowIso,
-    }),
-    event: winterEvent,
-  };
-  /** The status the PRODUCT half of the rules is resolved with; the order half stays the member's own. */
-  const productStatus = productBenefitStatus(tierStatus, winterEvent) ?? tierStatus;
+  const pricingCtx = pricingContextFrom(settings, {
+    rules: tierStatus.active ? benefitRules : [],
+    status: tierStatus,
+    ancestry: benefitAncestry,
+    nowIso: benefitNowIso,
+  });
   // Load and price the cart lines server-side.
   //
   // THROUGH THE SAME DOOR THE CART READS. This statement names the same
@@ -3512,8 +3500,7 @@ export async function computeCheckout(
           sub_category_id: (row.sub_category_id as string | null) ?? null,
           // A printer-discounted line is read like an offer-priced one (D10): a rule sees the price before.
           regular_unit_iqd: benefitRegularUnit(resolved, printerDiscount),
-          // «مهرجان الشتاء» (DECISIONS row 386): a rule the event applied is credited by its own id.
-          applied_rule_id: resolved.event_rule_id ?? (tierStatus.tier === 'pro' ? resolved.member_rule.pro : resolved.member_rule.prime),
+          applied_rule_id: tierStatus.tier === 'pro' ? resolved.member_rule.pro : resolved.member_rule.prime,
           offer_before_unit_iqd: typeof resolved.offer_before_iqd === 'number' ? resolved.offer_before_iqd : null,
         },
         physical_dimensions: resolveSelectionPhysicalDimensions(
@@ -3800,8 +3787,7 @@ export async function computeCheckout(
     );
     const productBenefits = resolveProductBenefits({
       rules: pricingCtx.benefitRules,
-      // «مهرجان الشتاء»: the event's PRO status for the PRODUCT rules only (DECISIONS row 386).
-      status: productStatus,
+      status: tierStatus,
       lines: benefitLines,
       nowIso: benefitNowIso,
     });
@@ -5333,12 +5319,6 @@ function quotePayload(comp: CheckoutComputation, input: CheckoutInput) {
       membership_benefits: {
         tier: comp.benefits.tier,
         active: comp.benefits.tier_active,
-        // «مهرجان الشتاء» (DECISIONS row 386): the saving is the event's — the screen names it so, not «PRO».
-        // An active PRO keeps their own label — the cart's test too (`productBenefitStatus` hands an
-        // active PRO their own status back).
-        ...(eventPerk(comp.winterEvent, 'membershipFreeForAll') && !(comp.tierStatus.active && comp.tierStatus.tier === 'pro')
-          ? { winter_event: true as const }
-          : {}),
         discount_total_iqd: comp.benefits.discount_total_iqd,
         unit_discount_iqd: comp.benefits.unit_discount_iqd,
         order_discount_iqd: comp.benefits.line_discount_iqd,
@@ -5677,22 +5657,6 @@ export async function placeOrder(
       // Who waived it: a membership rule or «مهرجان الشتاء» (DECISIONS row 386).
       exemption_source: comp.codTaxExemptionSource,
     },
-    /**
-     * «مهرجان الشتاء» — «كل مزايا العضوية مجانية لجميع المستخدمين» (DECISIONS row 386), FROZEN on the
-     * order: the 14-day free return (worker/lib/returnWindow.ts `returnTermsFor`) and the priority lane
-     * are properties of THIS order, so they outlive the event exactly as a membership's do.
-     */
-    ...(eventPerk(comp.winterEvent, 'membershipFreeForAll')
-      ? {
-          winter_event: {
-            membership_free_for_all: true as const,
-            // Withheld where a restriction case gates the member benefit it stands in for (`eventGrantAllowed`).
-            free_return_14: eventGrantAllowed(comp.tierStatus, 'freeReturn14'),
-            priority: eventGrantAllowed(comp.tierStatus, 'priority'),
-            starts_at: comp.winterEvent!.starts_at,
-          },
-        }
-      : {}),
   });
   // WHICH waiver produced the free delivery is recorded apart from the fact of
   // it. The referral waiver that used to set this is withdrawn, so the column
@@ -5701,13 +5665,7 @@ export async function placeOrder(
   const referralWaived = comp.shipping.waiver_source === 'promotion' ? 1 : 0;
   // PRO preparation/support priority is membership-wide. The 12-hour SLA is
   // narrower and is snapshot separately only where method/address/cart pass.
-  // «مهرجان الشتاء» (DECISIONS row 386): every event order rides the priority lane — not the 12-hour SLA.
-  // A restriction case on `priorityService` still holds the account back.
-  const priority =
-    benefits.priorityService(comp.tierStatus) ||
-    (eventPerk(comp.winterEvent, 'membershipFreeForAll') && eventGrantAllowed(comp.tierStatus, 'priority'))
-      ? 1
-      : 0;
+  const priority = benefits.priorityService(comp.tierStatus) ? 1 : 0;
   const fulfillmentService = comp.priorityDelivery.eligible ? 'pro_priority_12h' : priority ? 'pro_priority' : 'standard';
 
   // The delivery-method snapshot keeps its original fields (backward

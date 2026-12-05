@@ -383,23 +383,6 @@ export const DEFAULT_PRO_POLICY: ProPricingPolicy = { mode: 'explicit_only', per
 export interface MemberFallback {
   pro: BenefitRule | null;
   prime: BenefitRule | null;
-  /**
-   * «مهرجان الشتاء» — «كل مزايا العضوية مجانية لجميع المستخدمين» (DECISIONS
-   * row 386). Present only while the event's `membershipFreeForAll` perk is in
-   * force, filled by the same builders that fill `pro`/`prime` (so every caller
-   * that already passes a fallback carries it without being edited):
-   *
-   *   rule      the PRO-tier `product_discount` rule that reaches this product,
-   *             selected for a PRO status — applied by the resolver to a line
-   *             that is NOT priced as an active PRO. Only the RULE's discount:
-   *             a typed `pro_price_iqd`, the pre-order commission waiver and
-   *             the direct-sale premium waiver stay PRO-context only.
-   *   services  the PRO services discount (`pro_discount_pct`) on the printer
-   *             services and on a legacy warranty plan, for every customer.
-   *
-   * Absent/null = no event: the resolver answers exactly as before.
-   */
-  event?: { rule: BenefitRule | null; services: boolean } | null;
 }
 
 /** The legacy policy, expressed as the one rule shape the resolver uses. */
@@ -537,14 +520,6 @@ export interface ResolvedPrice {
    * change to the product's own prices when a total is questioned.
    */
   member_rule: { pro: string | null; prime: string | null };
-  /**
-   * «مهرجان الشتاء» (DECISIONS row 386): the PRO benefit rule the event applied
-   * to this line for a customer NOT priced as an active PRO (`applied_tier` is
-   * then 'pro' — the price class actually charged), or absent. It is what the
-   * receipt and the order snapshot name, and what the line's benefit credit
-   * reads (`applied_rule_id`).
-   */
-  event_rule_id?: string;
   /**
    * WHAT THIS LINE IS, once the model's own cells have been read — written
    * into the order snapshot so a receipt never has to re-derive it.
@@ -1333,27 +1308,6 @@ export function resolveUnitPrice(input: {
     appliedIqd = primeIqd;
     appliedTier = 'prime';
   }
-  /**
-   * «مهرجان الشتاء» (DECISIONS row 386): a customer who is not priced as an
-   * active PRO pays the PRO RULE's price when it is lower than what they pay
-   * already. The rule's arithmetic only, on the regular price — never the
-   * typed PRO number (an owner's price for paying PRO members), and nothing
-   * below changes for this line: the commission and the direct premium are
-   * still charged, because those waivers need the approved PRO address.
-   */
-  const eventFallback = memberFallback.event ?? null;
-  let eventRuleId: string | null = null;
-  if (!isPro && eventFallback?.rule) {
-    const off = unitDiscountIqd(regularIqd, eventFallback.rule);
-    const eventIqd = Math.max(0, regularIqd - off);
-    if (off > 0 && eventIqd < appliedIqd) {
-      appliedIqd = eventIqd;
-      appliedTier = 'pro';
-      eventRuleId = eventFallback.rule.id;
-    }
-  }
-  /** The PRO services discount reaches this line: an active PRO, or anyone during the event. */
-  const proServices = isPro || eventFallback?.services === true;
 
   // Preorder transport commission — added on top; waived for active PRO, and
   // not charged at all when the line is paid cash on delivery (priced as a
@@ -1547,7 +1501,7 @@ export function resolveUnitPrice(input: {
       // will record, so the snapshot's 24/36 promise is one the store keeps.
       const baseMonths = effectiveBaseMonths(product.warranty_base_months ?? null, input.isPrinter === true);
       const listFee = planFee(plan, regularIqd);
-      const proPct = proServices
+      const proPct = isPro
         ? proServicesDiscountPct({ pro_discount_pct: input.proServicesDiscountPct })
         : 0;
       const chargedFee = proDiscountedFee(listFee, proPct);
@@ -1593,7 +1547,7 @@ export function resolveUnitPrice(input: {
     const selection = ps.selection ?? (anchored ? anchorDefaultSelection(ps.config) : null);
     if (selection) {
       if (input.warrantyPlanId && !errors.includes(SERVICES_WITH_LEGACY_WARRANTY)) errors.push(SERVICES_WITH_LEGACY_WARRANTY);
-      const priced = priceServices(ps.config, ps.classes, selection, { pro: proServices });
+      const priced = priceServices(ps.config, ps.classes, selection, { pro: isPro });
       services = anchored ? { ...priced, anchor_fee_iqd: anchorFee, ...(defaulted ? { defaulted: true as const } : {}) } : priced;
       for (const b of services.blockers) {
         if (ps.preview && (b === SERVICES_NOT_CONFIRMED || b === SERVICES_NO_WARRANTY_ACK)) continue;
@@ -1625,7 +1579,6 @@ export function resolveUnitPrice(input: {
       pro: proResolved.rule_id !== null && proIqd === beforeClamp.pro ? proResolved.rule_id : null,
       prime: primeResolved.rule_id !== null && primeIqd === beforeClamp.prime ? primeResolved.rule_id : null,
     },
-    ...(eventRuleId !== null ? { event_rule_id: eventRuleId } : {}),
     // The clean start (DECISIONS row 222, spec addendum A.4.3): a V2 document never yields a legacy cost —
     // its line's cost is the FIFO allocation, the batch linked on arrival, or the V2 estimate (A.9).
     cost_iqd: product.sku_strict === true ? null : (cost.value ?? null),
