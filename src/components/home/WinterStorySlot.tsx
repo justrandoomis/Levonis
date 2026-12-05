@@ -9,12 +9,18 @@
  * the bottom never downloads it.
  */
 import React, { Suspense, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useWinterEvent } from '../../hooks/useWinterEvent';
+import { useLanguage } from '../../LanguageContext';
+import { useTheme } from '../../lib/theme';
 
 const WinterStory = React.lazy(() => import('./WinterStory'));
 
 export default function WinterStorySlot() {
-  const active = useWinterEvent() !== null;
+  const event = useWinterEvent();
+  const active = event !== null;
+  const { lang } = useLanguage();
+  const { theme } = useTheme();
   const ref = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
   useEffect(() => {
@@ -32,7 +38,9 @@ export default function WinterStorySlot() {
     <div ref={ref} data-winter-story-slot={near ? 'ready' : 'waiting'} className="min-h-[1px]">
       {near ? (
         <Suspense fallback={<div aria-hidden="true" className="h-[200px]" />}>
-          <WinterStory />
+          {/* The approved scroll story (product links /product/snapmaker-u1 and /product/bambu-lab-a1 by default);
+              its copy names the served free-delivery minimum. Reduced motion: drawn in its final state. */}
+          <WinterStory lang={lang} theme={theme} LinkComponent={Link} freeDeliveryMinIqd={event?.freeDeliveryMinIqd} />
         </Suspense>
       ) : null}
     </div>

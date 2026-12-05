@@ -381,6 +381,11 @@ test('the windows whose body sets their height measure it in dvh too', () => {
  * 390×844).
  */
 const KEPT: Record<string, string> = {
+  // «مهرجان الشتاء» home story (DECISIONS row 386): page decoration, not a window — no header to hide.
+  'src/components/home/WinterStory.tsx: height: 100vh;overflow:hidden;opacity:var(--i,1)':
+    'the winter story’s falling-snow layer: a sticky, decorative, pointer-free sheet one screen tall at the end of the home page — not a window, no header',
+  'src/components/home/WinterStory.tsx: height: max(180px, calc(60vh - 300px))':
+    'the winter story’s resting hill above its last button: page content that scrolls with the home page — not a window, no header',
   'src/components/adminWarranty/serialInventory/ManualEntry.tsx: max-h-[46vh]':
     'the preview table, inside the add-serials sheet’s scrolling body (a 94dvh dock sheet): it scrolls with the body and cannot lift the header',
   'src/components/community/hub/CommunityMenu.tsx: max-h-[85vh]':
