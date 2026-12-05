@@ -111,6 +111,9 @@ export default {
         // A plan's price is a money setting (security round 2026-12-02).
         'PATCH /admin/plans/:id': 'money',
         'POST /admin/pro-pause': 'op',
+        // «مهرجان الشتاء» (DECISIONS row 386): the switch; writing it is the verified OWNER's alone, judged in the handler.
+        'GET /admin/winter-event': 'op',
+        'PUT /admin/winter-event': { cls: 'op', why: 'owner-only, judged in the handler (isOwner / ownerOnly) after the admin gate: every other admin is refused 403' },
         'POST /admin/activate-launch': 'op',
         'POST /admin/grant': { cls: 'op', why: 'a free membership is a money act judged in the handler after the body is read (membership_grant): an assistant and a self-grant are refused there' },
         // 0235: memberships bought with an order that wait or need a person; the retry moves no money.

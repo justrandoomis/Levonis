@@ -258,54 +258,64 @@ async function statusesFor(db: D1Database, userIds: unknown[]): Promise<Map<stri
    * (`virtualThawExpiry`).
    */
   const { pricingInputsFor } = await import('./membershipBenefits');
-  const winter = normalizeWinterEvent((await pricingInputsFor(db)).settings.winterEvent);
-  const winterStamp = freezeStampOf(winter);
-  const winterPaused = membershipsPausedBy(winter, nowIso);
-  const winterThawAt = winterPaused ? null : thawPointFor(winter, nowIso);
-  const expiryCutoff = winterPaused && winterStamp < nowIso ? winterStamp : nowIso;
-  // A frozen PRO membership (0145) never expires while it waits. A database
-  // that has not run 0145 has no frozen row and no column to name.
+  /**
+   * ONE WAVE (tests/offersV2.test.ts, tests/d1Waves*): the switch, the active
+   * rows and the restriction cases start together. The rows are read WITHOUT
+   * the expiry filter — the cutoff depends on the switch — and filtered below;
+   * the sweep that marks a card expired runs after, and only when one did.
+   */
+  type MembershipRow = { user_id: string; tier: Exclude<Tier, 'free'>; expires_at: string | null; paused_at: string | null };
   let pausable = true;
-  try {
-    await db
-      .prepare(
-        `UPDATE memberships SET state = 'expired'
-          WHERE state = 'active' AND expires_at IS NOT NULL AND expires_at < ? AND paused_at IS NULL
-            AND user_id IN ${inIds}`
-      )
-      .bind(expiryCutoff, idsJson)
-      .run();
-  } catch (e) {
-    if (!isPausedAtMissing(e)) throw e;
-    pausable = false;
-    await db
-      .prepare(
-        `UPDATE memberships SET state = 'expired'
-          WHERE state = 'active' AND expires_at IS NOT NULL AND expires_at < ?
-            AND user_id IN ${inIds}`
-      )
-      .bind(expiryCutoff, idsJson)
-      .run();
-  }
-
-  const [{ results: memberships }, { results: restrictions }] = await Promise.all([
-    db
-      .prepare(
-        pausable
-          ? `SELECT user_id, tier, expires_at, paused_at FROM memberships
-              WHERE state = 'active' AND (expires_at IS NULL OR expires_at >= ? OR paused_at IS NOT NULL)
-                AND user_id IN ${inIds}`
-          : `SELECT user_id, tier, expires_at, NULL AS paused_at FROM memberships
-              WHERE state = 'active' AND (expires_at IS NULL OR expires_at >= ?)
-                AND user_id IN ${inIds}`
-      )
-      .bind(expiryCutoff, idsJson)
-      .all<{ user_id: string; tier: Exclude<Tier, 'free'>; expires_at: string | null; paused_at: string | null }>(),
+  const readRows = async (): Promise<MembershipRow[]> => {
+    try {
+      return (
+        await db
+          .prepare(`SELECT user_id, tier, expires_at, paused_at FROM memberships WHERE state = 'active' AND user_id IN ${inIds}`)
+          .bind(idsJson)
+          .all<MembershipRow>()
+      ).results;
+    } catch (e) {
+      // A database that has not run 0145 has no frozen row and no column to name.
+      if (!isPausedAtMissing(e)) throw e;
+      pausable = false;
+      return (
+        await db
+          .prepare(`SELECT user_id, tier, expires_at, NULL AS paused_at FROM memberships WHERE state = 'active' AND user_id IN ${inIds}`)
+          .bind(idsJson)
+          .all<MembershipRow>()
+      ).results;
+    }
+  };
+  const [inputs, activeRows, { results: restrictions }] = await Promise.all([
+    pricingInputsFor(db),
+    readRows(),
     db
       .prepare(`SELECT user_id, benefit_flags FROM restriction_cases WHERE state = 'active' AND user_id IN ${inIds}`)
       .bind(idsJson)
       .all<{ user_id: string; benefit_flags: string }>(),
   ]);
+  const winter = normalizeWinterEvent(inputs.settings.winterEvent);
+  const winterStamp = freezeStampOf(winter);
+  const winterPaused = membershipsPausedBy(winter, nowIso);
+  const winterThawAt = winterPaused ? null : thawPointFor(winter, nowIso);
+  const expiryCutoff = winterPaused && winterStamp < nowIso ? winterStamp : nowIso;
+  // A frozen PRO membership (0145) never expires while it waits.
+  const ranOut = (r: MembershipRow) => r.expires_at !== null && r.expires_at < expiryCutoff && !r.paused_at;
+  const memberships = activeRows.filter((r) => !ranOut(r));
+  if (memberships.length < activeRows.length) {
+    await db
+      .prepare(
+        pausable
+          ? `UPDATE memberships SET state = 'expired'
+              WHERE state = 'active' AND expires_at IS NOT NULL AND expires_at < ? AND paused_at IS NULL
+                AND user_id IN ${inIds}`
+          : `UPDATE memberships SET state = 'expired'
+              WHERE state = 'active' AND expires_at IS NOT NULL AND expires_at < ?
+                AND user_id IN ${inIds}`
+      )
+      .bind(expiryCutoff, idsJson)
+      .run();
+  }
 
   const flagsByUser = new Map<string, Set<string>>();
   for (const row of restrictions) {
