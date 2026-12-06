@@ -945,6 +945,13 @@ export function publicPrintServiceRates(value: unknown) {
  */
 export function projectPublicSettings(settings: Record<string, unknown>): Record<string, unknown> {
   const { printServicePricing: _private, ...published } = settings;
+  // The Winter Event card keeps who last moved it and when; a visitor gets the offer only
+  // (switch, window, perks, minimum), never the admin id behind it (DECISIONS row 386).
+  const winter = published.winterEvent;
+  if (winter && typeof winter === 'object' && !Array.isArray(winter)) {
+    const { updated_by: _by, updated_at: _at, ...offer } = winter as Record<string, unknown>;
+    published.winterEvent = offer;
+  }
   return published;
 }
 
