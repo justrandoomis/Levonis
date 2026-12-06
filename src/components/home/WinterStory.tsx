@@ -1180,7 +1180,7 @@ export default function WinterStory({ lang, theme, LinkComponent, photos, produc
         </h3>
         <div style={{ height: 'clamp(56px, 9cqi, 90px)' }} />
         <div className="ws-grid">
-          {product('Snapmaker U1', ph.u1, '2,000,000', '1,599,000', '-20%', BERRY, 61, 0.7, pl.u1)}
+          {product('Snapmaker U1', ph.u1, '2,000,000', '1,699,000', '-15%', BERRY, 61, 0.7, pl.u1)}
           {product('Bambu Lab A1', ph.a1, '840,000', '599,000', '-29%', GREEN, 73, -0.7, pl.a1)}
           <Patch hit dark={dark} accent={MUSTARD} seed={83} tilt={-0.4} className="ws-wide">
             <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', gap: '12px 22px', padding: '26px 22px 24px' }}>
