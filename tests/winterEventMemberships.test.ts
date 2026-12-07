@@ -132,7 +132,7 @@ test('a running card is frozen as of the start on its next read; its tier and be
   const stamp = iso(start);
   setEvent(raw, db, { enabled: true, starts_at: stamp, ends_at: null });
   const longAgo = iso(Date.now() - 200 * DAY);
-  addMembership(raw, 'pro1', 'u1', 'pro', longAgo, iso(Date.now() + 30 * DAY));
+  addMembership(raw, 'pro1', 'u1', 'pro', longAgo, iso(start + 40 * DAY)); // one clock read: a tick between two made it 41
   addMembership(raw, 'plus_lapsed', 'u2', 'plus', longAgo, iso(Date.now() - 2 * DAY)); // its end fell inside the event
   addMembership(raw, 'prime_new', 'u3', 'prime', iso(start + 7 * DAY), iso(start + 37 * DAY)); // began during the event
 

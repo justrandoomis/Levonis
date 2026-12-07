@@ -101,6 +101,8 @@ export default function Hero({ banners, loading }: { banners: HomeBanner[]; load
       aria-roledescription="carousel"
       aria-label={t('heroTitle')}
       className="relative w-full h-[380px] md:h-[460px] overflow-hidden bg-olive-dark"
+      // The winter sky, never black, while the slide's own file is on its way.
+      style={{ background: current?.event && (current.theme === 'dark' ? '#1b254c' : '#90bedf') }}
       onTouchStart={onTouchStart}
       onTouchMove={onTouchMove}
       onTouchEnd={onTouchEnd}
