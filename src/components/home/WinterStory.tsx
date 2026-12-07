@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   BERRY, BERRY_DK, BERRY_LT, CREAM, CREAM_DK, GREEN, GREEN_DK, GREEN_LT, MUSTARD, MUSTARD_DK, MUSTARD_LT,
   SKY, SKY_DK, SKY_LT, INK, WHITE, COCOA, NAVY_TXT, K, FELT_BG, FONT, KIT_CSS, ZIG, SPECK_URI,
-  type Lang, type Theme, Stitches, CrossStitches, SnowCap, Snowflake, Snowman, Snowball, Spool, FlakeField,
+  type Lang, type Theme, Stitches, CrossStitches, SnowCap, Snowflake, Snowman, Spool, FlakeField,
   PrinterArt, VanArt, HouseArt, PerkIcon,
   knitURI, colorworkURI, knitTheme, feltShadow, capPath, clamp01, lerp, rnd, f1,
 } from './winterKnit';
@@ -20,8 +20,8 @@ import {
  * a snowball that moves on scroll and becomes bigger or hits, a machine that
  * removes snow, snow rain, snowman, snow house … show what we added to this
  * event and below what services we provide, continuing until a button»):
- *   1. snow starts falling; a small knitted snowball starts rolling down its
- *      lane, growing with the scroll;
+ *   1. snow starts falling; a small ball of real packed snow (owner, 2026-12-07: snow, not
+ *      wool) rolls down its own lane beside the cards, always in view, growing all the way;
  *   2. «ما أضفناه في مهرجان الشتاء» — the perks and the Winter Sale are felt
  *      patches buried under snow; the ball rolls into each one and the snow
  *      bursts off in a puff;
@@ -66,8 +66,9 @@ export const WINTER_STORY_TEXT = {
     filPre: 'فلامنت',
     filPost: 'للبكرة',
     filSub: '1 أو 4 بكرات — اختر لون كل بكرة',
-    vip: 'توصيل VIP بـ 8,000',
-    vipSub: 'حماية كاملة للطرد',
+    // The EXTRA on top of the normal delivery fee, never the whole price (owner, 2026-12-07).
+    vip: 'توصيل VIP بإضافة 8,000',
+    vipSub: 'فوق سعر التوصيل العادي، مع حماية كاملة للطرد',
     services: 'خدماتنا',
     servicesSub: 'معك في الشتاء وفي كل موسم',
     svc: ['الضمان والصيانة', 'Trade-in', 'المقارنة', 'أدوات الطباعة', 'الباقات', 'مستعمل ومجدّد و Open Box', 'النقاط والمكافآت', 'الدعم'],
@@ -88,8 +89,8 @@ export const WINTER_STORY_TEXT = {
     filPre: 'Filament',
     filPost: 'per spool',
     filSub: '1 or 4 spools — pick a colour for each',
-    vip: 'VIP delivery for 8,000',
-    vipSub: 'Full protection for your parcel',
+    vip: 'VIP delivery: 8,000 extra',
+    vipSub: 'On top of normal delivery, with full parcel protection',
     services: 'Our services',
     servicesSub: 'With you this winter and every season',
     svc: ['Warranty & repairs', 'Trade-in', 'Comparison', 'Print tools', 'Bundles', 'Used, refurbished & Open Box', 'Points & rewards', 'Support'],
@@ -110,8 +111,8 @@ export const WINTER_STORY_TEXT = {
     filPre: 'فیلامێنت',
     filPost: 'بۆ هەر ڕۆڵێک', // REVIEW(ckb)
     filSub: '1 یان 4 ڕۆڵ — ڕەنگی هەر ڕۆڵێک هەڵبژێرە', // REVIEW(ckb)
-    vip: 'گەیاندنی VIP بە 8,000', // REVIEW(ckb)
-    vipSub: 'پاراستنی تەواوی پاکێتەکەت', // REVIEW(ckb)
+    vip: 'گەیاندنی VIP بە 8,000 زیادە', // REVIEW(ckb)
+    vipSub: 'لەسەر نرخی گەیاندنی ئاسایی، لەگەڵ پاراستنی تەواوی پاکێتەکەت', // REVIEW(ckb)
     services: 'خزمەتگوزارییەکانمان', // REVIEW(ckb)
     servicesSub: 'لە زستان و هەموو وەرزێکدا لەگەڵتین', // REVIEW(ckb)
     svc: ['گەرەنتی و چاککردنەوە', 'Trade-in', 'بەراورد', 'ئامرازەکانی چاپ', 'پاکێجەکان', 'بەکارهاتوو، نۆژەنکراوە و Open Box', 'خاڵ و خەڵات', 'پشتگیری'],
@@ -156,6 +157,7 @@ const CSS =
 .ws-col{position:relative;z-index:2;margin-inline:auto;padding-inline:16px}
 .ws-grid{display:grid;grid-template-columns:1fr;gap:76px}
 .ws-sgrid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.ws-grid,.ws-sgrid{margin-inline-end:26px}
 .ws-wide{grid-column:1/-1}
 .ws-snow{position:absolute;inset:0;z-index:5;pointer-events:none}
 .ws-snow>div{position:sticky;top:0;height:100vh;overflow:hidden;opacity:var(--i,1)}
@@ -176,10 +178,13 @@ const CSS =
 .ws-off .ws-spin,.ws-off .ws-flip,.ws-off .ws-blink,.ws-off .ws-spray{animation-play-state:paused}
 @container ws (min-width:768px){
  .ws-col{width:min(1040px,calc(100% - 230px));padding-inline:0}
- .ws-grid{grid-template-columns:1fr 1fr;gap:60px 44px}
+ .ws-grid,.ws-sgrid{margin-inline-end:0}
+ .ws-grid{gap:60px 44px}
  .ws-sgrid{grid-template-columns:repeat(4,1fr);gap:20px}
  .ws-narrow{width:74%;justify-self:center}
 }
+/* two cards a row only where a price still fits inside its card */
+@container ws (min-width:1000px){.ws-grid{grid-template-columns:1fr 1fr}}
 @media (prefers-reduced-motion:reduce){.ws-spin,.ws-flip,.ws-blink,.ws-spray{animation:none}.ws-tile,.ws-cta{transition:none}}
 `;
 
@@ -760,6 +765,54 @@ const useIsoLayoutEffect = typeof window === 'undefined' ? useEffect : useLayout
 type Hit = { el: HTMLElement; top: number; delay: number; b: number };
 type Tile = { el: HTMLElement; top: number; s: number };
 
+/** The lumpy outline of packed snow, drawn once: a closed curve whose radius wanders between 46 and 51. */
+const SNOW_EDGE = (() => {
+  const n = 22;
+  const pt = Array.from({ length: n }, (_, i) => {
+    const a = (i / n) * Math.PI * 2;
+    const r = 48.5 + 1.5 * Math.sin(i * 2.4) + Math.sin(i * 5.1 + 1);
+    return [Math.cos(a) * r, Math.sin(a) * r] as const;
+  });
+  const mid = (i: number) => `${f1((pt[i % n][0] + pt[(i + 1) % n][0]) / 2)} ${f1((pt[i % n][1] + pt[(i + 1) % n][1]) / 2)}`;
+  return `M${mid(n - 1)}` + pt.map((p, i) => `Q${f1(p[0])} ${f1(p[1])} ${mid(i)}`).join('') + 'Z';
+})();
+/** Dents and stuck-on clumps: x, y, width, height, turn. */
+const DENTS = [[-20, -24, 11, 6, -35], [16, -31, 8, 4, 20], [29, -4, 8, 5, 70], [4, 2, 12, 6, 12], [-31, 8, 8, 5, -70], [-11, 28, 11, 5, 18], [21, 25, 9, 5, -38], [-2, -13, 5, 3, 0], [-16, 9, 5, 3, 30], [37, 14, 4, 3, 60]];
+
+/** Packed snow, not wool. Only the lumps and dents turn; the light stays where the light is. No filters (phones). */
+function SnowBall({ size, dark, innerRef }: { size: number; dark: boolean; innerRef: React.Ref<SVGGElement> }) {
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="-52 -52 104 104" style={{ display: 'block', overflow: 'visible' }}>
+      <defs>
+        <radialGradient id="ws-sb-drop">
+          <stop offset="0.72" stopColor="#0B1B38" stopOpacity="0.34" />
+          <stop offset="1" stopColor="#0B1B38" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id="ws-sb-light" cx="0.36" cy="0.28" r="0.78">
+          <stop offset="0" stopColor="#FFFFFF" stopOpacity="0.75" />
+          <stop offset="0.4" stopColor="#FFFFFF" stopOpacity="0" />
+          <stop offset="0.72" stopColor={dark ? '#5A78B4' : '#7FB0DC'} stopOpacity="0.34" />
+          <stop offset="1" stopColor={dark ? '#2F4A86' : '#4A86BD'} stopOpacity="0.72" />
+        </radialGradient>
+      </defs>
+      <circle cx={3} cy={6} r={58} fill="url(#ws-sb-drop)" />
+      <g ref={innerRef}>
+        <path d={SNOW_EDGE} fill="#F6FAFE" />
+        {DENTS.map(([x, y, w, h, a], i) => (
+          <g key={i} transform={`translate(${x} ${y}) rotate(${a})`}>
+            <ellipse rx={w} ry={h} fill="#C3DAEF" />
+            <ellipse cx={0.8} cy={h * 0.38} rx={w * 0.94} ry={h * 0.86} fill="#FFFFFF" />
+          </g>
+        ))}
+        {DENTS.map(([x, y], i) => (
+          <circle key={i} cx={f1(y * 1.05 + 4)} cy={f1(-x * 1.05 + 5)} r={i % 3 ? 1 : 1.6} fill={i % 2 ? '#A9CBE8' : '#FFFFFF'} />
+        ))}
+      </g>
+      <circle r={50.5} fill="url(#ws-sb-light)" />
+    </svg>
+  );
+}
+
 export default function WinterStory({ lang, theme, LinkComponent, photos, productLinks, freeDeliveryMinIqd, className = '' }: WinterStoryProps) {
   const tx = WINTER_STORY_TEXT[lang] ?? WINTER_STORY_TEXT.ar;
   const deliveryNote =
@@ -802,34 +855,35 @@ export default function WinterStory({ lang, theme, LinkComponent, photos, produc
     let y0 = 0;
     let restY = 0;
     let restX = 0;
-    let laneX = 0;
+    let edge = 0; // from the lane's side of the screen to the cards
     let finalTop = 0;
-    let r0 = 10;
-    let rLane = 24;
+    let r0 = 14;
+    let rLane = 40;
     let roadTop = 0;
     let PW = 150;
     let hits: Hit[] = [];
     let tiles: Tile[] = [];
-    let wps: { y: number; x: number }[] = [];
-    let fronts: [number, number][] = [];
-    let lastZ = '';
+    let leans: { a: number; m: number; b: number; d: number }[] = [];
     let lastP = -1;
     let lastI = -1;
 
-    const xAt = (y: number) => {
-      if (y <= wps[0].y) return wps[0].x;
-      for (let k = 1; k < wps.length; k++) {
-        const a = wps[k - 1];
-        const b = wps[k];
-        if (y <= b.y) {
-          const t = (y - a.y) / (b.y - a.y);
-          return lerp(a.x, b.x, t * t * (3 - 2 * t));
-        }
-      }
-      return wps[wps.length - 1].x;
-    };
+    const ease = (t: number) => t * t * (3 - 2 * t);
     const rAt = (y: number) =>
       y < finalTop ? lerp(r0, rLane, clamp01((y - y0) / Math.max(1, finalTop - y0))) : lerp(rLane, R, clamp01((y - finalTop) / Math.max(1, restY - finalTop)));
+    // down the lane, touching the cards' edge; it leans in to a narrower card and, at the end, rolls to its rest
+    const xAt = (y: number) => {
+      const r = Math.min(rAt(y), rLane);
+      let d = Math.max(edge - r * 0.75, r * 0.62);
+      for (const l of leans) if (y > l.a && y < l.b) d += l.d * ease(y < l.m ? (y - l.a) / (l.m - l.a) : (l.b - y) / (l.b - l.m));
+      return lerp(rtl ? d : W - d, restX, ease(clamp01((y - finalTop) / Math.max(1, restY - finalTop))));
+    };
+    // how far it has turned: the way rolled over a radius that keeps growing, slowed so fast scrolling never flickers
+    const turnAt = (y: number) => {
+      const k = (rLane - r0) / Math.max(1, finalTop - y0);
+      const lane = (Math.log(rAt(Math.min(y, finalTop)) / r0) / k) * (rtl ? -1 : 1);
+      const across = y > finalTop ? (xAt(y) - xAt(finalTop)) / ((rLane + R) / 2) : 0;
+      return (lane * 0.6 + across) * 57.3;
+    };
 
     const measure = () => {
       const rr = root.getBoundingClientRect();
@@ -837,16 +891,10 @@ export default function WinterStory({ lang, theme, LinkComponent, photos, produc
       W = rr.width;
       const isWide = W >= 768;
       if (isWide !== wide) setWide(isWide);
-      r0 = isWide ? 14 : 22;
-      rLane = isWide ? 50 : 46;
-      const colEl = root.querySelector<HTMLElement>('[data-ws-col]')!;
-      const col = colEl.getBoundingClientRect();
-      const cs = getComputedStyle(colEl);
-      const margin = rtl ? col.left - rr.left + parseFloat(cs.paddingLeft) : rr.right - col.right + parseFloat(cs.paddingRight);
-      const colMid = col.left - rr.left + col.width / 2;
-      const amp = (col.width - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)) * 0.2;
-      // wide: a lane in the margin at the inline end; phone: the middle of the column, swaying
-      laneX = isWide ? (rtl ? Math.max(margin / 2, rLane * 0.75) : W - Math.max(margin / 2, rLane * 0.75)) : colMid;
+      r0 = isWide ? 18 : 14;
+      rLane = isWide ? 64 : 40;
+      const side = (r: DOMRect) => (rtl ? r.left - rr.left : rr.right - r.right);
+      edge = side(root.querySelector<HTMLElement>('.ws-grid')!.getBoundingClientRect());
       const start = root.querySelector<HTMLElement>('[data-ws-start]')!.getBoundingClientRect();
       y0 = start.top - top0 + r0;
       const rest = root.querySelector<HTMLElement>('[data-ws-rest]')!.getBoundingClientRect();
@@ -856,41 +904,28 @@ export default function WinterStory({ lang, theme, LinkComponent, photos, produc
       const rd = road.getBoundingClientRect();
       roadTop = rd.top - top0;
       PW = plough.getBoundingClientRect().width;
-      // patches: a patch level with the one before it (same row) bursts with it, a beat later
+      // patches: a patch level with the one before it (same row) is nearer the ball: it bursts first, the other a beat later
       hits = [];
-      fronts = [];
-      const hitPts: { y: number; x: number }[] = [];
+      const rows: { top: number; bottom: number; in: number }[] = [];
       let prev = -1e9;
-      let prevBottom = -1e9;
       root.querySelectorAll<HTMLElement>('[data-ws-hit]').forEach((el) => {
         const r = el.getBoundingClientRect();
         const top = r.top - top0;
         const echo = Math.abs(top - prev) < 40;
-        hits.push({ el, top, delay: echo ? 70 : 0, b: -1 });
-        if (!echo) {
-          // the ball strikes the snow at the patch's top inline-end corner — clear of the text
-          // and of the sale cards' discount badge (inline start) — never over the text
-          const side = rtl ? -1 : 1;
-          const cx = r.left - rr.left + r.width / 2 + side * r.width * 0.36;
-          const rr0 = lerp(r0, rLane, clamp01((top - y0) / Math.max(1, finalTop - y0)));
-          hitPts.push({ y: top - rr0 - 200, x: cx }, { y: top - rr0 + 4, x: cx }, { y: top + 150, x: isWide ? laneX : colMid });
-          // in front only in the gap just above the patch and on its top edge: below the patch
-          // before it, and out of the way before the ball's middle crosses the patch's top
-          fronts.push([Math.max(top - rr0 - 70, prevBottom + rr0 + 4), top - rr0 * 0.15]);
-        }
+        if (echo) hits[hits.length - 1].delay = 70;
+        hits.push({ el, top, delay: 0, b: -1 });
+        const row = { top, bottom: r.bottom - top0, in: side(r) - edge };
+        if (echo) row.in = Math.min(row.in, rows.pop()!.in);
+        rows.push(row);
         prev = top;
-        prevBottom = Math.max(prevBottom, r.bottom - top0);
       });
-      wps = [{ y: y0, x: laneX }];
-      if (!isWide) {
-        // a gentle sway down the middle, left out around each hit
-        for (let y = y0 + 200, k = 1; y < finalTop; y += 230, k++) {
-          if (!fronts.some(([a, b]) => y > a - 200 && y < b + 160)) wps.push({ y, x: colMid + amp * Math.sin(k * 1.9) });
-        }
-      }
-      wps.push(...hitPts, { y: finalTop + 30, x: laneX }, { y: restY, x: restX });
-      // keep the way down monotonic
-      wps = wps.sort((a, b) => a.y - b.y).filter((p, k, a) => k === 0 || p.y > a[k - 1].y + 12);
+      leans = rows.flatMap((w, k) => {
+        if (w.in < 24) return [];
+        const a = Math.max(y0, (rows[k - 1]?.bottom ?? w.top - 160) + 10);
+        const m = w.top + (w.bottom - w.top) * 0.35;
+        const next = rows[k + 1];
+        return [{ a, m, b: Math.max(m + 60, next ? Math.min(next.top - 20, w.bottom + 160) : w.bottom + 160), d: Math.min(w.in, 140) }];
+      });
       tiles = [];
       root.querySelectorAll<HTMLElement>('[data-ws-tile]').forEach((el) => tiles.push({ el, top: el.getBoundingClientRect().top - top0, s: -1 }));
       // the lane holds the sticky ball from its start to its rest
@@ -930,14 +965,8 @@ export default function WinterStory({ lang, theme, LinkComponent, photos, produc
       const y = wr.top + R - rr.top;
       const x = xAt(y);
       const r = rAt(y);
-      const rot = ((y - y0 + (x - laneX) * (rtl ? 1 : -1)) / ((r0 + R) * 0.5)) * 57.3 * (rtl ? -1 : 1);
       ball.style.transform = `translate3d(${f1(x - R)}px,0,0) scale(${(r / R).toFixed(3)})`;
-      const z = y > finalTop - 40 || fronts.some(([a, b]) => y > a && y < b) ? '4' : '1';
-      if (z !== lastZ) {
-        lane.style.zIndex = z;
-        lastZ = z;
-      }
-      spinRef.current?.setAttribute('transform', `rotate(${f1(rot % 360)})`);
+      spinRef.current?.setAttribute('transform', `rotate(${f1(turnAt(y) % 360)})`);
       for (const h of hits) {
         const b = clamp01((y + r - h.top - h.delay + 8) / 160);
         if (Math.abs(b - h.b) > 0.001) {
@@ -1037,7 +1066,7 @@ export default function WinterStory({ lang, theme, LinkComponent, photos, produc
     <Lk L={LinkComponent} to={to} className={`ws-tile${span}`}>
     <Patch big hit dark={dark} accent={accent} seed={seed} tilt={tilt}>
       <OffBadge text={off} col={accent} />
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: 'clamp(22px, 4cqi, 30px) clamp(20px, 3.4cqi, 34px)' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: 'clamp(26px, 4cqi, 30px) clamp(18px, 3.4cqi, 34px)' }}>
         <img
           src={src}
           alt={name}
@@ -1048,11 +1077,11 @@ export default function WinterStory({ lang, theme, LinkComponent, photos, produc
           style={{ width: '44%', height: 'auto', maxHeight: 220, objectFit: 'contain', filter: 'drop-shadow(0 8px 10px rgba(60,30,20,.28))' }}
         />
         <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start' }}>
-          <bdi dir="ltr" style={{ ...patchText(INK, 'clamp(17px, 4.4cqi, 30px)', 800) }}>
+          <bdi dir="ltr" style={{ ...patchText(INK, wide ? 'clamp(20px, 2.1cqi, 30px)' : 'clamp(14px, 3.9cqi, 24px)', 800) }}>
             {name}
           </bdi>
           <OldPrice v={was} size="clamp(15px, 3.6cqi, 24px)" />
-          {price(now, 'clamp(25px, 6.6cqi, 46px)', BERRY_DK)}
+          {price(now, wide ? 'clamp(30px, calc(4.6cqi - 15px), 46px)' : 'clamp(25px, 6.6cqi, 46px)', BERRY_DK)}
         </div>
       </div>
     </Patch>
@@ -1082,7 +1111,7 @@ export default function WinterStory({ lang, theme, LinkComponent, photos, produc
       <div ref={laneRef} className="ws-lane" dir="ltr" aria-hidden="true">
         <div ref={wrapRef} style={{ position: 'sticky', top: `calc(42vh - ${R}px)`, width: 2 * R, height: 2 * R }}>
           <div ref={ballRef} style={{ width: 2 * R, height: 2 * R, willChange: 'transform', transformOrigin: '50% 50%' }}>
-            <Snowball size={2 * R} id="ws-ball" dark={dark} innerRef={spinRef} />
+            <SnowBall size={2 * R} dark={dark} innerRef={spinRef} />
           </div>
         </div>
       </div>
@@ -1309,7 +1338,7 @@ export default function WinterStory({ lang, theme, LinkComponent, photos, produc
         </div>
 
         {/* 5 ------------------------------------------- rest at the button */}
-        <div data-ws-final style={{ position: 'relative', paddingTop: 'clamp(50px, 9cqi, 90px)' }}>
+        <div data-ws-final style={{ position: 'relative', paddingTop: 'clamp(120px, 14cqi, 180px)' }}>
           <div style={{ position: 'relative', height: 2 * R + 20 }}>
             <div data-ws-rest style={{ position: 'absolute', left: '50%', bottom: -14, width: 0, height: 0 }} />
           </div>

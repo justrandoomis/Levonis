@@ -65,3 +65,20 @@ test('the Winter Sale names three printers; A1 Combo opens on its own model (own
   assert.match(story, /product\('Bambu Lab A1 Combo', ph\.combo, '1,088,000', '888,000', '-18%'/);
   assert.match(story, /combo: '\/product\/bambu-lab-a1\?v=o%3Aa1-combo'/);
 });
+
+test('VIP is worded as an extra on top of the normal delivery, in every language (owner, 2026-12-07)', () => {
+  const story = read('src/components/home/WinterStory.tsx');
+  for (const line of ['توصيل VIP بإضافة 8,000', 'فوق سعر التوصيل العادي', 'VIP delivery: 8,000 extra', 'On top of normal delivery', 'گەیاندنی VIP بە 8,000 زیادە', 'لەسەر نرخی گەیاندنی ئاسایی']) assert.ok(story.includes(line), line);
+  assert.doesNotMatch(story, /VIP بـ 8,000|VIP delivery for 8,000/);
+});
+
+test('the scroll ball is snow, grows all the way and stays in front of the cards (owner, 2026-12-07)', () => {
+  const story = read('src/components/home/WinterStory.tsx');
+  assert.match(story, /<SnowBall size=/);
+  assert.doesNotMatch(story, /<Snowball /, 'the wool ball is not used in the scroll story');
+  assert.doesNotMatch(story, /lane\.style\.zIndex/, 'the ball never goes behind the cards');
+  assert.match(story, /\.ws-lane\{[^}]*z-index:4/);
+  const sizes = [...story.matchAll(/(r0|rLane) = isWide \? (\d+) : (\d+);/g)];
+  const [wide, phone] = [2, 3].map((k) => sizes.map((m) => Number(m[k])));
+  assert.ok(wide[0] < wide[1] && wide[1] < 92 && phone[0] < phone[1] && phone[1] < 70, 'start < end of the lane < rest');
+});
