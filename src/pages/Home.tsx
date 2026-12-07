@@ -56,7 +56,10 @@ const HOME_CACHE_KEY = 'home';
 export default function Home() {
   const { loc, lang } = useLanguage();
   // The switch only — the window, the perks and the art are the lazy slot's to judge.
-  const winterRaw = React.useContext(WalletContext)?.settings?.winterEvent;
+  // The public settings answer wins; until it lands, the copy /api/home carries — otherwise the hero opened on the
+  // services slide (and downloaded it) for as long as the second request took.
+  const [settings, setSettings] = useState<PublicSettings | null>(null);
+  const winterRaw = React.useContext(WalletContext)?.settings?.winterEvent ?? settings?.winterEvent;
   const winterSwitchOn = (winterRaw as { enabled?: unknown } | undefined)?.enabled === true;
   /**
    * «مهرجان الشتاء» slides (`event: 'winter'`, DECISIONS row 386) start and stop with the event by
@@ -66,7 +69,6 @@ export default function Home() {
    */
   const winterActive = winterSwitchOn && judgeWinterEvent(winterRaw, Date.now()) !== null;
 
-  const [settings, setSettings] = useState<PublicSettings | null>(null);
   const [categories, setCategories] = useState<HomeTaxon[]>([]);
   /** Site-media images the owner uploaded (banner slots), resolved by the server. */
   const [siteMedia, setSiteMedia] = useState<SiteMediaEntry[]>([]);

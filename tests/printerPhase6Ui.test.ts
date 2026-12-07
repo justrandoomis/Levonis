@@ -424,13 +424,14 @@ test('the phone’s purchase bar is compact: one price line over a 44 px button'
   assert.doesNotMatch(bar, /min-h-\[50px\]/);
 });
 
-test('an anchored line strikes the catalogue price and shows no percent of the printer’s own part', () => {
-  // phase6-api.md: with a selection, `offer_before_iqd` is the catalogue figure − the anchor and its percent
-  // is computed on that part. The page puts the anchor back (the dinar saving stays exact) and drops the percent.
+test('an anchored line strikes the catalogue price as served, and its percent only while the unit is the sale price', () => {
+  // The server's `offer_before_iqd` is the catalogue figure with or without a selection (printerServicesPhase6:
+  // the bare quote's own) — the anchor is never added to it (U1 struck 2,048,000 instead of 2,000,000).
   const page = code('src/pages/Product.tsx');
-  assert.match(page, /const psAnchor = psQuoted\?\.selection\?\.anchor_fee_iqd \|\| 0;/);
-  assert.match(page, /before: quote!\.offer_before_iqd != null \? quote!\.offer_before_iqd \+ psAnchor : null,/);
-  assert.match(page, /savingPercent: psAnchor \? null : quote!\.offer_saving_percent \?\? null,/);
+  assert.doesNotMatch(page, /psAnchor/);
+  assert.match(page, /const psMoved = !!psQuoted\?\.selection\?\.net_fee_iqd;/);
+  assert.match(page, /before: quote!\.offer_before_iqd \?\? null,/);
+  assert.match(page, /savingPercent: psMoved \? null : quote!\.offer_saving_percent \?\? null,/);
   // The card itself states no saving percent at all.
   assert.doesNotMatch(code('src/components/product/PrinterPackages.tsx'), /saving_percent|o4\.save\(|s\.save\(/);
 });

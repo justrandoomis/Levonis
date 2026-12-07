@@ -67,7 +67,7 @@ const ALLOWED_RAW: Record<string, Record<string, string>> = {
   },
   'src/components/merchant/share/ShareStore.tsx': { icon: 'the generated store icon (/store-icon/), not a stored picture' },
   'src/components/pwa/InstallAppSheet.tsx': { icon: 'a static app icon from /icons/' },
-  'src/components/home/Hero.tsx': { 'banner.imageBackground || image': 'the still behind a per-screen hero slide, or that slide’s own picture blurred (same address, one download; DECISIONS row 361)', image: 'a per-screen hero slide drawn whole over its own blurred copy: one address keeps the two to one download, and an animated WebP has no smaller copies (DECISIONS row 361)' },
+  'src/components/home/HeroSlide.tsx': { 'banner.imageBackground || image': 'the still behind a per-screen hero slide, or that slide’s own picture blurred (same address, one download; DECISIONS row 361)', image: 'a per-screen hero slide drawn whole over its own blurred copy: one address keeps the two to one download, and an animated WebP has no smaller copies (DECISIONS row 361)' },
   'src/components/reviews/ReviewSection.tsx': { 'p.url': "the reviewer's own unpublished photos (private until published)", 'igShot.url': 'private evidence of an Instagram post' },
   'src/components/tradeIn/parts.tsx': { 'photo.url': 'private trade-in photographs being uploaded' },
   'src/components/warranty/ClaimForms.tsx': { 'a.url': 'a private warranty-claim attachment' },
@@ -160,7 +160,7 @@ test('every <VariantImg> says how wide it is drawn, and every eager <SafeImage> 
 
 test('the customer pages the owner measured name a size at every picture', () => {
   for (const rel of [
-    'src/components/home/Hero.tsx', 'src/components/listing/ProductList.tsx', 'src/components/search/LiveSearch.tsx',
+    'src/components/home/HeroSlide.tsx', 'src/components/listing/ProductList.tsx', 'src/components/search/LiveSearch.tsx',
     'src/pages/UsedPrinters.tsx', 'src/components/finder/ResultCards.tsx', 'src/pages/Cart.tsx', 'src/pages/OrderDetail.tsx',
     'src/components/bundles/BundleTile.tsx', 'src/pages/BundleDetail.tsx', 'src/components/community/feed/PostCard.tsx',
   ]) {

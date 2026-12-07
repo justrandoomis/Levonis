@@ -140,11 +140,19 @@ export type WinterStoryProps = {
 /* ===================================================================== css
  * The only stylesheet: container queries, the falling snow and a few idle
  * loops. Everything else is inline. `ws` is the container name. */
+const GROUND_LIGHT = WHITE;
+const GROUND_DARK = '#E3EBF7';
 const CSS =
   KIT_CSS +
   `
 .ws-root{overflow:hidden;overflow:clip;container:ws/inline-size}
 .ws-root *{box-sizing:border-box}
+/* the snow runs on to the very end of the page: over the sheet's own bottom padding (2rem) and the bar's clearance */
+.ws-root{margin-bottom:-2rem}
+#main-scroll-container:has(.ws-root)>[data-nav-clearance]{background:${GROUND_LIGHT}}
+[data-theme=dark] #main-scroll-container:has(.ws-root)>[data-nav-clearance]{background:${GROUND_DARK}}
+[data-nav-scrim]{transition:opacity .25s}
+:root:has(.ws-end) [data-nav-scrim]{opacity:0}
 .ws-col{position:relative;z-index:2;margin-inline:auto;padding-inline:16px}
 .ws-grid{display:grid;grid-template-columns:1fr;gap:76px}
 .ws-sgrid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
@@ -901,6 +909,7 @@ export default function WinterStory({ lang, theme, LinkComponent, photos, produc
       const rr = root.getBoundingClientRect();
       const vh = window.innerHeight || 800;
       if (reduce) {
+        root.classList.add('ws-end');
         setVar(root, '--i', 1);
         setVar(root, '--p', 1);
         hits.forEach((h) => setVar(h.el, '--b', 1));
@@ -909,6 +918,8 @@ export default function WinterStory({ lang, theme, LinkComponent, photos, produc
         placePlough(1);
         return;
       }
+      // only snow is left behind the bottom bar: its scrim (the page's black in the dark theme) steps aside
+      root.classList.toggle('ws-end', rr.bottom < vh + 60);
       const iv = clamp01((vh - rr.top) / (vh * 0.75));
       if (Math.abs(iv - lastI) > 0.002) {
         setVar(root, '--i', iv);
@@ -974,13 +985,16 @@ export default function WinterStory({ lang, theme, LinkComponent, photos, produc
         const on = e.isIntersecting;
         root.classList.toggle('ws-off', !on);
         if (on && !listening) {
-          window.addEventListener('scroll', onScroll, { passive: true });
+          // CAPTURE: the store scrolls inside <main id="main-scroll-container">, and an element's scroll
+          // event does not bubble — a plain window listener never heard it and the story stood still.
+          window.addEventListener('scroll', onScroll, { passive: true, capture: true });
           window.addEventListener('resize', onScroll, { passive: true });
           listening = true;
           onScroll();
         } else if (!on && listening) {
-          window.removeEventListener('scroll', onScroll);
+          window.removeEventListener('scroll', onScroll, true);
           window.removeEventListener('resize', onScroll);
+          root.classList.remove('ws-end');
           listening = false;
         }
       },
@@ -996,7 +1010,7 @@ export default function WinterStory({ lang, theme, LinkComponent, photos, produc
       io.disconnect();
       ro.disconnect();
       root.removeEventListener('load', onLoad, true);
-      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('resize', onScroll);
       if (raf) cancelAnimationFrame(raf);
     };
@@ -1339,7 +1353,8 @@ export default function WinterStory({ lang, theme, LinkComponent, photos, produc
               <Village dark={dark} wide={wide} />
             </div>
           </div>
-          <div aria-hidden="true" style={{ height: 'clamp(60px, 10cqi, 110px)', background: `linear-gradient(${dark ? '#E3EBF7' : WHITE}, ${canvas})` }} />
+          {/* no fade back to the page: the snow is the end of the page (see the clearance rule in CSS) */}
+          <div aria-hidden="true" style={{ height: '2rem', background: dark ? GROUND_DARK : GROUND_LIGHT }} />
         </div>
       </div>
     </section>

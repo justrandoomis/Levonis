@@ -1,10 +1,13 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronLeft, ChevronRight, Pause, Play, Layers, ShoppingBag } from 'lucide-react';
 import { useLanguage } from '../../LanguageContext';
 import { STUDIO_URL } from '../../translations';
-import { pickText, type HomeBanner } from '../../lib/api';
-import SafeImage from '../ui/SafeImage';
+import type { HomeBanner } from '../../lib/api';
+
+/** The slides are their own chunk (the entry bundle sits at its budget), asked for while /api/home is in flight. */
+const slideChunk = () => import('./HeroSlide');
+const HeroSlide = React.lazy(slideChunk);
 
 /**
  * The home hero.
@@ -33,6 +36,7 @@ export default function Hero({ banners, loading }: { banners: HomeBanner[]; load
   const touchEndX = useRef(0);
 
   const count = banners.length;
+  useEffect(() => void slideChunk().catch(() => {}), []);
 
   useEffect(() => {
     setIndex((i) => (count === 0 || i >= count ? 0 : i));
@@ -45,11 +49,19 @@ export default function Hero({ banners, loading }: { banners: HomeBanner[]; load
     if (count > 1) setIndex((i) => (i - 1 + count) % count);
   }, [count]);
 
+  // ANIMATED SLIDES TAKE TURNS (owner, 2026-12-07: «the animation have issues»). Each one is megabytes, and
+  // all of them used to download at once, so on a phone line the first stood frozen. The slide on screen
+  // loads first, then the one after it; the clock starts over when it arrives, and an event slide stays
+  // for its whole 8 s loop instead of being cut at 5.
+  const [seen, setSeen] = useState('');
+  const current = banners[index];
+  const ready = !current?.imageMobile || seen.includes(current.id);
+
   useEffect(() => {
     if (!playing || count < 2) return;
-    const id = setInterval(next, 5000);
-    return () => clearInterval(id);
-  }, [playing, next, count]);
+    const id = setTimeout(next, ready && !current?.event ? 5000 : 8000);
+    return () => clearTimeout(id);
+  }, [playing, next, count, index, ready]);
 
   const onTouchStart = (e: React.TouchEvent) => {
     touchStartX.current = e.targetTouches[0].clientX;
@@ -97,9 +109,19 @@ export default function Hero({ banners, loading }: { banners: HomeBanner[]; load
         className="flex h-full transition-transform duration-500 ease-out motion-reduce:transition-none"
         style={{ transform: `translateX(${dir === 'rtl' ? index * 100 : -index * 100}%)` }}
       >
-        {banners.map((banner, i) => (
-          <BannerSlide key={banner.id} banner={banner} lang={lang} dir={dir} active={i === index} />
-        ))}
+        <Suspense>
+          {banners.map((banner, i) => (
+            <HeroSlide
+              key={banner.id}
+              banner={banner}
+              lang={lang}
+              dir={dir}
+              active={i === index}
+              load={i === index || seen.includes(banner.id) || (ready && i === (index + 1) % count)}
+              onReady={setSeen}
+            />
+          ))}
+        </Suspense>
       </div>
 
       {count > 1 && (
@@ -148,132 +170,6 @@ export default function Hero({ banners, loading }: { banners: HomeBanner[]; load
         </div>
       )}
     </section>
-  );
-}
-
-/** One slide: the picture, a scrim, and whatever copy the owner wrote. */
-function BannerSlide({
-  banner,
-  lang,
-  dir,
-  active,
-}: {
-  banner: HomeBanner;
-  lang: string;
-  dir: string;
-  active: boolean;
-}) {
-  const title = pickText(banner.title, lang);
-  const subtitle = pickText(banner.subtitle, lang);
-  const cta = pickText(banner.cta, lang);
-  const hasText = !!title || !!subtitle;
-  // The picture drawn for THIS screen (worker/lib/homeContent.ts): the hero is
-  // one fixed height at every width, so a banner may carry a phone and a tablet
-  // cut that are not cropped there. Read during render, so the first paint is
-  // already the right picture and only that one is downloaded. (A plain read,
-  // not src/lib/useMediaQuery: that module would join the entry bundle, which
-  // sits at its budget; the carousel re-renders this slide every few seconds.)
-  const image =
-    (innerWidth < 640 && banner.imageMobile) || (innerWidth < 1280 && banner.imageTablet) || banner.image;
-  // A slide made per screen is drawn WHOLE (owner: «need all animation
-  // appear»): contained in the part of the hero below the site header, whose
-  // controls end at 125 px at every width, with a blurred copy of the same
-  // picture filling the rest (or the slide's own background still, under the
-  // header too), so no edge of the art is ever cut off. Two plain
-  // <img> of ONE address (one download): such a slide is an animated WebP,
-  // whose sized copies are the original anyway (worker/routes/uploads.ts).
-  const whole = !!(banner.imageMobile || banner.imageTablet);
-
-  const body = (
-    <>
-      {image && whole ? (
-        <>
-          <img src={banner.imageBackground || image} alt="" className={`absolute inset-0 size-full object-cover ${banner.imageBackground ? '' : 'blur-2xl'}`} />
-          <img src={image} alt={title} className="relative size-full object-contain pt-[132px] pb-12" />
-        </>
-      ) : image ? (
-        <SafeImage sizes="100vw" src={image} alt={title} aspect="auto" eager className="w-full h-full" />
-      ) : (
-        // Text-only banner: the owner wrote a headline but uploaded no
-        // picture. Rendering the brand gradient beats rendering a grey box.
-        <div className="w-full h-full bg-gradient-to-br from-olive-dark via-olive to-olive-light" />
-      )}
-      {/* The scrim exists so light photography cannot swallow the headline.
-          Only drawn when there IS a headline. */}
-      {hasText && (
-        <div
-          aria-hidden="true"
-          className={`absolute inset-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent ${
-            dir === 'rtl' ? 'sm:bg-gradient-to-l' : 'sm:bg-gradient-to-r'
-          } sm:from-black/85 sm:via-black/40 sm:to-transparent`}
-        />
-      )}
-      {hasText && (
-        <div className="absolute inset-0 flex items-end sm:items-center">
-          <div
-            // Same clearance as the default hero. On a phone the copy is
-            // bottom-aligned and already well clear of the fixed header; from
-            // `sm` up it centres, so the padding shifts the centring box down.
-            className="w-full max-w-[1920px] mx-auto px-5 sm:px-6 lg:px-8 pb-16 sm:pb-0 sm:pt-[130px]"
-          >
-            <div className="max-w-xl min-w-0">
-              {title && (
-                <h2 data-hero-title className="text-white font-black tracking-tight text-2xl sm:text-4xl md:text-5xl leading-tight mb-2 sm:mb-3">
-                  {title}
-                </h2>
-              )}
-              {subtitle && (
-                <p className="text-zinc-200 text-sm sm:text-base md:text-lg leading-relaxed line-clamp-3 mb-4">
-                  {subtitle}
-                </p>
-              )}
-              {cta && (
-                <span
-                  data-hero-cta
-                  className="inline-flex items-center gap-2 min-h-[44px] px-5 rounded-full bg-white text-black text-sm font-bold shadow-lg"
-                >
-                  {cta}
-                  {dir === 'rtl' ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-    </>
-  );
-
-  // An inactive slide is off-screen; keeping its link out of the tab order
-  // stops a keyboard user from tabbing into something they cannot see.
-  const inert = active ? undefined : -1;
-
-  const className = 'relative w-full h-full flex-shrink-0 bg-olive-dark';
-  if (banner.link && banner.link.startsWith('/')) {
-    return (
-      <Link to={banner.link} data-hero-slide className={className} tabIndex={inert} aria-hidden={!active}>
-        {body}
-      </Link>
-    );
-  }
-  if (banner.link) {
-    return (
-      <a
-        href={banner.link}
-        target="_blank"
-        rel="noopener noreferrer"
-        data-hero-slide
-        className={className}
-        tabIndex={inert}
-        aria-hidden={!active}
-      >
-        {body}
-      </a>
-    );
-  }
-  return (
-    <div data-hero-slide className={className} aria-hidden={!active}>
-      {body}
-    </div>
   );
 }
 

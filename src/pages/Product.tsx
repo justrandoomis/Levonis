@@ -3045,12 +3045,12 @@ export default function Product() {
    * price" report.
    */
   /*
-   * Phase 6 (DECISIONS row 362): on an anchored line the quote's `offer_before_iqd` is the PRINTER'S OWN
-   * part (the catalogue figure − the anchor), and its percent is computed on that part. The struck price
-   * is put back to the catalogue's (+ the anchor), so the dinar saving beside the price is exact, and the
-   * percent — which would be a few tenths off — is not shown at all.
+   * Phase 6 (DECISIONS row 362): the quote's `offer_before_iqd` is the CATALOGUE price with or without an
+   * anchored selection (`settleServicesAnchor` moves the unit only), so it is struck as it is: adding the
+   * anchor again struck 2,048,000 on a 2,000,000 printer. Its percent compares the catalogue and the sale
+   * price, so it is shown only while the unit IS the sale price (Smart) — not beside a package that moved it.
    */
-  const psAnchor = psQuoted?.selection?.anchor_fee_iqd || 0;
+  const psMoved = !!psQuoted?.selection?.net_fee_iqd;
   const shownPrice: {
     unit: number;
     regular: number;
@@ -3079,14 +3079,14 @@ export default function Product() {
           applied: quote!.applied_iqd,
           tier: quote!.applied_tier,
           settled: true,
-          before: quote!.offer_before_iqd != null ? quote!.offer_before_iqd + psAnchor : null,
-          savingPercent: psAnchor ? null : quote!.offer_saving_percent ?? null,
+          before: quote!.offer_before_iqd ?? null,
+          savingPercent: psMoved ? null : quote!.offer_saving_percent ?? null,
           unitBase: unitUsdBase(quote),
           unitUsd: usdWith(quote!.unit_subtotal_iqd, unitUsdBase(quote)),
           regularUsd: quote!.regular_usd_cents ?? null,
           appliedUsd: quote!.applied_usd_cents ?? null,
           beforeUsd: quote!.offer_before_usd_cents ?? null,
-          savingPercentUsd: quote!.offer_saving_percent_usd ?? null,
+          savingPercentUsd: psMoved ? null : quote!.offer_saving_percent_usd ?? null,
         }
       : levelPrice
         ? {

@@ -29,7 +29,7 @@ export default function WinterStorySlot() {
     if (typeof IntersectionObserver === 'undefined') { setNear(true); return; }
     const observer = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) { setNear(true); observer.disconnect(); }
-    }, { rootMargin: '400px 0px' });
+    }, { root: node.closest('#main-scroll-container'), rootMargin: '400px 0px' });
     observer.observe(node);
     return () => observer.disconnect();
   }, [active, near]);
