@@ -63,6 +63,8 @@ test('the winter banner reaches both edges: its own fabric goes on, one strip pe
 test('the Winter Sale names three printers; A1 Combo opens on its own model (owner, 2026-12-07: 888,000)', () => {
   const story = read('src/components/home/WinterStory.tsx');
   assert.match(story, /product\('Bambu Lab A1 Combo', ph\.combo, '1,088,000', '888,000', '-18%'/);
+  // A1 alone: 649,000 (owner, 2026-12-08; it opened the event at 599,000)
+  assert.match(story, /product\('Bambu Lab A1', ph\.a1, '840,000', '649,000', '-23%'/);
   assert.match(story, /combo: '\/product\/bambu-lab-a1\?v=o%3Aa1-combo'/);
 });
 
