@@ -35,8 +35,8 @@ import { variantSrcSet } from '../packages/contracts/src/imageSizing';
 
 /** Raw `<img>` tags that deliberately show their file as it is: file → the `src` expression → why. */
 const ALLOWED_RAW: Record<string, Record<string, string>> = {
-  // «مهرجان الشتاء» (DECISIONS row 386): two static photos shipped in public/winter/, already small webp — not stored media.
-  'src/components/home/WinterStory.tsx': { src: 'the winter story’s two static product photos (public/winter/u1.webp, a1.webp, ~20 KB each, lazy): not stored media, so no variants exist' },
+  // «مهرجان الشتاء» (DECISIONS row 386): three static photos shipped in public/winter/, already small webp — not stored media.
+  'src/components/home/WinterStory.tsx': { src: 'the winter story’s three static product photos (public/winter/u1.webp, a1.webp, a1combo.webp, ~20 KB each, lazy): not stored media, so no variants exist' },
   'src/components/AdminKyc.tsx': { '`/api/kyc/admin/cases/${shownCase.id}/evidence/${i}`': 'private KYC evidence through its own authorised route' },
   'src/components/merchantApplication/AdminMerchantApplications.tsx': {
     'reviewApi.photoUrl(shown.id)': 'the private merchant-review photo through its own audited reviewer route (no variants exist for it)',

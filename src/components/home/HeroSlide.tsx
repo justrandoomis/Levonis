@@ -12,13 +12,16 @@ import { pickText, type HomeBanner } from '../../lib/api';
 import SafeImage from '../ui/SafeImage';
 
 /**
- * The winter slides' ground: the art's own sky and knit, meeting where they meet in the picture. Painted at
- * once (the hero used to be black until the file arrived) and still (a blurred copy of an ANIMATION is
- * blurred again on every frame, which phones could not keep up with).
+ * The winter slides' ground: THE ART'S OWN FABRIC carried on to the edges of the hero (owner, 2026-12-07: «there
+ * are space on winter banner»). public/winter/ground-*.webp is one 144 px repeat of the banner's sky, bands and
+ * wool, with `up` px more sky above and `down` px more wool below, cut so its middle is the banner's middle.
+ * Drawn inside the art's own box in percent of it, so the rows of stitches meet at every width. It is still, and
+ * a few KB, so it is there before the animation is.
  */
-const WINTER_GROUND = {
-  light: 'linear-gradient(#90bedf 42%, #9d233a 52%)',
-  dark: 'linear-gradient(#1b254c 42%, #3a234f 52%)',
+const WINTER_ART = {
+  s: { w: 1200, h: 750, up: 560, down: 240 },
+  m: { w: 1500, h: 500, up: 360, down: 160 },
+  l: { w: 2400, h: 500, up: 360, down: 160 },
 };
 
 /** An MP4 slide: 25 frames a second in half the bytes of an animated WebP. It starts over each time it comes on screen. */
@@ -47,23 +50,53 @@ function HeroMotion({ banner, title, active, onReady }: {
 }) {
   // The file drawn for THIS screen (worker/lib/homeContent.ts): the hero is one fixed height at every width, so a
   // banner may carry a phone and a tablet cut. Read during render: only that one is downloaded.
-  const image = (innerWidth < 640 && banner.imageMobile) || (innerWidth < 1280 && banner.imageTablet) || banner.image;
-  const art = 'relative size-full object-contain pt-[132px] pb-12';
+  const phone = innerWidth < 640 && banner.imageMobile;
+  const tablet = innerWidth < 1280 && banner.imageTablet;
+  const image = phone || tablet || banner.image;
+  const winter = !!banner.event && !banner.imageBackground;
+  const size = phone ? 's' : tablet ? 'm' : 'l';
+  const { w, h, up, down } = WINTER_ART[size];
+  const art = winter ? 'relative block size-full' : 'relative size-full object-contain pt-[132px] pb-12';
   const arrived = () => onReady((ids) => (ids.includes(banner.id) ? ids : `${ids} ${banner.id}`));
+  const picture = /\.mp4$/i.test(image) ? (
+    <SlideVideo src={image} active={active} className={art} onReady={arrived} />
+  ) : (
+    <img src={image} alt={title} className={art} onLoad={arrived} onError={arrived} />
+  );
+  if (winter) {
+    return (
+      <div
+        style={{
+          position: 'absolute',
+          left: '50%',
+          top: 'calc(50% + 42px)', // the middle of what the header (132) and the controls (48) leave
+          width: `min(100%, (var(--hero) - 180px) * ${w / h})`,
+          aspectRatio: `${w} / ${h}`,
+          transform: 'translate(-50%, -50%)',
+        }}
+      >
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            insetInline: '-100vw',
+            top: `${(-up / h) * 100}%`,
+            bottom: `${(-down / h) * 100}%`,
+            background: `url(/winter/ground-${size}-${banner.theme ?? 'light'}.webp) 50% 0 / auto 100% repeat-x`,
+            // The English art is the mirrored scene.
+            transform: banner.lang === 'en' ? 'scaleX(-1)' : undefined,
+          }}
+        />
+        {picture}
+      </div>
+    );
+  }
   return (
     <>
-      {/* The slide's own still, else the winter ground, else a blurred copy of the picture: two plain <img> of ONE
-          address (one download) — an animated WebP's sized copies are the original anyway (worker/routes/uploads.ts). */}
-      {banner.event && !banner.imageBackground ? (
-        <div aria-hidden="true" className="absolute inset-0" style={{ background: WINTER_GROUND[banner.theme ?? 'light'] }} />
-      ) : (
-        <img src={banner.imageBackground || image} alt="" className={`absolute inset-0 size-full object-cover ${banner.imageBackground ? '' : 'blur-2xl'}`} />
-      )}
-      {/\.mp4$/i.test(image) ? (
-        <SlideVideo src={image} active={active} className={art} onReady={arrived} />
-      ) : (
-        <img src={image} alt={title} className={art} onLoad={arrived} onError={arrived} />
-      )}
+      {/* The slide's own still, else a blurred copy of the picture: two plain <img> of ONE address (one
+          download) — an animated WebP's sized copies are the original anyway (worker/routes/uploads.ts). */}
+      <img src={banner.imageBackground || image} alt="" className={`absolute inset-0 size-full object-cover ${banner.imageBackground ? '' : 'blur-2xl'}`} />
+      {picture}
     </>
   );
 }
@@ -151,7 +184,7 @@ export default function HeroSlide({
   // stops a keyboard user from tabbing into something they cannot see.
   const inert = active ? undefined : -1;
 
-  const className = 'relative w-full h-full flex-shrink-0 bg-olive-dark';
+  const className = `relative w-full h-full flex-shrink-0 overflow-hidden ${banner.event ? '' : 'bg-olive-dark'}`;
   if (banner.link && banner.link.startsWith('/')) {
     return (
       <Link to={banner.link} data-hero-slide className={className} tabIndex={inert} aria-hidden={!active}>

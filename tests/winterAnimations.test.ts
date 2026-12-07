@@ -33,8 +33,35 @@ test('the hero: one animation downloads at a time, an event slide keeps its 8 s 
   assert.match(hero, /load=\{i === index \|\| seen\.includes\(banner\.id\) \|\| \(ready && i === \(index \+ 1\) % count\)\}/);
   assert.match(hero, /ready && !current\?\.event \? 5000 : 8000/);
   const motion = read('src/components/home/HeroSlide.tsx');
-  assert.match(motion, /banner\.event && !banner\.imageBackground \?/);
+  assert.match(motion, /const winter = !!banner\.event && !banner\.imageBackground;/);
   assert.match(motion, /<video ref=\{ref\} src=\{src\} muted loop playsInline/);
   // Known from the first answer, so the hero never opens on another slide.
   assert.match(read('src/pages/Home.tsx'), /\?\.settings\?\.winterEvent \?\? settings\?\.winterEvent/);
+});
+
+test('first load: an empty room of the carousel’s height, never another banner', () => {
+  const hero = read('src/components/home/Hero.tsx');
+  assert.match(hero, /if \(count === 0\) return loading \? <div data-hero="loading" aria-hidden="true"[^>]*style=\{ROOM\} \/> : <DefaultHero \/>;/);
+  assert.match(hero, /style=\{\{ \.\.\.ROOM, background:/, 'the carousel stands in the same room, so nothing below moves');
+});
+
+test('the winter banner reaches both edges: its own fabric goes on, one strip per cut and theme', () => {
+  const slide = read('src/components/home/HeroSlide.tsx');
+  assert.match(slide, /url\(\/winter\/ground-\$\{size\}-\$\{banner\.theme \?\? 'light'\}\.webp\) 50% 0 \/ auto 100% repeat-x/);
+  for (const [size, up, h, down] of [['s', 560, 750, 240], ['m', 360, 500, 160], ['l', 360, 500, 160]] as const) {
+    assert.ok(slide.includes(`h: ${h}, up: ${up}, down: ${down} }`), size);
+    for (const theme of ['light', 'dark']) {
+      const b = readFileSync(new URL(`../public/winter/ground-${size}-${theme}.webp`, import.meta.url));
+      const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+      assert.equal(v.getUint32(12), 0x5650384c, 'VP8L: lossless, so the colours are the banner’s own');
+      const bits = v.getUint32(21, true);
+      assert.deepEqual([(bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1], [144, up + h + down], `${size}-${theme}: the box is drawn in percent of these`);
+    }
+  }
+});
+
+test('the Winter Sale names three printers; A1 Combo opens on its own model (owner, 2026-12-07: 888,000)', () => {
+  const story = read('src/components/home/WinterStory.tsx');
+  assert.match(story, /product\('Bambu Lab A1 Combo', ph\.combo, '1,088,000', '888,000', '-18%'/);
+  assert.match(story, /combo: '\/product\/bambu-lab-a1\?v=o%3Aa1-combo'/);
 });

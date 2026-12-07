@@ -10,6 +10,12 @@ const slideChunk = () => import('./HeroSlide');
 const HeroSlide = React.lazy(slideChunk);
 
 /**
+ * The hero's height, named for HeroSlide.tsx: on a phone, what a 1200×750 slide needs to reach both edges
+ * between the site header (132 px) and the controls (48 px); 460 px from there up.
+ */
+const ROOM = { '--hero': 'clamp(380px, 62.5vw + 180px, 460px)', height: 'var(--hero)' } as React.CSSProperties;
+
+/**
  * The home hero.
  *
  * TWO MODES, and the second one is the point. When the owner has configured
@@ -81,18 +87,10 @@ export default function Hero({ banners, loading }: { banners: HomeBanner[]; load
     touchEndX.current = 0;
   };
 
-  // WHILE /api/home IS IN FLIGHT THE FALLBACK HERO IS THE RESERVATION.
-  //
-  // This used to be a grey 380/460px box. The brand hero it resolves to on
-  // the live site (no banners configured) is content-sized — 491px at 360
-  // wide — so every first visit moved the whole sheet below by 111px when
-  // the answer arrived: the largest single shift on the home page (CLS
-  // 0.094 → 0, docs/PERFORMANCE_LOG.md «P1c»). Only the fallback knows its
-  // own height, so the fallback is drawn at once; its words need no data.
-  // When banners ARE configured the carousel replaces it on the answer —
-  // one first-visit swap, the same size as before in the other direction;
-  // the snapshot in src/lib/pageCache.ts paints every later visit right.
-  if (count === 0) return <DefaultHero loading={loading} />;
+  // WHILE /api/home IS IN FLIGHT: the carousel's own room, empty (owner, 2026-12-07: «on first loading appear
+  // wrong banner»). The brand hero used to hold it and was read as a banner that changed its mind. The room is
+  // the carousel's exact height, so nothing below moves; with no banner at all the brand hero follows.
+  if (count === 0) return loading ? <div data-hero="loading" aria-hidden="true" className="lv-hero-ground" style={ROOM} /> : <DefaultHero />;
 
   return (
     <section
@@ -100,9 +98,9 @@ export default function Hero({ banners, loading }: { banners: HomeBanner[]; load
       data-theme="dark"
       aria-roledescription="carousel"
       aria-label={t('heroTitle')}
-      className="relative w-full h-[380px] md:h-[460px] overflow-hidden bg-olive-dark"
+      className="relative w-full overflow-hidden bg-olive-dark"
       // The winter sky, never black, while the slide's own file is on its way.
-      style={{ background: current?.event && (current.theme === 'dark' ? '#1b254c' : '#90bedf') }}
+      style={{ ...ROOM, background: current?.event && (current.theme === 'dark' ? '#1b254c' : '#90bedf') }}
       onTouchStart={onTouchStart}
       onTouchMove={onTouchMove}
       onTouchEnd={onTouchEnd}
@@ -188,12 +186,11 @@ export default function Hero({ banners, loading }: { banners: HomeBanner[]; load
  * was. Only the ground and the layer lines need a light version, and those
  * live in src/index.css (`lv-hero-ground`, `lv-hero-lines`, `lv-hero-veil`).
  */
-function DefaultHero({ loading = false }: { loading?: boolean }) {
+function DefaultHero() {
   const { t, dir } = useLanguage();
   return (
     <section
       data-hero="default"
-      data-hero-loading={loading || undefined}
       data-feature=""
       className="lv-hero-ground relative w-full overflow-hidden bg-gradient-to-br from-olive-dark via-olive to-olive-light"
     >

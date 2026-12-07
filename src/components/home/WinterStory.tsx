@@ -43,7 +43,7 @@ import {
  * Mount lazily after ServicesGrid:
  *   <WinterStory lang={lang} theme={theme} LinkComponent={RouterLink} />
  * (`LinkComponent` gets `to`; without it plain <a href> is used). Photos are
- * loaded lazily from `photos` (defaults /winter/u1.webp and /winter/a1.webp).
+ * loaded lazily from `photos` (defaults /winter/u1.webp, a1.webp and a1combo.webp).
  * Cairo is the site's font; the section only names it.
  */
 
@@ -129,9 +129,9 @@ export type WinterStoryProps = {
   theme: Theme;
   /** react-router's Link (gets `to`); plain <a href> when absent. */
   LinkComponent?: LinkLike;
-  photos?: { u1: string; a1: string };
-  /** product pages of the two sale printers (the site's route is /product/:slug) */
-  productLinks?: { u1: string; a1: string };
+  photos?: { u1: string; a1: string; combo: string };
+  /** product pages of the sale printers (the site's route is /product/:slug; A1 Combo is a model of the A1 page) */
+  productLinks?: { u1: string; a1: string; combo: string };
   /** The served free-delivery minimum (the owner edits it on the event card); the copy says 100,000 without it. */
   freeDeliveryMinIqd?: number;
   className?: string;
@@ -769,8 +769,8 @@ export default function WinterStory({ lang, theme, LinkComponent, photos, produc
   const rtl = lang !== 'en';
   const th = knitTheme(theme);
   const dark = th.dark;
-  const ph = photos ?? { u1: '/winter/u1.webp', a1: '/winter/a1.webp' };
-  const pl = productLinks ?? { u1: '/product/snapmaker-u1', a1: '/product/bambu-lab-a1' };
+  const ph = photos ?? { u1: '/winter/u1.webp', a1: '/winter/a1.webp', combo: '/winter/a1combo.webp' };
+  const pl = productLinks ?? { u1: '/product/snapmaker-u1', a1: '/product/bambu-lab-a1', combo: '/product/bambu-lab-a1?v=o%3Aa1-combo' };
   // the page's own ground (src/index.css --color-canvas), so both edges melt into it
   const canvas = `var(--color-canvas, ${dark ? '#0b0c0f' : '#e3dacb'})`;
   const [wide, setWide] = useState(false);
@@ -1033,8 +1033,8 @@ export default function WinterStory({ lang, theme, LinkComponent, photos, produc
       <bdi dir="ltr">{v}</bdi> <span style={{ fontSize: '0.5em', fontWeight: 800 }}>{cur}</span>
     </span>
   );
-  const product = (name: string, src: string, was: string, now: string, off: string, accent: string, seed: number, tilt: number, to: string) => (
-    <Lk L={LinkComponent} to={to} className="ws-tile">
+  const product = (name: string, src: string, was: string, now: string, off: string, accent: string, seed: number, tilt: number, to: string, span = '') => (
+    <Lk L={LinkComponent} to={to} className={`ws-tile${span}`}>
     <Patch big hit dark={dark} accent={accent} seed={seed} tilt={tilt}>
       <OffBadge text={off} col={accent} />
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: 'clamp(22px, 4cqi, 30px) clamp(20px, 3.4cqi, 34px)' }}>
@@ -1196,6 +1196,7 @@ export default function WinterStory({ lang, theme, LinkComponent, photos, produc
         <div className="ws-grid">
           {product('Snapmaker U1', ph.u1, '2,000,000', '1,699,000', '-15%', BERRY, 61, 0.7, pl.u1)}
           {product('Bambu Lab A1', ph.a1, '840,000', '599,000', '-29%', GREEN, 73, -0.7, pl.a1)}
+          {product('Bambu Lab A1 Combo', ph.combo, '1,088,000', '888,000', '-18%', SKY_DK, 79, 0.5, pl.combo, ' ws-wide ws-narrow')}
           <Patch hit dark={dark} accent={MUSTARD} seed={83} tilt={-0.4} className="ws-wide">
             <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', gap: '12px 22px', padding: '26px 22px 24px' }}>
               <svg aria-hidden="true" viewBox="-14 -26 192 52" style={{ width: 'clamp(150px, 30cqi, 250px)', flex: 'none' }}>
