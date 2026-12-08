@@ -9,6 +9,7 @@
  *   «استلمت طلبي» for a store order            /api/orders/:id/confirm-receipt
  */
 import { api } from './api';
+import { chatApi } from './chatAccount';
 import { newClientId } from './chatCards';
 
 const enc = encodeURIComponent;
@@ -68,15 +69,15 @@ export const chatCommerceApi = {
   //      RequestAttachments.tsx `uploadRequestFiles`), never always the
   //      whole-body route.
   draftPrintRequest: (chatId: string, b: PrintRequestInput) =>
-    api.post<{ request: { id: string } }>(`/api/chats/${enc(chatId)}/print-requests`, b),
+    chatApi.post<{ request: { id: string } }>(`/api/chats/${enc(chatId)}/print-requests`, b),
   sendPrintRequest: (chatId: string, requestId: string) =>
-    api.post(`/api/chats/${enc(chatId)}/print-requests/${enc(requestId)}/send`, { client_id: newClientId() }),
+    chatApi.post(`/api/chats/${enc(chatId)}/print-requests/${enc(requestId)}/send`, { client_id: newClientId() }),
   cancelRequest: (requestId: string) => api.post(`/api/marketplace/requests/${enc(requestId)}/cancel`, {}),
 
   // ---- the store's quote
-  quote: (chatId: string, b: QuoteInput) => api.post<{ offer: { id: string } }>(`/api/chats/${enc(chatId)}/quotes`, b),
+  quote: (chatId: string, b: QuoteInput) => chatApi.post<{ offer: { id: string } }>(`/api/chats/${enc(chatId)}/quotes`, b),
   editQuote: (chatId: string, offerId: string, b: Partial<QuoteInput>) =>
-    api.patch(`/api/chats/${enc(chatId)}/quotes/${enc(offerId)}`, b),
+    chatApi.patch(`/api/chats/${enc(chatId)}/quotes/${enc(offerId)}`, b),
   withdraw: (offerId: string) => api.post(`/api/marketplace/offers/${enc(offerId)}/withdraw`, {}),
   reconfirm: (offerId: string) => api.post(`/api/marketplace/offers/${enc(offerId)}/reconfirm`, {}),
 
@@ -90,9 +91,9 @@ export const chatCommerceApi = {
 
   // ---- a private product
   customProduct: (chatId: string, b: CustomProductInput) =>
-    api.post<{ product: { id: string } }>(`/api/chats/${enc(chatId)}/custom-products`, b),
+    chatApi.post<{ product: { id: string } }>(`/api/chats/${enc(chatId)}/custom-products`, b),
   cancelCustomProduct: (chatId: string, productId: string) =>
-    api.post(`/api/chats/${enc(chatId)}/custom-products/${enc(productId)}/cancel`, {}),
+    chatApi.post(`/api/chats/${enc(chatId)}/custom-products/${enc(productId)}/cancel`, {}),
 
   // ---- the orders, both flows
   orders: (chatId: string) => api.get<ThreadOrders>(`/api/chats/${enc(chatId)}/orders`, { mascot: 'silent' }),

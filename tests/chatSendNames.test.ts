@@ -95,6 +95,7 @@ test('what account A left waiting never leaves under the session of B: not its w
     onload?: () => void;
     onerror?: () => void;
     open() {}
+    setRequestHeader() {}
     abort() {}
     send() {
       try {

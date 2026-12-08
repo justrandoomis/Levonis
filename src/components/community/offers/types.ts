@@ -3,6 +3,7 @@
  * `/my-offers`, `/orders/:id`) and the words for their closed vocabularies.
  */
 import { api } from '../../../lib/api';
+import { chatApi } from '../../../lib/chatAccount';
 import { CKB_MONTHS } from '../../orders/format';
 import type { OfferDeliveryMethod } from '../requests/api';
 
@@ -110,7 +111,7 @@ export const offersApi = {
       `/api/marketplace/orders/${encodeURIComponent(orderId)}`
     ),
   openThread: (requestId: string, merchantId?: string) =>
-    api.post<{ chatId: string }>('/api/chats/open', merchantId ? { requestId, merchantId } : { requestId }),
+    chatApi.post<{ chatId: string }>('/api/chats/open', merchantId ? { requestId, merchantId } : { requestId }),
 };
 
 export function deliveryLabel(method: string, loc: Loc): string {

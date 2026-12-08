@@ -159,7 +159,7 @@ test('THREAD — an open ticket follows the news silently, merged by id, and a r
 
 test('COMPLAINTS — the desk can attach, the reply appends, the thread polls, every status has a chip', () => {
   const c = code('src/components/adminCommunity/AdminCommunity.tsx');
-  assert.match(c, /await uploadFile\(file, 'complaint', id\)/);
+  assert.ok(c.includes("await uploadChatFile(file, id, { owner: tabOwner(), purpose: 'complaint' })"));
   assert.match(c, /adminCommunityApi\.replyToComplaint\(id, caption, asNote, nameOfSend\([^)]*\), uploaded\.key\)/);
   assert.match(c, /settleReply\(tempId, r\?\.message\)/);
   assert.match(c, /`\/api\/admin\/community\/complaints\/\$\{id\}`, \{ mascot: 'silent' \}/);

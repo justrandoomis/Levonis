@@ -4,6 +4,7 @@ import { useLanguage } from '../LanguageContext';
 import { useAuth } from '../AuthContext';
 import { useSignInPrompt } from '../lib/guest';
 import { api, ApiError, newIdempotencyKey } from '../lib/api';
+import { chatApi } from '../lib/chatAccount';
 import { ticketSubject } from '../lib/ticketSubject';
 import {
   ArrowLeft,
@@ -674,7 +675,7 @@ function TicketForm({
     setBusy(true);
     setError('');
     try {
-      const data = await api.post<{ ticket: Ticket }>('/api/support/tickets', {
+      const data = await chatApi.post<{ ticket: Ticket }>('/api/support/tickets', {
         confirm: true,
         subject: title,
         body: body.trim(),
@@ -1126,7 +1127,7 @@ export default function Support() {
       // and sending it anyway would let a stale slot override a clear answer.
       const expects = payload.intent ? undefined : pendingRef.current;
       try {
-        const d = await api.post<{ reply: AsstReply }>('/api/support/assistant', {
+        const d = await chatApi.post<{ reply: AsstReply }>('/api/support/assistant', {
           ...payload,
           expects,
           context: contextRef.current,
@@ -1204,7 +1205,7 @@ export default function Support() {
     setPhotoReads((n) => n + 1);
     setWaitTurn((n) => n + 1);
     try {
-      const d = await api.post<{ reply: AsstReply | null }>(
+      const d = await chatApi.post<{ reply: AsstReply | null }>(
         '/api/support/assistant',
         {
           photo_key: key,

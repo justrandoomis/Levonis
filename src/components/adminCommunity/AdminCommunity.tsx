@@ -27,7 +27,9 @@ import {
   Loader2, Search, BadgeCheck, Ban, ShieldCheck, Store, AlertTriangle, Wallet,
   Scale, Settings2, TrendingUp, ChevronLeft, Check, ClipboardList, Star, Printer, Paperclip,
 } from 'lucide-react';
-import { api, ApiError, uploadFile } from '../../lib/api';
+import { api, ApiError } from '../../lib/api';
+import { tabOwner } from '../../lib/assistOwner';
+import { uploadChatFile } from '../../lib/chatUpload';
 import { newClientId } from '../../lib/chatCards';
 import MessageMedia from '../adminSupport/MessageMedia';
 import { refreshSupportCounts } from '../adminSupport/supportCounts';
@@ -1830,7 +1832,7 @@ function DisputeDetail({ id, t, onBack }: { id: string; t: T; onBack: () => void
     setReply('');
     const tempId = addPending(caption, kind, localUrl, asNote);
     try {
-      const uploaded = await uploadFile(file, 'complaint', id);
+      const uploaded = await uploadChatFile(file, id, { owner: tabOwner(), purpose: 'complaint' });
       const r = await adminCommunityApi.replyToComplaint(id, caption, asNote, nameOfSend(id, caption, asNote, file.name, file.size, file.lastModified), uploaded.key);
       unanswered.current = null;
       settleReply(tempId, r?.message);

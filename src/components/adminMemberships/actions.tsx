@@ -12,6 +12,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { useLanguage } from '../../LanguageContext';
 import { api, ApiError, newIdempotencyKey } from '../../lib/api';
+import { chatApi } from '../../lib/chatAccount';
 import { BENEFIT_LABELS, CASE_TYPES, benefitLabel, type S } from './strings';
 
 /**
@@ -273,7 +274,7 @@ export function RestrictionForm({
     setBusy(true);
     setError('');
     try {
-      await api.post(`/api/support/admin/members/${userId}/restrictions`, {
+      await chatApi.post(`/api/support/admin/members/${userId}/restrictions`, {
         case_type: caseType,
         evidence: evidence.trim(),
         reason: reason.trim(),

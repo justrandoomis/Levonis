@@ -18,7 +18,9 @@ import { newClientId, productName, type PickerProduct } from '../../../lib/chatC
 import { Field, Input, Textarea, focusFirstInvalid } from '../../ui/Field';
 import { Button } from '../../ui/Button';
 import { useLanguage } from '../../../LanguageContext';
-import { ApiError, uploadFile } from '../../../lib/api';
+import { ApiError } from '../../../lib/api';
+import { tabOwner } from '../../../lib/assistOwner';
+import { uploadChatFile } from '../../../lib/chatUpload';
 import { toast } from '../../../lib/toastStore';
 import { chatCommerceApi } from '../../../lib/chatCommerceApi';
 import type { CustomProductPrefill } from '../cards/cardContext';
@@ -91,7 +93,7 @@ export default function CustomProductSheet({
     try {
       // The store's own public media (merchants/<owner>/public/…), which the
       // server checks is this store's before it accepts the product.
-      const up = await uploadFile(file, 'community');
+      const up = await uploadChatFile(file, null, { owner: tabOwner(), purpose: 'community' });
       setImage({ url: up.url, key: up.key });
     } catch {
       toast.error(loc('تعذّر رفع الصورة', 'The picture could not be uploaded', 'وێنەکە بار نەکرا'));

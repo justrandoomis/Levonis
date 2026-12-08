@@ -10,6 +10,7 @@
  */
 import { ApiError, uploadTimeoutMs } from './api';
 import { tabOwner } from './assistOwner';
+import { accountHeaders, noteRefusal } from './chatAccount';
 import { requestErrorText } from './requestErrorText';
 
 /**
@@ -25,6 +26,7 @@ export function holdForOwner(owner: string | null): void {
 
 export interface UploadedFile {
   key: string;
+  mime?: string;
   url: string;
   width?: number | null;
   height?: number | null;
@@ -32,8 +34,9 @@ export interface UploadedFile {
 
 export async function uploadChatFile(
   file: File,
-  entityId: string,
-  opts: { owner: string | null; purpose?: 'chat' | 'support' | 'complaint'; onProgress?: (share: number) => void; signal?: AbortSignal }
+  /** The conversation, ticket or complaint; none for what is filed under its uploader. */
+  entityId: string | null,
+  opts: { owner: string | null; purpose?: 'chat' | 'support' | 'complaint' | 'assist' | 'community'; onProgress?: (share: number) => void; signal?: AbortSignal }
 ): Promise<UploadedFile> {
   const { purpose = 'chat' } = opts;
   holdForOwner(opts.owner);
@@ -45,7 +48,7 @@ export async function uploadChatFile(
   holdForOwner(opts.owner);
   const form = new FormData();
   form.append('purpose', purpose);
-  form.append('entity_id', entityId);
+  if (entityId) form.append('entity_id', entityId);
   form.append('file', prepared.file);
   form.append('originalName', file.name);
   if (prepared.width) form.append('width', String(prepared.width));
@@ -58,6 +61,7 @@ export async function uploadChatFile(
       fn();
     };
     xhr.open('POST', '/api/uploads');
+    for (const [name, value] of Object.entries(accountHeaders(opts.owner))) xhr.setRequestHeader(name, value);
     xhr.timeout = uploadTimeoutMs(prepared.file.size);
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable && e.total) opts.onProgress?.(e.loaded / e.total);
@@ -71,10 +75,12 @@ export async function uploadChatFile(
           return reject(new ApiError(xhr.status, requestErrorText('server', xhr.status)));
         }
         if (xhr.status < 200 || xhr.status >= 300 || data.success === false || !data.key || !data.url) {
+          noteRefusal(data);
           return reject(new ApiError(xhr.status, data.error || requestErrorText('server', xhr.status), data.code, data.details));
         }
         resolve({
           key: data.key,
+          mime: data.mime,
           url: data.url,
           width: data.width ?? prepared.width ?? null,
           height: data.height ?? prepared.height ?? null,

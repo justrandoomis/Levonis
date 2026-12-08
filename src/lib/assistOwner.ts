@@ -13,6 +13,8 @@ export const ASSIST_CONTEXT_KEY = 'levonis.assist.v1';
 export const ASSIST_STATE_KEY = 'levonis.assist.state.v1';
 /** The signed-in id the conversation was held for, or '' for a guest. */
 const OWNER_KEY = 'levonis.assist.owner.v1';
+/** Who is signed in on this device, or an empty string: the note other tabs hear (src/lib/chatAccount.ts). */
+export const ACCOUNT_NOTE_KEY = 'levonis.account.v1';
 /** Dispatched on `window` when the stored conversation was dropped, so an open Support page resets too. */
 export const ASSIST_CLEARED_EVENT = 'levonis:assist-cleared';
 
@@ -87,6 +89,11 @@ export function adoptAssistOwner(userId: string | null): void {
     sessionStorage.setItem(OWNER_KEY, next);
   } catch {
     // Storage refused: nothing is kept for anyone.
+  }
+  try {
+    localStorage.setItem(ACCOUNT_NOTE_KEY, next);
+  } catch {
+    // Storage refused: the other tabs learn it from the server.
   }
 }
 

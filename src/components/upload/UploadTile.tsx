@@ -27,6 +27,7 @@ import {
   uploadLarge,
   type SessionPurpose,
   type UploadLargeResult,
+  type FetchLike,
   type UploadProgress,
 } from '../../lib/uploadSession';
 import { Button } from '../ui/Button';
@@ -36,6 +37,8 @@ export interface UploadTileProps {
   file: File;
   purpose: SessionPurpose;
   entityId?: string;
+  /** A module's own function, not one made at each draw: a new one starts the upload again. */
+  fetchImpl?: FetchLike;
   onDone: (result: UploadLargeResult) => void;
   onCancel: () => void;
 }
@@ -59,7 +62,7 @@ function ringFraction(p: UploadProgress): number {
   return 1;
 }
 
-export function UploadTile({ file, purpose, entityId, onDone, onCancel }: UploadTileProps) {
+export function UploadTile({ file, purpose, entityId, fetchImpl, onDone, onCancel }: UploadTileProps) {
   const { lang } = useLanguage();
   const t = UPLOAD_STRINGS[lang];
   const m = useMotion();
@@ -83,6 +86,7 @@ export function UploadTile({ file, purpose, entityId, onDone, onCancel }: Upload
     setState({ status: 'working', progress: { phase: 'hashing', loaded: 0, total: file.size } });
     uploadLarge(file, purpose, {
       entityId,
+      fetchImpl,
       signal: controller.signal,
       onProgress: (progress) => {
         // A late report from a lane that finished after another lane's refusal

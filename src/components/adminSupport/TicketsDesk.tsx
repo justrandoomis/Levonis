@@ -3,6 +3,7 @@ import { ChevronLeft, MessageSquare } from 'lucide-react';
 import { useAuth } from '../../AuthContext';
 import { useLanguage } from '../../LanguageContext';
 import { api, ApiError } from '../../lib/api';
+import { chatApi } from '../../lib/chatAccount';
 import type { Reply, SupportLine } from '../../lib/supportOutbox';
 import { useSupportThread } from '../../lib/useSupportThread';
 import { STRINGS, type S } from '../adminMemberships/strings';
@@ -259,7 +260,7 @@ function TicketThread({
     setBusy(true);
     setStateError('');
     try {
-      await api.patch(`/api/support/admin/tickets/${id}`, { state: next });
+      await chatApi.patch(`/api/support/admin/tickets/${id}`, { state: next });
       const state = next as AdminTicket['state'];
       thread.setData((d) => d && { ...d, ticket: { ...d.ticket, state } });
       onChanged(id, { state }, true);

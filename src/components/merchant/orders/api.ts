@@ -4,6 +4,7 @@
  * (GET /api/merchant/orders/:id/timeline, worker/routes/merchantOrders.ts).
  */
 import { api } from '../../../lib/api';
+import { chatApi } from '../../../lib/chatAccount';
 
 export type TimelineActor = 'store' | 'customer' | 'levonis' | 'courier' | 'system';
 
@@ -90,5 +91,5 @@ export const orderDetailApi = {
   timeline: (id: string) => api.get<{ success: true } & OrderTimeline>(`/api/merchant/orders/${encodeURIComponent(id)}/timeline`),
   setStatus: (id: string, status: string) =>
     api.post<{ status: string }>(`/api/merchant/orders/${encodeURIComponent(id)}/status`, { status }),
-  openChat: (orderId: string) => api.post<{ chatId: string }>('/api/chats/open', { orderId }),
+  openChat: (orderId: string) => chatApi.post<{ chatId: string }>('/api/chats/open', { orderId }),
 };

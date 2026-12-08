@@ -9,7 +9,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { MessageCircle, LifeBuoy, PackageX, XCircle, ChevronRight } from 'lucide-react';
-import { api } from '../../lib/api';
+import { chatApi } from '../../lib/chatAccount';
 import type { ApiOrder } from '../../lib/api';
 import { useLanguage } from '../../LanguageContext';
 import Spinner from '../ui/Spinner';
@@ -85,7 +85,7 @@ export default function SupportActions({
     setOpening(true);
     setChatError('');
     try {
-      const res = await api.post<{ chatId: string }>('/api/chats/open', { orderId: order.id });
+      const res = await chatApi.post<{ chatId: string }>('/api/chats/open', { orderId: order.id });
       navigate(`/chat/${encodeURIComponent(res.chatId)}`);
     } catch (e) {
       setChatError(e instanceof Error && e.message ? e.message : s.chatFailed);

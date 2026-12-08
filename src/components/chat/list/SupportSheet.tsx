@@ -15,6 +15,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Loader2, Send, X } from 'lucide-react';
 import { useLanguage } from '../../../LanguageContext';
 import { api, ApiError } from '../../../lib/api';
+import { chatApi } from '../../../lib/chatAccount';
 import { subjectOf } from '../../../lib/chatList';
 import { supportMessages } from '../../../lib/sendNames';
 import { ErrorState } from '../../ui/AsyncStates';
@@ -90,7 +91,7 @@ export default function SupportSheet({ open, onClose }: { open: boolean; onClose
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const lock = useRef(false);
-  const [deliver] = useState(() => supportMessages((path, data) => api.post(path, data), subjectOf));
+  const [deliver] = useState(() => supportMessages((path, data) => chatApi.post(path, data), subjectOf));
 
   const load = useCallback(async () => {
     setLoading(true);

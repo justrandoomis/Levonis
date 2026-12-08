@@ -30,6 +30,7 @@
  * المعاينة» and still offer to send the bare link.
  */
 import { api, ApiError, type RequestOptions } from '../../../lib/api';
+import { chatApi } from '../../../lib/chatAccount';
 
 export type LinkCardKind = 'model_page' | 'video' | 'article' | 'unknown';
 export type LinkCardStatus = 'ok' | 'blocked' | 'failed';
@@ -98,7 +99,7 @@ export interface PostedChatLink {
 
 /** The chat's send: the server resolves the address and writes the line with its card, once per `client_id`. */
 export function postChatLink(chatId: string, url: string, clientId: string, opts?: RequestOptions): Promise<PostedChatLink> {
-  return api.post<PostedChatLink>(`/api/chats/${encodeURIComponent(chatId)}/cards/link`, { url, client_id: clientId }, opts);
+  return chatApi.post<PostedChatLink>(`/api/chats/${encodeURIComponent(chatId)}/cards/link`, { url, client_id: clientId }, opts);
 }
 
 /**

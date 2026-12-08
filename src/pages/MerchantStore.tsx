@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import { useLanguage } from '../LanguageContext';
 import { api, ApiError, formatIqd } from '../lib/api';
+import { chatApi } from '../lib/chatAccount';
 import { useAuth } from '../AuthContext';
 import { useSignInPrompt } from '../lib/guest';
 import { toast } from '../components/ui/Toast';
@@ -93,7 +94,7 @@ export default function MerchantStore() {
     if (messageBusy || !merchant?.user_id) return;
     setMessageBusy(true);
     try {
-      const { chatId } = await api.post<{ chatId: string }>('/api/chats/open', { userId: merchant.user_id });
+      const { chatId } = await chatApi.post<{ chatId: string }>('/api/chats/open', { userId: merchant.user_id });
       navigate(`/chat/${chatId}`);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {

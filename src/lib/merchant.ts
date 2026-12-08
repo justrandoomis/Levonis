@@ -10,6 +10,7 @@
  */
 
 import { api } from './api';
+import { chatApi } from './chatAccount';
 import type {
   DeliveryIssue,
   Fulfilment,
@@ -1096,7 +1097,7 @@ export const adminCommunityApi = {
       escrow_events: Record<string, unknown>[];
     }>(`/api/admin/community/complaints/${id}`),
   setComplaintStatus: (id: string, status: string, resolution: string) =>
-    api.post<{ status: string }>(`/api/admin/community/complaints/${id}/status`, { status, resolution }),
+    chatApi.post<{ status: string }>(`/api/admin/community/complaints/${id}/status`, { status, resolution }),
   /**
    * The REPLY. A status is not an answer — see the route's own header in
    * worker/routes/adminCommunity.ts. `internal` is passed explicitly on every
@@ -1104,7 +1105,7 @@ export const adminCommunityApi = {
    * whether the person who complained reads it.
    */
   replyToComplaint: (id: string, body: string, internal: boolean, clientId: string, fileKey?: string) =>
-    api.post<{ message: AdminComplaintMessage }>(`/api/admin/community/complaints/${id}/messages`, {
+    chatApi.post<{ message: AdminComplaintMessage }>(`/api/admin/community/complaints/${id}/messages`, {
       body,
       internal,
       // One name per send: a repeat is answered with the line already stored (0260).

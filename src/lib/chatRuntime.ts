@@ -11,16 +11,18 @@ import { liveConnection } from './chatLive';
 import { MAX_THREADS, readThread } from './chatCache';
 import { Outbox } from './chatOutbox';
 import { ThreadStore, type ThreadApi } from './chatThreadStore';
+import { apiAs } from './chatAccount';
 import { quoteNow, type ChatLine } from './chatThread';
 import { holdForOwner, uploadChatFile } from './chatUpload';
 import { SendNames } from './sendNames';
 
 let owner: string | null = null;
+const ownApi = apiAs(() => owner);
 
 export const outbox = new Outbox({
   send: async (r) => {
     holdForOwner(owner);
-    return api.post<{ id: string; message?: ChatLine }>(
+    return ownApi.post<{ id: string; message?: ChatLine }>(
       `/api/chats/${encodeURIComponent(r.chatId)}/messages`,
       {
         kind: r.kind,
@@ -48,10 +50,10 @@ export const outbox = new Outbox({
 const threadApi: ThreadApi = {
   get: (path) => api.get(path, { mascot: 'silent' }),
   send: (method, path, body) =>
-    method === 'POST' ? api.post(path, body, { mascot: 'silent' })
-    : method === 'PATCH' ? api.patch(path, body, { mascot: 'silent' })
-    : method === 'PUT' ? api.put(path, body, { mascot: 'silent' })
-    : api.delete(path, { mascot: 'silent' }),
+    method === 'POST' ? ownApi.post(path, body, { mascot: 'silent' })
+    : method === 'PATCH' ? ownApi.patch(path, body, { mascot: 'silent' })
+    : method === 'PUT' ? ownApi.put(path, body, { mascot: 'silent' })
+    : ownApi.delete(path, { mascot: 'silent' }),
 };
 
 /**

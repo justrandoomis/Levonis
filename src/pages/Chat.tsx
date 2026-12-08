@@ -37,6 +37,7 @@ import { SkeletonGroup } from '../components/ui/Skeleton';
 import VariantImg from '../components/ui/VariantImg';
 import { UploadTile } from '../components/upload/UploadTile';
 import { api, ApiError } from '../lib/api';
+import { chatApi, chatFetch } from '../lib/chatAccount';
 import { readDraft, readList, writeList, writeThread } from '../lib/chatCache';
 import { newClientId } from '../lib/chatCards';
 import { useLiveEvents, useLiveSync } from '../lib/chatLive';
@@ -271,7 +272,7 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
    */
   const sendCard = async (type: 'product' | 'store', ref: string) => {
     try {
-      await once(`${type}\n${ref}`, (name) => api.post(`/api/chats/${encodeURIComponent(id)}/messages`, { card: { type, ref }, client_id: name }, { mascot: 'silent' }));
+      await once(`${type}\n${ref}`, (name) => chatApi.post(`/api/chats/${encodeURIComponent(id)}/messages`, { card: { type, ref }, client_id: name }, { mascot: 'silent' }));
     } catch (err) {
       await refuse(err, w.cardFailed);
       throw err;
@@ -424,7 +425,7 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
   const tail = useMemo(() => large.map((u) => (
     <div key={u.id} className="lvc-row" data-mine data-wide data-first data-last data-chat-large-upload>
       <div className="lvc-col">
-        <UploadTile file={u.file} purpose="chat" entityId={id} onDone={(r) => finishLarge(u, r)} onCancel={() => setLarge((list) => list.filter((x) => x.id !== u.id))} />
+        <UploadTile file={u.file} purpose="chat" entityId={id} fetchImpl={chatFetch} onDone={(r) => finishLarge(u, r)} onCancel={() => setLarge((list) => list.filter((x) => x.id !== u.id))} />
       </div>
     </div>
     // `finishLarge` uses the id and setters only.

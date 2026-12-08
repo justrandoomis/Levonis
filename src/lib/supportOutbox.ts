@@ -8,7 +8,7 @@
  * whose answer was lost is simply sent again, and it does not matter whether
  * this outbox repeated it or the browser did.
  */
-import { api } from './api';
+import { apiAs } from './chatAccount';
 import { liveConnection } from './chatLive';
 import { Outbox, type OutEntry, type SendRequest } from './chatOutbox';
 import type { ChatLine } from './chatThread';
@@ -54,6 +54,7 @@ export function pathsOf(box: string): SupportPaths & { staff: boolean } {
 }
 
 let owner: string | null = null;
+const ownApi = apiAs(() => owner);
 /** A stored line with the server's whole answer to the send that made it. */
 type Answered = ChatLine & { reply?: Reply & { message: SupportLine } };
 
@@ -61,7 +62,7 @@ async function send(r: SendRequest): Promise<{ id: string; message: ChatLine }> 
   const { write, staff } = pathsOf(r.chatId);
   holdForOwner(owner);
   const line = r.fileKey ? { fileKey: r.fileKey, ...(r.body ? { body: r.body } : {}) } : { body: r.body };
-  const reply = (await api.post<Reply>(write, { ...line, client_id: r.clientId }, r.attempt > 1 ? { mascot: 'silent' } : undefined)) ?? {};
+  const reply = (await ownApi.post<Reply>(write, { ...line, client_id: r.clientId }, r.attempt > 1 ? { mascot: 'silent' } : undefined)) ?? {};
   const m: SupportLine = {
     // A Worker that predates the row-returning answer still ACCEPTED the line.
     ...(reply.message ?? {

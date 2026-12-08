@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useAuth } from '../../AuthContext';
 import { useLanguage } from '../../LanguageContext';
-import { api } from '../../lib/api';
+import { chatApi } from '../../lib/chatAccount';
 import { readDraft } from '../../lib/chatCache';
 import { newClientId } from '../../lib/chatCards';
 import { useLiveEvents, useLiveSync } from '../../lib/chatLive';
@@ -80,7 +80,7 @@ export default function OrderChatPanel(p: OrderChatPanelProps) {
     try {
       // Opening is idempotent: the server returns the existing thread when
       // there is one and creates it only the first time.
-      const r = await api.post<{ chatId: string | null; readOnly?: boolean }>('/api/chats/open', { orderId });
+      const r = await chatApi.post<{ chatId: string | null; readOnly?: boolean }>('/api/chats/open', { orderId });
       if (openedFor.current === orderId) setOpened({ chatId: r.chatId, readOnly: !!r.readOnly });
     } catch (e) {
       if (openedFor.current === orderId) setError(e);

@@ -18,7 +18,8 @@ import {
   ExternalLink, Hammer, CalendarClock,
 } from 'lucide-react';
 import { useLanguage } from '../../../LanguageContext';
-import { api, ApiError } from '../../../lib/api';
+import { ApiError } from '../../../lib/api';
+import { chatApi } from '../../../lib/chatAccount';
 import { useStore } from '../../../StoreContext';
 import { useCommunityAccess } from '../../../pages/community/access';
 import {
@@ -484,7 +485,7 @@ function OrderDetail({ id }: { id: string }) {
     setChatBusy(true);
     setChatError('');
     try {
-      const r = await api.post<{ chatId: string }>('/api/chats/open', { orderId: id });
+      const r = await chatApi.post<{ chatId: string }>('/api/chats/open', { orderId: id });
       // On a store subdomain the messenger lives on the main site — the
       // shared cookie keeps the session across the hop. The address comes
       // from the dashboard's one main-site helper, not a second literal.

@@ -71,6 +71,7 @@ import {
 } from 'lucide-react';
 import { Overlay } from '../ui/Overlay';
 import { api, ApiError, formatIqd } from '../../lib/api';
+import { chatApi } from '../../lib/chatAccount';
 import { tierLabel } from '../subscription/tierMeta';
 import { Pill, Row, Section, Stat } from '../adminUsers/ui';
 import { useModalFocus } from '../adminUsers/useModalFocus';
@@ -213,7 +214,7 @@ export default function MemberDetailModal({
     setRowBusy(rc.id);
     setRowError('');
     try {
-      await api.patch(`/api/support/admin/restrictions/${rc.id}`, { action: 'resume', reason });
+      await chatApi.patch(`/api/support/admin/restrictions/${rc.id}`, { action: 'resume', reason });
       setResumeTarget(null);
       await load(userId);
       onChanged();

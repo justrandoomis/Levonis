@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from './api';
+import { chatApi } from './chatAccount';
 import { liveConnection, useLiveEvents, useLiveStatus, type LiveChannel } from './chatLive';
 import { mascot } from './mascot';
 
@@ -58,7 +59,7 @@ export function useChatPresence(
       if (denied || publishing || (value && (!alive || document.hidden))) return;
       if (value === announced && (!value || Date.now() - sentAt < PUBLISH_MS)) return;
       publishing = true; sentAt = Date.now();
-      void api.post(endpoint, { typing: value }, { mascot: 'silent', timeoutMs: 5000 })
+      void chatApi.post(endpoint, { typing: value }, { mascot: 'silent', timeoutMs: 5000 })
         .then(() => { announced = value; })
         .catch((e: unknown) => { if (e instanceof ApiError && [401,403,404].includes(e.status)) denied = true; })
         .finally(() => { publishing = false; if (wanted !== value) publish(wanted); });
