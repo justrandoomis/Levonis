@@ -18,6 +18,7 @@ import { CHAT_CSS } from '../chat/thread/styles';
 import ThreadList from '../chat/thread/ThreadList';
 import { useChatWords } from '../chat/thread/words';
 import ThreadComposer, { type ComposerHandle } from '../support/ThreadComposer';
+import { THEIRS_ON_SURFACE } from '../support/threadLook';
 import { ErrorState } from '../ui/AsyncStates';
 import { useConfirm } from '../ui/ConfirmDialog';
 import Spinner from '../ui/Spinner';
@@ -293,10 +294,16 @@ function Thread({ uid, chatId, readOnly, active, customerId, customerName, focus
   }
 
   const quoted = editing ?? reply;
+  // The last thing in the conversation, and always there: «typing» never pushes a line, and no band is kept above the box.
+  const typing = readOnly ? null : (
+    <p role="status" className="text-xs text-text-secondary" style={{ height: 16, margin: '0 4px -6px' }} data-order-chat-typing>
+      {presence.typing ? w.typing : ''}
+    </p>
+  );
   return (
     <div
       className="lvc flex h-full min-h-0 flex-col"
-      style={THEIRS}
+      style={THEIRS_ON_SURFACE}
       data-order-chat
       onDragOver={(e) => {
         if (readOnly || !e.dataTransfer.types.includes('Files')) return;
@@ -325,7 +332,7 @@ function Thread({ uid, chatId, readOnly, active, customerId, customerName, focus
           avatar={null}
           lang={lang}
           w={w}
-          tail={null}
+          tail={typing}
           tailCount={0}
           empty={
             <p className="py-10 text-center text-sm text-text-muted">
@@ -350,10 +357,6 @@ function Thread({ uid, chatId, readOnly, active, customerId, customerName, focus
         <ReadOnlyNote />
       ) : (
         <>
-          {/* Its line is always there, so «typing» never pushes the conversation. */}
-          <p role="status" className="h-5 shrink-0 px-4 text-xs text-text-secondary" data-order-chat-typing>
-            {presence.typing ? w.typing : ''}
-          </p>
           <ThreadComposer
             ref={composer}
             userId={uid}
@@ -428,8 +431,6 @@ function Thread({ uid, chatId, readOnly, active, customerId, customerName, focus
   );
 }
 
-/** The order modal is the very colour of the customer's bubbles on /chats, so here they are a step darker than any surface. */
-const THEIRS = { '--lvc-them': 'color-mix(in oklab,var(--color-text-primary) 8%,var(--color-surface-raised))' } as React.CSSProperties;
 const anyFile = () => true;
 const HOOKS = {
   input: { 'data-order-chat-input': '' },

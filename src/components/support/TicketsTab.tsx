@@ -161,7 +161,6 @@ function OpenThread({
           onRetry={thread.retry}
           onDiscard={thread.discard}
           focusOnOpen
-          listClassName="px-4 pb-3"
           composerClassName="z-40 border-t border-border-subtle bg-surface-raised/98 px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
           header={
             <>

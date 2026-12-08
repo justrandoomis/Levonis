@@ -283,7 +283,7 @@ function TicketThread({
           <>
             <div className="flex flex-wrap items-center gap-2">
               {!wide && back}
-              <span dir="auto" className="min-w-0 flex-1 break-words text-sm font-bold text-text-primary">
+              <span dir="auto" className="min-w-0 flex-1 break-words text-sm font-bold text-text-primary" style={{ flexBasis: '60%' }}>
                 {ticket.subject}
               </span>
               {ticket.priority === 1 && <span className="lv-chip rounded-full px-2 py-0.5 text-[11px] font-bold [--chip:var(--color-gold)]">{s.proBadge}</span>}

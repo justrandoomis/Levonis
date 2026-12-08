@@ -17,13 +17,27 @@ export default function MessageMedia({
   url,
   openLabel,
   className = '',
+  inChat = false,
 }: {
   kind?: string | null;
   url?: string | null;
   openLabel: string;
   className?: string;
+  /** In a chat bubble (support/SupportThread.tsx): the bubble fits the picture, so no bands beside a tall one. */
+  inChat?: boolean;
 }) {
   if (!url) return null;
+  if (inChat) {
+    const look = { display: 'block', maxWidth: '100%', maxHeight: 340, borderRadius: 14 } as const;
+    if (kind === 'video') return <video src={url} controls playsInline preload="metadata" className="bg-black" style={{ ...look, width: 300, aspectRatio: '16 / 9' }} />;
+    if (kind === 'image') {
+      return (
+        <a href={url} target="_blank" rel="noopener noreferrer" aria-label={openLabel} title={openLabel} className="block">
+          <img referrerPolicy="no-referrer" src={url} alt="" className="object-contain" style={{ ...look, width: 'auto', minWidth: 72, minHeight: 72 }} />
+        </a>
+      );
+    }
+  }
   if (kind === 'video') {
     return <video src={url} controls playsInline preload="metadata" className={`mb-1 max-h-[300px] w-full rounded-lg bg-black ${className}`} />;
   }
