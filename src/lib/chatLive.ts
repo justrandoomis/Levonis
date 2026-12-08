@@ -280,11 +280,13 @@ export const LIVE_SAFETY_MS = 45_000;
  * KEEPS A SCREEN TRUE: `run` on every `hello`, when the tab is looked at
  * again, and on a timer that is a slow safety net while the socket is live and
  * the real transport while it is not (`pollMs`). Never in a hidden tab, and
- * never two at once: a slow answer delays the next question.
+ * never two at once: a slow answer delays the next question. `heard: false`:
+ * the socket says nothing of what this screen shows (staff reading a store's
+ * thread), so the timer is the transport whatever the socket's state.
  */
-export function useLiveSync(run: () => unknown, opts: { enabled?: boolean; channel?: LiveChannel; pollMs?: number } = {}): void {
-  const { enabled = true, channel = 'me', pollMs = 2_500 } = opts;
-  const live = useLiveStatus(channel) === 'live';
+export function useLiveSync(run: () => unknown, opts: { enabled?: boolean; channel?: LiveChannel; pollMs?: number; heard?: boolean } = {}): void {
+  const { enabled = true, channel = 'me', pollMs = 2_500, heard = true } = opts;
+  const live = useLiveStatus(channel) === 'live' && heard;
   const job = useRef(run);
   job.current = run;
   const busy = useRef(false);

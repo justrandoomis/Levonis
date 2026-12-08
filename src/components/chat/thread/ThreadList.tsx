@@ -395,6 +395,7 @@ function ThreadList(p: ThreadListProps) {
       open={menu?.key === r.key}
       tab={tabKey === r.key}
       name={name}
+      evidence={state.readOnly}
       quoteName={quoteName(r.line.reply_to)}
       avatar={avatar}
       lang={lang}

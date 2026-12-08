@@ -273,7 +273,7 @@ test('firstLink picks the first address and drops the punctuation prose attaches
 
 test('the surfaces are wired: chat sends and draws links, the feed, the project and the comments mount the row, composers warm on paste', () => {
   const chat = read('src/pages/Chat.tsx');
-  assert.match(chat, /postChatLink\(id, url, newClientId\(\)\)/, 'the chat sends through the link route with a client_id');
+  assert.match(chat, /await once\([^\n]*\(name\) => postChatLink\(id, url, name\)\)/, 'the chat sends through the link route, under one client_id until it is answered');
   // Row 390: the line's shape, its bubble and its clock are modules of their own.
   const row = read('src/components/chat/thread/MessageRow.tsx');
   const thread = read('src/lib/chatThread.ts');

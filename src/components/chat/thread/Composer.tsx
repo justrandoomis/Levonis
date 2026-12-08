@@ -48,6 +48,8 @@ export interface PlusOption {
 export interface ComposerHandle {
   focus: () => void;
   add: (files: File[]) => void;
+  /** Words for an empty box; one in use keeps its own. */
+  fill: (words: string) => void;
 }
 
 export interface ComposerProps {
@@ -104,7 +106,8 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(p, 
       }),
     ]);
   }, []);
-  useImperativeHandle(handle, () => ({ focus, add }), [focus, add]);
+  const fill = useCallback((words: string) => setText((now) => now || words), []);
+  useImperativeHandle(handle, () => ({ focus, add, fill }), [focus, add, fill]);
 
   const give = (list: Picked[]) => list.forEach((f) => f.url && URL.revokeObjectURL(f.url));
   const left = useRef(files);

@@ -40,8 +40,9 @@ import { api, ApiError } from '../lib/api';
 import { readDraft, readList, writeList, writeThread } from '../lib/chatCache';
 import { newClientId } from '../lib/chatCards';
 import { useLiveEvents, useLiveSync } from '../lib/chatLive';
-import { localPreview, outbox, threadOf } from '../lib/chatRuntime';
-import { lineKey, unseenCount, type ChatLine, type ReplyPreview } from '../lib/chatThread';
+import { retryPolicy } from '../lib/chatOutbox';
+import { cardNames, localPreview, outbox, threadOf } from '../lib/chatRuntime';
+import { lineKey, quoteNow, quoteOf, unseenCount, type ChatLine, type ReplyPreview } from '../lib/chatThread';
 import { copyText } from '../lib/copyText';
 import { mascot } from '../lib/mascot';
 import { merchantHref } from '../lib/merchantRoutes';
@@ -61,8 +62,6 @@ const PhotoViewer = React.lazy(() => import('../components/chat/thread/PhotoView
 type SheetName = 'product' | 'print' | 'orders' | 'link';
 /** A file above 8 MiB takes the resumable session (§9.4): a tile in the thread until the server has the whole of it. */
 interface LargeUpload { id: string; file: File; body: string; reply: ReplyPreview | null }
-
-const previewOf = (m: ChatLine): ReplyPreview => ({ id: m.id, sender_id: m.sender_id, mine: m.mine, kind: m.kind, body: (m.body ?? '').slice(0, 140), deleted: false });
 
 /** The shape of a conversation, before the first one this browser has ever seen of it. */
 const BONES = [[58, 0], [42, 0], [64, 1], [36, 1], [70, 0], [48, 1], [54, 0]] as const;
@@ -92,7 +91,8 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
 
   const layout = useRef<HTMLDivElement>(null);
   const composer = useRef<ComposerHandle>(null);
-  const [reply, setReply] = useState<ReplyPreview | null>(() => readDraft(uid, id)?.replyTo ?? null);
+  const [answering, setReply] = useState<ReplyPreview | null>(() => readDraft(uid, id)?.replyTo ?? null);
+  const reply = useMemo(() => answering && quoteNow(answering, state.lines), [answering, state.lines]);
   const [editing, setEditing] = useState<ChatLine | null>(null);
   const [sends, setSends] = useState(0);
   const [large, setLarge] = useState<LargeUpload[]>([]);
@@ -134,7 +134,7 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
   ), []);
   useEffect(() => { void track(store.open()); }, [store, track]);
   useLiveEvents((e) => store.onEvent(e, uid), listening);
-  useLiveSync(() => track(store.sync()), { enabled: listening });
+  useLiveSync(() => track(store.sync()), { enabled: listening, ...(state.readOnly ? { heard: false, pollMs: 5_000 } : {}) });
   useEffect(() => {
     const off = () => setTrouble(true);
     const on = () => void track(store.sync());
@@ -230,9 +230,25 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
   /** The session filed the bytes under this conversation and answered their address; the outbox writes the line. */
   const finishLarge = (u: LargeUpload, result: UploadLargeResult) => {
     const key = result.key ?? result.url.replace(/^\/files\//, '');
-    outbox.stored(id, u.id, attachmentKindOfFile(u.file), { key, url: result.url }, u.body, u.reply);
+    outbox.stored(id, u.id, attachmentKindOfFile(u.file), { key, url: result.url }, u.body, u.reply && quoteNow(u.reply, store.get().lines));
     setLarge((list) => list.filter((x) => x.id !== u.id));
   };
+
+  /**
+   * ONE TAP, ONE CARD (src/lib/sendNames.ts). When the answer is lost, the
+   * thread is asked whether the line is in it before anybody is told it failed:
+   * null then stands for the answer.
+   */
+  const once = <T,>(what: string, go: (name: string) => Promise<T>): Promise<T | null> =>
+    cardNames.send(`${id}\n${what}`, (name) =>
+      go(name).catch(async (err: unknown) => {
+        if (retryPolicy(err) !== 'never') {
+          await store.sync().catch(() => {});
+          if (store.get().lines.some((m) => m.client_id === name)) return null;
+        }
+        throw err;
+      })
+    );
 
   /**
    * A LINK AS A CARD (§9.4): the server resolves the card and writes the line
@@ -241,7 +257,8 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
    */
   const sendLink = async (url: string) => {
     presence.onStop();
-    const res = await postChatLink(id, url, newClientId());
+    const res = await once(`link\n${url}`, (name) => postChatLink(id, url, name));
+    if (!res) return sent();
     if (res.message) store.apply(res.message as unknown as ChatLine);
     else void store.sync().catch(() => {});
     sent();
@@ -254,7 +271,7 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
    */
   const sendCard = async (type: 'product' | 'store', ref: string) => {
     try {
-      await api.post(`/api/chats/${encodeURIComponent(id)}/messages`, { card: { type, ref }, client_id: newClientId() }, { mascot: 'silent' });
+      await once(`${type}\n${ref}`, (name) => api.post(`/api/chats/${encodeURIComponent(id)}/messages`, { card: { type, ref }, client_id: name }, { mascot: 'silent' }));
     } catch (err) {
       await refuse(err, w.cardFailed);
       throw err;
@@ -313,7 +330,7 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
   });
   const startReply = (m: ChatLine) => {
     setEditing(null);
-    setReply(previewOf(m));
+    setReply(quoteOf(m));
     composer.current?.focus();
   };
   const startEdit = (m: ChatLine) => setEditing(m);
@@ -351,12 +368,12 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
 
   const photos = useMemo<ViewerPhoto[]>(() => {
     if (!photo) return [];
-    const stored = state.lines.filter((m) => m.kind === 'image' && !m.deleted && !!(localPreview(m) ?? m.fileUrl)).map((m) => ({
+    const stored = state.lines.filter((m) => m.kind === 'image' && (!m.deleted || state.readOnly) && !!(localPreview(m) ?? m.fileUrl)).map((m) => ({
       key: lineKey(m), url: localPreview(m) ?? m.fileUrl!, stored: m.fileUrl, at: m.created_at, from: m.mine ? w.you : otherName, caption: m.body ?? '',
     }));
     const going = out.filter((e) => e.kind === 'image' && e.localUrl).map((e) => ({ key: e.clientId, url: e.localUrl!, stored: null, at: e.createdAt, from: w.you, caption: e.body }));
     return [...stored, ...going];
-  }, [photo, state.lines, out, w, otherName]);
+  }, [photo, state.lines, state.readOnly, out, w, otherName]);
 
   // ---------------------------------------------------------------- the menus
 
@@ -557,7 +574,15 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
           onVoice={sendVoice}
           onSaveEdit={(m, text) => {
             setEditing(null);
-            if (text !== (m.body ?? '')) void changed(store.edit(m.id, text));
+            // Against the stored words: after a failed save `m` already has the corrected ones.
+            if (text === (state.lines.find((x) => x.id === m.id)?.body ?? '')) return;
+            const job = store.edit(m.id, text);
+            void changed(job);
+            job.catch((err: unknown) => {
+              // The words come back: to the edit, or, when the line can no longer be edited, to an empty box as a new message.
+              if (err instanceof ApiError && /WINDOW_CLOSED|NOT_EDITABLE/.test(err.code ?? '')) composer.current?.fill(text);
+              else setEditing((now) => now ?? { ...m, body: text });
+            });
           }}
           onCancel={() => (editing ? setEditing(null) : setReply(null))}
           onEditLast={editLast}

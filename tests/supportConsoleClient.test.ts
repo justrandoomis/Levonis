@@ -237,7 +237,7 @@ test('«الرسائل» — the open order thread refreshes itself silently, me
   const p = code('src/components/adminOrders/OrderChatPanel.tsx');
   // Live events, and the same question on a timer without them; the store merges by id (tests/chatThreadStore.test.ts).
   assert.match(p, /useLiveEvents\(\(e\) => \{[\s\S]{0,260}store\.onEvent\(e, uid\);\s*\}, active\);/, 'only while shown');
-  assert.match(p, /useLiveSync\([\s\S]{0,260}store\.sync\(\)[\s\S]{0,260}\{ enabled: active, pollMs: POLL_MS \}/);
+  assert.match(p, /useLiveSync\([\s\S]{0,260}store\.sync\(\)[\s\S]{0,260}\{ enabled: active, pollMs: POLL_MS, heard: !readOnly \}/, 'a store thread sends staff no events: the timer stays short');
   assert.match(code('src/lib/chatRuntime.ts'), /get: \(path\) => api\.get\(path, \{ mascot: 'silent' \}\)/);
   // Every send has its name, so a retry is never stored twice.
   assert.match(p, /outbox\.text\(chatId, newClientId\(\), text, reply\)/);

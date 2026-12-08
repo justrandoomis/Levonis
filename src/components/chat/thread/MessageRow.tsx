@@ -17,6 +17,7 @@ import { localPreview } from '../../../lib/chatRuntime';
 import LinkCard from '../../community/links/LinkCard';
 import type { ChatLink } from '../../community/links/api';
 import VariantImg from '../../ui/VariantImg';
+import { hasMenu } from './MessageMenu';
 import ChatAttachment, { attachmentErrorText, isAttachmentKind, type ChatAttachmentKind } from '../ChatAttachment';
 import ChatCardView, { SystemEventCard } from '../cards/ChatCardView';
 import { AlertIcon, ClockIcon, CloseIcon, MoreIcon, PictureIcon, ReplyIcon, TickIcon, TicksIcon } from './icons';
@@ -49,6 +50,8 @@ export interface MessageRowProps {
   open: boolean;
   tab: boolean;
   name: string;
+  /** Staff reading a thread they are not part of: an unsent line keeps its words and its file for them, and for nobody else (CONTRACT.md). */
+  evidence?: boolean;
   /** Who wrote the line this one quotes, when more than «me or them» is known. */
   quoteName?: string;
   avatar: string | null;
@@ -106,7 +109,8 @@ export function quoteText(q: { kind: string; body: string | null; deleted?: bool
   if (q.deleted) return q.mine ? w.deletedMine : w.deletedTheirs;
   const kind = kindWord(q.kind, w);
   const body = (q.body ?? '').replace(/\s+/g, ' ').trim();
-  return kind && body ? `${kind} · ${body}` : body || kind;
+  // «…»: a text whose words are not known here (src/lib/chatThread.ts `quoteNow`).
+  return kind && body ? `${kind} · ${body}` : body || kind || '…';
 }
 
 function Quote({ q, name, w, onJump }: { q: ReplyPreview; name: string; w: ChatWords; onJump: (id: string) => void }) {
@@ -213,13 +217,21 @@ function MessageRow(p: MessageRowProps) {
   let wide = false;
   let content: ReactNode;
   if (line.deleted) {
+    const file = p.evidence && isAttachmentKind(line.kind) ? line.fileUrl : null;
+    const seen = line.kind === 'image' || line.kind === 'video';
     content = (
-      <div className="lvc-t lvc-gone">
-        {line.mine ? w.deletedMine : w.deletedTheirs}
-        {/* Staff reading a thread they are not part of still see what was written (CONTRACT.md). */}
-        {line.body && <span dir="auto" style={{ display: 'block', textDecoration: 'line-through' }}>{line.body}</span>}
-        {meta()}
-      </div>
+      <>
+        {file && (
+          <div className={seen ? 'lvc-pic' : 'lvc-file'} data-in data-chat-evidence style={line.kind === 'video' ? { width: 300, aspectRatio: '16 / 9' } : seen ? frame(null) : undefined}>
+            {line.kind === 'image' ? <Picture line={line} rowKey={rowKey} w={w} actions={actions} /> : <ChatAttachment kind={line.kind as ChatAttachmentKind} url={file} loc={loc} />}
+          </div>
+        )}
+        <div className="lvc-t lvc-gone">
+          {line.mine ? w.deletedMine : w.deletedTheirs}
+          {p.evidence && line.body && <span dir="auto" style={{ display: 'block', textDecoration: 'line-through' }}>{line.body}</span>}
+          {meta()}
+        </div>
+      </>
     );
   } else if (line.card) {
     fill = false;
@@ -305,7 +317,7 @@ function MessageRow(p: MessageRowProps) {
         )}
         {out?.state === 'failed' && <Failed out={out} w={w} actions={actions} />}
       </div>
-      {!line.deleted && !out && (
+      {!out && hasMenu(line) && (
         <button type="button" className="lvc-more" tabIndex={-1} aria-label={w.options} aria-haspopup="menu" aria-expanded={p.open} onClick={() => actions.menu(rowKey)}>
           <MoreIcon />
         </button>

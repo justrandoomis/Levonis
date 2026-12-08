@@ -6,7 +6,7 @@ import { readDraft } from '../../lib/chatCache';
 import { newClientId } from '../../lib/chatCards';
 import { useLiveEvents, useLiveSync } from '../../lib/chatLive';
 import { localPreview, outbox, threadOf } from '../../lib/chatRuntime';
-import type { ChatLine, ReplyPreview } from '../../lib/chatThread';
+import { quoteNow, quoteOf, type ChatLine, type ReplyPreview } from '../../lib/chatThread';
 import { toast } from '../../lib/toastStore';
 import { useChatPresence } from '../../lib/useChatPresence';
 import { useQuickReplies } from '../adminSupport/useQuickReplies';
@@ -149,7 +149,8 @@ function Thread({ uid, chatId, readOnly, active, customerId, customerName, focus
   const presence = useChatPresence(readOnly ? null : chatId, active && !readOnly, { poll: false });
   const [confirm, confirmElement] = useConfirm();
   const [sends, setSends] = useState(0);
-  const [reply, setReply] = useState<ReplyPreview | null>(() => (readOnly ? null : (readDraft(uid, chatId)?.replyTo ?? null)));
+  const [answering, setReply] = useState<ReplyPreview | null>(() => (readOnly ? null : (readDraft(uid, chatId)?.replyTo ?? null)));
+  const reply = useMemo(() => answering && quoteNow(answering, state.lines), [answering, state.lines]);
   const [editing, setEditing] = useState<ChatLine | null>(null);
   const [photo, setPhoto] = useState<string | null>(null);
   const [said, setSaid] = useState('');
@@ -195,7 +196,7 @@ function Thread({ uid, chatId, readOnly, active, customerId, customerName, focus
           throw e;
         }
       ),
-    { enabled: active, pollMs: POLL_MS }
+    { enabled: active, pollMs: POLL_MS, heard: !readOnly }
   );
 
   /**
@@ -226,7 +227,7 @@ function Thread({ uid, chatId, readOnly, active, customerId, customerName, focus
         ? []
         : shown.lines.flatMap((m) => {
             const url = localPreview(m) ?? m.fileUrl;
-            return m.kind === 'image' && url && !m.deleted
+            return m.kind === 'image' && url && (!m.deleted || readOnly)
               ? [{ key: m.client_id || m.id, url, stored: m.fileUrl, at: m.created_at, from: m.mine ? w.you : customer, caption: m.body ?? '' }]
               : [];
           }),
@@ -245,7 +246,7 @@ function Thread({ uid, chatId, readOnly, active, customerId, customerName, focus
     onReact: (line: ChatLine, emoji: string | null) => void store.react(line.id, emoji).catch(() => toast.error(w.changeFailed)),
     onReply: (line: ChatLine) => {
       setEditing(null);
-      setReply({ id: line.id, mine: line.mine, kind: line.kind, body: (line.body ?? '').slice(0, 140), deleted: false });
+      setReply(quoteOf(line));
     },
     onCopy: (line: ChatLine) =>
       void Promise.resolve(navigator.clipboard?.writeText(copyable(line)) ?? Promise.reject(new Error('no clipboard'))).then(
@@ -387,7 +388,8 @@ function Thread({ uid, chatId, readOnly, active, customerId, customerName, focus
             onSaveEdit={(id, text) => {
               const was = editing;
               setEditing(null);
-              if (!was || text === (was.body ?? '')) return;
+              // Against the stored words: after a failed save `was` already has the corrected ones.
+              if (!was || text === (state.lines.find((m) => m.id === id)?.body ?? '')) return;
               // Not taken: the corrected words come back to the box, unless it is in use again.
               store.edit(id, text).catch((e) => refused(e, w.editClosed) || setEditing((now) => now ?? { ...was, body: text }));
             }}
