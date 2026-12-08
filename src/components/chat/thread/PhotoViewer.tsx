@@ -121,6 +121,7 @@ export default function PhotoViewer({ photos, start, onClose, lang, w }: { photo
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const pointer = useRef('');
   const hold = () => {
     const pts = [...fingers.current.values()];
     if (!pts.length) {
@@ -133,6 +134,7 @@ export default function PhotoViewer({ photos, start, onClose, lang, w }: { photo
   };
   const down = (e: ReactPointerEvent) => {
     if ((e.target as Element).closest('button, a')) return;
+    pointer.current = e.pointerType;
     e.currentTarget.setPointerCapture(e.pointerId);
     // Caught in flight: it goes on from where it is on the screen.
     if (img.current && !fingers.current.size) {
@@ -226,7 +228,8 @@ export default function PhotoViewer({ photos, start, onClose, lang, w }: { photo
           onPointerMove={move}
           onPointerUp={up}
           onPointerCancel={up}
-          onDoubleClick={(e) => toggle(e.clientX, e.clientY)}
+          // The browser makes a double click of two taps too, and those are counted in `up`.
+          onDoubleClick={(e) => pointer.current === 'mouse' && toggle(e.clientX, e.clientY)}
           style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', touchAction: 'none' }}
         >
           {broken ? (
