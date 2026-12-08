@@ -16,13 +16,15 @@ export interface InboxThread {
   order_id: string | null;
   customer: { name: string; username: string } | null;
   last_message: string;
+  /** 'text', 'image', 'video', 'audio', 'file', 'card' or 'deleted'; absent from a server older than DECISIONS row 390. */
+  last_kind?: string | null;
   last_message_at: string | null;
   last_from: 'store' | 'customer' | null;
   unread: number;
 }
 
 export const merchantInboxApi = {
-  list(opts: { cursor?: string | null; q?: string; kind?: InboxKind | ''; unread?: boolean; limit?: number } = {}) {
+  list(opts: { cursor?: string | null; q?: string; kind?: InboxKind | ''; unread?: boolean; limit?: number; quiet?: boolean } = {}) {
     const qs = new URLSearchParams();
     if (opts.cursor) qs.set('cursor', opts.cursor);
     if (opts.q) qs.set('q', opts.q);
@@ -30,7 +32,7 @@ export const merchantInboxApi = {
     if (opts.unread) qs.set('unread', '1');
     if (opts.limit) qs.set('limit', String(opts.limit));
     const q = qs.toString();
-    return api.get<{ success: true; threads: InboxThread[]; next_cursor: string | null }>(`/api/merchant/inbox${q ? `?${q}` : ''}`);
+    return api.get<{ success: true; threads: InboxThread[]; next_cursor: string | null }>(`/api/merchant/inbox${q ? `?${q}` : ''}`, opts.quiet ? { mascot: 'silent' } : undefined);
   },
   unreadCount() {
     return api.get<{ success: true; threads: number; messages: number }>('/api/merchant/inbox/unread-count', { mascot: 'silent' });

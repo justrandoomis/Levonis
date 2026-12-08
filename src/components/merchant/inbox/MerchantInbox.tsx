@@ -12,13 +12,21 @@
  * A thread opens in the Chat page (attachments, voice notes, files as today).
  * On a store's own subdomain that page lives on the main site, which shares
  * the session.
+ *
+ * LIVE (DECISIONS row 390): an event in any of the account's conversations
+ * reads the first page again, with the search and the filters as they are,
+ * because only the server knows whether the thread belongs under them. Pages
+ * already loaded below stay. A store's subdomain has no live address, so there
+ * the same quiet read runs on a timer.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { MessageCircle, Search } from 'lucide-react';
 import { useLanguage } from '../../../LanguageContext';
 import { useStore } from '../../../StoreContext';
+import { useLiveEvents, useLiveSync } from '../../../lib/chatLive';
 import { listView } from '../../../lib/listView';
+import { kindWord, useChatWords } from '../../chat/thread/words';
 import { Segmented } from '../../ui/Segmented';
 import { Badge, StatusChip } from '../../ui/Badge';
 import { Button } from '../../ui/Button';
@@ -31,6 +39,14 @@ import { relTime } from '../notifications/notificationKinds';
 import { merchantInboxApi, type InboxKind, type InboxThread } from './merchantInboxApi';
 
 type KindFilter = 'all' | InboxKind;
+
+/** The first page read again, with what was loaded below it: nothing twice, and nothing from above its last line. */
+export function withFreshPage(prev: InboxThread[] | null, page: InboxThread[], more: boolean): InboxThread[] {
+  if (!prev || !more || !page.length) return page;
+  const fresh = new Set(page.map((t) => t.id));
+  const end = page[page.length - 1].last_message_at ?? '';
+  return [...page, ...prev.filter((t) => !fresh.has(t.id) && (t.last_message_at ?? '') <= end)];
+}
 
 export default function MerchantInbox({ focusThreadId }: { focusThreadId?: string | null }) {
   const { loc } = useLanguage();
@@ -46,6 +62,10 @@ export default function MerchantInbox({ focusThreadId }: { focusThreadId?: strin
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const seq = useRef(0);
+  const w = useChatWords();
+  const [typing, setTyping] = useState<Record<string, number>>({});
+  const shown = useRef<InboxThread[] | null>(null);
+  shown.current = rows;
 
   // Server search, debounced: one request per pause, not per keystroke.
   useEffect(() => {
@@ -78,6 +98,50 @@ export default function MerchantInbox({ focusThreadId }: { focusThreadId?: strin
     void load();
   }, [load]);
 
+  // The same question again, quietly: no skeleton, no error over rows that are fine.
+  const refresh = useCallback(async () => {
+    const mine = seq.current;
+    try {
+      const page = await merchantInboxApi.list({ ...params(), quiet: true });
+      // A filter changed meanwhile: its own read is the newer one.
+      if (mine !== seq.current) return;
+      const next = withFreshPage(shown.current, page.threads, !!page.next_cursor);
+      if (next.length === page.threads.length) setCursor(page.next_cursor);
+      setRows(next);
+      setError(null);
+    } catch {
+      /* the next event or tick asks again */
+    }
+  }, [params]);
+  const soon = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(soon.current), []);
+  useLiveEvents((e) => {
+    if (e.type === 'typing') return setTyping((t) => ({ ...t, [e.chat_id]: e.typing ? Date.now() + Math.min(6_000, e.ttl_ms) : 0 }));
+    if (e.type !== 'message' && e.type !== 'change') return;
+    if (e.type === 'message') setTyping((t) => (t[e.chat_id] ? { ...t, [e.chat_id]: 0 } : t));
+    // Ten photos are ten events and one question.
+    window.clearTimeout(soon.current);
+    soon.current = window.setTimeout(() => void refresh(), 250);
+  }, !hostStore);
+  useLiveSync(refresh, { enabled: !hostStore, pollMs: 10_000 });
+  useEffect(() => {
+    if (!hostStore) return;
+    const ask = () => { if (!document.hidden) void refresh(); };
+    const timer = window.setInterval(ask, 15_000);
+    document.addEventListener('visibilitychange', ask);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', ask);
+    };
+  }, [hostStore, refresh]);
+  // The last «typing» ends by itself.
+  useEffect(() => {
+    const ends = Object.values(typing).filter((at) => at > Date.now());
+    if (!ends.length) return;
+    const timer = window.setTimeout(() => setTyping((t) => Object.fromEntries(Object.entries(t).filter(([, at]) => at > Date.now()))), Math.min(...ends) - Date.now() + 20);
+    return () => window.clearTimeout(timer);
+  }, [typing]);
+
   const more = async () => {
     if (!cursor) return;
     setLoadingMore(true);
@@ -95,27 +159,26 @@ export default function MerchantInbox({ focusThreadId }: { focusThreadId?: strin
   const view = listView(rows, loading, error);
   const contextLabel = (t: InboxThread) =>
     t.kind === 'order'
-      ? loc(`طلب ${t.context_id}`, `Order ${t.context_id}`)
+      ? loc(`طلب ${t.context_id}`, `Order ${t.context_id}`, `داواکاری ${t.context_id}`)
       : t.kind === 'request'
-        ? loc('طلب مخصص', 'Custom request')
-        : loc('رسالة مباشرة', 'Direct message');
-  // OWNER: Sorani to be written by hand (the inbox's own lines).
+        ? loc('طلب مخصص', 'Custom request', 'داواکاریی تایبەت')
+        : loc('رسالة مباشرة', 'Direct message', 'نامەی ڕاستەوخۆ');
 
   return (
     <section className="min-w-0" aria-labelledby="merchant-inbox-title" data-merchant-inbox>
       <h2 id="merchant-inbox-title" className="mb-3 text-[15px] font-bold text-text-primary">
-        {loc('رسائل المتجر', 'Store messages')}
+        {loc('رسائل المتجر', 'Store messages', 'نامەکانی فرۆشگا')}
       </h2>
 
       <div className="mb-3 space-y-2">
         <label className="relative block">
-          <span className="sr-only">{loc('ابحث في الرسائل', 'Search messages')}</span>
+          <span className="sr-only">{loc('ابحث في الرسائل', 'Search messages', 'گەڕان لە نامەکان')}</span>
           <Search aria-hidden="true" className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted" />
           <Input
             type="search"
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder={loc('الاسم أو رقم الطلب أو كلمة', 'Customer name, order number, or a word from the chat')}
+            placeholder={loc('الاسم أو رقم الطلب أو كلمة', 'Customer name, order number, or a word from the chat', 'ناو، ژمارەی داواکاری یان وشەیەک')}
             className="ps-9"
             data-merchant-inbox-search
           />
@@ -124,19 +187,19 @@ export default function MerchantInbox({ focusThreadId }: { focusThreadId?: strin
           <Segmented
             size="sm"
             group="merchant-inbox-kind"
-            label={loc('نوع المحادثة', 'Conversation type')}
+            label={loc('نوع المحادثة', 'Conversation type', 'جۆری گفتوگۆ')}
             value={kind}
             onChange={(id) => setKind(id as KindFilter)}
             className="w-full min-w-0 sm:max-w-md"
             items={[
               { id: 'all', label: loc('الكل', 'All', 'هەموو') },
-              { id: 'direct', label: loc('مباشرة', 'Direct') },
-              { id: 'order', label: loc('طلبات', 'Orders') },
-              { id: 'request', label: loc('مخصصة', 'Custom') },
+              { id: 'direct', label: loc('مباشرة', 'Direct', 'ڕاستەوخۆ') },
+              { id: 'order', label: loc('طلبات', 'Orders', 'داواکاری') },
+              { id: 'request', label: loc('مخصصة', 'Custom', 'تایبەت') },
             ]}
           />
           <Switch
-            label={loc('غير المقروءة فقط', 'Unread only')}
+            label={loc('غير المقروءة فقط', 'Unread only', 'تەنها نەخوێندراوەکان')}
             checked={unreadOnly}
             onChange={setUnreadOnly}
             className="shrink-0 self-end sm:self-auto"
@@ -152,22 +215,23 @@ export default function MerchantInbox({ focusThreadId }: { focusThreadId?: strin
           icon={<MessageCircle aria-hidden="true" className="h-6 w-6" />}
           title={
             term || unreadOnly || kind !== 'all'
-              ? loc('لا محادثات تطابق هذا', 'No conversations match this')
-              : loc('لا رسائل بعد', 'No messages yet')
+              ? loc('لا محادثات تطابق هذا', 'No conversations match this', 'هیچ گفتوگۆیەک لەگەڵ ئەمە ناگونجێت')
+              : loc('لا رسائل بعد', 'No messages yet', 'هێشتا نامە نییە')
           }
           description={
             term || unreadOnly || kind !== 'all'
               ? undefined
               : loc(
                   'حين يراسل زبون متجرك، أو يسأل عن طلب، تظهر المحادثة هنا.',
-                  'When a customer messages your store or asks about an order, the conversation appears here.'
+                  'When a customer messages your store or asks about an order, the conversation appears here.',
+                  'کاتێک کڕیارێک نامە بۆ فرۆشگاکەت دەنێرێت یان دەربارەی داواکارییەک دەپرسێت، گفتوگۆکە لێرە دەردەکەوێت.'
                 )
           }
         />
       )}
       {view === 'stale' && (
         <p role="status" className="mb-2 text-[12px] text-warning">
-          {loc('تعذّر التحديث — هذه آخر نسخة محمّلة.', 'Could not refresh — this is the last loaded copy.')}
+          {loc('تعذّر التحديث. هذه آخر نسخة محمّلة.', 'Could not refresh. This is the last loaded copy.', 'نوێ نەکرایەوە. ئەمە دوایین وەشانی بارکراوە.')}
         </p>
       )}
 
@@ -175,7 +239,7 @@ export default function MerchantInbox({ focusThreadId }: { focusThreadId?: strin
         <>
           <ul className="lv-surface divide-y divide-border-subtle overflow-hidden" aria-busy={view === 'refreshing' || undefined}>
             {(rows ?? []).map((t) => {
-              const name = t.customer?.name || t.customer?.username || loc('زبون', 'Customer');
+              const name = t.customer?.name || t.customer?.username || loc('زبون', 'Customer', 'کڕیار');
               const path = `/chat/${encodeURIComponent(t.id)}`;
               const inner = (
                 <>
@@ -195,13 +259,21 @@ export default function MerchantInbox({ focusThreadId }: { focusThreadId?: strin
                     </span>
                     <span className="mt-1 flex items-center gap-2">
                       <span className="min-w-0 flex-1 truncate text-[12.5px] text-text-muted">
-                        {t.last_from === 'store' && <span>{loc('أنت: ', 'You: ')}</span>}
-                        <bdi>{t.last_message || '—'}</bdi>
+                        {(typing[t.id] ?? 0) > Date.now() ? (
+                          <span className="text-gold">{w.typing}</span>
+                        ) : t.last_kind === 'deleted' ? (
+                          <i>{t.last_from === 'store' ? w.deletedMine : w.deletedTheirs}</i>
+                        ) : (
+                          <>
+                            {t.last_from === 'store' && <span>{w.you}: </span>}
+                            <bdi>{t.last_message || kindWord(t.last_kind || 'text', w) || w.noMessages}</bdi>
+                          </>
+                        )}
                       </span>
                       {t.unread > 0 && (
                         <>
                           <Badge tone="accent">{t.unread}</Badge>
-                          <span className="sr-only">{loc('رسائل غير مقروءة', 'unread messages')}</span>
+                          <span className="sr-only">{loc('رسائل غير مقروءة', 'unread messages', 'نامەی نەخوێندراوە')}</span>
                         </>
                       )}
                     </span>

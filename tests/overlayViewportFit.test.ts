@@ -694,7 +694,6 @@ test('a window with unsaved work keeps its question on the screen', () => {
  */
 const V1_PANEL_SCROLL: Record<string, number> = {
   'src/pages/Cart.tsx': 2,
-  'src/pages/Chats.tsx': 1,
   'src/components/orders/ReviewSheet.tsx': 1,
   'src/components/subscription/PurchaseConfirm.tsx': 1,
   'src/pages/farm/sheets/Window.tsx': 1,
