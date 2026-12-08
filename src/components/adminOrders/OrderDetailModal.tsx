@@ -400,7 +400,7 @@ export default function OrderDetailModal({ orderId, onClose }: { orderId: string
             <ErrorState error={error} onRetry={load} />
           </div>
         ) : !detail ? null : tab === 'chat' ? (
-          <OrderChatPanel orderId={orderId} active />
+          <OrderChatPanel orderId={orderId} active customerId={detail.customer.id} customerName={detail.customer.name} focusOnOpen />
         ) : tab === 'stages' ? (
           <div className="flex-1 overflow-y-auto p-4 min-h-0 space-y-4">
             {/* THE GINI GATE, ABOVE THE PATH IT BLOCKS. The server refuses to

@@ -16,7 +16,6 @@ export interface ConsoleStrings {
   consoleLabel: string;
   waiting: string;
   messagesTitle: string;
-  messagesHint: string;
   unreadOnly: string;
   allThreads: string;
   messagesEmpty: string;
@@ -38,8 +37,6 @@ export interface ConsoleStrings {
   pickThread: string;
   pickTicket: string;
   deletedLine: string;
-  draft: string;
-  typing: string;
   reconnecting: string;
   /** «من المساعد»: what the support assistant handed over with a ticket (0209). */
   fromAssistant: string;
@@ -62,7 +59,6 @@ export const CONSOLE_STRINGS: Record<'ar' | 'en' | 'ckb', ConsoleStrings> = {
     consoleLabel: 'الدعم',
     waiting: 'بانتظار الرد',
     messagesTitle: 'رسائل الزبائن على طلباتهم',
-    messagesHint: 'محادثات «محادثة حول هذا الطلب» — الأحدث غير المقروء أولًا.',
     unreadOnly: 'غير المقروءة',
     allThreads: 'الكل',
     messagesEmpty: 'لا توجد رسائل من الزبائن بعد.',
@@ -81,8 +77,6 @@ export const CONSOLE_STRINGS: Record<'ar' | 'en' | 'ckb', ConsoleStrings> = {
     pickThread: 'اختر محادثة من القائمة لقراءتها والرد عليها.',
     pickTicket: 'اختر تذكرة من القائمة لقراءتها والرد عليها.',
     deletedLine: 'حُذفت هذه الرسالة',
-    draft: 'مسودة',
-    typing: 'يكتب…',
     reconnecting: 'جارٍ إعادة الاتصال…',
     fromAssistant: 'من المساعد',
     hfPrinter: 'الطابعة',
@@ -101,7 +95,6 @@ export const CONSOLE_STRINGS: Record<'ar' | 'en' | 'ckb', ConsoleStrings> = {
     consoleLabel: 'Support',
     waiting: 'Awaiting a reply',
     messagesTitle: 'Customer messages about their orders',
-    messagesHint: '«Chat about this order» threads — unread first, newest first.',
     unreadOnly: 'Unread',
     allThreads: 'All',
     messagesEmpty: 'No customer messages yet.',
@@ -120,8 +113,6 @@ export const CONSOLE_STRINGS: Record<'ar' | 'en' | 'ckb', ConsoleStrings> = {
     pickThread: 'Choose a conversation from the list to read and answer it.',
     pickTicket: 'Choose a ticket from the list to read and answer it.',
     deletedLine: 'This message was deleted',
-    draft: 'Draft',
-    typing: 'Typing…',
     reconnecting: 'Reconnecting…',
     fromAssistant: 'From the assistant',
     hfPrinter: 'Printer',
@@ -140,7 +131,6 @@ export const CONSOLE_STRINGS: Record<'ar' | 'en' | 'ckb', ConsoleStrings> = {
     consoleLabel: 'پشتگیری',
     waiting: 'چاوەڕوانی وەڵام',
     messagesTitle: 'نامەی کڕیاران دەربارەی داواکارییەکانیان',
-    messagesHint: 'گفتوگۆکانی «گفتوگۆ دەربارەی ئەم داواکارییە»: نەخوێندراوەی نوێ لە پێشەوەیە.',
     unreadOnly: 'نەخوێندراوە',
     allThreads: 'هەموو',
     messagesEmpty: 'هێشتا هیچ نامەیەک لە کڕیارانەوە نییە.',
@@ -159,8 +149,6 @@ export const CONSOLE_STRINGS: Record<'ar' | 'en' | 'ckb', ConsoleStrings> = {
     pickThread: 'گفتوگۆیەک لە لیستەکە هەڵبژێرە بۆ خوێندنەوە و وەڵامدانەوە.',
     pickTicket: 'تیکێتێک لە لیستەکە هەڵبژێرە بۆ خوێندنەوە و وەڵامدانەوە.',
     deletedLine: 'ئەم نامەیە سڕایەوە',
-    draft: 'ڕەشنووس',
-    typing: 'دەنووسێت…',
     reconnecting: 'دووبارە پەیوەست دەبێتەوە…',
     fromAssistant: 'لە یاریدەدەرەکەوە',
     hfPrinter: 'پرینتەر',

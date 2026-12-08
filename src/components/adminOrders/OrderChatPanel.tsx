@@ -1,136 +1,88 @@
-import { useChatPresence } from '../../lib/useChatPresence';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Camera, Mic, Paperclip, Send, X } from 'lucide-react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useAuth } from '../../AuthContext';
 import { useLanguage } from '../../LanguageContext';
-import { api, ApiError, uploadFile } from '../../lib/api';
-import { formatElapsed, useVoiceRecorder } from '../../lib/voiceRecorder';
-import ChatAttachment, { attachmentErrorText, attachmentKindOfFile, CHAT_FILE_ACCEPT, isAttachmentKind } from '../chat/ChatAttachment';
-import Spinner from '../ui/Spinner';
+import { api } from '../../lib/api';
+import { readDraft } from '../../lib/chatCache';
+import { newClientId } from '../../lib/chatCards';
+import { useLiveEvents, useLiveSync } from '../../lib/chatLive';
+import { localPreview, outbox, threadOf } from '../../lib/chatRuntime';
+import type { ChatLine, ReplyPreview } from '../../lib/chatThread';
+import { toast } from '../../lib/toastStore';
+import { useChatPresence } from '../../lib/useChatPresence';
+import { useQuickReplies } from '../adminSupport/useQuickReplies';
+import { attachmentKindOfFile, CHAT_FILE_ACCEPT } from '../chat/ChatAttachment';
+import { CloseIcon } from '../chat/thread/icons';
+import { copyable } from '../chat/thread/MessageMenu';
+import { quoteText } from '../chat/thread/MessageRow';
+import { CHAT_CSS } from '../chat/thread/styles';
+import ThreadList from '../chat/thread/ThreadList';
+import { useChatWords } from '../chat/thread/words';
+import ThreadComposer, { type ComposerHandle } from '../support/ThreadComposer';
 import { ErrorState } from '../ui/AsyncStates';
-import { mergeThread, pollWhileVisible } from '../../lib/supportThread';
+import { useConfirm } from '../ui/ConfirmDialog';
+import Spinner from '../ui/Spinner';
+import { teamLines } from './orderChatLines';
+
+const PhotoViewer = lazy(() => import('../chat/thread/PhotoViewer'));
 
 /**
- * `fileUrl`, AND THAT NAME IS THE WHOLE OF A BUG THIS PANEL SHIPPED WITH.
+ * The conversation about ONE order, inside the order modal and in the support
+ * console's «الرسائل».
  *
- * This interface declared `url`. The server has always sent `fileUrl`
- * (worker/routes/chats.ts, `GET /:id/messages`), so `m.url` was `undefined`
- * for every picture that ever reached this screen, the `kind === 'image' &&
- * m.url` branch never ran, and an image message fell through to the text
- * branch — which rendered `m.body`, the EMPTY STRING an attachment-only
- * message stores. The customer sent a photograph of the thing they meant and
- * the admin packing the box saw a blank bubble with a timestamp. With
- * strictNullChecks off nothing warned about it, and no test looked at a
- * rendered bubble.
+ * WHY IT IS NOT A LINK TO /chats. Answering "which colour did you mean?" while
+ * packing a box should not cost the admin the screen they are packing from. So
+ * this is a tab in the same modal: the order stays loaded behind it. The
+ * thread is scoped to the order (chats.order_id, migration 0026), so it is a
+ * different conversation from the customer's general DM with support and stays
+ * findable months later.
+ *
+ * THE SAME CONVERSATION AS THE CUSTOMER'S (DECISIONS row 390). The lines, the
+ * outbox and the list are the chat's own (src/components/chat/thread), so a
+ * reply, a reaction, an edit or a deleted line means the same on both sides,
+ * and every send carries its `client_id`: a retry is never stored twice.
+ * What differs is whose side a line stands on (./orderChatLines.ts), and the
+ * composer, which has the staff's saved replies.
+ *
+ * A MERCHANT-STORE order's thread is the customer's and the seller's: staff
+ * READ it (audited on the server) and never join or write (audit 04 B6).
  */
-interface ChatMessage {
-  id: string;
-  sender_id: string;
-  /** The attachment's real kind when there is one (worker/routes/chats.ts
-   *  `chatMessagePublic`), else 'text'. */
-  kind: 'text' | 'image' | 'video' | 'audio' | 'file';
-  body: string;
-  created_at: string;
-  fileUrl?: string | null;
-}
-
-/**
- * The conversation about ONE order, rendered inside the order modal.
- *
- * WHY IT IS NOT A LINK TO /chats. Answering "which colour did you mean?"
- * while packing a box should not cost the admin the screen they are packing
- * from. Navigating away loses the address, the item list and the total they
- * were reading, and coming back means finding the order again. So this is a
- * tab in the same modal: the admin flips between the order and the thread and
- * the order stays loaded behind it.
- *
- * The thread is scoped to the order (chats.order_id, migration 0026), so it is
- * a different conversation from the customer's general DM with support and
- * stays findable months later.
- *
- * ---------------------------------------------------------------------------
- *  ATTACHMENTS: CAMERA, FILE AND VOICE — «كاميرا/ملف/بصمة صوتية»
- * ---------------------------------------------------------------------------
- * All three are one code path: a `File` goes to `uploadFile(file, 'chat',
- * chatId)`, which files it under the CONVERSATION — the owner's own ordering,
- * «الثاني الاسهل في فتح المحادثه» — and the send then names the stored key.
- *
- *  * CAMERA is the picker with `capture`, because on a phone that is the
- *    difference between "take a photo of the damaged box" and "go find it in
- *    your gallery"; on a desktop the attribute is simply ignored.
- *  * FILE takes a picture, a clip, an audio file or a PDF — what the upload
- *    route admits by magic bytes (`sniffChat`), and nothing it would refuse.
- *  * VOICE is recorded here (src/lib/voiceRecorder.ts): tap to record, the
- *    elapsed time while it runs, ✕ to throw it away, send to upload it. It is
- *    stored as what it is — migration 0110's `attachment_kind = 'audio'` —
- *    never disguised as an image, which is why this was blocked until that
- *    column existed. Where the browser has no recorder, no microphone is drawn.
- *
- * The server says what each attachment IS (the folder the upload was sniffed
- * into), and `ChatAttachment` draws it: a picture, a player, or a document
- * link. The customer's /chats page renders through the same component.
- */
-const CHAT_POLL_MS = 8_000;
-
 export interface OrderChatPanelProps {
   orderId: string;
   active: boolean;
   /** Whose order it is, when the caller knows: every other writer is the team. */
   customerId?: string;
+  customerName?: string | null;
   /** A thread opened with a mouse or a key puts the caret in the box. */
   focusOnOpen?: boolean;
   /** The server has taken the read: the queue's badge may be asked for again. */
   onRead?: () => void;
 }
 
-export default function OrderChatPanel({ orderId, active, customerId, focusOnOpen, onRead }: OrderChatPanelProps) {
-  const { loc, lang } = useLanguage();
-  const voice = useVoiceRecorder();
-  const [chatId, setChatId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [meId, setMeId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<unknown>(null);
-  const [draft, setDraft] = useState('');
-  const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
-  const [attaching, setAttaching] = useState(false);
-  // A MERCHANT-STORE order's thread is the customer's and the seller's: staff
-  // READ it (audited on the server) and never join or write (audit 04 B6).
-  const [readOnly, setReadOnly] = useState(false);
-  const presence = useChatPresence(readOnly ? null : chatId, active && !error && !readOnly);
-  const listRef = useRef<HTMLDivElement | null>(null);
-  const openedFor = useRef<string | null>(null);
-  const readRef = useRef(onRead);
-  readRef.current = onRead;
-  const cameraRef = useRef<HTMLInputElement | null>(null);
-  const fileRef = useRef<HTMLInputElement | null>(null);
+/** Without a live connection; `useLiveSync` never asks from a hidden tab. */
+const POLL_MS = 4_000;
+/** A connection that comes back within this is nobody's business. */
+const QUIET_NET_MS = 2_000;
 
-  const load = useCallback(async () => {
-    setLoading(true);
+const Centered = ({ children }: { children: React.ReactNode }) => <div className="flex flex-1 items-center justify-center py-16">{children}</div>;
+
+export default function OrderChatPanel(p: OrderChatPanelProps) {
+  const { loc } = useLanguage();
+  const { user } = useAuth();
+  const { orderId, active } = p;
+  const [opened, setOpened] = useState<{ chatId: string | null; readOnly: boolean } | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const openedFor = useRef<string | null>(null);
+
+  const open = useCallback(async () => {
+    setOpened(null);
     setError(null);
     try {
       // Opening is idempotent: the server returns the existing thread when
       // there is one and creates it only the first time.
-      const opened = await api.post<{ chatId: string | null; readOnly?: boolean }>('/api/chats/open', { orderId });
-      setReadOnly(!!opened.readOnly);
-      setChatId(opened.chatId);
-      if (!opened.chatId) {
-        // A store order whose customer and seller have not talked yet: there
-        // is nothing to read, and staff do not start their conversation.
-        setMessages([]);
-        return;
-      }
-      const [msgs, me] = await Promise.all([
-        api.get<{ messages: ChatMessage[] }>(`/api/chats/${opened.chatId}/messages`),
-        api.get<{ user: { id: string } }>('/api/auth/me'),
-      ]);
-      setMessages(msgs.messages || []);
-      setMeId(me.user?.id ?? null);
-      readRef.current?.();
+      const r = await api.post<{ chatId: string | null; readOnly?: boolean }>('/api/chats/open', { orderId });
+      if (openedFor.current === orderId) setOpened({ chatId: r.chatId, readOnly: !!r.readOnly });
     } catch (e) {
-      setError(e);
-    } finally {
-      setLoading(false);
+      if (openedFor.current === orderId) setError(e);
     }
   }, [orderId]);
 
@@ -140,330 +92,362 @@ export default function OrderChatPanel({ orderId, active, customerId, focusOnOpe
   useEffect(() => {
     if (!active || openedFor.current === orderId) return;
     openedFor.current = orderId;
-    load();
-  }, [active, orderId, load]);
+    void open();
+  }, [active, orderId, open]);
 
-  // Scroll the MESSAGE LIST, not the element into view. scrollIntoView walks
-  // every scrollable ancestor, and this panel lives inside the admin page's
-  // own scroll container — so jumping to the newest message scrolled the page
-  // behind the modal and dragged the modal itself off the bottom of the
-  // screen. Setting scrollTop touches this list and nothing else.
-  useEffect(() => {
-    if (!active) return;
-    const el = listRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [messages.length, active]);
-
-  /**
-   * THE OPEN THREAD REFRESHES ITSELF. Without this a customer line that
-   * arrived while the admin had the thread open (the order modal, or the
-   * support console's «الرسائل») stayed invisible until somebody went back
-   * and reopened it — and because this GET is what stamps `last_read_at`,
-   * it also stayed counted as unread. Silent, only while the tab is shown
-   * and the page visible, merged by id so a reply being sent is not lost.
-   */
-  useEffect(() => {
-    if (!active || !chatId || error != null) return;
-    return pollWhileVisible(() => {
-      api
-        .get<{ messages: ChatMessage[] }>(`/api/chats/${chatId}/messages`, { mascot: 'silent' })
-        .then((d) => setMessages((prev) => mergeThread(prev, d.messages || [])))
-        .catch(() => {});
-    }, CHAT_POLL_MS);
-  }, [active, chatId, error]);
-
-  /**
-   * THE REPLY IS APPENDED, NOT RE-FETCHED. The send route answers with the
-   * stored message in the read path's own shape, so the thread grows by one
-   * bubble instead of reloading every message behind a spinner. A server that
-   * predates that answer still gets the old full re-read.
-   */
-  const appendSent = async (res: { message?: ChatMessage }) => {
-    if (res && res.message && res.message.id) {
-      const sent = res.message;
-      setMessages((prev) => (prev.some((m) => m.id === sent.id) ? prev : [...prev, sent]));
-      return;
-    }
-    const msgs = await api.get<{ messages: ChatMessage[] }>(`/api/chats/${chatId}/messages`);
-    setMessages(msgs.messages || []);
-  };
-
-  const send = async () => {
-    const body = draft.trim();
-    if (!body || !chatId || sending) return;
-    presence.onStop();
-    setSending(true);
-    setSendError(null);
-    try {
-      const res = await api.post<{ message?: ChatMessage }>(`/api/chats/${chatId}/messages`, { kind: 'text', body });
-      setDraft('');
-      await appendSent(res);
-    } catch (e) {
-      // The draft is deliberately KEPT so a failed send does not lose what
-      // the admin typed.
-      setSendError(e instanceof ApiError ? e.message : loc('تعذّر الإرسال', 'Could not send', 'نەنێردرا'));
-    } finally {
-      setSending(false);
-    }
-  };
-
-  /**
-   * ONE PATH FOR BOTH BUTTONS: upload, then send the KEY.
-   *
-   * THE INPUT IS CLEARED FIRST (`e.target.value = ''`), before any await. A
-   * file input fires no `change` when the same file is picked twice, so an
-   * upload that failed could not be retried with the same photograph without
-   * this — the admin taps, nothing happens, and there is nothing on screen to
-   * explain why.
-   *
-   * THE REFUSAL IS SHOWN AS THE SERVER WROTE IT. An iPhone HEIC photograph has
-   * its own sentence in three languages, and «تعذّر الإرسال» in place of it
-   * would hide the one instruction that fixes it (export as JPEG).
-   */
-  const sendFile = async (file: File) => {
-    if (!chatId || attaching) return;
-    setAttaching(true);
-    setSendError(null);
-    try {
-      const uploaded = await uploadFile(file, 'chat', chatId);
-      // The kind is a HINT; the server reads the real one from where it filed
-      // the bytes.
-      const res = await api.post<{ message?: ChatMessage }>(`/api/chats/${chatId}/messages`, {
-        kind: attachmentKindOfFile(file),
-        fileKey: uploaded.key,
-      });
-      await appendSent(res);
-    } catch (err) {
-      setSendError(
-        attachmentErrorText(err, loc('تعذّر إرسال المرفق', 'Could not send the attachment')) /* OWNER: Sorani by hand; loc() falls back to ar. */
-      );
-    } finally {
-      setAttaching(false);
-    }
-  };
-
-  const attach = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    await sendFile(file);
-  };
-
-  /** The microphone: the first tap records, send uploads it, ✕ discards it. */
-  const startVoice = async () => {
-    if (!chatId || attaching || sending) return;
-    setSendError(null);
-    await voice.start();
-  };
-  const sendVoice = async () => {
-    const file = await voice.stop();
-    if (file) await sendFile(file);
-  };
-  const voiceError =
-    voice.error === 'denied'
-      ? loc('لم يُسمح باستخدام الميكروفون — فعّله من إعدادات المتصفح.', 'Microphone access was refused — allow it in the browser settings.')
-      : voice.error === 'failed'
-        ? loc('تعذّر بدء التسجيل الصوتي.', 'The voice recording could not start.')
-        : null;
-
-  if (loading) {
-    return (
-      <div className="flex-1 flex items-center justify-center py-16">
-        <Spinner size="md" />
-      </div>
-    );
-  }
   if (error != null) {
     return (
       <div className="p-4">
-        <ErrorState error={error} onRetry={load} />
+        <ErrorState error={error} onRetry={() => void open()} />
+      </div>
+    );
+  }
+  if (!opened || !user) {
+    return (
+      <Centered>
+        <Spinner size="md" />
+      </Centered>
+    );
+  }
+  if (!opened.chatId) {
+    // A store order whose customer and seller have not talked yet: there is
+    // nothing to read, and staff do not start their conversation.
+    return (
+      <div className="flex h-full min-h-0 flex-col" data-order-chat>
+        <Centered>
+          <p className="px-4 text-center text-sm text-text-muted">
+            {loc('لم يتراسل الزبون والمتجر بخصوص هذا الطلب بعد.', 'The customer and the store have not written about this order yet.', 'کڕیار و فرۆشگا هێشتا دەربارەی ئەم داواکارییە نامەیان نەگۆڕیوەتەوە.')}
+          </p>
+        </Centered>
+        <ReadOnlyNote />
+      </div>
+    );
+  }
+  return <Thread {...p} key={opened.chatId} uid={user.id} chatId={opened.chatId} readOnly={opened.readOnly} />;
+}
+
+function ReadOnlyNote() {
+  const { loc } = useLanguage();
+  return (
+    <p data-order-chat-read-only className="shrink-0 border-t border-border-subtle p-3 text-center text-xs text-text-secondary">
+      {loc(
+        'للقراءة فقط: محادثة بين الزبون والمتجر. لا تنضم الإدارة إليها، وكل اطلاع عليها يُسجَّل.',
+        'Read-only: a conversation between the customer and the store. Staff do not join it, and every view is recorded.',
+        'تەنها بۆ خوێندنەوە: گفتوگۆیەک لە نێوان کڕیار و فرۆشگادا. کارمەندان بەشداری ناکەن، و هەر بینینێکی تۆمار دەکرێت.'
+      )}
+    </p>
+  );
+}
+
+function Thread({ uid, chatId, readOnly, active, customerId, customerName, focusOnOpen, onRead }: OrderChatPanelProps & { uid: string; chatId: string; readOnly: boolean }) {
+  const { lang, loc } = useLanguage();
+  const words = useChatWords();
+  const store = threadOf(uid, chatId);
+  const state = useSyncExternalStore(store.subscribe, store.get, store.get);
+  const out = useSyncExternalStore(outbox.subscribe, () => outbox.of(chatId), () => outbox.of(chatId));
+  const presence = useChatPresence(readOnly ? null : chatId, active && !readOnly, { poll: false });
+  const [confirm, confirmElement] = useConfirm();
+  const [sends, setSends] = useState(0);
+  const [reply, setReply] = useState<ReplyPreview | null>(() => (readOnly ? null : (readDraft(uid, chatId)?.replyTo ?? null)));
+  const [editing, setEditing] = useState<ChatLine | null>(null);
+  const [photo, setPhoto] = useState<string | null>(null);
+  const [said, setSaid] = useState('');
+  const [over, setOver] = useState(false);
+  const [down, setDown] = useState(false);
+  const composer = useRef<ComposerHandle | null>(null);
+
+  const customer = customerName || loc('الزبون', 'Customer', 'کڕیار');
+  /** My line and a colleague's are both the team's; in a store's thread that side is the store. */
+  const w = useMemo(
+    () => ({ ...words, you: readOnly ? loc('المتجر', 'Store', 'فرۆشگا') : loc('الفريق', 'Team', 'تیم'), deletedMine: words.deletedTheirs }),
+    [words, readOnly, loc]
+  );
+
+  // ---------------------------------------------------------------- staying true
+
+  useEffect(() => {
+    store.open().catch(() => undefined);
+    store.onTyping = presence.report;
+    store.onArrival = (lines) => {
+      const last = lines.filter((m) => !customerId || m.sender_id === customerId).pop();
+      if (last) setSaid(`${customer}: ${quoteText(last, words)}`);
+    };
+    return () => {
+      store.onTyping = null;
+      store.onArrival = null;
+    };
+    // Once per opening; the names are only read when a line arrives.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store]);
+
+  useLiveEvents((e) => {
+    // A colleague who opens the thread has not read it for the customer.
+    if (e.type === 'read' && customerId && e.user_id !== uid && e.user_id !== customerId) return;
+    store.onEvent(e, uid);
+  }, active);
+  useLiveSync(
+    () =>
+      store.sync().then(
+        () => setDown(false),
+        (e: unknown) => {
+          setDown(true);
+          throw e;
+        }
+      ),
+    { enabled: active, pollMs: POLL_MS }
+  );
+
+  /**
+   * Reading is what clears the badge in the queue. The store sends the mark by
+   * itself; this sends the same one and says when the server has taken it.
+   */
+  const heard = useRef(onRead);
+  heard.current = onRead;
+  const firstRead = useRef('');
+  useEffect(() => {
+    if (!state.fresh || readOnly) return;
+    if (!firstRead.current) firstRead.current = state.divider?.unreadBefore ?? state.readUpTo;
+    if (state.readUpTo <= firstRead.current) return;
+    const t = setTimeout(() => void store.flushRead().then(() => heard.current?.()), 450);
+    return () => clearTimeout(t);
+  }, [store, state.fresh, state.readUpTo, state.divider, readOnly]);
+
+  // ---------------------------------------------------------------- what is drawn
+
+  const shown = useMemo(
+    () => ({ ...state, lines: teamLines(state.lines, customerId), ...(readOnly ? { othersReadAt: null, divider: null } : {}) }),
+    [state, customerId, readOnly]
+  );
+  const lastWords = useMemo(() => [...shown.lines].reverse().find((m) => !m.mine && !m.system && m.body?.trim())?.body ?? null, [shown.lines]);
+  const photos = useMemo(
+    () =>
+      photo === null
+        ? []
+        : shown.lines.flatMap((m) => {
+            const url = localPreview(m) ?? m.fileUrl;
+            return m.kind === 'image' && url && !m.deleted
+              ? [{ key: m.client_id || m.id, url, stored: m.fileUrl, at: m.created_at, from: m.mine ? w.you : customer, caption: m.body ?? '' }]
+              : [];
+          }),
+    [photo, shown.lines, w.you, customer]
+  );
+
+  // ---------------------------------------------------------------- what is done
+
+  /** True when the server said the time for it has passed, so asking again is no use. */
+  const refused = (e: unknown, closed: string): boolean => {
+    const late = /WINDOW_CLOSED/.test(String((e as { code?: unknown } | null)?.code));
+    toast.error(late ? closed : w.changeFailed);
+    return late;
+  };
+  const actions = {
+    onReact: (line: ChatLine, emoji: string | null) => void store.react(line.id, emoji).catch(() => toast.error(w.changeFailed)),
+    onReply: (line: ChatLine) => {
+      setEditing(null);
+      setReply({ id: line.id, mine: line.mine, kind: line.kind, body: (line.body ?? '').slice(0, 140), deleted: false });
+    },
+    onCopy: (line: ChatLine) =>
+      void Promise.resolve(navigator.clipboard?.writeText(copyable(line)) ?? Promise.reject(new Error('no clipboard'))).then(
+        () => toast.success(w.copied),
+        () => toast.error(w.copyFailed)
+      ),
+    onEdit: (line: ChatLine) => {
+      setReply(null);
+      setEditing(line);
+    },
+    onUnsend: (line: ChatLine) =>
+      void (async () => {
+        if (!(await confirm({ title: w.unsendTitle, consequence: w.unsendBody, confirmLabel: w.unsendYes, cancelLabel: w.unsendNo, destructive: true }))) return;
+        if (editing?.id === line.id) setEditing(null);
+        await store.unsend(line.id).catch((e) => refused(e, w.unsendClosed));
+      })(),
+    retry: (id: string) => outbox.retry(id),
+    remove: (id: string) => outbox.remove(id),
+    photo: setPhoto,
+    orderHref: () => null,
+  };
+
+  const sendFiles = (files: Array<{ file: File; media?: { w: number; h: number } | null }>, text: string) =>
+    outbox.files(chatId, files.map((f) => ({ clientId: newClientId(), file: f.file, kind: attachmentKindOfFile(f.file), media: f.media })), text, reply);
+  const sent = () => {
+    setReply(null);
+    setSends((n) => n + 1);
+  };
+
+  const waiting = out.some((e) => e.state === 'waiting');
+  const net = useLate(waiting || down, QUIET_NET_MS);
+
+  if (state.status === 'loading') {
+    return (
+      <Centered>
+        <Spinner size="md" />
+      </Centered>
+    );
+  }
+  if (state.status !== 'ready') {
+    return (
+      <div className="p-4">
+        <ErrorState error={new Error(state.status === 'gone' ? w.gone : w.failedLoad)} onRetry={() => void store.open().catch(() => undefined)} />
       </div>
     );
   }
 
+  const quoted = editing ?? reply;
   return (
-    <div className="flex flex-col h-full min-h-0">
-      <div ref={listRef} className="flex-1 overflow-y-auto p-4 space-y-2 min-h-0" data-order-chat>
-        {messages.length === 0 && (
-          <p className="text-center text-sm text-text-muted py-10">
-            {readOnly
-              ? loc(
-                  'لم يتراسل الزبون والمتجر بخصوص هذا الطلب بعد.',
-                  'The customer and the store have not written about this order yet.'
-                ) /* OWNER: Sorani to be written by hand. */
-              : loc(
-                  'لا رسائل بعد — اكتب أول رسالة بخصوص هذا الطلب.',
-                  'No messages yet — write the first one about this order.',
-                  'هێشتا هیچ نامەیەک نییە — یەکەم نامە دەربارەی ئەم داواکارییە بنووسە.'
-                )}
+    <div
+      className="lvc flex h-full min-h-0 flex-col"
+      style={THEIRS}
+      data-order-chat
+      onDragOver={(e) => {
+        if (readOnly || !e.dataTransfer.types.includes('Files')) return;
+        e.preventDefault();
+        setOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false);
+      }}
+      onDrop={(e) => {
+        if (readOnly || !e.dataTransfer.files.length) return;
+        e.preventDefault();
+        setOver(false);
+        composer.current?.add([...e.dataTransfer.files]);
+      }}
+    >
+      <style>{CHAT_CSS}</style>
+      <div className="lvc-stage min-h-0 flex-1">
+        <ThreadList
+          store={store}
+          state={shown}
+          out={out}
+          uid={uid}
+          sends={sends}
+          name={customer}
+          avatar={null}
+          lang={lang}
+          w={w}
+          tail={null}
+          tailCount={0}
+          empty={
+            <p className="py-10 text-center text-sm text-text-muted">
+              {loc('لا رسائل بعد. اكتب أول رسالة بخصوص هذا الطلب.', 'No messages yet. Write the first one about this order.', 'هێشتا هیچ نامەیەک نییە. یەکەم نامە دەربارەی ئەم داواکارییە بنووسە.')}
+            </p>
+          }
+          actions={actions}
+          onMissing={() => toast.info(w.deletedTheirs)}
+          onEscape={() => undefined}
+        />
+        {net && (
+          <p className="lvc-net" role="status" data-order-chat-net>
+            {waiting ? w.waiting : w.reconnecting}
           </p>
         )}
-        {messages.map((m) => {
-          // A colleague's line is the team's, so it stands on the team's side.
-          const mine = customerId ? m.sender_id !== customerId : m.sender_id === meId;
-          return (
-            <div key={m.id} className={`flex ${mine ? 'justify-end' : 'justify-start'}`}>
-              <div
-                className={`max-w-[75%] rounded-xl px-3.5 py-2 text-sm ${
-                  mine ? 'bg-olive text-snow' : 'bg-surface-raised text-text-primary'
-                }`}
-              >
-                {isAttachmentKind(m.kind) && m.fileUrl ? (
-                  <>
-                    <ChatAttachment kind={m.kind} url={m.fileUrl} loc={loc} />
-                    {m.body && <span className="mt-1 block whitespace-pre-wrap break-words">{m.body}</span>}
-                  </>
-                ) : (
-                  <span className="whitespace-pre-wrap break-words">{m.body}</span>
-                )}
-                <span className="block text-[10px] opacity-60 mt-1">
-                  {new Date(m.created_at).toLocaleString()}
-                </span>
-              </div>
-            </div>
-          );
-        })}
+        {over && <div className="lvc-drop">{w.drop}</div>}
       </div>
-
+      <p className="sr-only" role="status" aria-live="polite">
+        {said}
+      </p>
       {readOnly ? (
-        <p data-order-chat-read-only className="border-t border-border-subtle p-3 shrink-0 text-center text-xs text-text-secondary">
-          {loc(
-            'للقراءة فقط — محادثة بين الزبون والمتجر. لا تنضم الإدارة إليها، وكل اطلاع عليها يُسجَّل.',
-            'Read-only — a conversation between the customer and the store. Staff do not join it, and every view is recorded.'
-          ) /* OWNER: Sorani to be written by hand. */}
-        </p>
+        <ReadOnlyNote />
       ) : (
-      <div className="border-t border-border-subtle p-3 shrink-0">
-        {presence.typing && <p role="status" className="text-xs text-text-secondary mb-2">{loc('يكتب الآن…', 'Typing…', 'دەنووسێت…')}</p>}
-        {(sendError || voiceError) && <p className="text-[12px] text-danger mb-2">{sendError || voiceError}</p>}
-        {voice.recording ? (
-          /* RECORDING REPLACES THE COMPOSER, so there is one thing to do: send
-             it or throw it away. The time runs so the admin can see the
-             microphone is live. */
-          <div className="flex items-center gap-2" data-order-chat-recording>
-            <button
-              type="button"
-              onClick={voice.cancel}
-              data-order-chat-voice-cancel
-              aria-label={loc('إلغاء التسجيل', 'Discard the recording')}
-              title={loc('إلغاء التسجيل', 'Discard the recording')}
-              className="lv-button lv-button-ghost w-11 shrink-0 px-0"
-            >
-              <X className="w-4 h-4" aria-hidden />
-            </button>
-            <p role="status" aria-live="polite" className="flex-1 flex items-center gap-2 text-sm text-text-primary">
-              <span className="inline-block w-2.5 h-2.5 rounded-full bg-danger animate-pulse" aria-hidden />
-              {loc('جارٍ التسجيل', 'Recording')}{' '}
-              <span className="tabular-nums" dir="ltr">
-                {formatElapsed(voice.elapsed, lang === 'en')}
-              </span>
-            </p>
-            <button
-              type="button"
-              onClick={sendVoice}
-              data-order-chat-voice-send
-              aria-label={loc('إرسال الرسالة الصوتية', 'Send the voice message')}
-              className="lv-button lv-button-primary w-11 shrink-0 px-0"
-            >
-              <Send className="w-4 h-4 rtl:-scale-x-100" aria-hidden />
-            </button>
-          </div>
-        ) : (
-        <form
-          className="flex items-end gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            send();
-          }}
-        >
-          {/* HIDDEN INPUTS, VISIBLE BUTTONS. A bare `<input type="file">`
-              cannot be styled to 44px or given an Arabic label — the browser
-              writes «Choose file» in its own language — so the input carries
-              the behaviour and the button carries the label. `capture` is what
-              makes the first one open the camera on a phone; a desktop browser
-              ignores the attribute and shows the ordinary picker, which is the
-              right fallback rather than a button that does nothing. */}
-          <input
-            ref={cameraRef}
-            type="file"
-            accept="image/*"
-            capture="environment"
-            className="hidden"
-            data-order-chat-camera
-            onChange={attach}
-          />
-          <input
-            ref={fileRef}
-            type="file"
+        <>
+          {/* Its line is always there, so «typing» never pushes the conversation. */}
+          <p role="status" className="h-5 shrink-0 px-4 text-xs text-text-secondary" data-order-chat-typing>
+            {presence.typing ? w.typing : ''}
+          </p>
+          <ThreadComposer
+            ref={composer}
+            userId={uid}
+            threadKey={chatId}
+            placeholder={w.placeholder}
             accept={CHAT_FILE_ACCEPT}
-            className="hidden"
-            data-order-chat-file
-            onChange={attach}
-          />
-          <button
-            type="button"
-            disabled={attaching || sending}
-            onClick={() => cameraRef.current?.click()}
-            data-order-chat-camera-button
-            title={loc('التقاط صورة', 'Take a photo') /* OWNER: Sorani by hand. */}
-            aria-label={loc('التقاط صورة', 'Take a photo') /* OWNER: Sorani by hand. */}
-            className="lv-button lv-button-ghost w-11 shrink-0 px-0"
-          >
-            {attaching ? <Spinner size="sm" /> : <Camera className="w-4 h-4" aria-hidden />}
-          </button>
-          <button
-            type="button"
-            disabled={attaching || sending}
-            onClick={() => fileRef.current?.click()}
-            data-order-chat-attach
-            title={loc('إرفاق ملف', 'Attach a file') /* OWNER: Sorani by hand. */}
-            aria-label={loc('إرفاق ملف', 'Attach a file') /* OWNER: Sorani by hand. */}
-            className="lv-button lv-button-ghost w-11 shrink-0 px-0"
-          >
-            <Paperclip className="w-4 h-4" aria-hidden />
-          </button>
-          {voice.supported && (
-            <button
-              type="button"
-              disabled={attaching || sending}
-              onClick={startVoice}
-              data-order-chat-voice
-              title={loc('تسجيل رسالة صوتية', 'Record a voice message')}
-              aria-label={loc('تسجيل رسالة صوتية', 'Record a voice message')}
-              className="lv-button lv-button-ghost w-11 shrink-0 px-0"
-            >
-              <Mic className="w-4 h-4" aria-hidden />
-            </button>
-          )}
-          <textarea
-            className="lv-input flex-1 min-h-[44px] max-h-32 resize-y py-2.5 text-sm"
-            value={draft}
-            onChange={(e) => { setDraft(e.target.value); presence.onEdit(e.target.value); }}
-            onBlur={presence.onStop}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                send();
-              }
+            takes={anyFile}
+            attachLabel={loc('إرفاق ملف', 'Attach a file', 'هاوپێچکردنی فایل')}
+            focusOnOpen={focusOnOpen}
+            customerText={lastWords}
+            useExtras={useQuickReplies}
+            className="shrink-0 border-t border-border-subtle p-2"
+            hooks={HOOKS}
+            camera
+            onSend={(text, files) => {
+              if (files.length) sendFiles(files, text);
+              else outbox.text(chatId, newClientId(), text, reply);
+              sent();
             }}
-            rows={1}
-            autoFocus={focusOnOpen}
-            data-order-chat-input
-            placeholder={loc('اكتب رسالة…', 'Write a message…', 'نامەیەک بنووسە…')}
+            onVoice={(file) => {
+              sendFiles([{ file }], '');
+              sent();
+            }}
+            onEdit={presence.onEdit}
+            onStop={presence.onStop}
+            reply={reply}
+            editing={editing && { id: editing.id, text: editing.body ?? '', mayBeEmpty: editing.kind !== 'text' }}
+            onSaveEdit={(id, text) => {
+              const was = editing;
+              setEditing(null);
+              if (!was || text === (was.body ?? '')) return;
+              // Not taken: the corrected words come back to the box, unless it is in use again.
+              store.edit(id, text).catch((e) => refused(e, w.editClosed) || setEditing((now) => now ?? { ...was, body: text }));
+            }}
+            onCancel={() => {
+              if (editing) setEditing(null);
+              else setReply(null);
+            }}
+            onEditLast={() => {
+              const last = [...state.lines].reverse().find((m) => m.mine);
+              if (last?.can?.edit) setEditing(last);
+            }}
+            bar={
+              quoted && (
+                <div className="lvc-bar" style={{ padding: '0 0 8px' }} data-order-chat-bar={editing ? 'edit' : 'reply'}>
+                  <div className="lvc-quote">
+                    <b dir="auto">{editing ? w.editing : `${w.replyTo} ${quoted.mine ? w.you : customer}`}</b>
+                    <span dir="auto">{quoteText(quoted, w)}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="lvc-x"
+                    aria-label={editing ? w.cancelEdit : w.cancelReply}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => (editing ? setEditing(null) : setReply(null))}
+                  >
+                    <CloseIcon />
+                  </button>
+                </div>
+              )
+            }
           />
-          <button
-            type="submit"
-            disabled={!draft.trim() || sending}
-            data-order-chat-send
-            className="lv-button lv-button-primary w-11 shrink-0 px-0"
-            aria-label={loc('إرسال', 'Send', 'ناردن')}
-          >
-            {sending ? <Spinner size="sm" /> : <Send className="w-4 h-4" />}
-          </button>
-        </form>
-        )}
-      </div>
+        </>
       )}
+      {photo !== null && photos.length > 0 && (
+        <Suspense fallback={null}>
+          <PhotoViewer photos={photos} start={photo} onClose={() => setPhoto(null)} lang={lang} w={w} />
+        </Suspense>
+      )}
+      {confirmElement}
     </div>
   );
+}
+
+/** The order modal is the very colour of the customer's bubbles on /chats, so here they are a step darker than any surface. */
+const THEIRS = { '--lvc-them': 'color-mix(in oklab,var(--color-text-primary) 8%,var(--color-surface-raised))' } as React.CSSProperties;
+const anyFile = () => true;
+const HOOKS = {
+  input: { 'data-order-chat-input': '' },
+  send: { 'data-order-chat-send': '' },
+  attach: { 'data-order-chat-attach': '' },
+  file: { 'data-order-chat-file': '' },
+};
+
+/** True once `on` has lasted `ms`; false at once. */
+function useLate(on: boolean, ms: number): boolean {
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    if (!on) {
+      setLate(false);
+      return;
+    }
+    const t = setTimeout(() => setLate(true), ms);
+    return () => clearTimeout(t);
+  }, [on, ms]);
+  return on && late;
 }

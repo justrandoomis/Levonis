@@ -16,24 +16,20 @@
  * No stylesheet of its own: the public CSS is at its gate, so every class here
  * is one the site already ships, and the one entrance is a Web Animation.
  */
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type React from 'react';
-import { ArrowDown, Check, Clock, Paperclip, RefreshCw, Send, Trash2, X } from 'lucide-react';
+import { ArrowDown, Check, Clock, RefreshCw, Trash2 } from 'lucide-react';
 import { useLanguage } from '../../LanguageContext';
 import { useThreadScroll } from '../../lib/supportThread';
-import { useThreadDraft } from '../../lib/threadDraft';
 import { clockText, dayText, daysAgo, GROUP_MS } from '../../lib/chatThread';
 import type { DrawnLine } from '../../lib/useSupportThread';
 import { usePrefersReducedMotion } from '../../lib/motion';
-import { POINTER_FINE_QUERY, useMediaQuery } from '../../lib/useMediaQuery';
 import MessageMedia from '../adminSupport/MessageMedia';
-import { IconButton } from '../ui/Button';
+import ThreadComposer, { type ComposerHandle, type UseExtras } from './ThreadComposer';
 
 /** How long a send may take before anything is said about it. */
 const QUIET_MS = 1_000;
-/** The box grows to this, then scrolls inside itself. */
-const BOX_MAX_PX = 160;
-const FILES_MAX = 6;
+const HOOKS = { root: { 'data-support-thread-composer': '' }, input: { 'data-support-thread-input': '' }, send: { 'data-support-thread-send': '' } };
 
 const sameDay = (a: string, b: string) => daysAgo(a) === daysAgo(b);
 /** One writer, close in time: one group, one tail. */
@@ -137,199 +133,6 @@ const Line = memo(function Line({
   );
 });
 
-/** What a composer lends the quick-reply picker, which only the desk loads. */
-export interface ComposerExtras {
-  button: React.ReactNode;
-  panel: React.ReactNode;
-  onKeyDown: (e: React.KeyboardEvent) => boolean;
-  readSlash: (el: HTMLTextAreaElement) => void;
-  inputProps: React.TextareaHTMLAttributes<HTMLTextAreaElement>;
-}
-export type UseExtras = (o: {
-  value: string;
-  onChange: (next: string) => void;
-  inputRef: React.RefObject<HTMLTextAreaElement | null>;
-  customerText?: string | null;
-}) => ComposerExtras;
-const noExtras: UseExtras = () => ({ button: null, panel: null, onKeyDown: () => false, readSlash: () => undefined, inputProps: {} });
-
-function Composer({
-  userId,
-  threadKey,
-  placeholder,
-  onText,
-  onFiles,
-  dropped,
-  onDropTaken,
-  focusOnOpen,
-  customerText,
-  useExtras,
-  className,
-}: {
-  userId: string;
-  threadKey: string;
-  placeholder: string;
-  onText: (text: string) => void;
-  onFiles: (files: File[], caption: string) => void;
-  dropped: File[];
-  onDropTaken: () => void;
-  focusOnOpen: boolean;
-  customerText: string | null;
-  useExtras: UseExtras;
-  className: string;
-}) {
-  const { loc } = useLanguage();
-  const fine = useMediaQuery(POINTER_FINE_QUERY);
-  const [text, setText] = useThreadDraft(userId, threadKey);
-  const [files, setFiles] = useState<Array<{ file: File; url: string }>>([]);
-  const inputRef = useRef<HTMLTextAreaElement | null>(null);
-  const fileRef = useRef<HTMLInputElement | null>(null);
-  const extras = useExtras({ value: text, onChange: setText, inputRef, customerText });
-
-  const take = useCallback((list: Iterable<File>) => {
-    const picked = [...list].filter((f) => f.type.startsWith('image/') || f.type.startsWith('video/'));
-    if (picked.length) setFiles((prev) => [...prev, ...picked.map((file) => ({ file, url: URL.createObjectURL(file) }))].slice(0, FILES_MAX));
-    return picked.length > 0;
-  }, []);
-  useEffect(() => {
-    if (!dropped.length) return;
-    take(dropped);
-    onDropTaken();
-    inputRef.current?.focus();
-  }, [dropped, take, onDropTaken]);
-  const held = useRef(files);
-  held.current = files;
-  useEffect(() => () => held.current.forEach((f) => URL.revokeObjectURL(f.url)), []);
-
-  // As tall as what is written, to a limit. No animation: it would cost a layout on every frame.
-  useLayoutEffect(() => {
-    const el = inputRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(BOX_MAX_PX, el.scrollHeight + 2)}px`;
-    el.style.overflowY = el.scrollHeight > BOX_MAX_PX ? 'auto' : 'hidden';
-  }, [text]);
-  useEffect(() => {
-    // Never under a thumb: opening a thread must not raise the keyboard.
-    if (focusOnOpen && fine) inputRef.current?.focus({ preventScroll: true });
-  }, [focusOnOpen, fine]);
-
-  const ready = text.trim().length > 0 || files.length > 0;
-  const submit = () => {
-    if (!ready) return;
-    const body = text.trim();
-    if (files.length) {
-      onFiles(files.map((f) => f.file), body);
-      files.forEach((f) => URL.revokeObjectURL(f.url));
-      setFiles([]);
-    } else onText(body);
-    setText('');
-    inputRef.current?.focus({ preventScroll: true });
-  };
-
-  return (
-    <div className={className} data-support-thread-composer>
-      <div className="relative mx-auto max-w-3xl">
-        {extras.panel}
-        {files.length > 0 && (
-          <ul className="mb-2 flex flex-wrap gap-2" data-composer-tray aria-label={loc('المرفقات', 'Attachments', 'هاوپێچەکان')}>
-            {files.map((f) => (
-              <li key={f.url} className="relative">
-                {f.file.type.startsWith('video/') ? (
-                  <video src={f.url} muted playsInline preload="metadata" className="h-16 w-16 rounded-lg bg-black object-cover" />
-                ) : (
-                  <span className="block h-16 w-16 rounded-lg bg-surface-raised" style={{ backgroundImage: `url("${f.url}")`, backgroundSize: 'cover', backgroundPosition: 'center' }} role="img" aria-label={f.file.name} />
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    URL.revokeObjectURL(f.url);
-                    setFiles((prev) => prev.filter((x) => x !== f));
-                  }}
-                  aria-label={loc('إزالة المرفق', 'Remove attachment', 'لابردنی هاوپێچ')}
-                  className="lv-button lv-button-secondary absolute -top-2 -end-2 min-h-7 w-7 rounded-full px-0"
-                >
-                  <X className="h-3.5 w-3.5" aria-hidden />
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-        <form
-          className="flex items-end gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            submit();
-          }}
-        >
-          <input
-            ref={fileRef}
-            type="file"
-            accept="image/*,video/*"
-            multiple
-            className="hidden"
-            onChange={(e) => {
-              const list = [...(e.target.files ?? [])];
-              // Cleared before anything else: the same file picked twice fires no `change`.
-              e.target.value = '';
-              take(list);
-            }}
-          />
-          <IconButton
-            type="button"
-            variant="ghost"
-            onClick={() => fileRef.current?.click()}
-            label={loc('إرفاق صورة أو فيديو', 'Attach a photo or video', 'هاوپێچکردنی وێنە یان ڤیدیۆ')}
-            title={loc('إرفاق صورة أو فيديو', 'Attach a photo or video', 'هاوپێچکردنی وێنە یان ڤیدیۆ')}
-            icon={<Paperclip className="h-4 w-4" aria-hidden />}
-          />
-          {extras.button}
-          <textarea
-            ref={inputRef}
-            rows={1}
-            // Empty, the placeholder reads in the page's direction; written, the words decide.
-            dir={text ? 'auto' : undefined}
-            className="lv-input min-h-11 min-w-0 flex-1 resize-none py-2.5 text-base"
-            value={text}
-            onChange={(e) => {
-              setText(e.target.value);
-              extras.readSlash(e.target);
-            }}
-            onSelect={(e) => extras.readSlash(e.currentTarget)}
-            onKeyDown={(e) => {
-              if (extras.onKeyDown(e)) return;
-              // An input method is still choosing a word: Enter belongs to it.
-              if (e.key !== 'Enter' || e.shiftKey || !fine || e.nativeEvent.isComposing) return;
-              e.preventDefault();
-              submit();
-            }}
-            onPaste={(e) => {
-              // Words pasted beside a picture keep going into the box.
-              if (take([...e.clipboardData.files]) && !e.clipboardData.getData('text/plain')) e.preventDefault();
-            }}
-            maxLength={4000}
-            placeholder={files.length ? loc('أضف تعليقًا', 'Add a caption', 'سەردێڕێک زیاد بکە') : placeholder}
-            aria-label={placeholder}
-            data-support-thread-input
-            {...extras.inputProps}
-          />
-          <button
-            type="submit"
-            disabled={!ready}
-            // The press does not take the focus from the box, so a phone keeps its keyboard.
-            onMouseDown={(e) => e.preventDefault()}
-            data-support-thread-send
-            aria-label={loc('إرسال', 'Send', 'ناردن')}
-            className="lv-button lv-button-primary w-11 shrink-0 px-0"
-          >
-            <Send className="h-4 w-4 rtl:-scale-x-100" aria-hidden />
-          </button>
-        </form>
-      </div>
-    </div>
-  );
-}
-
 export interface SupportThreadProps {
   userId: string;
   /** `ticket:<id>` — the draft's name, and what «another thread» means to the scroll. */
@@ -365,7 +168,7 @@ export default function SupportThread({
   onDiscard,
   header,
   focusOnOpen = false,
-  useExtras = noExtras,
+  useExtras,
   listClassName = 'p-3',
   composerClassName = 'border-t border-border-subtle p-2',
 }: SupportThreadProps) {
@@ -373,8 +176,7 @@ export default function SupportThread({
   const listRef = useRef<HTMLDivElement | null>(null);
   const { away, missed, toEnd } = useThreadScroll(listRef, threadKey, lines.length, false);
   const [over, setOver] = useState(false);
-  const [dropped, setDropped] = useState<File[]>([]);
-  const dropTaken = useCallback(() => setDropped([]), []);
+  const composer = useRef<ComposerHandle | null>(null);
 
   /** History never animates: only what was not there when the thread opened. */
   const opened = useRef<Set<string> | null>(null);
@@ -401,7 +203,7 @@ export default function SupportThread({
         if (!e.dataTransfer.files.length) return;
         e.preventDefault();
         setOver(false);
-        setDropped([...e.dataTransfer.files]);
+        composer.current?.add([...e.dataTransfer.files]);
       }}
     >
       <div className="relative flex min-h-0 flex-1 flex-col">
@@ -456,25 +258,23 @@ export default function SupportThread({
       <p className="sr-only" role="status" aria-live="polite">
         {arrived}
       </p>
-      <Composer
+      <ThreadComposer
+        ref={composer}
         userId={userId}
         threadKey={threadKey}
         placeholder={placeholder}
-        onText={(t) => {
+        attachLabel={loc('إرفاق صورة أو فيديو', 'Attach a photo or video', 'هاوپێچکردنی وێنە یان ڤیدیۆ')}
+        onSend={(text, files) => {
           // My own line is always followed, wherever I had scrolled.
           toEnd();
-          onText(t);
+          if (files.length) onFiles(files.map((f) => f.file), text);
+          else onText(text);
         }}
-        onFiles={(files, caption) => {
-          toEnd();
-          onFiles(files, caption);
-        }}
-        dropped={dropped}
-        onDropTaken={dropTaken}
         focusOnOpen={focusOnOpen}
         customerText={customer}
         useExtras={useExtras}
         className={`shrink-0 ${composerClassName}`}
+        hooks={HOOKS}
       />
     </div>
   );

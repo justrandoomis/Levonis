@@ -264,7 +264,7 @@ export default function MessagesDesk() {
       {/* The panel is `h-full` inside its parent; this box is the parent,
           and it is what bounds the list so the composer stays on screen. */}
       <div className="lv-surface min-h-0 flex-1 overflow-hidden">
-        <OrderChatPanel key={open.order_id} orderId={open.order_id} active customerId={open.customer.id} focusOnOpen={wide} onRead={onRead} />
+        <OrderChatPanel key={open.order_id} orderId={open.order_id} active customerId={open.customer.id} customerName={nameOf(open)} focusOnOpen={wide} onRead={onRead} />
       </div>
     </div>
   );

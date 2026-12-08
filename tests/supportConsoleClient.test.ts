@@ -114,7 +114,7 @@ const TAB = 'src/components/support/TicketsTab.tsx';
 test('THREAD — one conversation view for the customer and the desk, its composer pinned under a bounded, scrolling list', () => {
   const t = code(THREAD);
   const list = t.indexOf('data-support-thread-messages');
-  const composer = t.lastIndexOf('<Composer');
+  const composer = t.lastIndexOf('<ThreadComposer');
   assert.ok(list > 0 && composer > list, 'the composer comes after the list, not inside it');
   assert.match(t, /ref=\{listRef\} className=\{`min-h-0 flex-1 overflow-y-auto/);
   assert.match(t, /className=\{`shrink-0 \$\{composerClassName\}`\}/);
@@ -228,12 +228,14 @@ test('BELL — a row with nowhere to go opens in place instead of closing the pa
 
 test('«الرسائل» — the open order thread refreshes itself silently, merged by id (OrderChatPanel)', () => {
   const p = code('src/components/adminOrders/OrderChatPanel.tsx');
-  assert.match(
-    p,
-    /return pollWhileVisible\(\(\) => \{\s*api\s*\.get<\{ messages: ChatMessage\[\] \}>\(`\/api\/chats\/\$\{chatId\}\/messages`, \{ mascot: 'silent' \}\)\s*\.then\(\(d\) => setMessages\(\(prev\) => mergeThread\(prev, d\.messages \|\| \[\]\)\)\)/
-  );
-  assert.match(p, /if \(!active \|\| !chatId \|\| error != null\) return;/, 'only while shown, and not over an error');
-  assert.match(p, /\}, \[active, chatId, error\]\);/);
+  // Live events, and the same question on a timer without them; the store merges by id (tests/chatThreadStore.test.ts).
+  assert.match(p, /useLiveEvents\(\(e\) => \{[\s\S]{0,260}store\.onEvent\(e, uid\);\s*\}, active\);/, 'only while shown');
+  assert.match(p, /useLiveSync\([\s\S]{0,260}store\.sync\(\)[\s\S]{0,260}\{ enabled: active, pollMs: POLL_MS \}/);
+  assert.match(code('src/lib/chatRuntime.ts'), /get: \(path\) => api\.get\(path, \{ mascot: 'silent' \}\)/);
+  // Every send has its name, so a retry is never stored twice.
+  assert.match(p, /outbox\.text\(chatId, newClientId\(\), text, reply\)/);
+  assert.match(p, /clientId: newClientId\(\), file: f\.file/);
+  assert.doesNotMatch(p, /api\.post<[^>]*>\(`\/api\/chats\/\$\{chatId\}\/messages`/);
   // The console mounts that same panel for the open thread.
   assert.match(code('src/components/adminSupport/MessagesDesk.tsx'), /<OrderChatPanel key=\{open\.order_id\} orderId=\{open\.order_id\} active /);
 });
