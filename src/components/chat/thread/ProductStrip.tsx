@@ -21,24 +21,25 @@ export default function ProductStrip({ chatId, productId, lang, w, onSend, onClo
   const [product, setProduct] = useState<PickerProduct | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    let alive = true;
+    const left = new AbortController();
     setProduct(null);
     const find = async () => {
       let cursor: string | null = null;
-      for (let page = 0; page < PAGES && alive; page++) {
+      for (let page = 0; page < PAGES; page++) {
         const r: { products: PickerProduct[]; next_cursor: string | null } = await api.get(
           `/api/chats/${encodeURIComponent(chatId)}/products?limit=40${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
-          { mascot: 'silent' }
+          { mascot: 'silent', signal: left.signal }
         );
         const found = r.products.find((x) => x.id === productId);
-        if (found && alive) setProduct(found);
+        if (left.signal.aborted) return;
+        if (found) setProduct(found);
         if (found || !r.next_cursor) return;
         cursor = r.next_cursor;
       }
     };
     // Not this store's, hidden since, or not reachable: the conversation is there either way.
     find().catch(() => {});
-    return () => { alive = false; };
+    return () => left.abort();
   }, [chatId, productId]);
 
   if (!product) return null;

@@ -49,6 +49,8 @@ export interface MessageRowProps {
   open: boolean;
   tab: boolean;
   name: string;
+  /** Who wrote the line this one quotes, when more than «me or them» is known. */
+  quoteName?: string;
   avatar: string | null;
   lang: string;
   w: ChatWords;
@@ -110,7 +112,7 @@ export function quoteText(q: { kind: string; body: string | null; deleted?: bool
 function Quote({ q, name, w, onJump }: { q: ReplyPreview; name: string; w: ChatWords; onJump: (id: string) => void }) {
   return (
     <button type="button" className="lvc-quote" onClick={() => onJump(q.id)}>
-      <b dir="auto">{q.mine ? w.you : name}</b>
+      <b dir="auto">{name}</b>
       <span dir="auto">{quoteText(q, w)}</span>
     </button>
   );
@@ -202,7 +204,7 @@ function MessageRow(p: MessageRowProps) {
   }
 
   const meta = (className = '') => <Meta line={line} out={out} seen={p.seen} lang={lang} w={w} className={className} />;
-  const quote = line.reply_to && !line.deleted ? <Quote q={line.reply_to} name={name} w={w} onJump={actions.jump} /> : null;
+  const quote = line.reply_to && !line.deleted ? <Quote q={line.reply_to} name={p.quoteName || (line.reply_to.mine ? w.you : name)} w={w} onJump={actions.jump} /> : null;
   const big = !quote && !line.card && !line.link && line.kind === 'text' && !line.deleted ? emojiOnly(line.body) : 0;
   const busy = !!out && out.kind !== 'text' && out.state !== 'failed' && !out.fileKey;
   const ring = busy ? <Ring share={out.progress} label={w.cancel} onCancel={() => actions.remove(out.clientId)} /> : null;

@@ -13,7 +13,7 @@
  * visible and has the focus (src/lib/chatThread.ts `newestSeen`).
  */
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { buildRows, dayText, newestEvents, newestSeen, unseenCount, type ChatLine, type Row } from '../../../lib/chatThread';
+import { buildRows, dayText, markBlocks, newestEvents, newestSeen, unseenCount, type ChatLine, type Row } from '../../../lib/chatThread';
 import type { OutEntry } from '../../../lib/chatOutbox';
 import type { ThreadState, ThreadStore } from '../../../lib/chatThreadStore';
 import { DownIcon } from './icons';
@@ -31,7 +31,20 @@ const AHEAD = 750;
 const FLASH_MS = 1500;
 
 type LineRow = Extract<Row, { type: 'line' }>;
-interface Day { key: string; at: string; rows: Array<LineRow | Extract<Row, { type: 'new' }>> }
+type InBlock = LineRow | Extract<Row, { type: 'new' }>;
+interface Day { key: string; at: string; blocks: Array<{ key: string; rows: InBlock[] }> }
+
+const blockOf = (el: HTMLElement): HTMLElement => el.parentElement!;
+/** Where a line is in the list. Its block is what it is measured from. */
+const topOf = (el: HTMLElement): number => blockOf(el).offsetTop + el.offsetTop;
+/** A line's bottom edge, for a comparison with `y`: the block answers for all its lines unless `y` is inside it, so a skipped block is never laid out to be measured. */
+function bottomOf(el: HTMLElement, y: number): number {
+  const block = blockOf(el);
+  const top = block.offsetTop;
+  if (top > y) return Infinity;
+  const end = top + block.offsetHeight;
+  return end <= y ? end : top + el.offsetTop + el.offsetHeight;
+}
 
 /** An unconfirmed line as a line of the thread. Never before the last stored one, whatever the phone's clock says. */
 const asLines = new WeakMap<OutEntry, ChatLine>();
@@ -54,6 +67,8 @@ export interface ThreadListProps {
   /** Counts my sends: each one takes the list to the bottom. */
   sends: number;
   name: string;
+  /** The name of one writer, where a side has several people; it names the quoted line too. */
+  nameOf?: (senderId: string) => string | null | undefined;
   avatar: string | null;
   lang: string;
   w: ChatWords;
@@ -73,6 +88,7 @@ function ThreadList(p: ThreadListProps) {
   const inner = useRef<HTMLDivElement>(null);
   const pos = useRef({ stick: true, down: false, landed: false, touched: false, sends: p.sends, anchor: null as { key: string; y: number } | null });
   const els = useRef<HTMLElement[]>([]);
+  const sections = useRef<HTMLElement[]>([]);
   const [away, setAway] = useState(false);
   const [near, setNear] = useState(true);
   const [menu, setMenu] = useState<{ key: string; touch: boolean } | null>(null);
@@ -88,11 +104,24 @@ function ThreadList(p: ThreadListProps) {
   }, [state.lines, out, uid]);
   const outOf = useMemo(() => new Map(out.map((e) => [e.clientId, e])), [out]);
   const rows = useMemo(() => buildRows(all, state.divider), [all, state.divider]);
+  const starts = useRef(new Set<string>());
   const days = useMemo(() => {
+    markBlocks(rows.flatMap((r) => (r.type === 'line' ? [r.key] : [])), starts.current);
     const found: Day[] = [];
+    let held: InBlock[] | null = [];
     for (const r of rows) {
-      if (r.type === 'day') found.push({ key: r.key, at: r.at, rows: [] });
-      else found[found.length - 1]?.rows.push(r);
+      if (r.type === 'day') {
+        found.push({ key: r.key, at: r.at, blocks: [] });
+        held = [];
+        continue;
+      }
+      const blocks = found[found.length - 1].blocks;
+      // The divider joins the lines before it, or those after it at the top of a day: its coming and going moves no line.
+      if (r.type === 'new') (held ?? blocks[blocks.length - 1].rows).push(r);
+      else if (held || starts.current.has(r.key)) {
+        blocks.push({ key: r.key, rows: [...(held ?? []), r] });
+        held = null;
+      } else blocks[blocks.length - 1].rows.push(r);
     }
     return found;
   }, [rows]);
@@ -121,7 +150,7 @@ function ThreadList(p: ThreadListProps) {
     const el = list.current;
     const s = store.get();
     if (!el || !s.fresh || !pos.current.landed || document.hidden || !document.hasFocus()) return;
-    const at = newestSeen(s.lines, (i) => (els.current[i] ? els.current[i].offsetTop + els.current[i].offsetHeight : Infinity), el.scrollTop + el.clientHeight);
+    const at = newestSeen(s.lines, (i) => (els.current[i] ? bottomOf(els.current[i], el.scrollTop + el.clientHeight + 1) : Infinity), el.scrollTop + el.clientHeight);
     if (at) store.seen(at);
   }, [store]);
 
@@ -132,22 +161,25 @@ function ThreadList(p: ThreadListProps) {
     setAway(left > AWAY);
     setNear(left <= NEAR);
     const top = el.scrollTop;
-    for (const s of Array.from(inner.current?.querySelectorAll<HTMLElement>('[data-day]') ?? [])) {
-      (s.firstElementChild as HTMLElement).toggleAttribute('data-stuck', s.offsetTop < top - 1);
-    }
+    // Everything is measured before anything is changed: a change in between would cost a layout for each day.
+    const stuck = sections.current.map((s) => s.offsetTop < top - 1);
     // The line at the top of the view, and how far from the top it is.
     let lo = 0;
     let hi = els.current.length - 1;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
-      if (els.current[mid].offsetTop + els.current[mid].offsetHeight > top) hi = mid;
+      if (bottomOf(els.current[mid], top) > top) hi = mid;
       else lo = mid + 1;
     }
     const a = els.current[lo];
-    pos.current.anchor = a ? { key: a.dataset.line!, y: a.offsetTop - top } : null;
+    pos.current.anchor = a ? { key: a.dataset.line!, y: topOf(a) - top } : null;
     const s = store.get();
     if (top < AHEAD && pos.current.landed && s.hasOlder && !s.loadingOlder && !s.olderFailed) void store.loadOlder();
     read();
+    sections.current.forEach((d, i) => {
+      const head = d.firstElementChild as HTMLElement;
+      if (head.hasAttribute('data-stuck') !== stuck[i]) head.toggleAttribute('data-stuck', stuck[i]);
+    });
   }, [read, store]);
 
   const settle = useCallback(() => {
@@ -161,7 +193,8 @@ function ThreadList(p: ThreadListProps) {
         v.stick = !mark;
         v.anchor = null;
         if (mark) {
-          el.scrollTop = mark.offsetTop - 10;
+          // Under the day's label, which is pinned inside the list's padding.
+          el.scrollTop = topOf(mark) - (sections.current[0].firstElementChild as HTMLElement).offsetHeight - parseFloat(getComputedStyle(el).paddingTop);
           v.stick = el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR;
           look();
           return;
@@ -172,13 +205,13 @@ function ThreadList(p: ThreadListProps) {
     if (want) {
       jumping.current = null;
       v.stick = false;
-      el.scrollTop = want.offsetTop - Math.max(40, (el.clientHeight - want.offsetHeight) / 2);
+      el.scrollTop = topOf(want) - Math.max(40, (el.clientHeight - want.offsetHeight) / 2);
     } else if (v.stick) {
       el.scrollTop = el.scrollHeight;
     } else if (v.anchor) {
       const a = els.current.find((x) => x.dataset.line === v.anchor!.key);
       if (a) {
-        const by = a.offsetTop - el.scrollTop - v.anchor.y;
+        const by = topOf(a) - el.scrollTop - v.anchor.y;
         if (Math.abs(by) >= 1) el.scrollTop += by;
       }
     }
@@ -187,6 +220,7 @@ function ThreadList(p: ThreadListProps) {
 
   useLayoutEffect(() => {
     els.current = Array.from(inner.current?.querySelectorAll<HTMLElement>('[data-line]') ?? []);
+    sections.current = Array.from(inner.current?.querySelectorAll<HTMLElement>('[data-day]') ?? []);
     if (p.sends !== pos.current.sends) {
       pos.current.sends = p.sends;
       pos.current.stick = true;
@@ -207,11 +241,11 @@ function ThreadList(p: ThreadListProps) {
     };
   }, [settle, read]);
 
-  // Lines far from the reader cost nothing to keep: once its real height is known to the browser, a row out
+  // Lines far from the reader cost nothing to keep: once its real height is known to the browser, a block out
   // of view is skipped whole. Before that its height would be a guess, and the list would move under the reader.
   useEffect(() => {
     const t = setTimeout(() => {
-      for (const el of els.current.slice(0, -40)) if (!el.hasAttribute('data-skip')) el.setAttribute('data-skip', '');
+      for (const el of new Set(els.current.slice(0, -40).map(blockOf))) if (!el.hasAttribute('data-skip')) el.setAttribute('data-skip', '');
     }, 400);
     return () => clearTimeout(t);
   }, [rows]);
@@ -342,6 +376,10 @@ function ThreadList(p: ThreadListProps) {
 
   const seenAt = state.othersReadAt ?? '';
   const menuLine = menu ? lineOf.current(menu.key) ?? null : null;
+  const quoteName = (q: ChatLine['reply_to']): string | undefined => {
+    if (!q?.sender_id) return undefined;
+    return q.sender_id === uid ? w.you : p.nameOf?.(q.sender_id) || undefined;
+  };
   const draw = (r: LineRow) => (
     <MessageRow
       key={r.key}
@@ -357,6 +395,7 @@ function ThreadList(p: ThreadListProps) {
       open={menu?.key === r.key}
       tab={tabKey === r.key}
       name={name}
+      quoteName={quoteName(r.line.reply_to)}
       avatar={avatar}
       lang={lang}
       w={w}
@@ -398,7 +437,7 @@ function ThreadList(p: ThreadListProps) {
           {days.map((d) => (
             <section key={d.key} data-day>
               <div className="lvc-day"><span>{dayText(d.at, lang)}</span></div>
-              {d.rows.map((r) => (r.type === 'new' ? <div key="new" className="lvc-new" data-new role="separator" aria-label={w.newMessages}><span>{w.newMessages}</span></div> : draw(r)))}
+              {d.blocks.map((b) => <div key={b.key} className="lvc-block">{b.rows.map((r) => (r.type === 'new' ? <div key="new" className="lvc-new" data-new role="separator" aria-label={w.newMessages}><span>{w.newMessages}</span></div> : draw(r)))}</div>)}
             </section>
           ))}
           {p.tail}

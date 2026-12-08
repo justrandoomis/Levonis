@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { emojiOnly, parseText, safeHref } from '../src/lib/chatText';
 import { foldLines, mergeNewestPage } from '../src/lib/chatPaging';
-import { buildRows, clockText, dayText, firstUnread, listTime, newestEvents, newestSeen, unseenCount, type ChatLine, type Row } from '../src/lib/chatThread';
+import { buildRows, clockText, dayText, firstUnread, listTime, markBlocks, newestEvents, newestSeen, unseenCount, type ChatLine, type Row } from '../src/lib/chatThread';
 
 const kinds = (s: string) => parseText(s).filter((p) => p.t !== 'text');
 
@@ -129,4 +129,25 @@ test('times and days: Latin digits everywhere, Sorani never in Arabic', () => {
   assert.match(dayText(at(-400), 'en', T0), /2025/);
   assert.equal(listTime(at(-1), 'en', T0), 'Yesterday');
   assert.equal(listTime(null, 'en', T0), '');
+});
+
+test('a line never changes blocks: pages above start their own, and the last one grows until it is full', () => {
+  const starts = new Set<string>();
+  const keys = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => `m${from + i}`);
+  const blocks = (all: string[]) => {
+    markBlocks(all, starts);
+    let at = '';
+    return new Map(all.map((k) => [k, (at = starts.has(k) ? k : at)]));
+  };
+  let shown = keys(100, 140);
+  let before = blocks(shown);
+  assert.equal(new Set(before.values()).size, 1);
+  for (const next of [keys(100, 141), keys(60, 141), keys(60, 185), keys(20, 190), keys(0, 260)]) {
+    const after = blocks(next);
+    for (const [k, b] of before) assert.equal(after.get(k), b, `${k} moved`);
+    before = after;
+    shown = next;
+  }
+  const sizes = [...new Set(before.values())].map((b) => shown.filter((k) => before.get(k) === b).length);
+  assert.ok(Math.max(...sizes) <= 40, sizes.join());
 });

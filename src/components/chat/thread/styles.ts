@@ -9,9 +9,9 @@
 export const CHAT_CSS = `
 .lvc{--lvc-me:color-mix(in oklab,var(--color-gold) 20%,var(--color-surface-raised));--lvc-them:var(--color-surface-raised);--lvc-r:18px;--lvc-s:6px;position:relative}
 .lvc>header [data-chat-context]{line-height:1.5}
-@media(max-width:639px){.lvc>.lv-character-header{grid-template-columns:minmax(0,1fr) var(--lv-header-hit) auto}}
+@media(max-width:639px){.lvc>.lv-character-header{grid-template-columns:minmax(0,1fr) var(--lv-header-hit) auto;column-gap:12px}}
 .lvc-stage{position:relative;display:flex;flex-direction:column}
-.lvc-list{position:relative;overflow-anchor:none;-webkit-overflow-scrolling:touch;padding:12px 10px 10px}
+.lvc-list{position:relative;scroll-padding-top:56px;overflow-anchor:none;-webkit-overflow-scrolling:touch;padding:12px 10px 10px}
 .lvc-in{min-height:calc(100% + 1px);display:flex;flex-direction:column;justify-content:flex-end}
 .lvc-top{display:flex;justify-content:center;min-height:44px;align-items:center}
 .lvc-day{position:sticky;top:0;z-index:2;display:flex;justify-content:center;padding:8px 0;pointer-events:none;transition:opacity .3s}
@@ -21,9 +21,9 @@ export const CHAT_CSS = `
 .lvc-new{display:flex;align-items:center;gap:10px;margin:12px 0 8px}
 .lvc-new:before,.lvc-new:after{content:"";flex:1;height:1px;background:color-mix(in oklab,var(--color-gold) 40%,transparent)}
 .lvc-new span{color:var(--color-gold)}
-.lvc-row{position:relative;display:flex;align-items:flex-end;gap:6px;padding:2px 4px;contain-intrinsic-size:auto 52px}
-.lvc-row[data-skip]{content-visibility:auto}
-.lvc-row[data-skip]:focus-within,.lvc-row[data-flash]{content-visibility:visible}
+.lvc-row{position:relative;display:flex;align-items:flex-end;gap:6px;padding:2px 4px}
+.lvc-block{position:relative;margin-inline:-10px;padding-inline:10px;contain-intrinsic-size:auto 2000px}
+.lvc-block[data-skip]{content-visibility:auto}
 .lvc-row[data-first]{padding-top:10px}
 .lvc-row[data-mine]{justify-content:flex-end}
 .lvc-row[data-sys]{justify-content:center;padding:8px 0 4px}

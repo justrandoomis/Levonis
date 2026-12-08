@@ -10,6 +10,8 @@ import { CKB_MONTHS } from '../components/orders/format';
 
 export interface ReplyPreview {
   id: string;
+  /** Who wrote the quoted line; absent from a server before it was added. */
+  sender_id?: string;
   mine: boolean;
   kind: string;
   body: string;
@@ -129,6 +131,27 @@ export function newestEvents(lines: ChatLine[]): Set<string> {
     out.add(m.id);
   }
   return out;
+}
+
+/**
+ * WHERE THE BLOCKS OF LINES BEGIN. The browser skips a block that is out of
+ * view as one thing, which is what keeps a thread of a thousand lines light:
+ * skipped one by one, watching them costs more than drawing them. A line never
+ * changes blocks, because that would build it anew under the reader. So each
+ * page that arrives above starts a block, the last block grows until it is
+ * full, and `starts` remembers.
+ */
+export function markBlocks(keys: string[], starts: Set<string>, size = 40): void {
+  if (keys.length) starts.add(keys[0]);
+  let n = 0;
+  for (const key of keys) {
+    if (starts.has(key)) n = 0;
+    if (n === size) {
+      starts.add(key);
+      n = 0;
+    }
+    n++;
+  }
 }
 
 /**
