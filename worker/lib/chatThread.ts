@@ -117,6 +117,19 @@ export const seenAtSql = (chat: string, reader: string): string =>
                         WHERE sc.id = p.chat_id AND so.merchant_id IS NULL AND so.user_id NOT IN (${reader}, p.user_id)))`;
 
 /**
+ * DOES A MEMBERSHIP ROW STILL COUNT? — as SQL, beside every read of
+ * `chat_participants` that lets somebody in or tells them something. Staff join
+ * the SHOP's own order threads by opening them, and the row outlives the role:
+ * there, only the order's customer and whoever is an admin TODAY are in the
+ * thread. No row is deleted, so a role given back opens them again. Every other
+ * thread goes by the row alone.
+ */
+export const inThreadSql = (chat: string, user: string): string =>
+  `NOT EXISTS (SELECT 1 FROM chats ic JOIN orders io ON io.id = ic.order_id
+                WHERE ic.id = ${chat} AND io.merchant_id IS NULL AND io.user_id IS NOT ${user}
+                  AND NOT EXISTS (SELECT 1 FROM users iu WHERE iu.id = ${user} AND iu.role = 'admin'))`;
+
+/**
  * A GENERAL thread across a block (0154), either way, as SQL over a `chats`
  * alias. Nothing is sent in it, and neither side learns when the other reads.
  */
@@ -175,7 +188,7 @@ export function doorStatement(db: D1Database, chatId: string, userId: string): D
               om.user_id AS o_seller_id, os.id AS o_store_id,
               ${blockedThreadSql('ch', '?2')} AS blocked
          FROM chats ch
-         LEFT JOIN chat_participants me ON me.chat_id = ch.id AND me.user_id = ?2
+         LEFT JOIN chat_participants me ON me.chat_id = ch.id AND me.user_id = ?2 AND ${inThreadSql('ch.id', '?2')}
          LEFT JOIN merchant_stores s ON s.id = ch.store_id AND ch.context_type IN ('store', 'store_order', 'request')
          LEFT JOIN orders o ON o.id = ch.order_id
          LEFT JOIN community_merchants om ON om.id = o.merchant_id
@@ -235,7 +248,7 @@ async function doorPiecemeal(db: D1Database, chatId: string, userId: string): Pr
       throw e;
     });
   const me = await db
-    .prepare('SELECT * FROM chat_participants WHERE chat_id = ? AND user_id = ?')
+    .prepare(`SELECT * FROM chat_participants WHERE chat_id = ?1 AND user_id = ?2 AND ${inThreadSql('?1', '?2')}`)
     .bind(chatId, userId)
     .first<{ last_read_at?: string | null }>();
   if (!me) return { ...NO_DOOR, storeOrder: await storeOrderThread(db, chatId) };

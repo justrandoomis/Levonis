@@ -15,6 +15,7 @@ function setup(user: string | null = 'me', role = 'customer') {
     -- The write door also asks whether this is a store order's thread (review S3); 'c' is not.
     CREATE TABLE chats(id TEXT PRIMARY KEY,order_id TEXT); INSERT INTO chats VALUES ('c',NULL);
     CREATE TABLE orders(id TEXT PRIMARY KEY,user_id TEXT,merchant_id TEXT);
+    CREATE TABLE users(id TEXT PRIMARY KEY,role TEXT);
     CREATE TABLE community_merchants(id TEXT PRIMARY KEY,user_id TEXT);`);
   raw.exec(readFileSync(new URL('../migrations/0071_chat_typing_presence.sql',import.meta.url),'utf8'));
   const app=new Hono<AppContext>();

@@ -17,6 +17,7 @@ import { CHAT_CLOSE_RENEW, type ChatLiveEvent } from '../../packages/contracts/s
 import type { AppContext, Env } from './types';
 import type { KickOrder } from './chatHub';
 import { connectToHub } from './chatHub';
+import { inThreadSql } from './chatThread';
 import { waitUntilFrom } from './eventBus';
 import { adminAllowedOn } from './hosts';
 import { HttpError, requestHost, socketOriginAllowed, unauthorized } from './http';
@@ -82,7 +83,7 @@ export async function threadAudience(db: D1Database, chatId: string): Promise<Th
          FROM chat_participants p
          JOIN chats ch ON ch.id = p.chat_id
          LEFT JOIN orders o ON o.id = ch.order_id
-        WHERE p.chat_id = ?`
+        WHERE p.chat_id = ? AND ${inThreadSql('p.chat_id', 'p.user_id')}`
     )
     .bind(chatId)
     .all<{ user_id: string; desk_customer: string | null }>();

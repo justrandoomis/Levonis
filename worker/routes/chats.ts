@@ -12,7 +12,7 @@ import { notify, notifyGrouped, peopleAr, stampGroupedCkb } from '../lib/notific
 import { newMessageNotice, notifyMerchant } from '../lib/merchantNotify';
 import { linkSnapshot, resolveLinkCard } from '../lib/linkCards';
 import { announceCustomerChatMessage } from './adminChats';
-import { blockedThreadSql, readDoor, readDoorWith, seenAtSql, storeOrderThread, threadRole, writeRefusal, type StoreThread, type ThreadDoor } from '../lib/chatThread';
+import { blockedThreadSql, inThreadSql, readDoor, readDoorWith, seenAtSql, storeOrderThread, threadRole, writeRefusal, type StoreThread, type ThreadDoor } from '../lib/chatThread';
 import {
   answerable,
   chatAttachmentKind,
@@ -84,7 +84,7 @@ chatRoutes.get('/live', (c) => openLiveSocket(c, 'me'));
 
 async function assertParticipant(db: D1Database, chatId: string, userId: string): Promise<void> {
   const row = await db
-    .prepare('SELECT 1 AS x FROM chat_participants WHERE chat_id = ? AND user_id = ?')
+    .prepare(`SELECT 1 AS x FROM chat_participants WHERE chat_id = ?1 AND user_id = ?2 AND ${inThreadSql('?1', '?2')}`)
     .bind(chatId, userId)
     .first();
   if (!row) throw forbidden('You are not part of this conversation');
@@ -330,7 +330,7 @@ function chatListSql(schema: 'full' | 'no-unsend' | 'oldest'): string {
                 ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS last_row
          FROM chat_participants cp
          JOIN chats ch ON ch.id = cp.chat_id
-        WHERE cp.user_id = ?1
+        WHERE cp.user_id = ?1 AND ${inThreadSql('cp.chat_id', '?1')}
       -- A general thread with someone this reader BLOCKED leaves their inbox
       -- (0154); the other side's list is not consulted, so nothing there says
       -- a block happened. Order and store threads stay whatever the pair did.
@@ -375,7 +375,8 @@ function chatListSql(schema: 'full' | 'no-unsend' | 'oldest'): string {
        LEFT JOIN chat_messages lm ON lm.rowid = shown.last_row
        LEFT JOIN merchant_stores s ON s.id = ch.store_id AND ch.context_type IN ('store','store_order','request')
        LEFT JOIN users u ON u.id = (SELECT p2.user_id FROM chat_participants p2
-                                     WHERE p2.chat_id = ch.id AND p2.user_id <> ?1 LIMIT 1)
+                                     WHERE p2.chat_id = ch.id AND p2.user_id <> ?1
+                                       AND ${inThreadSql('p2.chat_id', 'p2.user_id')} LIMIT 1)
       ORDER BY shown.last_at DESC NULLS LAST`;
 }
 
@@ -794,7 +795,7 @@ chatRoutes.get('/:id', async (c) => {
   } else if (!thread) {
     const u = await c.env.DB.prepare(
       `SELECT u.name, u.username FROM chat_participants p JOIN users u ON u.id = p.user_id
-        WHERE p.chat_id = ? AND p.user_id <> ? LIMIT 1`
+        WHERE p.chat_id = ? AND p.user_id <> ? AND ${inThreadSql('p.chat_id', 'p.user_id')} LIMIT 1`
     )
       .bind(chatId, user.id)
       .first<{ name: string | null; username: string | null }>();
@@ -931,7 +932,8 @@ chatRoutes.post('/:id/typing', async (c) => {
  *
  * ONE TRIP (row 390): who is asking, the page, how far the others have read
  * and the read mark travel together. The mark names this account's own member
- * row, so for anybody who is not a member it changes nothing.
+ * row and asks whether it still counts (`inThreadSql`), so for anybody who is
+ * not in the thread it changes nothing.
  */
 const PAGE_DEFAULT = 60;
 /** More new or changed lines than this and `/sync` says «read the thread again». */
@@ -991,7 +993,8 @@ chatRoutes.get('/:id/messages', async (c) => {
       ? [
           db
             // Forward only: `/read` stamps the Worker's clock, which can be a moment ahead of the database's.
-            .prepare("UPDATE chat_participants SET last_read_at = MAX(COALESCE(last_read_at, ''), strftime('%Y-%m-%dT%H:%M:%fZ','now')) WHERE chat_id = ? AND user_id = ?")
+            .prepare(`UPDATE chat_participants SET last_read_at = MAX(COALESCE(last_read_at, ''), strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                       WHERE chat_id = ?1 AND user_id = ?2 AND ${inThreadSql('?1', '?2')}`)
             .bind(chatId, user.id),
         ]
       : []),
@@ -1107,7 +1110,8 @@ chatRoutes.post('/:id/read', async (c) => {
     upTo
       ? [
           db
-            .prepare('UPDATE chat_participants SET last_read_at = ?1 WHERE chat_id = ?2 AND user_id = ?3 AND (last_read_at IS NULL OR last_read_at < ?1)')
+            .prepare(`UPDATE chat_participants SET last_read_at = ?1
+                       WHERE chat_id = ?2 AND user_id = ?3 AND (last_read_at IS NULL OR last_read_at < ?1) AND ${inThreadSql('?2', '?3')}`)
             .bind(upTo, chatId, user.id),
         ]
       : []
@@ -1607,7 +1611,7 @@ async function notifyFilesAdded(
   actor: { id: string; name?: string | null; username?: string | null }
 ): Promise<void> {
   const { results } = await db
-    .prepare('SELECT user_id FROM chat_participants WHERE chat_id = ? AND user_id <> ?')
+    .prepare(`SELECT p.user_id FROM chat_participants p WHERE p.chat_id = ? AND p.user_id <> ? AND ${inThreadSql('p.chat_id', 'p.user_id')}`)
     .bind(chatId, actor.id)
     .all<{ user_id: string }>();
   const name = actor.name || actor.username || '';

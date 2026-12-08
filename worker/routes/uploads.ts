@@ -22,6 +22,7 @@ import { rateLimit } from '../lib/ratelimit';
 import { canHandleDisputes } from '../lib/staffCapabilities';
 import { recordStaffChatFileRead } from './chats';
 import { chatFileUnsent, isOrderThread } from '../lib/chatMessages';
+import { inThreadSql } from '../lib/chatThread';
 import { avifDimensions, rasterDimensions, stripCustomerMediaMetadata, validRasterDimensions } from '../lib/imageMetadata';
 import { mp4IsFastStart, sniffVideo } from '../lib/videoSniff';
 import { getSetting, type UploadLimits } from '../lib/settings';
@@ -1256,7 +1257,7 @@ fileRoutes.get('/*', async (c) => {
        */
       const chatId = key.split('/')[1] ?? '';
       const [row, unsent] = await Promise.all([
-        c.env.DB.prepare('SELECT 1 AS x FROM chat_participants WHERE chat_id = ? AND user_id = ? LIMIT 1')
+        c.env.DB.prepare(`SELECT 1 AS x FROM chat_participants WHERE chat_id = ?1 AND user_id = ?2 AND ${inThreadSql('?1', '?2')} LIMIT 1`)
           .bind(chatId, user.id)
           .first(),
         chatFileUnsent(c.env.DB, chatId, key),

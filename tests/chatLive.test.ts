@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT } from './fixtures/d1';
 import { parseJsonc } from './lib/wrangler';
-import { APEX, approveMerchants, asD1, ctx, freshDb, get, json, MERCHANT_HOST, patch, pending, post, put, send, stubApp, type Mount, type StubUser } from './fixtures/app';
+import { APEX, approveMerchants, asD1, count, ctx, freshDb, get, json, MERCHANT_HOST, patch, pending, post, put, send, stubApp, type Mount, type StubUser } from './fixtures/app';
 import { FakeHubs, FakeHubState, FakeSocket, installWorkersGlobals } from './fixtures/chatHub';
 import worker from '../worker/index';
 import { ChatHub, connectToHub, HUB_SOCKETS_MAX, HUB_SOCKETS_PER_ACCOUNT } from '../worker/lib/chatHub';
@@ -22,6 +22,7 @@ import { sha256Hex } from '../worker/lib/crypto';
 import { publishTicket } from '../worker/lib/chatPublish';
 import { chatRoutes } from '../worker/routes/chats';
 import { supportRoutes } from '../worker/routes/support';
+import { fileRoutes } from '../worker/routes/uploads';
 import { adminCommunityRoutes } from '../worker/routes/adminCommunity';
 import type { Env } from '../worker/lib/types';
 import { CHAT_CLOSE_RENEW, CHAT_CLOSE_SIGNED_OUT, CHAT_PING, CHAT_PONG, CHAT_REACTIONS, CHAT_SOCKET_MAX_AGE_MS } from '../packages/contracts/src/chatLive';
@@ -356,6 +357,55 @@ test("in the shop's own order thread «seen» means the CUSTOMER read it, never 
   const q = (await json(await post(w.as(SARA), '/api/chats/shop/messages', { body: 'thanks' }))).message;
   await post(w.as(ZAIN), '/api/chats/shop/read', { up_to: q.created_at });
   assert.deepEqual(await seen(SARA), [q.created_at, q.created_at, true]);
+});
+
+test("a person who is no longer staff is out of the shop's order threads they had joined, and nothing is deleted", async () => {
+  const w = world();
+  const bucket = {
+    head: async () => ({ size: 4, httpMetadata: { contentType: 'image/webp' } }),
+    get: async (key: string) => ({ key, body: new Blob(['data']).stream(), size: 4, httpEtag: '"x"', httpMetadata: { contentType: 'image/webp' }, writeHttpMetadata() {}, arrayBuffer: async () => new ArrayBuffer(4) }),
+  };
+  const as = (u: StubUser) =>
+    stubApp(asD1(w.raw), u, (a) => { mount(a); a.route('/files', fileRoutes); }, { publishV2: false, env: { CHAT_HUB: w.hubs, BUCKET: bucket } });
+  w.raw.exec(`INSERT INTO users (id,name,email,password_hash,role,username) VALUES ('zain','Zain','zain@x.co','h','admin','zain');
+    INSERT INTO chat_participants (chat_id,user_id) VALUES ('dm','zain')`);
+  const ZAIN: StubUser = { id: 'zain', role: 'admin', email: 'zain@x.co' };
+  const zain = w.hubs.connect('user:zain');
+  const file = 'chat/shop/attachments/a.webp';
+  const statuses = async (u: StubUser) => {
+    const [open, sync, info, typing, read, write, typed, pic] = [
+      await get(as(u), '/api/chats/shop/messages'), await get(as(u), `/api/chats/shop/sync?after=${new Date().toISOString()}`),
+      await get(as(u), '/api/chats/shop'), await get(as(u), '/api/chats/shop/typing'),
+      await post(as(u), '/api/chats/shop/read', { up_to: new Date().toISOString() }), await post(as(u), '/api/chats/shop/messages', { body: 'hi' }),
+      await post(as(u), '/api/chats/shop/typing', { typing: false }), await get(as(u), `/files/${file}`),
+    ];
+    return [open, sync, info, typing, read, write, typed, pic].map((r) => r.status);
+  };
+  const row = () => w.raw.prepare("SELECT last_read_at FROM chat_participants WHERE chat_id = 'shop' AND user_id = 'zain'").get() as { last_read_at: string | null } | undefined;
+  const listed = async (u: StubUser) => (await json(await get(as(u), '/api/chats'))).chats.map((x: { id: string }) => x.id).sort();
+
+  assert.equal((await post(as(ZAIN), '/api/chats/open', { orderId: 'o2' })).status, 200);
+  assert.deepEqual(await statuses(ZAIN), Array(8).fill(200), 'staff today: every door');
+  await w.heard();
+
+  w.raw.exec("UPDATE users SET role = 'customer' WHERE id = 'zain'");
+  const EX: StubUser = { ...ZAIN, role: 'customer' };
+  const mark = row()!.last_read_at;
+  zain.sent = [];
+  assert.ok((await post(as(SARA), '/api/chats/shop/messages', { body: 'my address is 4471' })).ok);
+  assert.ok((await post(as(SARA), '/api/chats/shop/messages', { kind: 'image', fileKey: file })).ok);
+  await w.heard();
+  assert.deepEqual(zain.news, [], 'not one event');
+  assert.equal(count(w.raw, "SELECT COUNT(*) n FROM user_notifications WHERE user_id = 'zain'"), 0, 'and no notice about the files');
+  assert.deepEqual(await statuses(EX), Array(8).fill(403), 'no longer staff: no door');
+  assert.equal(row()!.last_read_at, mark, "a refused look does not say «seen» to the customer or clear the team's count");
+  assert.deepEqual(await listed(EX), ['dm'], 'only their own conversations are listed');
+  assert.equal((await get(as(EX), '/api/chats/dm/messages')).status, 200, 'a direct message is theirs whatever their role');
+  assert.equal((await json(await get(as(SARA), '/api/chats/shop'))).chat.other, null, 'and they do not name the thread to the customer');
+  assert.deepEqual(await listed(SARA), ['dm', 'shop']);
+
+  w.raw.exec("UPDATE users SET role = 'admin' WHERE id = 'zain'");
+  assert.deepEqual(await statuses(ZAIN), Array(8).fill(200), 'the row was kept: the role opens it again');
 });
 
 test("the desk hears of the shop's own order threads, and is told to read them, never their text", async () => {
