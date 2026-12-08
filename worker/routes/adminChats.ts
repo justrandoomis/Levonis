@@ -38,6 +38,7 @@ import { requireAdmin, str } from '../lib/http';
 import { announceAfterResponse } from '../lib/adminTopicRouting';
 import { chatAttachmentKind, withUnsend } from '../lib/chatMessages';
 import { openLiveSocket } from '../lib/chatPublish';
+import { startsTurn, type SpokeBefore } from '../lib/chatTurn';
 import { canHandleDisputes } from '../lib/staffCapabilities';
 
 export const adminChatRoutes = new Hono<AppContext>();
@@ -210,7 +211,8 @@ adminChatRoutes.get('/', async (c) => {
  * a merchant-store order's thread belongs to its seller. Only when the message
  * is news, too: the ticket rule (worker/routes/support.ts) — a customer typing
  * four lines in a row is one conversation waiting, not four, so a line whose
- * predecessor was also the customer's says nothing new and stays silent.
+ * predecessor was also the customer's says nothing new and stays silent
+ * (`startsTurn`, which also says what an unsent line counts for).
  *
  * No text, no name, no phone: this lands in a group chat that gets
  * screenshotted. The order id is what staff need to find the thread.
@@ -224,24 +226,17 @@ export async function announceCustomerChatMessage(
   senderId: string,
   messageId: string,
   /** The order behind the thread and who spoke before this line, when the send read them with its write (row 390). */
-  known?: { order: { id: string; customer_id: string; merchant_id: string | null } | null; previousSender: string | null }
+  known?: { order: { id: string; customer_id: string; merchant_id: string | null } | null; before: SpokeBefore }
 ): Promise<void> {
   try {
     if (known && !known.order) return;
     const row = known?.order
-      ? { order_id: known.order.id, user_id: known.order.customer_id, merchant_id: known.order.merchant_id, prev_sender: known.previousSender }
-      : await c.env.DB.prepare(
-      `SELECT o.id AS order_id, o.user_id, o.merchant_id,
-              (SELECT m.sender_id FROM chat_messages m
-                WHERE m.chat_id = ch.id AND m.id <> ?2
-                ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS prev_sender
-         FROM chats ch JOIN orders o ON o.id = ch.order_id
-        WHERE ch.id = ?1`
-    )
-      .bind(chatId, messageId)
-      .first<{ order_id: string; user_id: string; merchant_id: string | null; prev_sender: string | null }>();
+      ? { order_id: known.order.id, user_id: known.order.customer_id, merchant_id: known.order.merchant_id }
+      : await c.env.DB.prepare('SELECT o.id AS order_id, o.user_id, o.merchant_id FROM chats ch JOIN orders o ON o.id = ch.order_id WHERE ch.id = ?')
+          .bind(chatId)
+          .first<{ order_id: string; user_id: string; merchant_id: string | null }>();
     if (!row || row.merchant_id || row.user_id !== senderId) return;
-    if (row.prev_sender === senderId) return;
+    if (!(await startsTurn(c.env.DB, chatId, senderId, messageId, known?.before))) return;
     announceAfterResponse(c, 'support', `💬 Customer message on order ${row.order_id}\nAnswer it in Admin → Support → Messages`);
   } catch (e) {
     console.error('announceCustomerChatMessage failed for', chatId, e instanceof Error ? e.message : String(e));

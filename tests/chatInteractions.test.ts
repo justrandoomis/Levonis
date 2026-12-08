@@ -12,6 +12,7 @@ import { approveMerchants, asD1, count, dbThrough, freshDb, get, json, patch, pe
 import { countingD1 } from './fixtures/d1RoundTrips';
 import { chatRoutes } from '../worker/routes/chats';
 import { adminChatRoutes } from '../worker/routes/adminChats';
+import { REWRITE_RINGS_PER_HOUR } from '../worker/lib/chatTurn';
 import { merchantInboxRoutes } from '../worker/routes/merchantInbox';
 import { fileRoutes } from '../worker/routes/uploads';
 import { CHAT_EDIT_WINDOW_MS, CHAT_REACTIONS, CHAT_UNSEND_WINDOW_MS } from '../packages/contracts/src/chatLive';
@@ -508,6 +509,68 @@ test('two lines at the same moment still ring the other side exactly once', asyn
   for (const r of both) assert.ok(r.ok, await r.text());
   await Promise.all(pending);
   assert.equal(count(raw, "SELECT COUNT(*) n FROM user_notifications WHERE user_id = 'ali'"), 1);
+});
+
+for (const [name, db] of [['0260', freshDb], ['no 0260', () => dbThrough('0250')]] as const) {
+  test(`one ring per turn, whoever wrote before (${name})`, async () => {
+    const raw = seed(db());
+    const rings = async (who: string) => { await Promise.all(pending); return count(raw, `SELECT COUNT(*) n FROM user_notifications WHERE user_id = '${who}'`); };
+    await say(raw, SARA, 'store', { body: 'one' });
+    await say(raw, SARA, 'store', { body: 'two' });
+    assert.equal(await rings('ali'), 1);
+    await say(raw, ALI, 'store', { body: 'yes?' });
+    assert.equal(await rings('sara'), 1);
+    await say(raw, SARA, 'store', { body: 'three' });
+    assert.equal(await rings('ali'), 2);
+  });
+}
+
+test('unsend and write again rings the other side; doing it over and over does not', async () => {
+  const raw = seed();
+  const rings = async (who = 'ali') => { await Promise.all(pending); return count(raw, `SELECT COUNT(*) n FROM user_notifications WHERE user_id = '${who}'`); };
+  const unsend = async (u: StubUser, id: string) => assert.equal((await del(as(raw, u), `/api/chats/store/messages/${id}`)).status, 200);
+  await say(raw, ALI, 'store', { body: 'hello' });
+  let mine = await say(raw, SARA, 'store', { body: 'typo' });
+  assert.equal(await rings(), 1);
+  await unsend(SARA, mine.id);
+  mine = await say(raw, SARA, 'store', { body: 'the real question' });
+  assert.equal(await rings(), 2, 'the only line they can read was announced');
+  await say(raw, SARA, 'store', { body: 'and one more thing' });
+  assert.equal(await rings(), 2, 'the same turn');
+
+  for (const body of ['a', 'b', 'c', 'd', 'e', 'f', 'g']) {
+    for (const l of (await thread(raw, SARA, 'store', '?peek=1')).messages.filter((m: any) => m.mine && !m.deleted)) await unsend(SARA, l.id);
+    mine = await say(raw, SARA, 'store', { body });
+  }
+  assert.equal(await rings(), 1 + REWRITE_RINGS_PER_HOUR, 'a limit of its own');
+
+  // A real answer starts a new turn, limit or not, and also when its writer took it back.
+  const answer = await say(raw, ALI, 'store', { body: 'what do you need?' });
+  await unsend(ALI, answer.id);
+  await say(raw, SARA, 'store', { body: 'a black one' });
+  assert.equal(await rings(), 2 + REWRITE_RINGS_PER_HOUR);
+});
+
+test("the support desk is told of a customer's rewritten line, with the same limit", async () => {
+  const raw = seed();
+  const said: string[] = [];
+  const log = console.log;
+  const err = console.error;
+  const warn = console.warn;
+  // With no bot configured the announcement is logged instead of sent: one line for each.
+  console.log = console.error = console.warn = (...a: unknown[]) => { const t = a.map(String).join(' '); if (t.includes('telegram_admin_routing_error')) said.push(t); };
+  try {
+    const round = async () => { const m = await say(raw, SARA, 'shop', { body: 'where is it' }); await Promise.all(pending); return m; };
+    let m = await round();
+    assert.equal(said.length, 1);
+    for (let i = 0; i < 6; i++) {
+      assert.equal((await del(as(raw, SARA), `/api/chats/shop/messages/${m.id}`)).status, 200);
+      m = await round();
+    }
+    assert.equal(said.length, 1 + REWRITE_RINGS_PER_HOUR);
+  } finally {
+    Object.assign(console, { log, error: err, warn });
+  }
 });
 
 test('a database without 0260: a picture with a size, sent twice under one client id, is one line', async () => {

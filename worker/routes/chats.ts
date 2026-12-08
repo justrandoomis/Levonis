@@ -12,6 +12,7 @@ import { notify, notifyGrouped, peopleAr, stampGroupedCkb } from '../lib/notific
 import { newMessageNotice, notifyMerchant } from '../lib/merchantNotify';
 import { linkSnapshot, resolveLinkCard } from '../lib/linkCards';
 import { announceCustomerChatMessage } from './adminChats';
+import { spokeBeforeStatement, startsTurn, type SpokeBefore } from '../lib/chatTurn';
 import { blockedThreadSql, inThreadSql, readDoor, readDoorWith, seenAtSql, storeOrderThread, threadRole, writeRefusal, type StoreThread, type ThreadDoor } from '../lib/chatThread';
 import {
   answerable,
@@ -182,30 +183,6 @@ async function setRoles(db: D1Database, chatId: string, roles: Array<[string, 'c
 }
 
 /**
- * WHO SPOKE BEFORE THIS LINE — the turn rule's one question. A system card
- * («تم إنشاء الطلب», 0150) records an action, it is not somebody speaking: a
- * customer who places an order and then writes «أرجو الإسراع» is starting a
- * turn, and must still be heard. A database a migration behind has no system
- * cards to skip.
- */
-async function previousSenderOf(db: D1Database, chatId: string, messageId: string): Promise<string | null> {
-  const read = (skipSystem: boolean) =>
-    db
-      .prepare(
-        `SELECT sender_id FROM chat_messages WHERE chat_id = ? AND id <> ?${skipSystem ? ' AND is_system = 0' : ''}
-          ORDER BY created_at DESC, rowid DESC LIMIT 1`
-      )
-      .bind(chatId, messageId)
-      .first<{ sender_id: string }>();
-  try {
-    return (await read(true))?.sender_id ?? null;
-  } catch (e) {
-    if (!isSchemaMissing(e)) throw e;
-    return (await read(false))?.sender_id ?? null;
-  }
-}
-
-/**
  * «رسالة جديدة» TO THE OTHER SIDE of one of a store's threads (audit 04 B10).
  *
  * Once per TURN, not per line: a customer typing four lines in a row is one
@@ -263,15 +240,15 @@ export async function notifyStoreThread(
   senderId: string,
   messageId: string,
   card: ResolvedCard | null = null,
-  /** Who spoke before this line, when the caller read it with the write; asked here otherwise. */
-  previousSender?: string | null
+  /** Who spoke before this line, when the caller read it with the write; asked otherwise (worker/lib/chatTurn.ts). */
+  before?: SpokeBefore
 ): Promise<void> {
   const toSeller = senderId !== thread.seller_id;
   const recipient = toSeller ? thread.seller_id : thread.customer_id;
   if (!recipient || recipient === senderId) return;
   // A card that waits on the other side's decision is news whoever spoke last.
   const waitsOnThem = !!card && ASKS_OF[card.type] === (toSeller ? 'seller' : 'customer');
-  if (!waitsOnThem && (previousSender !== undefined ? previousSender : await previousSenderOf(env.DB, chatId, messageId)) === senderId) return;
+  if (!waitsOnThem && !(await startsTurn(env.DB, chatId, senderId, messageId, before))) return;
   const cardTitle = card ? String(card.snapshot.title ?? card.snapshot.name ?? '') : '';
   if (toSeller) {
     await notifyMerchant(
@@ -1291,18 +1268,12 @@ async function writeLine(c: Context<AppContext>, chatId: string, door: ThreadDoo
       .prepare('INSERT OR IGNORE INTO chat_participants (chat_id, user_id) SELECT ?1, id FROM users WHERE id = ?2')
       .bind(chatId, seller);
 
-  let before: { any_prev: string | null; turn_prev: string | null } | undefined;
+  let before: SpokeBefore | undefined;
   let interactions = true;
   try {
     try {
-      const res = await db.batch<{ any_prev: string | null; turn_prev: string | null }>([
-        // A system card («تم إنشاء الطلب», 0150) records an action, it is not somebody speaking (`previousSenderOf`).
-        db
-          .prepare(
-            `SELECT (SELECT sender_id FROM chat_messages WHERE chat_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT 1) AS any_prev,
-                    (SELECT sender_id FROM chat_messages WHERE chat_id = ?1 AND is_system = 0 ORDER BY created_at DESC, rowid DESC LIMIT 1) AS turn_prev`
-          )
-          .bind(chatId),
+      const res = await db.batch<SpokeBefore>([
+        spokeBeforeStatement(db, chatId, id),
         ...(card
           ? [cardInsert(), db.prepare('UPDATE chat_messages SET reply_to_id = ?1 WHERE id = ?2').bind(columns.reply_to_id, id)]
           : [plainInsertStatement(db, base, Object.entries(columns) as Array<[string, string | number | null]>)]),
@@ -1310,7 +1281,7 @@ async function writeLine(c: Context<AppContext>, chatId: string, door: ThreadDoo
         stampActivityStatement(db, chatId, createdAt),
         ...(seller ? [sellerJoins()] : []),
       ]);
-      before = res[0]?.results?.[0] ?? { any_prev: null, turn_prev: null };
+      before = res[0]?.results?.[0] ?? { any: null, live: null };
     } catch (e) {
       if (!isSchemaMissing(e)) throw e;
       // A database behind the code: the batch wrote nothing. The line first, with the columns there are; the rest as it can.
@@ -1343,10 +1314,10 @@ async function writeLine(c: Context<AppContext>, chatId: string, door: ThreadDoo
   await afterResponse(c, 'chat notices', async () => {
     // «محادثة مباشرة مع الفريق» has to reach the team: a customer line on one of
     // the shop's order threads is announced to «‼️ Support» (once per turn; total).
-    await announceCustomerChatMessage(c, chatId, user.id, id, before && { order: door.order, previousSender: before.any_prev });
+    await announceCustomerChatMessage(c, chatId, user.id, id, before && { order: door.order, before });
     // …and a line on one of a store's threads reaches its SELLER (or the
     // customer, when the seller answers).
-    if (door.store) await notifyStoreThread(c.env, door.store, chatId, user.id, id, card, before?.turn_prev).catch(() => {});
+    if (door.store) await notifyStoreThread(c.env, door.store, chatId, user.id, id, card, before).catch(() => {});
     // The line carried an attachment: the other side hears «أرسل … ملفات», grouped.
     if (line.fileKey) await notifyFilesAdded(db, chatId, user).catch(() => {});
   });
