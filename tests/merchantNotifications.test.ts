@@ -10,7 +10,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DatabaseSync } from 'node:sqlite';
-import { all, asD1, count, get, json, post, row } from './fixtures/app';
+import { pending, all, asD1, count, get, json, post, row } from './fixtures/app';
 import { ADMIN, BUYER, OWNER, OWNER2, addOrder, appOf, seedW2E } from './fixtures/merchantW2E';
 import { chatRoutes } from '../worker/routes/chats';
 import { communityReviewRoutes } from '../worker/routes/merchantReviews';
@@ -121,6 +121,7 @@ test('new_message: a customer writing to the STORE reaches its owner as the stor
   const again = await json(await post(buyer, '/api/chats/open', { merchantId: 'm1' }));
   assert.equal(again.chatId, opened.chatId, 'one thread per store and customer');
   assert.equal((await post(buyer, `/api/chats/${opened.chatId}/messages`, { body: 'Do you print in PETG?' })).status, 200);
+  await Promise.all(pending); // the notices go out after the answer (row 390)
   assert.deepEqual(notes(raw), [
     { kind: 'new_message', link: `/merchant/inbox/${opened.chatId}`, entity_type: 'chat', entity_id: opened.chatId, event_key: notes(raw)[0].event_key },
   ]);
@@ -130,6 +131,7 @@ test('new_message: a customer writing to the STORE reaches its owner as the stor
   // The owner answering tells the customer, as the CUSTOMER's own notice.
   const owner = appOf(raw, OWNER, (a) => a.route('/api/chats', chatRoutes), TG);
   await post(owner, `/api/chats/${opened.chatId}/messages`, { body: 'Yes' });
+  await Promise.all(pending);
   assert.deepEqual(notes(raw, 'buyer').map((n) => [n.kind, n.link]), [['chat_message', `/chat/${opened.chatId}`]]);
 });
 
