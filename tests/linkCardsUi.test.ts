@@ -27,6 +27,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createElement, type ReactNode } from 'react';
+import { dayText } from '../src/lib/chatThread';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
 import { ROOT } from './fixtures/d1';
@@ -273,13 +274,17 @@ test('firstLink picks the first address and drops the punctuation prose attaches
 test('the surfaces are wired: chat sends and draws links, the feed, the project and the comments mount the row, composers warm on paste', () => {
   const chat = read('src/pages/Chat.tsx');
   assert.match(chat, /postChatLink\(id, url, newClientId\(\)\)/, 'the chat sends through the link route with a client_id');
-  assert.match(chat, /link\?: ChatLink \| null/, 'the message shape carries `link`');
-  assert.match(chat, /msg\.link\s*\?\s*renderLinkBubble\(msg\.link/, 'a message with `link` is drawn as a card');
-  assert.match(chat, /<LinkCard card=\{link\} variant="compact"/, 'the compact card in the bubble');
+  // Row 390: the line's shape, its bubble and its clock are modules of their own.
+  const row = read('src/components/chat/thread/MessageRow.tsx');
+  const thread = read('src/lib/chatThread.ts');
+  assert.match(thread, /link\?: ChatLink \| null/, 'the message shape carries `link`');
+  assert.ok(row.includes('else if (line.link)') && row.includes('<LinkBubble link={line.link} />'), 'a message with `link` is drawn as a card');
+  assert.match(row, /<LinkCard card=\{link\} variant="compact"/, 'the compact card in the bubble');
   assert.match(chat, /icon: Link2,\s*label: linkStrings\.link/, 'the «رابط» action in the attachment menu');
   assert.match(chat, /React\.lazy\(\(\) => import\('\.\.\/components\/community\/links\/LinkSheet'\)\)/, 'the sheet is a lazy chunk');
-  assert.match(chat, /lang === 'ckb' \? 'ckb'/, 'the clock speaks Sorani (A9)');
-  assert.doesNotMatch(chat, /lang === 'ku'/, "no 'ku' left in the clock");
+  assert.match(thread, /lang === 'ckb'/, 'the clock speaks Sorani (A9)');
+  assert.equal(dayText('2026-12-08T09:00:00Z', 'ckb', Date.parse('2026-12-08T10:00:00Z')), 'ئەمڕۆ', 'and so does the day');
+  assert.doesNotMatch(chat + row + thread, /lang === 'ku'/, "no 'ku' left in the clock");
   assert.match(code('src/components/community/feed/PostCard.tsx'), /<LinkRow text=\{p\.excerpt\} variant="compact" className="relative z-10/, 'the feed row, a pressable sibling of the stretched link');
   assert.match(code('src/pages/community/Project.tsx'), /<LinkRow text=\{post\.body\} variant="full"/, 'the project body, full size');
   const comments = code('src/components/community/social/CommentsSheet.tsx');

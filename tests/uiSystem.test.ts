@@ -121,8 +121,11 @@ test('merchant checkout uses the same reachable viewport, choices, and in-flow a
 });
 
 test('support and direct chat keep suggestions and the final message above an in-flow composer', () => {
-  for (const path of ['src/pages/Support.tsx', 'src/pages/Chat.tsx']) {
-    const source = read(path);
+  // The conversation is three files since row 390: the page stacks the lines over the composer, both in flow.
+  const conversation = ['src/pages/Chat.tsx', 'src/components/chat/thread/ThreadList.tsx', 'src/components/chat/thread/Composer.tsx'].map(read).join('\n');
+  const page = read('src/pages/Chat.tsx');
+  assert.ok(page.indexOf('<ThreadList') > 0 && page.indexOf('<ThreadList') < page.search(/<Composer\s/), 'the composer comes after the lines');
+  for (const source of [read('src/pages/Support.tsx'), conversation]) {
     assert.match(source, /data-(?:support|chat)-messages|data-support-conversation/);
     assert.match(source, /data-(?:support|chat)-suggestions/);
     assert.match(source, /data-(?:support|chat)-composer/);

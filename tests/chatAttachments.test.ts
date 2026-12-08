@@ -305,17 +305,19 @@ test('THE REFUSAL IS SHOWN — a size error names the limit; only a network fail
   assert.equal(attachmentErrorText(new Error('الملف 11.0 MB — الحد 10.0 MB / file exceeds the limit'), 'x'), 'الملف 11.0 MB — الحد 10.0 MB / file exceeds the limit');
   assert.equal(attachmentErrorText(new TypeError('Failed to fetch'), 'تعذر إرسال المرفق'), 'تعذر إرسال المرفق');
   assert.equal(attachmentErrorText('nope', 'تعذر إرسال المرفق'), 'تعذر إرسال المرفق');
-  for (const screen of ['src/pages/Chat.tsx', 'src/components/adminOrders/OrderChatPanel.tsx']) {
+  // Row 390: the conversation says it under the line that was refused, not in a passing notice.
+  for (const screen of ['src/components/chat/thread/MessageRow.tsx', 'src/components/adminOrders/OrderChatPanel.tsx']) {
     const src = readFileSync(screen, 'utf8');
     assert.match(src, /attachmentErrorText\(err,/, `${screen} shows why an attachment was refused`);
   }
 });
 
-test('THE RECORDING TIMER reads in the page’s digits — Arabic-Indic unless English, on BOTH screens', () => {
+test('THE RECORDING TIMER reads in the page’s digits, on BOTH screens', () => {
   assert.equal(formatElapsed(65), '1:05');
   assert.equal(formatElapsed(65, true), '1:05');
   assert.equal(formatElapsed(65, false), '١:٠٥');
-  for (const screen of ['src/pages/Chat.tsx', 'src/components/adminOrders/OrderChatPanel.tsx']) {
-    assert.match(readFileSync(screen, 'utf8'), /formatElapsed\(voice\.elapsed, lang === 'en'\)/, screen);
-  }
+  // Row 390: every time in the conversation (the lines, the player) is in Latin digits, as on the order screens, so the timer is too.
+  assert.match(readFileSync('src/components/chat/thread/Composer.tsx', 'utf8'), /formatElapsed\(voice\.elapsed\)/);
+  assert.match(readFileSync('src/lib/chatThread.ts', 'utf8'), /ar-IQ-u-nu-latn/);
+  assert.match(readFileSync('src/components/adminOrders/OrderChatPanel.tsx', 'utf8'), /formatElapsed\(voice\.elapsed/);
 });

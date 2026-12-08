@@ -221,10 +221,10 @@ test('the picker, the wizard and the chat route large files through the session 
   assert.match(wizard, /pickRequestUpload\(f\) === 'session'/, 'the request door picker: an unnamed file is proved whole-body');
   assert.match(wizard, /capture="environment"/);
   const chat = read('src/pages/Chat.tsx');
-  assert.match(chat, /pickUpload\(file\) === 'session'/);
+  assert.match(chat, /pickUpload\(f\.file\) === 'session'/);
   assert.match(chat, /<UploadTile file=\{u\.file\} purpose="chat" entityId=\{id\}/, 'a chat upload names its conversation');
   assert.match(chat, /result\.key \?\? result\.url\.replace\(\/\^\\\/files\\\/\/, ''\)/, 'the chat message is written with the session\'s key');
-  assert.match(chat, /<input type="file" multiple accept="image\/\*"/, 'several photos at once');
+  assert.match(read('src/components/chat/thread/Composer.tsx'), /<input[^>]*type="file" multiple accept="image\/\*"/, 'several photos at once');
 });
 
 test('the file rows and the composer use tokens only: no hex, no dark:, no physical left/right utilities', () => {

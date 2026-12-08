@@ -224,7 +224,8 @@ export class ThreadStore {
       othersReadAt: later(this.state.othersReadAt, data.read_state?.others_read_at),
       ...(first
         ? {
-            divider: unread === undefined ? null : { unreadBefore: unread, openedAt: data.cursor ?? new Date().toISOString() },
+            // Staff reading a thread they are not part of have no «read up to here» in it.
+            divider: unread === undefined || data.read_only ? null : { unreadBefore: unread, openedAt: data.cursor ?? new Date().toISOString() },
             // A server from before this round has just marked everything read.
             readUpTo: later(this.state.readUpTo, unread === undefined ? page[page.length - 1]?.created_at : unread) ?? '',
           }

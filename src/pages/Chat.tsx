@@ -1,736 +1,456 @@
-import { useChatPresence } from '../lib/useChatPresence';
-import { mascot } from '../lib/mascot';
-import { MotionCharacterHome, useCharacterBusy } from '../components/bloub/MotionCharacterAnchor';
-import React, { useState, useRef, useEffect, useCallback, useLayoutEffect, useMemo } from 'react';
-import { useThreadScroll } from '../lib/supportThread';
-import { mergeNewestPage, prependOlder } from '../lib/chatPaging';
-import { useNavigate, useParams } from 'react-router-dom';
-import { useLanguage } from '../LanguageContext';
-import { useAuth } from '../AuthContext';
-import { api, ApiError, uploadFile } from '../lib/api';
-import { pickUpload, type UploadLargeResult } from '../lib/uploadSession';
-import { UploadTile } from '../components/upload/UploadTile';
-import { UPLOAD_STRINGS } from '../components/upload/strings';
-import { formatElapsed, useVoiceRecorder } from '../lib/voiceRecorder';
-import ChatAttachment, {
-  attachmentErrorText,
-  attachmentKindOfFile,
-  CHAT_FILE_ACCEPT,
-  isAttachmentKind,
-  type ChatAttachmentKind,
-} from '../components/chat/ChatAttachment';
+/**
+ * ONE CONVERSATION (DECISIONS row 390). This page puts the parts together and
+ * owns what belongs to none of them: the header, the sheets, and what a send,
+ * an edit or a card does.
+ *
+ *   src/lib/chatThreadStore.ts   what the server has said about the thread
+ *   src/lib/chatOutbox.ts        what I wrote and it has not confirmed
+ *   components/chat/thread/*     the lines, the composer, the picture viewer
+ *
+ * News comes over the live socket (src/lib/chatLive.ts). Without one the same
+ * `/sync` is asked every 2.5 s, so the page works either way.
+ */
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
-  ArrowLeft, ArrowRight, Mic, Smile, Plus, X, FileText,
-  Image as ImageIcon, Camera, Store as StoreIcon, Gift, MapPin, UserCircle, Wallet, Send, MessageSquare, ShoppingBag,
-  Printer, Calculator, Sparkles, Receipt
+  ArrowLeft, ArrowRight, Calculator, Camera, FileText, Image as ImageIcon, Link2, MapPin, MessageSquare, Printer, Receipt,
+  ShoppingBag, Sparkles, Store as StoreIcon, UserCircle,
 } from 'lucide-react';
-import ChatCardView, { SystemEventCard } from '../components/chat/cards/ChatCardView';
+import { useAuth } from '../AuthContext';
+import { useLanguage } from '../LanguageContext';
+import { MotionCharacterHome, useCharacterBusy } from '../components/bloub/MotionCharacterAnchor';
+import { attachmentKindOfFile } from '../components/chat/ChatAttachment';
 import { ChatCardActionsContext, type ChatCardActions, type CustomProductPrefill, type QuotePrefill } from '../components/chat/cards/cardContext';
-import { newClientId, type ChatCard, type ChatThreadInfo } from '../lib/chatCards';
-import { toast } from '../lib/toastStore';
-import { IconButton } from '../components/ui/Button';
-// Link cards (§9.4): the bubble, the words, and the chat's own send.
-import { Link2 } from 'lucide-react';
-import LinkCard from '../components/community/links/LinkCard';
-import { postChatLink, type ChatLink } from '../components/community/links/api';
+import Composer, { type ComposerHandle, type Picked, type PlusOption } from '../components/chat/thread/Composer';
+import { copyable } from '../components/chat/thread/MessageMenu';
+import type { ViewerPhoto } from '../components/chat/thread/PhotoViewer';
+import ProductStrip from '../components/chat/thread/ProductStrip';
+import { CHAT_CSS } from '../components/chat/thread/styles';
+import ThreadList from '../components/chat/thread/ThreadList';
+import { useKeyboardFit } from '../components/chat/thread/useKeyboardFit';
+import { kindWord, useChatWords } from '../components/chat/thread/words';
+import { postChatLink } from '../components/community/links/api';
 import { useLinkStrings } from '../components/community/links/strings';
+import { IconButton } from '../components/ui/Button';
+import { useConfirm } from '../components/ui/ConfirmDialog';
+import { SkeletonGroup } from '../components/ui/Skeleton';
 import VariantImg from '../components/ui/VariantImg';
+import { UploadTile } from '../components/upload/UploadTile';
+import { api, ApiError } from '../lib/api';
+import { readDraft, readList, writeList, writeThread } from '../lib/chatCache';
+import { newClientId } from '../lib/chatCards';
+import { useLiveEvents, useLiveSync } from '../lib/chatLive';
+import { localPreview, outbox, threadOf } from '../lib/chatRuntime';
+import { lineKey, unseenCount, type ChatLine, type ReplyPreview } from '../lib/chatThread';
+import { copyText } from '../lib/copyText';
+import { mascot } from '../lib/mascot';
+import { merchantHref } from '../lib/merchantRoutes';
+import { toast } from '../lib/toastStore';
+import { pickUpload, type UploadLargeResult } from '../lib/uploadSession';
+import { useChatPresence } from '../lib/useChatPresence';
 
-// The commerce sheets load when first opened — a plain conversation never pays for them.
+// The sheets and the viewer load when first opened: a plain conversation never pays for them.
 const ProductPickerSheet = React.lazy(() => import('../components/chat/ProductPickerSheet'));
 const QuoteSheet = React.lazy(() => import('../components/chat/commerce/QuoteSheet'));
 const PrintRequestSheet = React.lazy(() => import('../components/chat/commerce/PrintRequestSheet'));
 const CustomProductSheet = React.lazy(() => import('../components/chat/commerce/CustomProductSheet'));
 const OrdersSheet = React.lazy(() => import('../components/chat/commerce/OrdersSheet'));
 const LinkSheet = React.lazy(() => import('../components/community/links/LinkSheet'));
+const PhotoViewer = React.lazy(() => import('../components/chat/thread/PhotoViewer'));
 
-/**
- * 'text', the attachment's real kind, or a card's kind (`product_card`…) —
- * worker/routes/chats.ts `chatMessagePublic`.
- */
-type MessageKind = 'text' | ChatAttachmentKind | (string & {});
+type SheetName = 'product' | 'print' | 'orders' | 'link';
+/** A file above 8 MiB takes the resumable session (§9.4): a tile in the thread until the server has the whole of it. */
+interface LargeUpload { id: string; file: File; body: string; reply: ReplyPreview | null }
 
-interface ChatMessage {
-  id: string;
-  sender_id: string;
-  mine: boolean;
-  kind: MessageKind;
-  body: string | null;
-  fileUrl: string | null;
-  /** A card (0150): what it was sent as and what it is now, for this reader. */
-  card?: ChatCard | null;
-  /** A link line (§9.4): the card as it was when sent — `chatMessagePublic`'s `link`. */
-  link?: ChatLink | null;
-  /** Written by the server about an event — drawn centred. */
-  system?: boolean;
-  created_at: string;
-}
+const previewOf = (m: ChatLine): ReplyPreview => ({ id: m.id, mine: m.mine, kind: m.kind, body: (m.body ?? '').slice(0, 140), deleted: false });
 
-interface PendingMessage {
-  tempId: string;
-  serverId: string | null;
-  kind: MessageKind;
-  body: string | null;
-  fileUrl: string | null;
-  created_at: string;
-  failed: boolean;
-  /** A link send (§9.4): the card once the server has answered, drawn in place of the address. */
-  link?: ChatLink | null;
-}
-
-
-function formatMsgTime(iso: string, lang: string): string {
-  const date = new Date(iso);
-  if (isNaN(date.getTime())) return '';
-  const locale = lang === 'ar' ? 'ar' : lang === 'ckb' ? 'ckb' : 'en-US';
-  return date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
-}
+/** The shape of a conversation, before the first one this browser has ever seen of it. */
+const BONES = [[58, 0], [42, 0], [64, 1], [36, 1], [70, 0], [48, 1], [54, 0]] as const;
 
 export default function Chat() {
+  const { id = '' } = useParams();
+  const { user } = useAuth();
+  // Another thread or another account is another page: nothing of the one before is left in it.
+  return user && id ? <Conversation key={`${user.id}:${id}`} id={id} uid={user.id} /> : null;
+}
+
+function Conversation({ id, uid }: { id: string; uid: string }) {
   const navigate = useNavigate();
-  const { id } = useParams();
+  const [search, setSearch] = useSearchParams();
   const { dir, lang, loc } = useLanguage();
   const { user } = useAuth();
+  const w = useChatWords();
+  const linkStrings = useLinkStrings();
 
-  const [isPlusMenuOpen, setIsPlusMenuOpen] = useState(false);
-  const [inputText, setInputText] = useState('');
-  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [pending, setPending] = useState<PendingMessage[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [notFound, setNotFound] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
-  // Attachment feedback (a denied location prompt, a lookup in progress).
-  // Separate from sendError: that one is about a message the server refused.
-  const [actionNotice, setActionNotice] = useState('');
-  const [otherName, setOtherName] = useState<string | null>(null);
-  // WHO THIS CONVERSATION IS WITH (GET /api/chats/:id): the store, by its own
-  // name and logo, for its customer; the customer for the store; and which
-  // cards this side may send here.
-  const [thread, setThread] = useState<ChatThreadInfo | null>(null);
-  const [pickerOpen, setPickerOpen] = useState(false);
-  // The commerce sheets (docs/COMMUNITY_COMMERCE_CHAT.md): one open at a time.
+  const [store] = useState(() => threadOf(uid, id));
+  const state = useSyncExternalStore(store.subscribe, store.get);
+  const out = useSyncExternalStore(outbox.subscribe, useCallback(() => outbox.of(id), [id]));
+  const thread = state.info;
+  const gone = state.status === 'gone';
+
+  const layout = useRef<HTMLDivElement>(null);
+  const composer = useRef<ComposerHandle>(null);
+  const [reply, setReply] = useState<ReplyPreview | null>(() => readDraft(uid, id)?.replyTo ?? null);
+  const [editing, setEditing] = useState<ChatLine | null>(null);
+  const [sends, setSends] = useState(0);
+  const [large, setLarge] = useState<LargeUpload[]>([]);
+  const [sheet, setSheet] = useState<SheetName | null>(null);
   const [quoteFor, setQuoteFor] = useState<QuotePrefill | null>(null);
   const [customFor, setCustomFor] = useState<CustomProductPrefill | null>(null);
-  const [printOpen, setPrintOpen] = useState(false);
-  const [ordersOpen, setOrdersOpen] = useState(false);
-  // «رابط» (§9.4): the address sheet; the words its bubble and menu entry use.
-  const [linkSheetOpen, setLinkSheetOpen] = useState(false);
-  const linkStrings = useLinkStrings();
-  const [uploading, setUploading] = useState(false);
-  // Attachments on the resumable path (§9.4): a clip or a document above
-  // 8 MiB is a tile in the thread until the server has the whole file.
-  const [largeUploads, setLargeUploads] = useState<Array<{ id: string; file: File }>>([]);
-  // THE THREAD IN PAGES (audit 04 B5): the newest page first, older ones on
-  // the way up. `olderCursor` is where the next older page starts, or null
-  // when the whole thread is on screen.
-  const [olderCursor, setOlderCursor] = useState<string | null>(null);
-  const [loadingOlder, setLoadingOlder] = useState(false);
-  const [olderFailed, setOlderFailed] = useState(false);
-  // Staff reading a merchant↔customer thread they are not part of: the
-  // server answers it READ-ONLY, and so does the screen.
-  const [readOnly, setReadOnly] = useState(false);
-  const pagedBack = useRef(false);
-  const prependAnchor = useRef<{ height: number; top: number } | null>(null);
+  const [photo, setPhoto] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ text: string; bad?: boolean } | null>(null);
+  const [heard, setHeard] = useState('');
+  const [dropping, setDropping] = useState(false);
+  const [confirm, dialog] = useConfirm();
+  useKeyboardFit(layout);
+  useCharacterBusy(state.status === 'loading' || out.some((e) => e.state === 'uploading'));
 
-  const presence = useChatPresence(id, !!user && !notFound);
-  // «بصمة صوتية» — the microphone that used to say «قريباً».
-  const voice = useVoiceRecorder();
-  useCharacterBusy(loading || uploading);
-  const seenRemote = useRef<{ chat: string | undefined; ids: Set<string> | null }>({ chat: id, ids: null });
-  useEffect(() => { seenRemote.current = { chat: id, ids: null }; }, [id]);
+  const otherName = (thread?.store && thread.role !== 'merchant' ? thread.store.name : thread?.other?.name || thread?.other?.username) || '';
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const cameraInputRef = useRef<HTMLInputElement>(null);
-  const documentInputRef = useRef<HTMLInputElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
-  const tempCounter = useRef(0);
+  // ---------------------------------------------------------------- staying true
 
-  const comingSoon = dir === 'rtl' ? 'قريباً' : 'Coming soon';
-  const emojis = ['😀','😂','😅','😍','😊','😎','🤔','😭','👍','🙏','❤️','🔥','✨','🎉','💯'];
-
-  // The newest message stays in view — but only for a reader who is AT the
-  // bottom, and never by `scrollIntoView` (which walked every scrollable
-  // ancestor and yanked a reader who had scrolled up). The same hook the
-  // support threads use (src/lib/supportThread.ts).
-  useThreadScroll(listRef, id ?? '', messages.length + pending.length + largeUploads.length, pending.length > 0 || largeUploads.length > 0);
-
-  // AN ORDER'S CARD ONCE (docs/COMMUNITY_COMMERCE_CHAT.md D8): each event of
-  // an order is a line of the thread's history, but only the newest one
-  // carries the order's card with its next step — three «أكّد الاستلام»
-  // buttons for one order would be three questions with one answer.
-  const newestEvent = useMemo(() => {
-    const seen = new Set<string>();
-    const out = new Set<string>();
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const m = messages[i];
-      if (!m.system || !m.card) continue;
-      const key = `${m.card.type}:${m.card.ref}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.add(m.id);
-    }
-    return out;
-  }, [messages]);
-
-  // An older page lands ABOVE what the reader is looking at: keep their place
-  // by moving the scroll position down by exactly the height it added.
-  useLayoutEffect(() => {
-    const el = listRef.current;
-    const anchor = prependAnchor.current;
-    if (!el || !anchor) return;
-    prependAnchor.current = null;
-    el.scrollTop = anchor.top + (el.scrollHeight - anchor.height);
-  }, [messages]);
-
-  const fetchMessages = useCallback(async () => {
-    if (!id) return;
-    try {
-      const data = await api.get<{ messages: ChatMessage[]; older_cursor?: string | null; read_only?: boolean }>(
-        `/api/chats/${id}/messages`,
-        { mascot: 'silent' }
-      );
-      if (seenRemote.current.chat !== id) return;
-      const page = data.messages || [];
-      const remoteIds = new Set(page.filter(m => !m.mine).map(m => m.id));
-      if (seenRemote.current.ids && [...remoteIds].some(messageId => !seenRemote.current.ids!.has(messageId))) mascot.trigger('notify');
-      seenRemote.current.ids = remoteIds;
-      const hasOlder = !!data.older_cursor;
-      let reset = false;
-      setMessages((prev) => {
-        const merged = mergeNewestPage(prev, page, hasOlder);
-        reset = merged.reset;
-        return merged.messages;
-      });
-      // Until the reader pages back, the cursor follows the newest page; after
-      // that it is theirs — unless the poll had to restart the list.
-      if (!pagedBack.current || reset) {
-        pagedBack.current = false;
-        setOlderCursor(data.older_cursor ?? null);
-      }
-      setReadOnly(!!data.read_only);
-      // Drop optimistic messages the server now knows about.
-      const serverIds = new Set(page.map((m) => m.id));
-      setPending((prev) => prev.filter((p) => !(p.serverId && serverIds.has(p.serverId))));
-      setNotFound(false);
-    } catch (err) {
-      if (err instanceof ApiError && (err.status === 403 || err.status === 404)) {
-        setNotFound(true);
-      } else if (err instanceof ApiError && err.status === 401) {
-        navigate('/auth');
-      }
-      // transient network errors: keep the current view
-    }
-  }, [id, navigate]);
-
-  /** The page before the oldest one on screen — on scroll-up, or the button. */
-  const loadOlder = useCallback(async () => {
-    if (!id || !olderCursor || loadingOlder) return;
-    setLoadingOlder(true);
-    setOlderFailed(false);
-    try {
-      const data = await api.get<{ messages: ChatMessage[]; older_cursor?: string | null }>(
-        `/api/chats/${id}/messages?before=${encodeURIComponent(olderCursor)}`,
-        { mascot: 'silent' }
-      );
-      if (seenRemote.current.chat !== id) return;
-      const el = listRef.current;
-      prependAnchor.current = el ? { height: el.scrollHeight, top: el.scrollTop } : null;
-      pagedBack.current = true;
-      setMessages((prev) => prependOlder(prev, data.messages || []));
-      setOlderCursor(data.older_cursor ?? null);
-    } catch {
-      setOlderFailed(true);
-    } finally {
-      setLoadingOlder(false);
-    }
-  }, [id, olderCursor, loadingOlder]);
-
-  // Near the top of the thread, fetch the page above before the reader hits it.
-  const onListScroll = useCallback(() => {
-    const el = listRef.current;
-    if (el && el.scrollTop < 120 && olderCursor && !loadingOlder && !olderFailed) void loadOlder();
-  }, [olderCursor, loadingOlder, olderFailed, loadOlder]);
-
-  // Initial load + 5s polling while mounted.
+  const presence = useChatPresence(id, !gone && !state.readOnly, { poll: false });
+  const now = useRef({ w, otherName });
+  now.current = { w, otherName };
   useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setMessages([]);
-    setPending([]);
-    setNotFound(false);
-    setOlderCursor(null);
-    setOlderFailed(false);
-    setReadOnly(false);
-    pagedBack.current = false;
-    fetchMessages().finally(() => {
-      if (!cancelled) setLoading(false);
+    store.onTyping = presence.report;
+    store.onArrival = (lines) => {
+      mascot.trigger('notify');
+      const m = lines[lines.length - 1];
+      setHeard(`${now.current.otherName}: ${m.body || kindWord(m.kind, now.current.w)}`);
+    };
+    return () => {
+      store.onTyping = null;
+      store.onArrival = null;
+    };
+  }, [store, presence.report]);
+
+  const [trouble, setTrouble] = useState(false);
+  const track = useCallback((job: Promise<void>) => job.then(
+    () => setTrouble(false),
+    (e: unknown) => setTrouble(e instanceof ApiError && (e.status === 0 || e.status >= 500))
+  ), []);
+  useEffect(() => { void track(store.open()); }, [store, track]);
+  useLiveEvents((e) => store.onEvent(e, uid), !gone);
+  useLiveSync(() => track(store.sync()), { enabled: !gone && state.status !== 'signedOut' });
+  useEffect(() => {
+    const off = () => setTrouble(true);
+    const on = () => void track(store.sync());
+    window.addEventListener('offline', off);
+    window.addEventListener('online', on);
+    if (navigator.onLine === false) off();
+    return () => {
+      window.removeEventListener('offline', off);
+      window.removeEventListener('online', on);
+    };
+  }, [store, track]);
+  // A connection that comes back within two seconds was never worth a word.
+  const [cut, setCut] = useState(false);
+  useEffect(() => {
+    if (!trouble) {
+      setCut(false);
+      return;
+    }
+    const t = setTimeout(() => setCut(true), 2000);
+    return () => clearTimeout(t);
+  }, [trouble]);
+
+  useEffect(() => {
+    if (state.status === 'signedOut') navigate('/auth');
+  }, [state.status, navigate]);
+
+  // What the next opening starts from, and the list's own count for this thread.
+  useEffect(() => {
+    const keep = () => {
+      const t = store.snapshot();
+      if (t) writeThread(uid, id, t);
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stop = store.subscribe(() => {
+      timer ??= setTimeout(() => {
+        timer = undefined;
+        keep();
+      }, 1000);
     });
-    const interval = setInterval(() => {
-      if (!document.hidden) fetchMessages();
-    }, 5000);
-    return () => {
-      cancelled = true;
-      clearInterval(interval);
+    const leave = () => {
+      keep();
+      void store.flushRead();
+      const s = store.get();
+      const rows = readList<{ id: string; unread: number }>(uid);
+      if (rows && s.fresh && !s.readOnly) writeList(uid, rows.map((r) => (r.id === id ? { ...r, unread: unseenCount(s.lines, s.readUpTo) } : r)));
     };
-  }, [fetchMessages]);
+    window.addEventListener('pagehide', leave);
+    return () => {
+      stop();
+      clearTimeout(timer);
+      window.removeEventListener('pagehide', leave);
+      leave();
+    };
+  }, [store, uid, id]);
 
-  // The thread's identity — no longer the whole conversation list scanned for
-  // one row, and no longer the shop owner's personal name for a shop.
   useEffect(() => {
-    let cancelled = false;
-    setThread(null);
-    setOtherName(null);
-    if (!id) return;
-    api
-      .get<{ chat: ChatThreadInfo }>(`/api/chats/${id}`, { mascot: 'silent' })
-      .then((data) => {
-        if (cancelled) return;
-        setThread(data.chat);
-        const who = data.chat.store && data.chat.role !== 'merchant'
-          ? data.chat.store.name
-          : data.chat.other?.name || data.chat.other?.username || null;
-        setOtherName(who);
-      })
-      .catch(() => {
-        /* the header just shows «محادثة» if the identity fails */
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [id]);
+    if (!notice || notice.bad) return;
+    const t = setTimeout(() => setNotice(null), 16_000);
+    return () => clearTimeout(t);
+  }, [notice]);
 
-  const nextTempId = () => {
-    tempCounter.current += 1;
-    return `temp-${Date.now()}-${tempCounter.current}`;
+  // ---------------------------------------------------------------- sending
+
+  const sent = () => {
+    setSends((n) => n + 1);
+    setNotice(null);
   };
-
-  const sendText = async (text: string) => {
+  const sendText = (text: string) => {
     const body = text.trim();
-    if (!body || !id) return;
-    presence.onStop();
-    setSendError(null);
-    const tempId = nextTempId();
-    setPending((prev) => [
-      ...prev,
-      { tempId, serverId: null, kind: 'text', body, fileUrl: null, created_at: new Date().toISOString(), failed: false },
-    ]);
-    setInputText('');
-    setShowEmojiPicker(false);
-    setIsPlusMenuOpen(false);
-    try {
-      // The send's own name (0150): a retried POST of it is the same message.
-      const res = await api.post<{ id: string }>(`/api/chats/${id}/messages`, { kind: 'text', body, client_id: newClientId() });
-      setPending((prev) => prev.map((p) => (p.tempId === tempId ? { ...p, serverId: res.id } : p)));
-    } catch (err) {
-      setPending((prev) => prev.filter((p) => p.tempId !== tempId));
-      setInputText(body);
-      setSendError(
-        (err instanceof ApiError && err.message) || (dir === 'rtl' ? 'تعذر إرسال الرسالة' : 'Failed to send message')
-      );
-    }
+    if (!body) return;
+    outbox.text(id, newClientId(), body, reply);
+    setReply(null);
+    sent();
   };
-
-  const handleSendMessage = () => {
-    sendText(inputText);
+  const send = (text: string, files: Picked[]) => {
+    if (!files.length) {
+      sendText(text);
+      return;
+    }
+    // One caption and one quote for what leaves together: the small files go first, and carry them.
+    const small = files.filter((f) => pickUpload(f.file) !== 'session');
+    const big = files.filter((f) => pickUpload(f.file) === 'session');
+    if (small.length) outbox.files(id, small.map((f) => ({ clientId: f.id, file: f.file, kind: f.kind, media: f.media })), text, reply);
+    if (big.length) setLarge((list) => [...list, ...big.map((f, i) => ({ id: f.id, file: f.file, body: i || small.length ? '' : text, reply: i || small.length ? null : reply }))]);
+    setReply(null);
+    sent();
+  };
+  const sendVoice = (file: File) => {
+    outbox.files(id, [{ clientId: newClientId(), file, kind: 'audio' }], '', reply);
+    setReply(null);
+    sent();
+  };
+  /** The session filed the bytes under this conversation and answered their address; the outbox writes the line. */
+  const finishLarge = (u: LargeUpload, result: UploadLargeResult) => {
+    const key = result.key ?? result.url.replace(/^\/files\//, '');
+    outbox.stored(id, u.id, attachmentKindOfFile(u.file), { key, url: result.url }, u.body, u.reply);
+    setLarge((list) => list.filter((x) => x.id !== u.id));
   };
 
   /**
-   * A LINK AS A CARD (§9.4): the address goes to the server, which resolves
-   * the card and writes the line in one step, once per `client_id`. The
-   * bubble appears at once as the bare address and takes the card the moment
-   * the server answers; the next poll replaces it with the stored line. A
-   * refusal (not an address, a host the server will not touch) takes the
-   * bubble back and is thrown to the sheet, which says why under its field.
+   * A LINK AS A CARD (§9.4): the server resolves the card and writes the line
+   * in one step, once per `client_id`. A refusal (not an address, a host the
+   * server will not touch) is thrown to the sheet, which says why under its field.
    */
   const sendLink = async (url: string) => {
-    if (!id) return;
     presence.onStop();
-    setSendError(null);
-    const tempId = nextTempId();
-    setPending((prev) => [
-      ...prev,
-      { tempId, serverId: null, kind: 'text', body: url, fileUrl: null, created_at: new Date().toISOString(), failed: false },
-    ]);
-    try {
-      const res = await postChatLink(id, url, newClientId());
-      const link = res.message?.link ?? null;
-      setPending((prev) => prev.map((p) => (p.tempId === tempId ? { ...p, serverId: res.id, link } : p)));
-      if (res.card?.status === 'failed') setActionNotice(linkStrings.fetchFailed);
-    } catch (err) {
-      setPending((prev) => prev.filter((p) => p.tempId !== tempId));
-      throw err;
-    }
+    const res = await postChatLink(id, url, newClientId());
+    if (res.message) store.apply(res.message as unknown as ChatLine);
+    else void store.sync().catch(() => {});
+    sent();
+    if (res.card?.status === 'failed') setNotice({ text: linkStrings.fetchFailed });
   };
 
   /**
-   * ONE PATH FOR EVERY ATTACHMENT — a photo, a clip, a document or a voice
-   * note. The bubble appears at once from the local file and is replaced by
-   * the server's copy on the next poll; the kind sent is only a hint, the
-   * server reads the real one from where it filed the bytes.
-   */
-  const sendAttachment = async (file: File) => {
-    if (!id || uploading) return;
-    // Above 8 MiB the file takes the resumable session (§9.4): a tile in the
-    // thread with its ring, cancel and retry — the message is written by
-    // `finishLargeUpload` once the server holds and has verified the bytes.
-    if (pickUpload(file) === 'session') {
-      setSendError(null);
-      setLargeUploads((prev) => [...prev, { id: nextTempId(), file }]);
-      return;
-    }
-    setSendError(null);
-    setUploading(true);
-    const tempId = nextTempId();
-    const kind = attachmentKindOfFile(file);
-    const localUrl = URL.createObjectURL(file);
-    setPending((prev) => [
-      ...prev,
-      { tempId, serverId: null, kind, body: null, fileUrl: localUrl, created_at: new Date().toISOString(), failed: false },
-    ]);
-    try {
-      // The conversation, not the sender: a chat file is filed under the chat
-      // so one thread's pictures sit in one folder, and the server checks that
-      // this account is in it before storing anything.
-      const uploaded = await uploadFile(file, 'chat', id);
-      const res = await api.post<{ id: string }>(`/api/chats/${id}/messages`, { kind, fileKey: uploaded.key, client_id: newClientId() });
-      setPending((prev) => prev.map((p) => (p.tempId === tempId ? { ...p, serverId: res.id } : p)));
-    } catch (err) {
-      setPending((prev) => prev.filter((p) => p.tempId !== tempId));
-      setSendError(
-        attachmentErrorText(err, dir === 'rtl' ? 'تعذر إرسال المرفق' : 'Failed to send the attachment')
-      );
-    } finally {
-      setUploading(false);
-    }
-  };
-
-  /**
-   * A SESSION UPLOAD LANDED (§9.4). The session filed the bytes under this
-   * conversation (chat/<id>/…) and answered their url; the message row is
-   * written here with that key — the server re-checks the prefix and heads
-   * the object before it stores a row — then the thread is re-read so the
-   * bubble appears as the other side will see it.
-   */
-  const finishLargeUpload = async (entry: { id: string; file: File }, result: UploadLargeResult) => {
-    setLargeUploads((prev) => prev.filter((u) => u.id !== entry.id));
-    if (!id) return;
-    const fileKey = result.key ?? result.url.replace(/^\/files\//, '');
-    try {
-      await api.post<{ id: string }>(`/api/chats/${id}/messages`, { kind: attachmentKindOfFile(entry.file), fileKey, client_id: newClientId() });
-      await fetchMessages();
-    } catch (err) {
-      // The store's own sentence in the reader's language (ar/en/ckb), never the
-      // server's raw text; the sentences load on the first refusal, as everywhere on this page.
-      const { apiRefusal } = await import('../lib/refusalStrings');
-      setSendError(apiRefusal(err, lang, UPLOAD_STRINGS[lang].failed));
-    }
-  };
-
-  /**
-   * A CARD, BY ITS ID — the server builds it from the database and refuses one
-   * that is not this thread's (worker/lib/chatCards.ts). The thread is re-read
-   * on success so the card appears with its current state.
+   * A CARD, BY ITS ID: the server builds it from the database and refuses one
+   * that is not this thread's (worker/lib/chatCards.ts).
    */
   const sendCard = async (type: 'product' | 'store', ref: string) => {
-    if (!id) return;
-    setSendError(null);
-    setIsPlusMenuOpen(false);
     try {
-      await api.post(`/api/chats/${id}/messages`, { card: { type, ref }, client_id: newClientId() }, { mascot: 'silent' });
-      await fetchMessages();
+      await api.post(`/api/chats/${encodeURIComponent(id)}/messages`, { card: { type, ref }, client_id: newClientId() }, { mascot: 'silent' });
     } catch (err) {
-      const fallback = loc('تعذّر إرسال البطاقة', 'The card could not be sent');
-      // OWNER: Sorani to be written by hand.
-      const { apiRefusal } = await import('../lib/refusalStrings');
-      toast.error(err instanceof ApiError ? apiRefusal(err, lang, fallback) : fallback);
+      await refuse(err, w.cardFailed);
       throw err;
     }
+    sent();
+    await store.sync().catch(() => {});
   };
-
-  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    // Several at once from the album (§9.4): one after the other, so the
-    // bubbles land in the order they were picked; a large one becomes a
-    // tile at once and the next photo is not held behind it.
-    const files = Array.from(e.target.files ?? []);
-    e.target.value = '';
-    setIsPlusMenuOpen(false);
-    for (const file of files) await sendAttachment(file);
+  const refuse = async (err: unknown, fallback: string) => {
+    const { apiRefusal } = await import('../lib/refusalStrings');
+    toast.error(err instanceof ApiError ? apiRefusal(err, lang, fallback) : fallback);
   };
-
-  /** Tap the microphone to record; ✕ throws it away, send uploads it. */
-  const startVoice = async () => {
-    if (!id || uploading) return;
-    setSendError(null);
-    setIsPlusMenuOpen(false);
-    setShowEmojiPicker(false);
-    presence.onStop();
-    await voice.start();
-  };
-  const sendVoice = async () => {
-    const file = await voice.stop();
-    if (file) await sendAttachment(file);
-  };
-  const voiceError =
-    voice.error === 'denied'
-      ? dir === 'rtl' ? 'لم يُسمح باستخدام الميكروفون — فعّله من إعدادات المتصفح' : 'Microphone access was refused — allow it in your browser settings'
-      : voice.error === 'failed'
-        ? dir === 'rtl' ? 'تعذّر بدء التسجيل الصوتي' : 'The voice recording could not start'
-        : '';
-
-  // The customer asks and the store answers: «كم السعر؟» is not a reply a
-  // store would send, so each side of a store's conversation gets its own row.
-  // OWNER: Sorani to be written by hand (the store's quick replies).
-  const suggestions = thread?.role === 'merchant' ? [
-    loc('أهلًا بك 👋', 'Welcome 👋'), loc('متوفر ✅', 'In stock ✅'), loc('يجهز خلال يومين', 'Ready in two days'), loc('شكرًا لطلبك 🙏', 'Thanks for your order 🙏'),
-  ] : dir === 'rtl' ? [
-    "شكراً 🙏", "تمام 👍", "كم السعر؟", "متى يكون جاهزاً؟"
-  ] : [
-    "Thanks 🙏", "Sounds good 👍", "How much is it?", "When will it be ready?"
-  ];
 
   /**
-   * Shares where the sender is, as a maps link.
-   *
-   * Geolocation needs the browser's permission and a secure origin, and it
-   * fails for perfectly ordinary reasons — a denied prompt, no GPS indoors,
-   * a timeout. Every one of those gets its own message rather than a silent
-   * no-op: a button that appears to do nothing is worse than one that says
-   * why it could not.
+   * Where the sender is, as a maps link: coordinates, because a driver needs
+   * the pin and a street name would be a guess. Every ordinary way this fails
+   * (a refused prompt, no GPS indoors, a time out) says its own sentence.
    */
-  const shareLocation = async () => {
+  const shareLocation = () => {
     if (!navigator.geolocation) {
-      setActionNotice(dir === 'rtl' ? 'المتصفح لا يدعم تحديد الموقع' : 'This browser cannot share a location');
+      setNotice({ text: w.geoNone, bad: true });
       return;
     }
-    setActionNotice(dir === 'rtl' ? 'جارٍ تحديد الموقع…' : 'Finding your location…');
+    setNotice({ text: w.geoFinding });
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const { latitude, longitude } = pos.coords;
-        setActionNotice('');
-        // Coordinates, not an address: a reverse-geocoded street name would
-        // be a guess, and a driver needs the pin.
-        void sendText(`https://maps.google.com/?q=${latitude.toFixed(6)},${longitude.toFixed(6)}`);
-      },
-      (err) => {
-        setActionNotice(
-          err.code === err.PERMISSION_DENIED
-            ? dir === 'rtl' ? 'رُفض إذن الموقع' : 'Location permission was denied'
-            : dir === 'rtl' ? 'تعذّر تحديد الموقع' : 'Your location could not be determined'
-        );
-      },
-      { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 }
+      ({ coords }) => sendText(`https://maps.google.com/?q=${coords.latitude.toFixed(6)},${coords.longitude.toFixed(6)}`),
+      (err) => setNotice({ text: err.code === err.PERMISSION_DENIED ? w.geoDenied : w.geoFailed, bad: true }),
+      { enableHighAccuracy: true, timeout: 15_000, maximumAge: 60_000 }
     );
   };
 
   /**
-   * Sends the sender's card.
-   *
-   * ONLY A LINK THAT EXISTS. There is no public `/u/:username` route in this
-   * app, so linking to one would put a 404 in someone's conversation — the
-   * exact kind of thing that looks finished and is not. A merchant gets their
-   * real store link; everyone else gets their name and handle as plain text,
-   * which is what a card is when there is no page behind it.
+   * ONLY A LINK THAT EXISTS: there is no public page of an ordinary account, so
+   * a merchant's card is their store's link and everyone else's is their name.
    */
   const sendProfileCard = async () => {
     const name = (user?.name || user?.username || '').trim();
     let link = '';
     try {
-      // The endpoint answers { merchant: null } for someone with no store,
-      // which is not an error — it is the common case.
       const mine = await api.get<{ merchant: { id?: string } | null }>('/api/community/my-store');
-      const storeId = mine?.merchant?.id ?? '';
-      if (storeId) link = `${window.location.origin}/community/store/${storeId}`;
+      if (mine?.merchant?.id) link = `${window.location.origin}/community/store/${mine.merchant.id}`;
     } catch {
-      /* no store, or not reachable — the card is still worth sending */
+      /* no store, or not reachable: the card is still worth sending */
     }
-    const handle = user?.username ? ` (@${user.username})` : '';
-    await sendText(link ? `${name}${handle}\n${link}` : `${name}${handle}`.trim() || (dir === 'rtl' ? 'بطاقتي' : 'My card'));
+    const card = `${name}${user?.username ? ` (@${user.username})` : ''}`.trim() || w.myCard;
+    sendText(link ? `${card}\n${link}` : card);
   };
 
-  type PlusOption = { icon: React.ElementType; label: string; onClick?: () => void; disabled?: boolean };
-  // IN A STORE'S CONVERSATION, REAL CARDS (docs/COMMUNITY_COMMERCE_CHAT.md):
-  // THE STORE'S MENU: a quote, a private product, one of its products, its
-  // store card. THE CUSTOMER'S: a print request to this store. Both: the
-  // orders between them. Each offered only when the server said this side may
-  // (GET /api/chats/:id `can`), so the menu never offers a refusal — and they
-  // come FIRST, because making a deal is what this conversation is for.
-  const commerceOptions: PlusOption[] = [
-    ...(thread?.can?.quote
-      ? [{ icon: Calculator, label: loc('عرض سعر', 'Quote'), onClick: () => { setIsPlusMenuOpen(false); setQuoteFor({}); } }]
-      : []),
-    ...(thread?.can?.custom_product
-      ? [{ icon: Sparkles, label: loc('منتج خاص', 'Private product'), onClick: () => { setIsPlusMenuOpen(false); setCustomFor({}); } }]
-      : []),
-    ...(thread?.can?.print_request
-      ? [{ icon: Printer, label: loc('طلب طباعة', 'Print request'), onClick: () => { setIsPlusMenuOpen(false); setPrintOpen(true); } }]
-      : []),
-    ...(thread?.can?.product_card
-      ? [{ icon: ShoppingBag, label: loc('منتج', 'Product'), onClick: () => { setIsPlusMenuOpen(false); setPickerOpen(true); } }]
-      : []),
-    ...(thread?.store && (thread.role === 'customer' || thread.role === 'merchant')
-      ? [{ icon: Receipt, label: loc('الطلبات', 'Orders'), onClick: () => { setIsPlusMenuOpen(false); setOrdersOpen(true); } }]
-      : []),
-    ...(thread?.can?.store_card && thread.store
-      ? [{ icon: StoreIcon, label: loc('بطاقة المتجر', 'Store card'), onClick: () => void sendCard('store', thread.store!.id).catch(() => {}) }]
-      : []),
-  ];
-  const plusMenuOptions: PlusOption[] = [
-    ...commerceOptions,
-    {
-      icon: ImageIcon,
-      label: dir === 'rtl' ? 'الألبوم' : 'Album',
-      onClick: () => fileInputRef.current?.click(),
-    },
-    {
-      icon: Camera,
-      label: dir === 'rtl' ? 'تصوير' : 'Camera',
-      onClick: () => cameraInputRef.current?.click(),
-    },
-    // A document or an audio file — «ملف». The server admits PDFs and sound
-    // by magic bytes (worker/routes/uploads.ts `sniffChat`).
-    {
-      icon: FileText,
-      label: dir === 'rtl' ? 'ملف' : 'File',
-      onClick: () => documentInputRef.current?.click(),
-    },
-    // «رابط» (§9.4): an address the server turns into a card — title, host,
-    // our copy of the picture — instead of a bare line of text.
-    {
-      icon: Link2,
-      label: linkStrings.link,
-      onClick: () => { setIsPlusMenuOpen(false); setLinkSheetOpen(true); },
-    },
-    // Outside a store's conversation «المتجر» stays what it was: a message
-    // with a link to the catalogue, sent as ordinary text so the other side
-    // reads it on any client. Three of these were disabled with «قريباً» on
-    // them and did not need to be. Inside one it would send the platform's
-    // catalogue to a community shop — the store card above replaces it.
-    ...(!thread?.store
-      ? [{
-          icon: StoreIcon,
-          label: dir === 'rtl' ? 'المتجر' : 'Store',
-          onClick: () => void sendText(`${window.location.origin}/products`),
-        }]
-      : []),
-    {
-      icon: MapPin,
-      label: dir === 'rtl' ? 'الموقع' : 'Location',
-      onClick: () => void shareLocation(),
-    },
-    {
-      icon: UserCircle,
-      label: dir === 'rtl' ? 'بطاقة شخصية' : 'Profile Card',
-      onClick: () => void sendProfileCard(),
-    },
-    // These two MOVE MONEY between users. That is not a missing button, it is
-    // a policy the owner has not set — eligibility, limits, reversal, and
-    // what happens when a transfer is disputed. Left visibly off rather than
-    // built on assumptions about someone else's money.
-    { icon: Gift, label: dir === 'rtl' ? `مغلف أحمر (${comingSoon})` : `Red Envelope (${comingSoon})`, disabled: true },
-    { icon: Wallet, label: dir === 'rtl' ? `إرسال أموال (${comingSoon})` : `Send Money (${comingSoon})`, disabled: true },
+  // ---------------------------------------------------------------- what is done with a line
+
+  const changed = (job: Promise<void>) => job.catch((err: unknown) => {
+    const code = err instanceof ApiError ? err.code : '';
+    if (code === 'EDIT_WINDOW_CLOSED') toast.error(w.editClosed);
+    else if (code === 'UNSEND_WINDOW_CLOSED') toast.error(w.unsendClosed);
+    else if (err instanceof ApiError && err.status > 0 && err.status < 500) void refuse(err, w.changeFailed);
+    else toast.error(w.changeFailed);
+  });
+  const startReply = (m: ChatLine) => {
+    setEditing(null);
+    setReply(previewOf(m));
+    composer.current?.focus();
+  };
+  const startEdit = (m: ChatLine) => setEditing(m);
+  const unsend = async (m: ChatLine) => {
+    const yes = await confirm({ title: w.unsendTitle, consequence: w.unsendBody, confirmLabel: w.unsendYes, cancelLabel: w.unsendNo, destructive: true });
+    if (yes) void changed(store.unsend(m.id));
+  };
+  const latest = useRef({ startReply, startEdit, unsend, changed, w, role: thread?.role });
+  latest.current = { startReply, startEdit, unsend, changed, w, role: thread?.role };
+  // One object for the life of the page: typing or a notice never redraws the list.
+  const listActions = useMemo(() => ({
+    onReact: (m: ChatLine, emoji: string | null) => void latest.current.changed(store.react(m.id, emoji)),
+    onReply: (m: ChatLine) => latest.current.startReply(m),
+    onEdit: (m: ChatLine) => latest.current.startEdit(m),
+    onUnsend: (m: ChatLine) => void latest.current.unsend(m),
+    onCopy: (m: ChatLine) => void copyText(copyable(m)).then((ok) => (ok ? toast.success(latest.current.w.copied) : toast.error(latest.current.w.copyFailed))),
+    retry: (clientId: string) => outbox.retry(clientId),
+    remove: (clientId: string) => outbox.remove(clientId),
+    photo: (key: string) => setPhoto(key),
+    orderHref: (order: string) =>
+      latest.current.role === 'customer' || latest.current.role === 'member' ? `/orders/${encodeURIComponent(order)}`
+      : latest.current.role === 'merchant' ? merchantHref.order(order)
+      : null,
+  }), [store]);
+  const missing = useCallback(() => toast.info(latest.current.w.quoteGone), []);
+  const toComposer = useCallback(() => composer.current?.focus(), []);
+
+  const editLast = () => {
+    for (let i = state.lines.length - 1; i >= 0; i--) {
+      if (!state.lines[i].mine) continue;
+      if (state.lines[i].can?.edit) setEditing(state.lines[i]);
+      return;
+    }
+  };
+
+  const photos = useMemo<ViewerPhoto[]>(() => {
+    if (!photo) return [];
+    const stored = state.lines.filter((m) => m.kind === 'image' && !m.deleted && !!(localPreview(m) ?? m.fileUrl)).map((m) => ({
+      key: lineKey(m), url: localPreview(m) ?? m.fileUrl!, stored: m.fileUrl, at: m.created_at, from: m.mine ? w.you : otherName, caption: m.body ?? '',
+    }));
+    const going = out.filter((e) => e.kind === 'image' && e.localUrl).map((e) => ({ key: e.clientId, url: e.localUrl!, stored: null, at: e.createdAt, from: w.you, caption: e.body }));
+    return [...stored, ...going];
+  }, [photo, state.lines, out, w, otherName]);
+
+  // ---------------------------------------------------------------- the menus
+
+  /**
+   * IN A STORE'S CONVERSATION, REAL CARDS FIRST (docs/COMMUNITY_COMMERCE_CHAT.md):
+   * making a deal is what it is for. Each is offered only when the server said
+   * this side may (GET /api/chats/:id `can`), so the menu never offers a refusal.
+   * The two entries that would move money between users stay out until the
+   * owner has set their rules; a button that only says «soon» helps nobody.
+   */
+  const inStore = !!thread?.store && (thread.role === 'customer' || thread.role === 'merchant');
+  const plus: PlusOption[] = [
+    ...(thread?.can?.quote ? [{ icon: Calculator, label: w.quote, onClick: () => setQuoteFor({}) }] : []),
+    ...(thread?.can?.custom_product ? [{ icon: Sparkles, label: w.customProduct, onClick: () => setCustomFor({}) }] : []),
+    ...(thread?.can?.print_request ? [{ icon: Printer, label: w.printRequest, onClick: () => setSheet('print') }] : []),
+    ...(thread?.can?.product_card ? [{ icon: ShoppingBag, label: w.product, onClick: () => setSheet('product') }] : []),
+    ...(inStore ? [{ icon: Receipt, label: w.orders, onClick: () => setSheet('orders') }] : []),
+    ...(thread?.can?.store_card && thread.store ? [{ icon: StoreIcon, label: w.storeCard, onClick: () => void sendCard('store', thread.store!.id).catch(() => {}) }] : []),
+    { icon: ImageIcon, label: w.album, pick: 'album' },
+    { icon: Camera, label: w.camera, pick: 'camera' },
+    { icon: FileText, label: w.file, pick: 'file' },
+    // «رابط» (§9.4): an address the server turns into a card instead of a bare line of text.
+    { icon: Link2, label: linkStrings.link, onClick: () => setSheet('link') },
+    // Outside a store's conversation, a link to the catalogue as ordinary text; inside one the store card replaces it.
+    ...(!thread?.store ? [{ icon: StoreIcon, label: w.store, onClick: () => sendText(`${window.location.origin}/products`) }] : []),
+    { icon: MapPin, label: w.location, onClick: shareLocation },
+    { icon: UserCircle, label: w.profileCard, onClick: () => void sendProfileCard() },
   ];
 
-  if (notFound) {
+  // Offered to open a conversation, or to answer one; never over what the reader wrote last.
+  const lastLine = state.lines[state.lines.length - 1];
+  const quick = state.fresh && !out.length && (!lastLine || (!lastLine.mine && !lastLine.system)) ? (thread?.role === 'merchant' ? w.quickStore : w.quickCustomer) : null;
+
+  // What a card may ask of this conversation (src/components/chat/cards/cardContext.ts).
+  const role = thread?.role;
+  const refresh = useCallback(() => store.sync().catch(() => {}), [store]);
+  const cardActions = useMemo<ChatCardActions | null>(
+    () => (role ? { chatId: id, role, refresh, openQuote: setQuoteFor, openCustomProduct: setCustomFor } : null),
+    [id, role, refresh]
+  );
+
+  const productId = search.get('product');
+  const closeProduct = () => setSearch((q) => {
+    q.delete('product');
+    return q;
+  }, { replace: true });
+
+  const tail = useMemo(() => large.map((u) => (
+    <div key={u.id} className="lvc-row" data-mine data-wide data-first data-last data-chat-large-upload>
+      <div className="lvc-col">
+        <UploadTile file={u.file} purpose="chat" entityId={id} onDone={(r) => finishLarge(u, r)} onCancel={() => setLarge((list) => list.filter((x) => x.id !== u.id))} />
+      </div>
+    </div>
+    // `finishLarge` uses the id and setters only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  )), [large, id]);
+  const empty = useMemo(() => (
+    <div className="flex-1 flex flex-col items-center justify-center text-text-muted gap-2 px-6 text-center">
+      <MessageSquare className="w-12 h-12 opacity-40" strokeWidth={1} aria-hidden="true" />
+      <p className="text-sm">{w.empty}</p>
+    </div>
+  ), [w]);
+
+  if (gone) {
     return (
       <div className="h-full min-h-0 w-full flex flex-col items-center justify-center gap-4 p-8 font-sans">
-        <MessageSquare className="w-14 h-14 text-text-muted opacity-60" strokeWidth={1} />
-        <p className="max-w-md text-text-secondary text-center leading-relaxed">
-          {dir === 'rtl' ? 'المحادثة غير موجودة أو لا يمكنك الوصول إليها' : 'Conversation not found or you do not have access to it'}
-        </p>
-        <button
-          type="button"
-          onClick={() => navigate('/chats')}
-          className="lv-button lv-button-secondary"
-        >
-          {dir === 'rtl' ? 'رجوع إلى المحادثات' : 'Back to Chats'}
-        </button>
+        <MessageSquare className="w-14 h-14 text-text-muted opacity-60" strokeWidth={1} aria-hidden="true" />
+        <p className="max-w-md text-text-secondary text-center leading-relaxed">{w.gone}</p>
+        <button type="button" onClick={() => navigate('/chats')} className="lv-button lv-button-secondary">{w.backToChats}</button>
       </div>
     );
   }
 
-  const myInitial = (user?.name || user?.username || '?').charAt(0).toUpperCase();
-  const otherInitial = (otherName || '?').charAt(0).toUpperCase();
-
-  const renderBubble = (kind: MessageKind, body: string | null, fileUrl: string | null, mine: boolean, faded = false) => {
-    if ((kind === 'audio' || kind === 'video' || kind === 'file') && fileUrl) {
-      // A voice note, a clip or a document, drawn by the same component the
-      // admin's order panel uses — so what one side sends, the other can play.
-      return (
-        <div
-          className={`${mine ? 'bg-surface-selected ltr:rounded-tr-sm rtl:rounded-tl-sm' : 'bg-surface ltr:rounded-tl-sm rtl:rounded-tr-sm'} rounded-xl shadow-xs max-w-[min(80%,24rem)] mt-1 p-2 text-[14px] text-text-primary ${faded ? 'opacity-60' : ''}`}
-        >
-          <ChatAttachment kind={kind as ChatAttachmentKind} url={fileUrl} loc={loc} />
-          {body && <p dir="auto" className="mt-1 px-1 whitespace-pre-wrap break-words">{body}</p>}
-        </div>
-      );
-    }
-    if (isAttachmentKind(kind)) {
-      return (
-        <div className={`${mine ? 'ltr:rounded-tr-sm rtl:rounded-tl-sm' : 'ltr:rounded-tl-sm rtl:rounded-tr-sm'} rounded-xl shadow-xs max-w-[min(76%,24rem)] mt-1 overflow-hidden bg-surface ${faded ? 'opacity-60' : ''}`}>
-          {fileUrl ? (
-            <img referrerPolicy="no-referrer" src={fileUrl} alt="" className="w-full h-auto object-cover max-h-[300px]" />
-          ) : (
-            <div className="w-40 h-28 bg-surface-raised flex items-center justify-center">
-              <ImageIcon className="w-6 h-6 text-text-muted" />
-            </div>
-          )}
-        </div>
-      );
-    }
-    return (
-      <div
-        dir="auto"
-        className={`${mine ? 'bg-surface-selected text-text-primary ltr:rounded-tr-sm rtl:rounded-tl-sm' : 'bg-surface text-text-primary ltr:rounded-tl-sm rtl:rounded-tr-sm'} px-3.5 py-2.5 rounded-xl shadow-xs text-[14px] sm:text-[15px] leading-relaxed max-w-[min(80%,34rem)] mt-1 whitespace-pre-wrap break-words ${faded ? 'opacity-60' : ''}`}
-      >
-        {body}
-      </div>
-    );
-  };
-
-  /**
-   * A LINK'S LINE (§9.4): the card the server stored with the message —
-   * title, host, our copy of the picture, «اطلب طباعته» on a model page —
-   * in place of the bare address. Faded while the send is still out.
-   */
-  const renderLinkBubble = (link: ChatLink, faded = false) => (
-    <div className={`w-full max-w-[min(80%,24rem)] mt-1 ${faded ? 'opacity-60' : ''}`} data-chat-link>
-      <LinkCard card={link} variant="compact" />
-    </div>
-  );
-
-  const renderAvatar = (mine: boolean) => (
-    <div className="w-8 h-8 rounded-full bg-surface-raised flex items-center justify-center shrink-0 overflow-hidden">
-      <span className="text-xs font-bold text-text-secondary">{mine ? myInitial : otherInitial}</span>
-    </div>
-  );
-
-  // What a card may ask of this conversation (src/components/chat/cards/cardContext.ts).
-  const cardActions: ChatCardActions | null = id && thread
-    ? {
-        chatId: id,
-        role: thread.role,
-        refresh: fetchMessages,
-        openQuote: (p) => setQuoteFor(p),
-        openCustomProduct: (p) => setCustomFor(p),
-      }
-    : null;
-
+  const hasFiles = (e: React.DragEvent) => !state.readOnly && Array.from(e.dataTransfer.types).includes('Files');
   return (
     <ChatCardActionsContext.Provider value={cardActions}>
-    <div data-chat-layout className="h-full min-h-0 w-full flex flex-col font-sans text-text-secondary">
-      <input type="file" multiple accept="image/*" className="hidden" ref={fileInputRef} onChange={handleFileSelect} />
-      <input type="file" accept="image/*" capture="environment" className="hidden" ref={cameraInputRef} onChange={handleFileSelect} />
-      <input type="file" multiple accept={CHAT_FILE_ACCEPT} className="hidden" ref={documentInputRef} onChange={handleFileSelect} data-chat-document-input />
-
-      {/* Header */}
+    <style>{CHAT_CSS}</style>
+    <div
+      ref={layout}
+      data-chat-layout
+      className="lvc h-full min-h-0 w-full flex flex-col font-sans text-text-secondary"
+      onDragOver={(e) => { if (hasFiles(e)) { e.preventDefault(); setDropping(true); } }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false); }}
+      onDrop={(e) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        setDropping(false);
+        composer.current?.add(Array.from(e.dataTransfer.files));
+      }}
+    >
       <header className="lv-character-header shrink-0 bg-canvas px-3 sm:px-4 py-2 items-center border-b border-border-subtle/70">
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 min-w-0">
           <IconButton
-            label={dir === 'rtl' ? 'رجوع' : 'Back'}
-            onClick={() => {
-              navigate(-1);
-            }}
+            label={w.back}
+            // Opened from a notification there is nothing behind this page but the list.
+            onClick={() => (window.history.state?.idx > 0 ? navigate(-1) : navigate('/chats', { replace: true }))}
             className="-ms-2 text-text-primary"
             icon={dir === 'rtl' ? <ArrowRight className="w-5 h-5" strokeWidth={2} /> : <ArrowLeft className="w-5 h-5" strokeWidth={2} />}
           />
@@ -738,8 +458,8 @@ export default function Chat() {
             <button
               type="button"
               onClick={() => navigate(thread.store!.url)}
-              aria-label={loc(`افتح صفحة ${thread.store.name}`, `Open ${thread.store.name}`)}
-              className="w-9 h-9 rounded-full overflow-hidden bg-surface-raised flex items-center justify-center shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              aria-label={loc(`افتح صفحة ${thread.store.name}`, `Open ${thread.store.name}`, `پەڕەی ${thread.store.name} بکەرەوە`)}
+              className="relative lv-hit w-9 h-9 rounded-full overflow-hidden bg-surface-raised flex items-center justify-center shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               {thread.store.logoUrl
                 ? <VariantImg sizes="40px" referrerPolicy="no-referrer" src={thread.store.logoUrl} alt="" className="w-full h-full object-cover" />
@@ -747,345 +467,113 @@ export default function Chat() {
             </button>
           )}
           <div className="flex flex-col min-w-0">
-            <h1 className="font-bold text-base sm:text-lg leading-tight text-text-primary truncate">
-              {otherName || (dir === 'rtl' ? 'محادثة' : 'Chat')}
-            </h1>
-            {thread?.store && (
-              <p className="text-[11px] text-text-muted leading-tight truncate" data-chat-context>
-                {thread.role === 'merchant'
-                  ? loc(`زبون ${thread.store.name}`, `Customer of ${thread.store.name}`)
-                  : thread.store.open
-                    ? loc('متجر في مجتمع ليفو', 'A Levo Community store')
-                    : loc('المتجر لا يستقبل طلبات الآن', 'The store is not taking orders now')}
-                {/* OWNER: Sorani to be written by hand. */}
-              </p>
-            )}
+            <h1 dir="auto" className="font-bold text-base sm:text-lg leading-tight text-text-primary truncate">{otherName || w.chat}</h1>
+            {/* One line under the name: what the thread is, or that they are writing. */}
+            <p role="status" className="text-[11px] text-text-muted leading-tight truncate" data-chat-context>
+              {presence.typing
+                ? <span className="text-gold" data-chat-typing>{w.typing}</span>
+                : thread?.store
+                  ? thread.role === 'merchant'
+                    ? loc(`زبون ${thread.store.name}`, `Customer of ${thread.store.name}`, `کڕیاری ${thread.store.name}`)
+                    : thread.store.open ? w.communityStore : w.storeClosed
+                  : null}
+            </p>
           </div>
         </div>
-        <MotionCharacterHome busy={loading} />
+        <MotionCharacterHome busy={state.status === 'loading'} />
         <div className="flex items-center gap-1 justify-end">
-          <span role="status" aria-live="polite" className="text-xs text-text-secondary">
-            {presence.typing ? loc('يكتب الآن…', 'Typing…', 'دەنووسێت…') : ''}
-          </span>
-          {thread?.store && (thread.role === 'customer' || thread.role === 'merchant') && (
-            <IconButton
-              onClick={() => setOrdersOpen(true)}
-              label={loc('الطلبات', 'Orders')}
-              title={loc('الطلبات', 'Orders')}
-              data-chat-orders
-              icon={<Receipt className="w-5 h-5" strokeWidth={1.75} />}
-            />
+          {inStore && (
+            <IconButton onClick={() => setSheet('orders')} label={w.orders} title={w.orders} data-chat-orders icon={<Receipt className="w-5 h-5" strokeWidth={1.75} />} />
           )}
         </div>
       </header>
 
-      {/* Chat Area */}
-      <div
-        ref={listRef}
-        data-chat-messages
-        onScroll={onListScroll}
-        style={{ overflowAnchor: 'none' }}
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 sm:px-5 py-4 flex flex-col gap-4 scroll-pb-6"
-        onClick={() => { setIsPlusMenuOpen(false); setShowEmojiPicker(false); }}
-      >
-        {loading ? (
-          <div role="status" className="flex-1 flex flex-col items-center justify-center gap-3 text-text-muted">
-            <div className="w-5 h-5 border-2 border-text-muted border-t-transparent rounded-full animate-spin" />
-            <span className="text-xs">{dir === 'rtl' ? 'جارٍ تحميل المحادثة…' : 'Loading conversation…'}</span>
-          </div>
-        ) : messages.length === 0 && pending.length === 0 ? (
-          <div className="flex-1 flex flex-col items-center justify-center text-text-muted gap-2 px-6 text-center">
-            <MessageSquare className="w-12 h-12 opacity-40" strokeWidth={1} />
-            <p className="text-sm">{dir === 'rtl' ? 'لا توجد رسائل بعد — ابدأ المحادثة' : 'No messages yet — say hello'}</p>
-          </div>
-        ) : (
-          <>
-            {/* The way up. Scrolling near the top fetches it on its own; the
-                button is the same action for a keyboard, a screen reader or a
-                failed fetch — never a gesture-only control. */}
-            {(olderCursor || loadingOlder) && (
-              <div className="flex justify-center" data-chat-older>
-                <button
-                  type="button"
-                  onClick={() => { setOlderFailed(false); void loadOlder(); }}
-                  disabled={loadingOlder}
-                  aria-busy={loadingOlder}
-                  className="lv-button lv-button-ghost lv-button-sm"
-                >
-                  {loadingOlder
-                    ? loc('جارٍ تحميل الرسائل الأقدم…', 'Loading earlier messages…')
-                    : olderFailed
-                      ? loc('تعذّر التحميل — حاول مجددًا', 'Could not load — try again')
-                      : loc('عرض الرسائل الأقدم', 'Show earlier messages')}
-                  {/* OWNER: Sorani to be written by hand. */}
-                </button>
-              </div>
-            )}
-            {messages.map((msg, index) => {
-              const time = formatMsgTime(msg.created_at, lang);
-              const prevTime = index > 0 ? formatMsgTime(messages[index - 1].created_at, lang) : null;
-              return (
-                <React.Fragment key={msg.id}>
-                  {(index === 0 || prevTime !== time) && (
-                    <div className="text-center text-[11px] text-text-muted font-medium tracking-wide">{time}</div>
-                  )}
-                  {msg.system ? (
-                    <SystemEventCard card={msg.card ?? null} fallback={msg.body} withCard={newestEvent.has(msg.id)} />
-                  ) : (
-                    <div className={`flex items-start gap-2 ${msg.mine ? 'justify-end' : ''}`}>
-                      {!msg.mine && renderAvatar(false)}
-                      {msg.card
-                        ? <ChatCardView card={msg.card} mine={msg.mine} fallback={msg.body} />
-                        : msg.link
-                          ? renderLinkBubble(msg.link)
-                          : renderBubble(msg.kind, msg.body, msg.fileUrl, msg.mine)}
-                      {msg.mine && renderAvatar(true)}
-                    </div>
-                  )}
-                </React.Fragment>
-              );
-            })}
-            {pending.map((msg) => (
-              <div key={msg.tempId} className="flex items-start gap-2 justify-end" aria-label={dir === 'rtl' ? 'جارٍ الإرسال' : 'Sending'}>
-                {msg.link ? renderLinkBubble(msg.link, true) : renderBubble(msg.kind, msg.body, msg.fileUrl, true, true)}
-                {renderAvatar(true)}
-              </div>
-            ))}
-            {/* A large attachment on its way up (§9.4): the tile stands where
-                the bubble will, with its ring, the checksum step, cancel and retry. */}
-            {largeUploads.map((u) => (
-              <div key={u.id} className="flex items-start gap-2 justify-end" data-chat-large-upload>
-                <div className="w-full max-w-[min(80%,24rem)] mt-1">
-                  <UploadTile file={u.file} purpose="chat" entityId={id} onDone={(r) => void finishLargeUpload(u, r)} onCancel={() => setLargeUploads((prev) => prev.filter((x) => x.id !== u.id))} />
+      <div className="lvc-stage min-h-0 flex-1">
+        {state.status === 'loading' ? (
+          <SkeletonGroup label={w.loading} className="lvc-list min-h-0 flex-1 overflow-hidden">
+            <div className="lvc-in">
+              {BONES.map(([width, mine], i) => (
+                <div key={i} className="lvc-row" data-mine={mine || undefined} data-first>
+                  <span aria-hidden="true" className="bg-surface-selected animate-pulse motion-reduce:animate-none" style={{ width: `${width}%`, maxWidth: 380, height: 40, borderRadius: 18 }} />
                 </div>
-                {renderAvatar(true)}
-              </div>
-            ))}
-          </>
-        )}
-        {(sendError || voiceError) && (
-          <div role="alert" className="lv-alert lv-alert-danger self-center text-xs">{sendError || voiceError}</div>
-        )}
-        {actionNotice && (
-          <div role="status" className="text-center text-xs text-text-muted font-medium">{actionNotice}</div>
-        )}
-      </div>
-
-      {/* A thread this viewer may read but not write in (staff on a
-          merchant↔customer order thread): no composer, and it says why. */}
-      {readOnly && (
-        <div data-chat-read-only className="shrink-0 border-t border-border-subtle/70 bg-surface px-4 py-3 pb-[max(env(safe-area-inset-bottom),0.75rem)] text-center text-xs text-text-secondary">
-          {loc(
-            'للقراءة فقط — هذه محادثة بين الزبون والمتجر، وكل اطلاع عليها يُسجَّل.',
-            'Read-only — this conversation is between the customer and the store, and every view of it is recorded.'
-          )}
-          {/* OWNER: Sorani to be written by hand. */}
-        </div>
-      )}
-
-      {/* Bottom Area */}
-      {!readOnly && (
-      <div data-chat-composer className="relative z-10 shrink-0 bg-surface border-t border-border-subtle/70 pb-[max(env(safe-area-inset-bottom),0.5rem)]">
-
-        {/* Emoji choices remain part of the composer flow. They can expand
-            the control but never cover the last message or sit behind it. */}
-        {showEmojiPicker && (
-          <div className="px-3 sm:px-4 py-3 border-b border-border-subtle/60 max-h-[28dvh] overflow-y-auto">
-            <div className="flex flex-wrap gap-1.5 justify-between" aria-label={dir === 'rtl' ? 'الرموز التعبيرية' : 'Emoji'}>
-              {emojis.map((emoji, i) => (
-                <button
-                  type="button"
-                  key={i}
-                  className="min-w-11 min-h-11 rounded-md text-xl hover:bg-surface-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-                  onClick={() => setInputText(prev => prev + emoji)}
-                >
-                  {emoji}
-                </button>
               ))}
             </div>
-          </div>
-        )}
-
-        {/* Suggestions */}
-        {!showEmojiPicker && (
-          <div data-chat-suggestions className="flex overflow-x-auto overscroll-x-contain px-3 sm:px-4 py-2 gap-2 hide-scrollbar w-full" aria-label={dir === 'rtl' ? 'ردود سريعة' : 'Quick replies'}>
-            {suggestions.map((s, i) => (
-              <button
-                type="button"
-                key={i}
-                onClick={() => sendText(s)}
-                className="whitespace-nowrap min-h-9 bg-surface-raised px-3 py-1.5 rounded-full text-xs text-text-secondary font-semibold hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-              >
-                {s}
-              </button>
-            ))}
-          </div>
-        )}
-
-        {/* Input Bar */}
-        {voice.recording ? (
-          /* RECORDING REPLACES THE BAR: one thing to do — send it, or throw it
-             away — and the running time says the microphone is live. */
-          <div data-chat-recording className="px-3 sm:px-4 py-2 flex items-center gap-2">
-            <IconButton
-              onClick={() => {
-                voice.cancel();
-              }}
-              label={dir === 'rtl' ? 'إلغاء التسجيل' : 'Discard the recording'}
-              icon={<X className="w-5 h-5" strokeWidth={1.5} />}
-            />
-            <p role="status" aria-live="polite" className="flex-1 min-h-11 flex items-center gap-2 text-sm text-text-primary">
-              <span className="inline-block w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse" aria-hidden="true" />
-              {dir === 'rtl' ? 'جارٍ التسجيل' : 'Recording'}
-              <span className="tabular-nums" dir="ltr">{formatElapsed(voice.elapsed, lang === 'en')}</span>
-            </p>
-            <button
-              type="button"
-              onClick={sendVoice}
-              aria-label={dir === 'rtl' ? 'إرسال الرسالة الصوتية' : 'Send the voice message'}
-              data-mascot="send"
-              className="lv-button lv-button-primary w-11 shrink-0 px-0"
-            >
-              <Send className="w-4 h-4 rtl:-scale-x-100" strokeWidth={2.2} />
-            </button>
+          </SkeletonGroup>
+        ) : state.status === 'failed' ? (
+          <div role="alert" className="flex-1 flex flex-col items-center justify-center gap-3 px-6 text-center">
+            <p className="text-sm text-text-secondary">{w.failedLoad}</p>
+            <button type="button" className="lv-button lv-button-secondary" onClick={() => void track(store.open())}>{w.retry}</button>
           </div>
         ) : (
-        <div className="px-3 sm:px-4 py-2 flex items-end gap-2">
-          {/* A browser with no recorder gets no microphone, rather than one
-              that fails on every tap. */}
-          {voice.supported && (
-            <IconButton
-              disabled={uploading}
-              onClick={() => {
-                void startVoice();
-              }}
-              data-chat-voice
-              label={dir === 'rtl' ? 'تسجيل رسالة صوتية' : 'Record a voice message'}
-              title={dir === 'rtl' ? 'تسجيل رسالة صوتية' : 'Record a voice message'}
-              icon={<Mic className="w-5 h-5" strokeWidth={1.5} />}
-            />
-          )}
-
-          <div className="flex-1 min-h-11 lv-well rounded-lg flex items-center px-3 border border-[var(--clay-field)] focus-within:border-focus relative">
-            <input
-              type="text"
-              value={inputText}
-              onChange={(e) => { setInputText(e.target.value); presence.onEdit(e.target.value); }}
-              onBlur={presence.onStop}
-              onKeyDown={(e) => e.key === 'Enter' && handleSendMessage()}
-              placeholder={dir === 'rtl' ? 'اكتب رسالة...' : 'Type a message...'}
-              aria-label={dir === 'rtl' ? 'نص الرسالة' : 'Message text'}
-              className="min-w-0 flex-1 bg-transparent border-none outline-none text-[15px] h-11 text-text-primary placeholder:text-text-muted"
-            />
-
-            <button
-              type="button"
-              aria-label={dir === 'rtl' ? 'الرموز التعبيرية' : 'Emoji'}
-              aria-expanded={showEmojiPicker}
-              className={`${showEmojiPicker ? 'text-gold' : 'text-text-secondary'} min-w-10 min-h-10 inline-flex items-center justify-center hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus rounded-md ms-1`}
-              onClick={() => {
-                setShowEmojiPicker(!showEmojiPicker);
-                setIsPlusMenuOpen(false);
-              }}
-            >
-              <Smile className="w-5 h-5" strokeWidth={1.5} />
-            </button>
-          </div>
-
-          {inputText.trim() ? (
-             <button
-               type="button"
-               aria-label={dir === 'rtl' ? 'إرسال الرسالة' : 'Send message'}
-               data-mascot="send"
-               className="lv-button lv-button-primary w-11 shrink-0 px-0"
-               onClick={handleSendMessage}
-             >
-               <Send className="w-4 h-4 rtl:-scale-x-100" strokeWidth={2.2} />
-             </button>
-          ) : (
-            <IconButton
-              data-chat-plus
-              data-mascot="upload"
-              label={dir === 'rtl' ? 'إرفاق' : 'Attach'}
-              aria-expanded={isPlusMenuOpen}
-              onClick={() => {
-                setIsPlusMenuOpen(!isPlusMenuOpen);
-                setShowEmojiPicker(false);
-              }}
-              icon={
-                <span className={`inline-flex transition-transform duration-200 ${isPlusMenuOpen ? 'rotate-45' : 'rotate-0'}`}>
-                  <Plus className="w-5 h-5" strokeWidth={1.5} />
-                </span>
-              }
-            />
-          )}
-        </div>
+          <ThreadList
+            store={store}
+            state={state}
+            out={out}
+            uid={uid}
+            sends={sends}
+            name={otherName}
+            // Staff see two people here, and the server does not say which of them is the store.
+            avatar={thread?.store && thread.role === 'customer' ? thread.store.logoUrl : null}
+            lang={lang}
+            w={w}
+            tail={tail}
+            tailCount={large.length}
+            empty={empty}
+            actions={listActions}
+            onMissing={missing}
+            onEscape={toComposer}
+          />
         )}
-
-        {/* Plus Menu Grid */}
-        {isPlusMenuOpen && (
-          <div className="px-3 sm:px-4 py-4 grid grid-cols-4 gap-y-4 gap-x-2 bg-surface max-h-[min(42dvh,21rem)] overflow-y-auto animate-in slide-in-from-bottom-2 fade-in duration-200">
-            {plusMenuOptions.map((opt, idx) => (
-              <button
-                type="button"
-                key={idx}
-                onClick={opt.disabled ? undefined : opt.onClick}
-                disabled={opt.disabled || (uploading && !opt.disabled)}
-                className={`min-h-20 rounded-md flex flex-col items-center justify-center gap-1.5 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${opt.disabled ? 'cursor-not-allowed opacity-40' : 'hover:bg-surface-raised'}`}
-              >
-                <div className="w-10 h-10 bg-surface-raised rounded-md flex items-center justify-center">
-                  <opt.icon className="w-5 h-5 text-text-primary" strokeWidth={1.5} />
-                </div>
-                <span className="text-[11px] text-text-muted text-center leading-tight line-clamp-2">{opt.label}</span>
-              </button>
-            ))}
-          </div>
-        )}
+        {cut && state.status !== 'failed' && <p role="status" className="lvc-net" data-chat-net>{out.some((e) => e.state !== 'failed') ? w.waiting : w.reconnecting}</p>}
+        {dropping && <div className="lvc-drop">{w.drop}</div>}
       </div>
+      <p className="sr-only" aria-live="polite" data-chat-heard>{heard}</p>
+
+      {notice && (
+        <p role={notice.bad ? 'alert' : 'status'} className={notice.bad ? 'lv-alert lv-alert-danger mx-3 mt-2 text-xs' : 'text-center text-xs text-text-muted font-medium'}>{notice.text}</p>
       )}
-      {pickerOpen && id && (
-        <React.Suspense fallback={null}>
-          <ProductPickerSheet
-            open={pickerOpen}
-            onClose={() => setPickerOpen(false)}
-            chatId={id}
-            onPick={(productId) => sendCard('product', productId)}
-          />
-        </React.Suspense>
+
+      {/* A thread this viewer may read but not write in (staff on a merchant's order thread): no composer, and it says why. */}
+      {state.readOnly ? (
+        <div data-chat-read-only className="shrink-0 border-t border-border-subtle/70 bg-surface px-4 py-3 pb-[max(env(safe-area-inset-bottom),0.75rem)] text-center text-xs text-text-secondary">{w.readOnly}</div>
+      ) : (
+        <Composer
+          ref={composer}
+          chatId={id}
+          uid={uid}
+          name={otherName}
+          lang={lang}
+          w={w}
+          quick={quick}
+          reply={reply}
+          editing={editing}
+          plus={plus}
+          strip={productId && thread?.can?.product_card
+            ? <ProductStrip chatId={id} productId={productId} lang={lang} w={w} onSend={(ref) => sendCard('product', ref)} onClose={closeProduct} />
+            : null}
+          onSend={send}
+          onVoice={sendVoice}
+          onSaveEdit={(m, text) => {
+            setEditing(null);
+            if (text !== (m.body ?? '')) void changed(store.edit(m.id, text));
+          }}
+          onCancel={() => (editing ? setEditing(null) : setReply(null))}
+          onEditLast={editLast}
+          onEdit={presence.onEdit}
+          onStop={presence.onStop}
+        />
       )}
-      {quoteFor && id && (
-        <React.Suspense fallback={null}>
-          <QuoteSheet open onClose={() => setQuoteFor(null)} chatId={id} prefill={quoteFor} onSent={() => void fetchMessages()} />
-        </React.Suspense>
-      )}
-      {customFor && id && (
-        <React.Suspense fallback={null}>
-          <CustomProductSheet open onClose={() => setCustomFor(null)} chatId={id} prefill={customFor} onSent={() => void fetchMessages()} />
-        </React.Suspense>
-      )}
-      {printOpen && id && (
-        <React.Suspense fallback={null}>
-          <PrintRequestSheet
-            open
-            onClose={() => setPrintOpen(false)}
-            chatId={id}
-            storeName={thread?.store?.name ?? ''}
-            onSent={() => void fetchMessages()}
-          />
-        </React.Suspense>
-      )}
-      {ordersOpen && id && (
-        <React.Suspense fallback={null}>
-          <OrdersSheet open onClose={() => setOrdersOpen(false)} chatId={id} />
-        </React.Suspense>
-      )}
-      {/* «رابط» (§9.4): the address goes to POST /api/chats/:id/cards/link,
-          which resolves the card and writes the line in one step. */}
-      {linkSheetOpen && id && (
-        <React.Suspense fallback={null}>
-          <LinkSheet open onClose={() => setLinkSheetOpen(false)} onSend={sendLink} />
-        </React.Suspense>
-      )}
+
+      <React.Suspense fallback={null}>
+        {sheet === 'product' && <ProductPickerSheet open onClose={() => setSheet(null)} chatId={id} onPick={(ref) => sendCard('product', ref)} />}
+        {quoteFor && <QuoteSheet open onClose={() => setQuoteFor(null)} chatId={id} prefill={quoteFor} onSent={refresh} />}
+        {customFor && <CustomProductSheet open onClose={() => setCustomFor(null)} chatId={id} prefill={customFor} onSent={refresh} />}
+        {sheet === 'print' && <PrintRequestSheet open onClose={() => setSheet(null)} chatId={id} storeName={thread?.store?.name ?? ''} onSent={refresh} />}
+        {sheet === 'orders' && <OrdersSheet open onClose={() => setSheet(null)} chatId={id} />}
+        {sheet === 'link' && <LinkSheet open onClose={() => setSheet(null)} onSend={sendLink} />}
+        {photo && photos.length > 0 && <PhotoViewer photos={photos} start={photo} onClose={() => setPhoto(null)} lang={lang} w={w} />}
+      </React.Suspense>
+      {dialog}
     </div>
     </ChatCardActionsContext.Provider>
   );

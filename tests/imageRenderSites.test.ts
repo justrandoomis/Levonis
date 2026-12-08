@@ -74,7 +74,9 @@ const ALLOWED_RAW: Record<string, Record<string, string>> = {
   // 0248 (stage 2): the customer's pre-shipping inspection photos — private claims-door files, served whole after the access check.
   'src/components/orders/InspectionReport.tsx': { 'p.url': 'a private inspection photo of the customer’s own order' },
   'src/components/warranty/ClaimThreadOverlay.tsx': { 'ev.url': 'private warranty evidence', 'msg.file_url': 'a private claim-thread file' },
-  'src/pages/Chat.tsx': { fileUrl: 'a private chat attachment' },
+  'src/components/chat/thread/MessageRow.tsx': { fileUrl: 'a private chat attachment, or its blob on this device' },
+  'src/components/chat/thread/PhotoViewer.tsx': { 'photo.url': 'the same private attachment, full size' },
+  'src/components/chat/thread/Composer.tsx': { 'f.url': 'a blob: preview of a picked file' },
   'src/pages/Support.tsx': { 'm.file_url': 'a private support attachment', 'a.url': 'a private support-assistant attachment (assist/<uid>/…, 0209)' },
   'src/components/LogoLoop.tsx': { 'item.src': 'the caller supplies srcSet and sizes with each item' },
   // The workspace frame measured 17 bytes under its own budget (tests/bundleBudget.test.ts,
