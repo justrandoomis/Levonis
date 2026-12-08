@@ -62,7 +62,7 @@ type SheetName = 'product' | 'print' | 'orders' | 'link';
 /** A file above 8 MiB takes the resumable session (§9.4): a tile in the thread until the server has the whole of it. */
 interface LargeUpload { id: string; file: File; body: string; reply: ReplyPreview | null }
 
-const previewOf = (m: ChatLine): ReplyPreview => ({ id: m.id, mine: m.mine, kind: m.kind, body: (m.body ?? '').slice(0, 140), deleted: false });
+const previewOf = (m: ChatLine): ReplyPreview => ({ id: m.id, sender_id: m.sender_id, mine: m.mine, kind: m.kind, body: (m.body ?? '').slice(0, 140), deleted: false });
 
 /** The shape of a conversation, before the first one this browser has ever seen of it. */
 const BONES = [[58, 0], [42, 0], [64, 1], [36, 1], [70, 0], [48, 1], [54, 0]] as const;
@@ -87,6 +87,8 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
   const out = useSyncExternalStore(outbox.subscribe, useCallback(() => outbox.of(id), [id]));
   const thread = state.info;
   const gone = state.status === 'gone';
+  // A refused session listens to nothing: the connection starts again only once its last listener has left.
+  const listening = !gone && state.status !== 'signedOut';
 
   const layout = useRef<HTMLDivElement>(null);
   const composer = useRef<ComposerHandle>(null);
@@ -109,7 +111,7 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
 
   // ---------------------------------------------------------------- staying true
 
-  const presence = useChatPresence(id, !gone && !state.readOnly, { poll: false });
+  const presence = useChatPresence(id, listening && !state.readOnly, { poll: false });
   const now = useRef({ w, otherName });
   now.current = { w, otherName };
   useEffect(() => {
@@ -131,8 +133,8 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
     (e: unknown) => setTrouble(e instanceof ApiError && (e.status === 0 || e.status >= 500))
   ), []);
   useEffect(() => { void track(store.open()); }, [store, track]);
-  useLiveEvents((e) => store.onEvent(e, uid), !gone);
-  useLiveSync(() => track(store.sync()), { enabled: !gone && state.status !== 'signedOut' });
+  useLiveEvents((e) => store.onEvent(e, uid), listening);
+  useLiveSync(() => track(store.sync()), { enabled: listening });
   useEffect(() => {
     const off = () => setTrouble(true);
     const on = () => void track(store.sync());
