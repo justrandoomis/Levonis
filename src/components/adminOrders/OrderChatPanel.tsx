@@ -183,7 +183,7 @@ function Thread({ uid, chatId, readOnly, active, customerId, customerName, focus
 
   useLiveEvents((e) => {
     // A colleague who opens the thread has not read it for the customer.
-    if (e.type === 'read' && customerId && e.user_id !== uid && e.user_id !== customerId) return;
+    if (e.type === 'read' && e.user_id !== uid && e.user_id !== customerId) return;
     store.onEvent(e, uid);
   }, active);
   useLiveSync(
