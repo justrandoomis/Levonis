@@ -21,6 +21,7 @@
  */
 
 import { Hono } from 'hono';
+import { sameAccount } from '../lib/chatAccount';
 import { fanOutMerchantNotice, notifyDisputeOpened, notifyPayoutAvailable, offerAcceptedNotice } from '../lib/merchantNotify';
 import type { Context } from 'hono';
 import type { AppContext, Env } from '../lib/types';
@@ -173,6 +174,7 @@ import { openStoreThread } from './chats';
 import { budgetFor, budgetReaderOf, budgetSwitchOf, budgetVisibleOf, snapshotHasBudget, stripSnapshotBudget, type BudgetReader } from '../lib/requestBudget';
 
 export const marketplaceRoutes = new Hono<AppContext>();
+marketplaceRoutes.use('/complaints/*', sameAccount);
 
 const nowIso = () => new Date().toISOString();
 

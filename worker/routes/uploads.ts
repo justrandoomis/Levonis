@@ -15,6 +15,7 @@ import {
 import { bareEtag, clampRung, cutVariant, readStoredVariant, scheduleVariantWarm, storeVariant, storedVariantFormat, variantEtag } from '../lib/imageVariants';
 import { isVariantStoreKey, variantEdgeUrl } from '../lib/variantKeys';
 import { Hono, type Context } from 'hono';
+import { sameAccount } from '../lib/chatAccount';
 import type { AppContext } from '../lib/types';
 import { requireAuth, badRequest, forbidden, notFound, oneOf, unavailable, isPlatformAdmin } from '../lib/http';
 import { newId } from '../lib/crypto';
@@ -300,7 +301,7 @@ const documentMaxFor = (limits: UploadLimits) => Math.min(kindLimitBytes(limits,
 // shared with the resumable sessions so both doors file a clip the same way.
 
 export const uploadRoutes = new Hono<AppContext>();
-uploadRoutes.use('*', requireAuth);
+uploadRoutes.use('*', sameAccount, requireAuth);
 
 uploadRoutes.post('/', async (c) => {
   await rateLimit(c, 'upload', 60, 3600);

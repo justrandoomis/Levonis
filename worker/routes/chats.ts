@@ -1,5 +1,6 @@
 import { CHAT_TYPING_TTL_MS, remoteChatTyping, remoteTypingStatement, setChatTyping, typingFrom, typingStatements } from '../lib/chatPresence';
 import { Hono } from 'hono';
+import { assertSameAccount, sameAccount } from '../lib/chatAccount';
 import type { Context } from 'hono';
 import type { AppContext, Env } from '../lib/types';
 import { requireAuth, badRequest, notFound, forbidden, str, int, HttpError, isPlatformAdmin } from '../lib/http';
@@ -71,7 +72,7 @@ import { safeParse } from '../lib/types';
  * the support desk (worker/routes/adminChats.ts), and joins as before.
  */
 export const chatRoutes = new Hono<AppContext>();
-chatRoutes.use('*', requireAuth);
+chatRoutes.use('*', sameAccount, requireAuth);
 
 export { chatAttachmentKind, chatMessagePublic, publicPage };
 export type { ChatAttachmentKind };
@@ -954,6 +955,8 @@ chatRoutes.get('/:id/messages', async (c) => {
   const before = bar === -1 ? { at: beforeRaw, id: '' } : { at: beforeRaw.slice(0, bar), id: beforeRaw.slice(bar + 1) };
 
   const marks = !before.at && c.req.query('peek') !== '1';
+  // A read that moves the read mark is a write: not for an account this screen was not drawn for.
+  if (marks) assertSameAccount(c);
   const askedAt = new Date().toISOString();
 
   const db = c.env.DB;

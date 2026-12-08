@@ -31,6 +31,7 @@
  * visibility, the content type (from the bytes), whether the file lands.
  */
 import { Hono } from 'hono';
+import { sameAccount } from '../lib/chatAccount';
 import type { AppContext, Env } from '../lib/types';
 import { HttpError, requireAuth, badRequest, conflict, int, oneOf, str, isPlatformAdmin } from '../lib/http';
 import { newId } from '../lib/crypto';
@@ -507,7 +508,7 @@ const requestFileUrl = (requestId: string, fileId: string) =>
   `/api/marketplace/requests/${encodeURIComponent(requestId)}/files/${encodeURIComponent(fileId)}`;
 
 export const uploadSessionRoutes = new Hono<AppContext>();
-uploadSessionRoutes.use('*', requireAuth);
+uploadSessionRoutes.use('*', sameAccount, requireAuth);
 
 uploadSessionRoutes.post('/', async (c) => {
   await rateLimit(c, 'upload-session', 30, 3600);

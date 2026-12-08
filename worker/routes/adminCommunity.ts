@@ -21,6 +21,7 @@
 
 import { likePattern, sqlLikeClause } from '../lib/sqlLike';
 import { Hono } from 'hono';
+import { sameAccount } from '../lib/chatAccount';
 import { notifyPayoutFailed, notifyPayoutPaidById, notifyStoreStatusChanged } from '../lib/merchantNotify';
 import { notifyEscrowResolved } from '../lib/customOrderNotify';
 import type { AppContext } from '../lib/types';
@@ -100,6 +101,7 @@ import {
 } from '../lib/communityDemo';
 
 export const adminCommunityRoutes = new Hono<AppContext>();
+adminCommunityRoutes.use('/complaints/*', sameAccount);
 adminCommunityRoutes.use('*', requireAdmin);
 
 const nowIso = () => new Date().toISOString();

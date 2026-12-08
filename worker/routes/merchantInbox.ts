@@ -25,6 +25,7 @@
  * read and written through /api/chats/:id — attachments exactly as today.
  */
 import { Hono } from 'hono';
+import { sameAccount } from '../lib/chatAccount';
 import type { AppContext } from '../lib/types';
 import { requireAuth, str, int, badRequest } from '../lib/http';
 import { requireStoreOwner } from '../lib/merchantAuth';
@@ -33,7 +34,7 @@ import { rateLimit } from '../lib/ratelimit';
 import { lastKindOf, withUnsend } from '../lib/chatMessages';
 
 export const merchantInboxRoutes = new Hono<AppContext>();
-merchantInboxRoutes.use('*', requireAuth);
+merchantInboxRoutes.use('*', sameAccount, requireAuth);
 
 /** The query names, and the `chats.context_type` each one is. */
 export const INBOX_KINDS = { direct: 'store', order: 'store_order', request: 'request' } as const;

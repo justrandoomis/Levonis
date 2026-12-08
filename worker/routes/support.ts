@@ -48,6 +48,7 @@ import {
   type LexEntry,
 } from '../lib/assistantNlu';
 import { Hono } from 'hono';
+import { sameAccount } from '../lib/chatAccount';
 import { notifyStoreOrderComplaint } from '../lib/merchantNotify';
 import type { Context } from 'hono';
 import type { AppContext, SessionUser } from '../lib/types';
@@ -115,6 +116,7 @@ import {
 } from './compare';
 
 export const supportRoutes = new Hono<AppContext>();
+supportRoutes.use('*', sameAccount);
 
 // ============================================================ shared helpers
 

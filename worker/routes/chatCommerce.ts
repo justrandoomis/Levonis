@@ -29,6 +29,7 @@
  * order step stay open, as they are today.
  */
 import { Hono } from 'hono';
+import { sameAccount } from '../lib/chatAccount';
 import type { Context } from 'hono';
 import type { AppContext } from '../lib/types';
 import { requireAuth, badRequest, conflict, forbidden, str, int, HttpError } from '../lib/http';
@@ -64,7 +65,7 @@ import { offerShape, readOfferTerms, requestForReader } from './marketplace';
 import { isSchemaMissing } from '../lib/membershipBenefits';
 
 export const chatCommerceRoutes = new Hono<AppContext>();
-chatCommerceRoutes.use('*', requireAuth);
+chatCommerceRoutes.use('*', sameAccount, requireAuth);
 
 const nowIso = () => new Date().toISOString();
 
