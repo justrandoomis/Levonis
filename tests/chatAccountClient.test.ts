@@ -97,10 +97,16 @@ test('a line, a file and a ticket line typed on Sara’s screen are not stored a
 test('what was refused stays on the device for its writer, through the load that follows', async () => {
   const { adoptAssistOwner } = await import('../src/lib/assistOwner');
   const mine = () => [...(localStorage as unknown as Store).map].filter(([k]) => /^levonis\.(chat|support)\.out\.sara\./.test(k)).map(([, v]) => v).join();
+  Object.assign(globalThis, { sessionStorage: new Store() }); // another tab
   adoptAssistOwner('ali'); // the other tab: Ali signs in, and everything waiting from before him goes
   assert.equal(mine(), '');
   localStorage.setItem('levonis.chat.out.sara.x', 'typed on the old screen');
   adoptAssistOwner('ali'); // this tab loads anew
+  assert.equal(mine(), 'typed on the old screen');
+  // The same when this tab is the first to hear of the new account: it left an old screen, so the words are kept once.
+  const m = await fresh();
+  m.leaveAccount();
+  adoptAssistOwner('nadia');
   assert.equal(mine(), 'typed on the old screen');
   adoptAssistOwner('omar');
   assert.equal(mine(), '');

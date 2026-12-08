@@ -21,12 +21,17 @@ import { useContext, useEffect, useLayoutEffect, useRef } from 'react';
 import { CHAT_ACCOUNT_CHANGED, CHAT_ACCOUNT_HEADER } from '../../packages/contracts/src/chatLive';
 import { AuthContext } from '../AuthContext';
 import { api, type RequestOptions } from './api';
-import { ACCOUNT_NOTE_KEY, tabOwner } from './assistOwner';
+import { ACCOUNT_LEFT_KEY, ACCOUNT_NOTE_KEY, tabOwner } from './assistOwner';
 
 let leaving = false;
 export function leaveAccount(): void {
   if (leaving) return;
   leaving = true;
+  try {
+    sessionStorage.setItem(ACCOUNT_LEFT_KEY, '1');
+  } catch {
+    // Storage refused: nothing typed was kept either.
+  }
   document.documentElement.style.visibility = 'hidden';
   // «Leave this page?» would be asked on a page that shows nothing.
   window.addEventListener('beforeunload', (e) => e.stopImmediatePropagation(), true);

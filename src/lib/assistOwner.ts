@@ -15,6 +15,8 @@ export const ASSIST_STATE_KEY = 'levonis.assist.state.v1';
 const OWNER_KEY = 'levonis.assist.owner.v1';
 /** Who is signed in on this device, or an empty string: the note other tabs hear (src/lib/chatAccount.ts). */
 export const ACCOUNT_NOTE_KEY = 'levonis.account.v1';
+/** This tab left an old screen and is loading anew (src/lib/chatAccount.ts). */
+export const ACCOUNT_LEFT_KEY = 'levonis.account.left.v1';
 /** Dispatched on `window` when the stored conversation was dropped, so an open Support page resets too. */
 export const ASSIST_CLEARED_EVENT = 'levonis:assist-cleared';
 
@@ -80,6 +82,9 @@ export function adoptAssistOwner(userId: string | null): void {
   try {
     changed = localStorage.getItem(ACCOUNT_NOTE_KEY) !== next;
     localStorage.setItem(ACCOUNT_NOTE_KEY, next);
+    // The sign-in may have been where this storage is not seen (a store subdomain): then this load is the first to note it.
+    if (sessionStorage.getItem(ACCOUNT_LEFT_KEY)) changed = false;
+    sessionStorage.removeItem(ACCOUNT_LEFT_KEY);
   } catch {
     // Storage refused: the other tabs learn it from the server.
   }
