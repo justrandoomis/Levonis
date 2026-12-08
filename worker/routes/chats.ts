@@ -1,4 +1,4 @@
-import { setChatTyping, remoteChatTyping } from '../lib/chatPresence';
+import { CHAT_TYPING_TTL_MS, remoteChatTyping, remoteTypingStatement, setChatTyping, typingFrom, typingStatements } from '../lib/chatPresence';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import type { AppContext, Env } from '../lib/types';
@@ -10,21 +10,40 @@ import { isSchemaMissing } from '../lib/membershipBenefits';
 import { audit } from '../lib/audit';
 import { notify, notifyGrouped, peopleAr, stampGroupedCkb } from '../lib/notifications';
 import { newMessageNotice, notifyMerchant } from '../lib/merchantNotify';
-import { linkFromSnapshot, linkSnapshot, resolveLinkCard } from '../lib/linkCards';
+import { linkSnapshot, resolveLinkCard } from '../lib/linkCards';
 import { announceCustomerChatMessage } from './adminChats';
-import { storeOrderThread, storeThreadOf, threadRole, type StoreThread } from '../lib/chatThread';
+import { readDoor, readDoorWith, seenAtSql, storeOrderThread, threadRole, writeRefusal, type StoreThread, type ThreadDoor } from '../lib/chatThread';
+import {
+  answerable,
+  chatAttachmentKind,
+  chatMessagePublic,
+  editOpen,
+  editableKind,
+  hasInteractions,
+  isUnsent,
+  lastKindOf,
+  publicPage,
+  quotedStatement,
+  reactionsByLine,
+  reactionsStatement,
+  unsendOpen,
+  unsentFileStatement,
+  unsendableKind,
+  type ChatAttachmentKind,
+  type ChatRow,
+  type ReactionRow,
+} from '../lib/chatMessages';
+import { afterResponse, openLiveSocket, publishLine, publishRead, publishTyping } from '../lib/chatPublish';
+import { CHAT_EDIT_WINDOW_MS, CHAT_REACTIONS, CHAT_UNSEND_WINDOW_MS } from '../../packages/contracts/src/chatLive';
 import {
   SENDABLE_CARDS,
   cardInsertStatement,
-  cardPublic,
   clientIdFrom,
-  currentCardStates,
   isCardType,
   resolveSendableCard,
+  stampActivityStatement,
   stampThreadActivity,
-  type CardCurrent,
   type ResolvedCard,
-  type StoreOpen,
 } from '../lib/chatCards';
 import { storeById } from '../lib/merchantAuth';
 import { approvedAtSql, merchantApproved, merchantIsPublic, publicStoreUnavailable, storeIsPublic, withApprovalSchema } from '../lib/merchantApproval';
@@ -52,6 +71,17 @@ import { safeParse } from '../lib/types';
 export const chatRoutes = new Hono<AppContext>();
 chatRoutes.use('*', requireAuth);
 
+export { chatAttachmentKind, chatMessagePublic, publicPage };
+export type { ChatAttachmentKind };
+
+/**
+ * THE LIVE CONNECTION (row 390): news of every conversation this account is
+ * in, until it closes. Who may open it, from where and why is
+ * `openLiveSocket`. Registered before `/:id`, which would otherwise take
+ * «live» for a conversation's id.
+ */
+chatRoutes.get('/live', (c) => openLiveSocket(c, 'me'));
+
 async function assertParticipant(db: D1Database, chatId: string, userId: string): Promise<void> {
   const row = await db
     .prepare('SELECT 1 AS x FROM chat_participants WHERE chat_id = ? AND user_id = ?')
@@ -73,40 +103,22 @@ async function assertParticipant(db: D1Database, chatId: string, userId: string)
  * where one survives.
  */
 export async function assertMayWriteInThread(db: D1Database, chatId: string, userId: string): Promise<void> {
-  await assertParticipant(db, chatId, userId);
-  const thread = await storeOrderThread(db, chatId);
-  if (thread && userId !== thread.customer_id && userId !== thread.seller_id) {
-    throw new HttpError(403, 'Staff can read this conversation but not write in it', 'CHAT_READ_ONLY');
-  }
   // A BLOCK CLOSES A DIRECT MESSAGE THAT ALREADY EXISTS (0154). POST /open
   // refuses to start one across a block; a pair that had exchanged one line
   // before the block must not keep the thread as a side door. Only the
   // GENERAL chat between two people — an order's or a store's thread is the
-  // order's business, not the pair's, and stays as it was.
-  if (await blockedInGeneralThread(db, chatId, userId)) throw new HttpError(403, 'You cannot message this account', 'BLOCKED');
+  // order's business, not the pair's, and stays as it was. A database behind
+  // 0154 has no blocks to enforce (worker/lib/chatThread.ts).
+  const refusal = writeRefusal(await readDoor(db, chatId, userId), userId);
+  if (refusal) throw refusal;
 }
 
-/**
- * Is the other side of this GENERAL thread blocked either way? A database
- * behind 0154 (or a test double without the community columns) has no blocks
- * to enforce: the schema-missing error means «no block», exactly as the list
- * below falls back to the older shape rather than failing the inbox.
- */
-async function blockedInGeneralThread(db: D1Database, chatId: string, userId: string): Promise<boolean> {
-  try {
-    const other = await db
-      .prepare(
-        `SELECT cp.user_id FROM chat_participants cp
-           JOIN chats ch ON ch.id = cp.chat_id AND ch.order_id IS NULL AND ch.context_type = ''
-          WHERE cp.chat_id = ? AND cp.user_id <> ? LIMIT 1`
-      )
-      .bind(chatId, userId)
-      .first<{ user_id: string }>();
-    return !!other && (await blockedEither(db, userId, other.user_id));
-  } catch (e) {
-    if (isSchemaMissing(e)) return false;
-    throw e;
-  }
+/** The same rule, for a route that also needs the thread's facts. */
+async function mayWrite(db: D1Database, chatId: string, userId: string): Promise<ThreadDoor> {
+  const door = await readDoor(db, chatId, userId);
+  const refusal = writeRefusal(door, userId);
+  if (refusal) throw refusal;
+  return door;
 }
 
 /**
@@ -250,14 +262,16 @@ export async function notifyStoreThread(
   chatId: string,
   senderId: string,
   messageId: string,
-  card: ResolvedCard | null = null
+  card: ResolvedCard | null = null,
+  /** Who spoke before this line, when the caller read it with the write; asked here otherwise. */
+  previousSender?: string | null
 ): Promise<void> {
   const toSeller = senderId !== thread.seller_id;
   const recipient = toSeller ? thread.seller_id : thread.customer_id;
   if (!recipient || recipient === senderId) return;
   // A card that waits on the other side's decision is news whoever spoke last.
   const waitsOnThem = !!card && ASKS_OF[card.type] === (toSeller ? 'seller' : 'customer');
-  if (!waitsOnThem && (await previousSenderOf(env.DB, chatId, messageId)) === senderId) return;
+  if (!waitsOnThem && (previousSender !== undefined ? previousSender : await previousSenderOf(env.DB, chatId, messageId)) === senderId) return;
   const cardTitle = card ? String(card.snapshot.title ?? card.snapshot.name ?? '') : '';
   if (toSeller) {
     await notifyMerchant(
@@ -288,75 +302,115 @@ export async function notifyStoreThread(
 }
 
 /**
- * THE CONVERSATION LIST, WITH OR WITHOUT 0110. The preview names an
- * attachment-only message by `attachment_kind`; a Worker that ships ahead of
- * that migration (the incident tests/deployAheadOfMigrations.test.ts records)
- * would 500 the whole list on the missing column. It falls back to the
- * pre-0110 preview — 📷 for any file — instead.
+ * THE CONVERSATION LIST. Every page change asks it (the bottom bar's badge), so
+ * it is one statement that reads each thread's LAST LINE once — not once for
+ * its text and again for its time — counts unread only for the hundred threads
+ * it returns, and counts them over the index range after `last_read_at` rather
+ * than the whole conversation (`COALESCE`, because an `IS NULL OR` cannot use
+ * the range).
+ *
+ * `schema`: a Worker that ships ahead of a migration (the incident
+ * tests/deployAheadOfMigrations.test.ts records) would 500 the whole list on a
+ * missing column, so it asks again for less: without 0260 nothing is unsent;
+ * without 0110/0150/0154 an attachment is 📷 whatever it is, and no block hides
+ * a thread.
  */
-function chatListSql(withAttachmentKind: boolean, withBlocks = withAttachmentKind): string {
-  const kindCases = withAttachmentKind
-    ? `WHEN m.attachment_kind = 'audio' THEN '🎤'
-                      WHEN m.attachment_kind = 'file' THEN '📄'
-                      WHEN m.attachment_kind = 'video' THEN '🎬'
-                      `
+function chatListSql(schema: 'full' | 'no-unsend' | 'oldest'): string {
+  const unsend = schema === 'full';
+  const newer = schema !== 'oldest';
+  const kindCases = newer
+    ? `WHEN lm.attachment_kind = 'audio' THEN '🎤'
+                 WHEN lm.attachment_kind = 'file' THEN '📄'
+                 WHEN lm.attachment_kind = 'video' THEN '🎬'
+                 `
     : '';
-  return `SELECT ch.id,
+  return `WITH mine AS (
+       SELECT cp.chat_id, cp.last_read_at,
+              (SELECT m.rowid FROM chat_messages m WHERE m.chat_id = cp.chat_id
+                ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS last_row
+         FROM chat_participants cp
+         JOIN chats ch ON ch.id = cp.chat_id
+        WHERE cp.user_id = ?1
+      -- A general thread with someone this reader BLOCKED leaves their inbox
+      -- (0154); the other side's list is not consulted, so nothing there says
+      -- a block happened. Order and store threads stay whatever the pair did.
+      ${newer ? `AND NOT (ch.order_id IS NULL AND ch.context_type = '' AND EXISTS (
+              SELECT 1 FROM chat_participants o JOIN user_blocks b ON b.user_id = ?1 AND b.blocked_id = o.user_id
+               WHERE o.chat_id = ch.id AND o.user_id <> ?1))` : ''}
+     ), shown AS (
+       SELECT mine.*, lm.created_at AS last_at
+         FROM mine LEFT JOIN chat_messages lm ON lm.rowid = mine.last_row
+        ORDER BY last_at DESC NULLS LAST
+        LIMIT 100
+     )
+     SELECT ch.id,
             ch.order_id,
             -- An attachment-only message has an empty body; the list shows
             -- what it IS instead of a blank line (a voice note reads 🎤).
-            (SELECT CASE
-                      WHEN m.body <> '' THEN m.body
-                      ${kindCases}WHEN m.file_key IS NOT NULL THEN '📷'
-                      ELSE '' END
-               FROM chat_messages m WHERE m.chat_id = ch.id ORDER BY m.created_at DESC LIMIT 1) AS last_message,
-            (SELECT created_at FROM chat_messages m WHERE m.chat_id = ch.id ORDER BY m.created_at DESC LIMIT 1) AS last_at,
+            CASE WHEN lm.rowid IS NULL THEN NULL
+                 ${unsend ? "WHEN lm.deleted_at IS NOT NULL THEN ''" : ''}
+                 WHEN lm.body <> '' THEN lm.body
+                 ${kindCases}WHEN lm.file_key IS NOT NULL THEN '📷'
+                 ELSE '' END AS last_message,
+            shown.last_at,
             (SELECT COUNT(*) FROM chat_messages m
-               WHERE m.chat_id = ch.id AND m.sender_id <> ?1
-                 AND (cp.last_read_at IS NULL OR m.created_at > cp.last_read_at)) AS unread,
-            (SELECT u.username FROM chat_participants p2 JOIN users u ON u.id = p2.user_id
-               WHERE p2.chat_id = ch.id AND p2.user_id <> ?1 LIMIT 1) AS other_username,
-            (SELECT u.name FROM chat_participants p2 JOIN users u ON u.id = p2.user_id
-               WHERE p2.chat_id = ch.id AND p2.user_id <> ?1 LIMIT 1) AS other_name,
+               WHERE m.chat_id = ch.id AND m.created_at > COALESCE(shown.last_read_at, '')
+                 AND m.sender_id <> ?1${unsend ? ' AND m.deleted_at IS NULL' : ''}) AS unread,
+            u.username AS other_username,
+            u.name AS other_name,
             -- A STORE'S thread (0031/0124) is named by the store to its
             -- customer — never by the owner's personal name.
             ch.context_type,
             s.name AS store_name,
             s.logo_key AS store_logo_key,
-            CASE WHEN s.user_id = ?1 THEN 1 ELSE 0 END AS is_seller
-       FROM chats ch
+            CASE WHEN s.user_id = ?1 THEN 1 ELSE 0 END AS is_seller,
+            lm.sender_id AS lm_sender_id,
+            lm.file_key AS lm_file_key,
+            ${newer ? 'lm.attachment_kind' : 'NULL'} AS lm_attachment_kind,
+            ${newer ? 'lm.card_type' : 'NULL'} AS lm_card_type,
+            ${unsend ? 'lm.deleted_at IS NOT NULL' : '0'} AS lm_deleted,
+            CASE WHEN lm.sender_id = ?1 THEN ${seenAtSql('ch.id', '?1')} END AS others_read_at
+       FROM shown
+       JOIN chats ch ON ch.id = shown.chat_id
+       LEFT JOIN chat_messages lm ON lm.rowid = shown.last_row
        LEFT JOIN merchant_stores s ON s.id = ch.store_id AND ch.context_type IN ('store','store_order','request')
-       JOIN chat_participants cp ON cp.chat_id = ch.id AND cp.user_id = ?1
-      -- A general thread with someone this reader BLOCKED leaves their inbox
-      -- (0154); the other side's list is not consulted, so nothing there says
-      -- a block happened. Order and store threads stay whatever the pair did.
-      -- Dropped with the rest of the newer shape on a database behind the
-      -- deployment (the retry below), which has no blocks to hide.
-      ${withBlocks ? `WHERE NOT (ch.order_id IS NULL AND ch.context_type = '' AND EXISTS (
-              SELECT 1 FROM chat_participants o JOIN user_blocks b ON b.user_id = ?1 AND b.blocked_id = o.user_id
-               WHERE o.chat_id = ch.id AND o.user_id <> ?1))` : ''}
-      ORDER BY last_at DESC NULLS LAST
-      LIMIT 100`;
+       LEFT JOIN users u ON u.id = (SELECT p2.user_id FROM chat_participants p2
+                                     WHERE p2.chat_id = ch.id AND p2.user_id <> ?1 LIMIT 1)
+      ORDER BY shown.last_at DESC NULLS LAST`;
 }
 
 chatRoutes.get('/', async (c) => {
   const user = c.get('user')!;
-  const list = (withAttachmentKind: boolean) =>
-    c.env.DB.prepare(chatListSql(withAttachmentKind)).bind(user.id).all();
-  let results: unknown[];
-  try {
-    ({ results } = await list(true));
-  } catch (e) {
-    if (!isSchemaMissing(e)) throw e;
-    console.error(`chat_messages is behind the deployment (0110 not applied): ${e instanceof Error ? e.message : String(e)}`);
-    ({ results } = await list(false));
+  const list = (schema: Parameters<typeof chatListSql>[0]) =>
+    c.env.DB.prepare(chatListSql(schema)).bind(user.id).all<ChatRow>();
+  let results: ChatRow[] = [];
+  for (const schema of ['full', 'no-unsend', 'oldest'] as const) {
+    try {
+      ({ results } = await list(schema));
+      break;
+    } catch (e) {
+      if (!isSchemaMissing(e) || schema === 'oldest') throw e;
+      console.error(`chat_messages is behind the deployment (asked: ${schema}): ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
   return c.json({
     success: true,
-    chats: (results as Array<Record<string, unknown>>).map(({ store_name, store_logo_key, is_seller, ...r }) => {
+    chats: results.map((row) => {
+      const {
+        store_name, store_logo_key, is_seller, others_read_at,
+        lm_sender_id, lm_file_key, lm_attachment_kind, lm_card_type, lm_deleted, ...r
+      } = row;
       const asCustomer = typeof store_name === 'string' && store_name !== '' && !Number(is_seller);
+      const lastMine = lm_sender_id === user.id;
       return {
         ...r,
+        // Null in a thread nobody has written in.
+        last_kind: lm_sender_id
+          ? lastKindOf({ deleted: lm_deleted, card_type: lm_card_type, attachment_kind: lm_attachment_kind, file_key: lm_file_key })
+          : null,
+        last_mine: lastMine,
+        // My last line was seen: the other side has read at least up to it (`seenAtSql`).
+        last_read: lastMine && typeof others_read_at === 'string' && others_read_at >= String(r.last_at ?? ''),
         other_name: asCustomer ? store_name : r.other_name,
         other_username: asCustomer ? null : r.other_username,
         store: typeof store_name === 'string' && store_name
@@ -693,21 +747,10 @@ chatRoutes.post('/open', async (c) => {
 chatRoutes.get('/:id', async (c) => {
   const user = c.get('user')!;
   const chatId = str(c.req.param('id'), 'chatId', { min: 1, max: 60 });
-  const member = await c.env.DB.prepare('SELECT 1 AS x FROM chat_participants WHERE chat_id = ? AND user_id = ?')
-    .bind(chatId, user.id)
-    .first();
-  let readOnly = false;
-  if (!member) {
-    const orderThread = isPlatformAdmin(c) ? await storeOrderThread(c.env.DB, chatId) : null;
-    if (!orderThread) throw forbidden('You are not part of this conversation');
-    readOnly = true;
-  }
-  const chat = await c.env.DB.prepare('SELECT id, order_id, context_type, context_id FROM chats WHERE id = ?')
-    .bind(chatId)
-    .first<{ id: string; order_id: string | null; context_type: string; context_id: string }>();
-  if (!chat) throw notFound('Conversation not found');
-
-  const thread = await storeThreadOf(c.env.DB, chatId);
+  const door = await readDoor(c.env.DB, chatId, user.id);
+  const readOnly = !door.member;
+  if (readOnly && !(isPlatformAdmin(c) && door.storeOrder)) throw forbidden('You are not part of this conversation');
+  const thread = door.store;
   const role = readOnly ? 'staff' : thread ? (threadRole(thread, user.id) ?? 'member') : 'member';
   // Staff may be members of the shop's OWN order threads (the support desk).
   const writeBlocked = readOnly || (!!thread && thread.context_type === 'store_order' && role === 'member');
@@ -766,9 +809,9 @@ chatRoutes.get('/:id', async (c) => {
   return c.json({
     success: true,
     chat: {
-      id: chat.id,
-      context: { type: thread ? thread.context_type : chat.order_id ? 'order' : 'direct', id: thread ? thread.context_id : (chat.order_id ?? '') },
-      order_id: chat.order_id,
+      id: chatId,
+      context: { type: thread ? thread.context_type : door.orderId ? 'order' : 'direct', id: thread ? thread.context_id : (door.orderId ?? '') },
+      order_id: door.orderId,
       role,
       read_only: writeBlocked,
       store,
@@ -795,8 +838,7 @@ chatRoutes.get('/:id', async (c) => {
 chatRoutes.get('/:id/products', async (c) => {
   const user = c.get('user')!;
   const chatId = str(c.req.param('id'), 'chatId', { min: 1, max: 60 });
-  await assertMayWriteInThread(c.env.DB, chatId, user.id);
-  const thread = await storeThreadOf(c.env.DB, chatId);
+  const thread = (await mayWrite(c.env.DB, chatId, user.id)).store;
   if (!thread || !threadRole(thread, user.id)) throw badRequest('Products are sent in a conversation with a store', 'CARD_NOT_ALLOWED_HERE');
   const limit = int(c.req.query('limit'), 'limit', { min: 1, max: 40, def: 20 });
   const q = likePattern(c.req.query('q'));
@@ -859,113 +901,18 @@ chatRoutes.post('/:id/typing', async (c) => {
   const chatId = str(c.req.param('id'), 'chatId', { min: 1, max: 60 });
   const user = c.get('user')!;
   // «يكتب…» is a write: only the parties to a store thread show it (review S3).
+  const charged = rateLimit(c, 'chat-typing', 90, 60);
+  charged.catch(() => {});
   await assertMayWriteInThread(c.env.DB, chatId, user.id);
-  await rateLimit(c, 'chat-typing', 90, 60);
+  await charged;
   const body = await c.req.json().catch(() => ({}));
   if (typeof body.typing !== 'boolean') throw badRequest('typing must be a boolean');
-  await setChatTyping(c.env.DB, chatId, user.id, body.typing);
+  const typing: boolean = body.typing;
+  await setChatTyping(c.env.DB, chatId, user.id, typing);
+  await afterResponse(c, 'chat typing event', () => publishTyping(c.env, chatId, user.id, typing, CHAT_TYPING_TTL_MS));
   c.header('Cache-Control', 'private, no-store');
   return c.json({ success: true });
 });
-
-/** What a chat attachment IS — the four the conversation can carry. */
-export type ChatAttachmentKind = 'image' | 'video' | 'audio' | 'file';
-
-/**
- * WHAT A STORED ATTACHMENT IS, read from WHERE THE UPLOAD ROUTE FILED IT.
- *
- * `uploads.ts` sniffs the bytes and files them `chat/<chatId>/<folder>/…` —
- * `attachments` for a picture, `video`, `audio`, `files` for a PDF — so the
- * folder is the server's own record of what was sniffed, and a client's
- * `kind` is never the answer. Keys written before the folders existed fall
- * back to the extension, which is how a clip stored as `kind='image'` (the only
- * home 0001's CHECK allowed it) is finally drawn as a video.
- */
-export function chatAttachmentKind(fileKey: unknown): ChatAttachmentKind | null {
-  if (typeof fileKey !== 'string' || !fileKey) return null;
-  const folder = fileKey.split('/')[2] ?? '';
-  if (folder === 'video') return 'video';
-  if (folder === 'audio') return 'audio';
-  if (folder === 'files') return 'file';
-  const ext = (fileKey.split('.').pop() ?? '').toLowerCase();
-  if (ext === 'pdf') return 'file';
-  if (ext === 'mp4' || ext === 'webm') return 'video';
-  if (ext === 'mp3' || ext === 'ogg') return 'audio';
-  return 'image';
-}
-
-/**
- * ONE MESSAGE, AS EVERY CHAT SCREEN READS IT. `kind` is the attachment's real
- * kind when there is one (`attachment_kind`, migration 0110, else the key), so
- * a screen draws <img>, <video>, <audio> or a document link from one field.
- * `fileUrl` is composed here and the key never leaves the server.
- */
-export function chatMessagePublic(m: Record<string, unknown>, viewerId: string, current?: CardCurrent) {
-  const attachment =
-    (typeof m.attachment_kind === 'string' && m.attachment_kind
-      ? (m.attachment_kind as ChatAttachmentKind)
-      : null) ?? chatAttachmentKind(m.file_key);
-  // A CARD (0150): its kind (`product_card`, `quote_card`…), what it was sent
-  // as and what it is now for THIS reader (worker/lib/chatCards.ts). `body`
-  // stays the plain fallback an older client shows.
-  const card = cardPublic(m, current);
-  return {
-    id: m.id,
-    sender_id: m.sender_id,
-    mine: m.sender_id === viewerId,
-    kind: card ? card.kind : attachment ?? m.kind,
-    attachment_kind: attachment,
-    body: m.body,
-    fileUrl: m.file_key ? `/files/${m.file_key}` : null,
-    card,
-    /**
-     * A LINK CARD (0158, docs/COMMUNITY_ECOSYSTEM.md §9.4): an ordinary line
-     * whose body is the URL and whose `card_snapshot` is `{type:'link', …}` —
-     * 0150's `card_type` CHECK does not admit 'link'. `kind` stays 'text' so
-     * an older screen draws the address; a newer one draws this.
-     */
-    link: card ? null : linkFromSnapshot(m.card_snapshot),
-    /** Written by the server about an event — drawn centred, never as a bubble. */
-    system: Number(m.is_system ?? 0) === 1,
-    created_at: m.created_at,
-  };
-}
-
-/** Whether each store on a page may take an order right now — asked once per store per read. */
-function storeOpenMemo(env: Env): StoreOpen {
-  const seen = new Map<string, Promise<boolean>>();
-  return (storeId: string) => {
-    let hit = seen.get(storeId);
-    if (!hit) {
-      hit = (async () => {
-        const ctx = await storeById(env.DB, storeId);
-        if (!ctx) return false;
-        return (await storeTakesOrders(env.DB, ctx)).ok;
-      })().catch(() => false);
-      seen.set(storeId, hit);
-    }
-    return hit;
-  };
-}
-
-/**
- * THE MESSAGES OF A PAGE, WITH THEIR CARDS' CURRENT STATE — one read per card
- * type on the page, never one per card, and none at all for a page of plain
- * messages. Staff reading a store thread see every card and may act on none.
- */
-export async function publicPage(
-  env: Env,
-  chatId: string,
-  rows: Array<Record<string, unknown>>,
-  viewerId: string,
-  staff: boolean
-) {
-  const hasCards = rows.some((m) => typeof m.card_type === 'string' && m.card_type);
-  const current = hasCards
-    ? await currentCardStates(env, rows, await storeThreadOf(env.DB, chatId), viewerId, staff, storeOpenMemo(env))
-    : new Map<string, CardCurrent>();
-  return rows.map((m) => chatMessagePublic(m, viewerId, current.get(String(m.id))));
-}
 
 /**
  * A THREAD, NEWEST FIRST IN PAGES (audit 04 B5).
@@ -979,9 +926,40 @@ export async function publicPage(
  * page boundary never drops a message that shares its timestamp.
  *
  * Only the newest page marks the thread read: scrolling back through history
- * is not reading what just arrived.
+ * is not reading what just arrived. `?peek=1` never does: a screen that shows
+ * the thread before the person looks at it says so itself, with POST /:id/read.
+ *
+ * ONE TRIP (row 390): who is asking, the page, how far the others have read
+ * and the read mark travel together. The mark names this account's own member
+ * row, so for anybody who is not a member it changes nothing.
  */
 const PAGE_DEFAULT = 60;
+/** More new or changed lines than this and `/sync` says «read the thread again». */
+const SYNC_MAX = 100;
+/** `/sync` looks this far behind the cursor: a line is stamped a moment before it is stored, and two clocks differ. */
+const SYNC_OVERLAP_MS = 5_000;
+/** The cards whose state `/sync` reads again: those among the newest lines. */
+const SYNC_CARD_LINES = 60;
+const SYNC_CARDS = 20;
+
+const othersReadStatement = (db: D1Database, chatId: string, userId: string) =>
+  db.prepare(`SELECT ${seenAtSql('?1', '?2')} AS at`).bind(chatId, userId);
+
+/**
+ * Who reads this thread: a member, or staff reading a merchant↔customer order
+ * thread — allowed, never joined, never able to write, always recorded.
+ * Anything else is refused. Answers whether the read is the staff one.
+ */
+async function readerIsStaff(c: Context<AppContext>, chatId: string, door: ThreadDoor): Promise<boolean> {
+  if (door.member) return false;
+  if (!isPlatformAdmin(c) || !door.storeOrder) throw forbidden('You are not part of this conversation');
+  await auditStaffRead(c, chatId, door.storeOrder.order_id);
+  return true;
+}
+
+/** Reading revealed something to the writer: tell the others. Not across a block (0154), where the pair is silent. */
+const announceRead = (c: Context<AppContext>, chatId: string, door: ThreadDoor, readerId: string, readAt: string) =>
+  door.blocked ? Promise.resolve() : afterResponse(c, 'chat read event', () => publishRead(c.env, chatId, readerId, readAt));
 
 chatRoutes.get('/:id/messages', async (c) => {
   const user = c.get('user')!;
@@ -991,45 +969,149 @@ chatRoutes.get('/:id/messages', async (c) => {
   const bar = beforeRaw.lastIndexOf('|');
   const before = bar === -1 ? { at: beforeRaw, id: '' } : { at: beforeRaw.slice(0, bar), id: beforeRaw.slice(bar + 1) };
 
-  const member = await c.env.DB.prepare('SELECT 1 AS x FROM chat_participants WHERE chat_id = ? AND user_id = ?')
-    .bind(chatId, user.id)
-    .first();
-  let readOnly = false;
-  if (!member) {
-    // Staff reading a merchant↔customer thread: allowed, never joined,
-    // never able to write, always recorded. Anything else is refused.
-    const thread = isPlatformAdmin(c) ? await storeOrderThread(c.env.DB, chatId) : null;
-    if (!thread) throw forbidden('You are not part of this conversation');
-    await auditStaffRead(c, chatId, thread.order_id);
-    readOnly = true;
-  }
+  const marks = !before.at && c.req.query('peek') !== '1';
+  const askedAt = new Date().toISOString();
 
-  const { results } = await c.env.DB.prepare(
-    `SELECT * FROM chat_messages
-      WHERE chat_id = ?1
-        AND (?2 = '' OR created_at < ?2 OR (created_at = ?2 AND id < ?3))
-      ORDER BY created_at DESC, id DESC LIMIT ?4`
-  )
-    .bind(chatId, before.at, before.id, limit + 1)
-    .all<Record<string, unknown>>();
+  const db = c.env.DB;
+  const { door, extras } = await readDoorWith(db, chatId, user.id, [
+    db
+      .prepare(
+        `SELECT * FROM chat_messages
+          WHERE chat_id = ?1
+            AND (?2 = '' OR created_at < ?2 OR (created_at = ?2 AND id < ?3))
+          ORDER BY created_at DESC, id DESC LIMIT ?4`
+      )
+      .bind(chatId, before.at, before.id, limit + 1),
+    othersReadStatement(db, chatId, user.id),
+    ...(marks
+      ? [
+          db
+            .prepare("UPDATE chat_participants SET last_read_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE chat_id = ? AND user_id = ?")
+            .bind(chatId, user.id),
+        ]
+      : []),
+  ]);
+  const readOnly = await readerIsStaff(c, chatId, door);
+  const results = extras[0]?.results ?? [];
   const hasMore = results.length > limit;
   const page = results.slice(0, limit).reverse();
 
-  if (!readOnly && !before.at) {
-    await c.env.DB.prepare(
-      "UPDATE chat_participants SET last_read_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE chat_id = ? AND user_id = ?"
-    )
-      .bind(chatId, user.id)
-      .run();
+  if (marks && !readOnly && page.some((m) => m.sender_id !== user.id && String(m.created_at) > (door.lastReadAt ?? ''))) {
+    const newest = String(page[page.length - 1]!.created_at);
+    await announceRead(c, chatId, door, user.id, newest > askedAt ? newest : askedAt);
   }
   const oldest = page[0];
   return c.json({
     success: true,
-    messages: await publicPage(c.env, chatId, page, user.id, readOnly),
+    messages: await publicPage(c.env, chatId, page, user.id, readOnly, {
+      mayWrite: !readOnly && !writeRefusal(door, user.id),
+      thread: door.store,
+    }),
     has_more: hasMore,
     older_cursor: hasMore && oldest ? `${String(oldest.created_at)}|${String(oldest.id)}` : null,
     read_only: readOnly,
+    read_state: { others_read_at: (extras[1]?.results?.[0]?.at as string | null | undefined) ?? null },
+    cursor: askedAt,
+    // Where the unread divider goes: how far this reader had read BEFORE this answer.
+    unread_before: readOnly ? null : door.lastReadAt,
   });
+});
+
+/**
+ * THE CHEAP QUESTION: WHAT DID I MISS? — GET /:id/sync?after=<cursor>.
+ *
+ * Lines written or changed (edited, unsent, reacted to) since the cursor a
+ * read or an earlier sync answered, how far the others have read, and whether
+ * somebody is typing. It is what a screen asks on every `hello`, when its tab
+ * is looked at again, and on a timer where there is no live connection. It
+ * never marks the thread read. The client merges by id, so a line it already
+ * has is harmless, and the overlap makes sure none is missed.
+ *
+ * THE CARDS COME BACK EVERY TIME. A quote expires, a product sells out, a
+ * request is answered — none of that writes to the conversation, and the
+ * screen used to learn it by re-reading the whole page. So the cards among
+ * the newest lines are answered again with their state now; a thread with no
+ * card pays nothing for it.
+ */
+chatRoutes.get('/:id/sync', async (c) => {
+  const user = c.get('user')!;
+  const chatId = str(c.req.param('id'), 'chatId', { min: 1, max: 60 });
+  const after = Date.parse((c.req.query('after') ?? '').slice(0, 40));
+  const now = Date.now();
+  // A cursor nobody could have been given (absent, garbage) gets the same answer as one too old to catch up from.
+  const since = Number.isFinite(after) ? new Date(Math.min(after, now) - SYNC_OVERLAP_MS).toISOString() : null;
+  const db = c.env.DB;
+  const from = since ?? new Date(now).toISOString();
+  const fresh = `SELECT id FROM (SELECT id FROM chat_messages WHERE chat_id = ?1 AND created_at > ?2 ORDER BY created_at LIMIT ${SYNC_MAX + 1})`;
+  const touched = `SELECT id FROM (SELECT id FROM chat_messages WHERE chat_id = ?1 AND changed_at IS NOT NULL AND changed_at > ?2 ORDER BY changed_at LIMIT ${SYNC_MAX + 1})`;
+  const lines = (ids: string) =>
+    db.prepare(`SELECT * FROM chat_messages WHERE id IN (${ids}) ORDER BY created_at, id LIMIT ${SYNC_MAX + 1}`).bind(chatId, from);
+  const { door, extras } = await readDoorWith(db, chatId, user.id, [
+    lines(`${fresh} UNION ${touched}`),
+    othersReadStatement(db, chatId, user.id),
+    remoteTypingStatement(db, chatId, user.id, now),
+    db
+      .prepare(
+        `SELECT * FROM (SELECT * FROM chat_messages WHERE chat_id = ?1 ORDER BY created_at DESC, id DESC LIMIT ${SYNC_CARD_LINES})
+          WHERE card_type IS NOT NULL LIMIT ${SYNC_CARDS}`
+      )
+      .bind(chatId),
+  ]);
+  const readOnly = await readerIsStaff(c, chatId, door);
+  // Null: the database has no 0260, so nothing in it ever changed. Only the new lines, then.
+  const found = extras[0]?.results ?? (await lines(fresh).all<ChatRow>()).results ?? [];
+  const reset = since === null || found.length > SYNC_MAX;
+  const rows = new Map<string, ChatRow>();
+  if (!reset) for (const m of [...(extras[3]?.results ?? []), ...found]) rows.set(String(m.id), m);
+  const page = [...rows.values()].sort((a, b) =>
+    String(a.created_at) === String(b.created_at) ? (String(a.id) < String(b.id) ? -1 : 1) : String(a.created_at) < String(b.created_at) ? -1 : 1
+  );
+  c.header('Cache-Control', 'private, no-store');
+  return c.json({
+    success: true,
+    messages: await publicPage(c.env, chatId, page, user.id, readOnly, {
+      mayWrite: !readOnly && !writeRefusal(door, user.id),
+      thread: door.store,
+    }),
+    read_state: { others_read_at: (extras[1]?.results?.[0]?.at as string | null | undefined) ?? null },
+    // «يكتب…» is between the parties: staff who only read are not shown it, as GET /:id/typing refuses them.
+    typing: readOnly ? { typing: false, remainingMs: 0 } : typingFrom(extras[2]?.results?.[0] as { expires: number | null } | undefined, now),
+    cursor: new Date(now).toISOString(),
+    reset,
+  });
+});
+
+/**
+ * «READ UP TO HERE» — POST /:id/read {up_to}. Said by a screen when the line is
+ * really on it. Never backwards (an old tab cannot un-read a thread) and never
+ * past now (a wrong clock cannot mark tomorrow's lines read). Members only:
+ * staff who read a store thread read-only leave no mark in it.
+ */
+chatRoutes.post('/:id/read', async (c) => {
+  const user = c.get('user')!;
+  const chatId = str(c.req.param('id'), 'chatId', { min: 1, max: 60 });
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const at = typeof body.up_to === 'string' ? Date.parse(body.up_to.slice(0, 40)) : NaN;
+  const upTo = Number.isFinite(at) ? new Date(Math.min(at, Date.now())).toISOString() : null;
+  await rateLimit(c, 'chat-read', 240, 60);
+  const db = c.env.DB;
+  const { door, extras } = await readDoorWith(
+    db,
+    chatId,
+    user.id,
+    upTo
+      ? [
+          db
+            .prepare('UPDATE chat_participants SET last_read_at = ?1 WHERE chat_id = ?2 AND user_id = ?3 AND (last_read_at IS NULL OR last_read_at < ?1)')
+            .bind(upTo, chatId, user.id),
+        ]
+      : []
+  );
+  if (!door.member) throw forbidden('You are not part of this conversation');
+  if (!upTo) throw badRequest('up_to must be the time of the last line read', 'INVALID_READ_TIME');
+  const moved = Number(extras[0]?.meta?.changes ?? 0) > 0;
+  if (moved) await announceRead(c, chatId, door, user.id, upTo);
+  return c.json({ success: true, read_at: moved ? upTo : door.lastReadAt });
 });
 
 /**
@@ -1040,8 +1122,7 @@ chatRoutes.get('/:id/messages', async (c) => {
 /** The message a sender already sent under this client id, in the read path's shape — a retry's answer. */
 export async function storedClientMessage(env: Env, chatId: string, senderId: string, clientId: string | null) {
   if (!clientId) return null;
-  const row = await env.DB.prepare('SELECT * FROM chat_messages WHERE chat_id = ? AND sender_id = ? AND client_id = ?')
-    .bind(chatId, senderId, clientId)
+  const row = await clientMessageStatement(env.DB, chatId, senderId, clientId)
     .first<Record<string, unknown>>()
     .catch((e) => {
       if (isSchemaMissing(e)) return null;
@@ -1052,30 +1133,31 @@ export async function storedClientMessage(env: Env, chatId: string, senderId: st
   return message;
 }
 
+const clientMessageStatement = (db: D1Database, chatId: string, senderId: string, clientId: string | null) =>
+  db.prepare('SELECT * FROM chat_messages WHERE chat_id = ? AND sender_id = ? AND client_id = ?').bind(chatId, senderId, clientId);
+
 export const isClientIdClash = (e: unknown) =>
   /UNIQUE/i.test(e instanceof Error ? e.message : String(e)) && /client_id/i.test(e instanceof Error ? e.message : String(e));
 
 /**
  * A plain line or an attachment, written with the columns this database has.
- * `attachment_kind` (0110) and `client_id` (0150) are named only when there is
- * something to put in them, and each is dropped — newest first — when the
- * Worker is ahead of the migration that made it: the read path derives the
- * attachment's kind from its key, and a line without its client id is only a
- * line a retry could repeat.
+ * `attachment_kind` (0110), `card_snapshot` and `client_id` (0150) and 0260's
+ * are named only when there is something to put in them, and each is dropped —
+ * newest first — when the Worker is ahead of the migration that made it: the
+ * read path derives the attachment's kind from its key, and a line without its
+ * client id is only a line a retry could repeat.
  */
 async function insertPlainMessage(
   db: D1Database,
   base: { id: string; chatId: string; senderId: string; kind: string; body: string; fileKey: string | null; createdAt: string },
   // `card_snapshot` (0150) carries a LINK card's `{type:'link', …}`; dropped
   // with `client_id` on a database behind 0150, where the line is the URL.
-  optional: { attachment_kind?: string; card_snapshot?: string; client_id?: string }
+  optional: PlainColumns
 ): Promise<void> {
-  const extra = Object.entries(optional).filter(([, v]) => v !== undefined) as Array<[string, string]>;
+  const extra = Object.entries(optional).filter(([, v]) => v !== undefined && v !== null) as Array<[string, string | number]>;
   for (;;) {
-    const cols = ['id', 'chat_id', 'sender_id', 'kind', 'body', 'file_key', ...extra.map(([k]) => k), 'created_at'];
-    const vals = [base.id, base.chatId, base.senderId, base.kind, base.body, base.fileKey, ...extra.map(([, v]) => v), base.createdAt];
     try {
-      await db.prepare(`INSERT INTO chat_messages (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).bind(...vals).run();
+      await plainInsertStatement(db, base, extra).run();
       return;
     } catch (e) {
       if (!isSchemaMissing(e) || !extra.length) throw e;
@@ -1085,96 +1167,275 @@ async function insertPlainMessage(
   }
 }
 
-chatRoutes.post('/:id/messages', async (c) => {
-  await rateLimit(c, 'chat-send', 200, 3600);
+/** Oldest migration first: the order they are dropped in is the reverse. */
+interface PlainColumns {
+  attachment_kind?: string | null;
+  card_snapshot?: string | null;
+  client_id?: string | null;
+  reply_to_id?: string | null;
+  media_w?: number | null;
+  media_h?: number | null;
+}
+
+function plainInsertStatement(
+  db: D1Database,
+  base: { id: string; chatId: string; senderId: string; kind: string; body: string; fileKey: string | null; createdAt: string },
+  extra: Array<[string, string | number | null]>
+): D1PreparedStatement {
+  const cols = ['id', 'chat_id', 'sender_id', 'kind', 'body', 'file_key', ...extra.map(([k]) => k), 'created_at'];
+  const vals = [base.id, base.chatId, base.senderId, base.kind, base.body, base.fileKey, ...extra.map(([, v]) => v), base.createdAt];
+  return db.prepare(`INSERT INTO chat_messages (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).bind(...vals);
+}
+
+const featureUnavailable = () =>
+  new HttpError(409, 'This is not available in conversations yet', 'CHAT_FEATURE_UNAVAILABLE');
+const replyNotFound = () => badRequest('The message you are answering is not in this conversation', 'REPLY_NOT_FOUND');
+
+/**
+ * EVERYTHING A SEND HAS TO KNOW, IN ONE TRIP: may this account write here, was
+ * this very send already stored, which line does it answer, and was its file
+ * unsent. They were seven questions asked one after the other.
+ */
+async function openSend(
+  c: Context<AppContext>,
+  chatId: string,
+  ask: { clientId: string | null; replyTo?: unknown; fileKey?: string | null }
+) {
   const user = c.get('user')!;
-  const chatId = str(c.req.param('id'), 'chatId', { min: 1, max: 60 });
-  /*
-   * A merchant-store order's thread is written by its customer and its seller
-   * only. An admin who was silently joined to one before that stopped (audit
-   * 04 B6) is still a participant row — and is read-only all the same.
-   */
-  await assertMayWriteInThread(c.env.DB, chatId, user.id);
-  const storeThread = await storeThreadOf(c.env.DB, chatId);
-  const body = await c.req.json().catch(() => ({}));
+  const db = c.env.DB;
+  const wantsReply = ask.replyTo !== undefined && ask.replyTo !== null && ask.replyTo !== '';
+  const replyId = wantsReply && typeof ask.replyTo === 'string' && ask.replyTo.length <= 60 ? ask.replyTo : '';
+  const { door, extras } = await readDoorWith(db, chatId, user.id, [
+    // `client_id = NULL` matches no row: a send without one is never a replay.
+    clientMessageStatement(db, chatId, user.id, ask.clientId),
+    quotedStatement(db, chatId, replyId ? [replyId] : []),
+    unsentFileStatement(db, chatId, ask.fileKey ?? ''),
+  ]);
+  const refusal = writeRefusal(door, user.id);
+  if (refusal) throw refusal;
+  const known = extras[0]?.results?.[0];
+  const replay = known ? (await publicPage(c.env, chatId, [known], user.id, false, { thread: door.store }))[0]! : null;
+  const target = extras[1]?.results?.[0] ?? null;
+  return {
+    door,
+    replay,
+    /** Asked for by the route once it knows this is not a replay. */
+    reply: (): ChatRow | null => {
+      if (!wantsReply) return null;
+      if (!target) throw replyNotFound();
+      if (!hasInteractions(target)) throw featureUnavailable();
+      if (!answerable(target)) throw replyNotFound();
+      return target;
+    },
+    fileUnsent: Number(extras[2]?.results?.length ?? 0) > 0,
+  };
+}
 
-  // A RETRIED SEND IS THE SAME MESSAGE (0150): the client names each send, and
-  // a second POST of that name answers the message already stored — a double
-  // tap or a lost response never puts the line (or the card) in twice.
-  const clientId = clientIdFrom(body.client_id);
-  const replay = await storedClientMessage(c.env, chatId, user.id, clientId);
-  if (replay) return c.json({ success: true, id: replay.id, message: replay, replayed: true });
+interface NewLine {
+  kind: 'text' | 'image';
+  body: string;
+  fileKey: string | null;
+  clientId: string | null;
+  columns?: PlainColumns;
+  card?: ResolvedCard | null;
+  reply?: ChatRow | null;
+}
 
+/**
+ * THE LINE IS WRITTEN, WITH EVERYTHING THAT MUST BE TRUE THE MOMENT IT IS —
+ * one batch, so one trip and one transaction: who spoke before it, the line,
+ * the end of «يكتب…», the thread's activity stamp and the seller's membership
+ * (a thread opened before 0118 may not have them, and a notice about a thread
+ * they cannot open would be worse than none).
+ *
+ * WHAT WAITS UNTIL AFTER THE ANSWER: telling people. The live event, the
+ * support desk's announce, the store's or customer's notice and the grouped
+ * files notice were always best-effort (each swallowed its own failure); the
+ * sender no longer waits for them. The one thing they decide by — who spoke
+ * BEFORE this line, the once-per-turn rule — is read inside the batch: read
+ * later, a second line sent meanwhile would look like the first one's
+ * predecessor, each would silence the other, and nobody would be told.
+ */
+async function writeLine(c: Context<AppContext>, chatId: string, door: ThreadDoor, line: NewLine) {
+  const user = c.get('user')!;
+  const db = c.env.DB;
   const id = newId('msg');
   // The timestamp is bound, not defaulted, so the message this route answers
   // with carries the SAME value the thread will read back.
   const createdAt = new Date().toISOString();
-  let stored: Record<string, unknown>;
-  let sentCard: ResolvedCard | null = null;
+  const { card = null, reply = null, clientId } = line;
+  const base = { id, chatId, senderId: user.id, kind: line.kind, body: line.body, fileKey: line.fileKey, createdAt };
+  const columns: PlainColumns = {
+    attachment_kind: null, card_snapshot: null, ...line.columns, client_id: clientId,
+    reply_to_id: reply ? String(reply.id) : null,
+    media_w: line.columns?.media_w ?? null, media_h: line.columns?.media_h ?? null,
+  };
+  const cardInsert = () => cardInsertStatement(db, { id, chatId, senderId: user.id, card: card!, createdAt, clientId });
+  const seller = door.store?.seller_id ?? null;
+  const sellerJoins = () =>
+    db
+      .prepare('INSERT OR IGNORE INTO chat_participants (chat_id, user_id) SELECT ?1, id FROM users WHERE id = ?2')
+      .bind(chatId, seller);
 
+  let before: { any_prev: string | null; turn_prev: string | null } | undefined;
+  let interactions = true;
+  try {
+    try {
+      const res = await db.batch<{ any_prev: string | null; turn_prev: string | null }>([
+        // A system card («تم إنشاء الطلب», 0150) records an action, it is not somebody speaking (`previousSenderOf`).
+        db
+          .prepare(
+            `SELECT (SELECT sender_id FROM chat_messages WHERE chat_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT 1) AS any_prev,
+                    (SELECT sender_id FROM chat_messages WHERE chat_id = ?1 AND is_system = 0 ORDER BY created_at DESC, rowid DESC LIMIT 1) AS turn_prev`
+          )
+          .bind(chatId),
+        ...(card
+          ? [cardInsert(), db.prepare('UPDATE chat_messages SET reply_to_id = ?1 WHERE id = ?2').bind(columns.reply_to_id, id)]
+          : [plainInsertStatement(db, base, Object.entries(columns) as Array<[string, string | number | null]>)]),
+        ...typingStatements(db, chatId, user.id, false),
+        stampActivityStatement(db, chatId, createdAt),
+        ...(seller ? [sellerJoins()] : []),
+      ]);
+      before = res[0]?.results?.[0] ?? { any_prev: null, turn_prev: null };
+    } catch (e) {
+      if (!isSchemaMissing(e)) throw e;
+      // A database behind the code: the batch wrote nothing. The line first, with the columns there are; the rest as it can.
+      interactions = false;
+      if (card) await cardInsert().run();
+      else await insertPlainMessage(db, base, columns);
+      await setChatTyping(db, chatId, user.id, false).catch(() => {});
+      await stampThreadActivity(db, chatId, createdAt);
+      if (seller) await sellerJoins().run().catch(() => {});
+    }
+  } catch (e) {
+    if (clientId && isClientIdClash(e)) {
+      const again = await storedClientMessage(c.env, chatId, user.id, clientId);
+      if (again) return { message: again, replayed: true };
+    }
+    throw e;
+  }
+
+  const stored: ChatRow = {
+    id, chat_id: chatId, sender_id: user.id, kind: line.kind, body: card ? card.body : line.body, file_key: line.fileKey,
+    attachment_kind: columns.attachment_kind, client_id: clientId, is_system: 0, created_at: createdAt,
+    card_type: card?.type ?? null, card_ref: card?.ref ?? null,
+    card_snapshot: card ? JSON.stringify(card.snapshot) : columns.card_snapshot,
+    ...(interactions
+      ? { reply_to_id: columns.reply_to_id, media_w: columns.media_w, media_h: columns.media_h, edited_at: null, deleted_at: null, changed_at: null }
+      : {}),
+  };
+  const view = lineViewer(stored, door, { reply });
+  await afterResponse(c, 'chat message event', () => publishLine(c.env, 'message', chatId, id, view));
+  await afterResponse(c, 'chat notices', async () => {
+    // «محادثة مباشرة مع الفريق» has to reach the team: a customer line on one of
+    // the shop's order threads is announced to «‼️ Support» (once per turn; total).
+    await announceCustomerChatMessage(c, chatId, user.id, id, before && { order: door.order, previousSender: before.any_prev });
+    // …and a line on one of a store's threads reaches its SELLER (or the
+    // customer, when the seller answers).
+    if (door.store) await notifyStoreThread(c.env, door.store, chatId, user.id, id, card, before?.turn_prev).catch(() => {});
+    // The line carried an attachment: the other side hears «أرسل … ملفات», grouped.
+    if (line.fileKey) await notifyFilesAdded(db, chatId, user).catch(() => {});
+  });
+  // The stored message, in the read path's own shape (a card with its current
+  // state), so a screen can append it instead of re-fetching the whole thread.
+  const message = card
+    ? (await publicPage(c.env, chatId, [stored], user.id, false, { thread: door.store }))[0]!
+    : chatMessagePublic(stored, user.id, { reply, mayWrite: true });
+  return { message, replayed: false };
+}
+
+/**
+ * ONE LINE AS EACH MEMBER OF THE THREAD SEES IT, for a live event. Null for a
+ * card: it is only true with its state now, so that reader asks `/sync`. A
+ * member who may not write here (staff left in a store thread by a database
+ * before 0119) is offered nothing.
+ */
+function lineViewer(row: ChatRow, door: ThreadDoor, extras: { reply?: ChatRow | null; reactions?: ReactionRow[] }) {
+  return (viewerId: string) =>
+    isCardType(row.card_type) && !isUnsent(row)
+      ? null
+      : chatMessagePublic(row, viewerId, {
+          ...extras,
+          mayWrite: !door.storeOrder || viewerId === door.storeOrder.customer_id || viewerId === door.storeOrder.seller_id,
+        });
+}
+
+/** A picture's size as the sender's browser measured it: whole pixels, both or neither, and never a reason to refuse. */
+function mediaSize(kind: ChatAttachmentKind | null, w: unknown, h: unknown): { media_w?: number; media_h?: number } {
+  const ok = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 20_000;
+  return (kind === 'image' || kind === 'video') && ok(w) && ok(h) ? { media_w: w, media_h: h } : {};
+}
+
+chatRoutes.post('/:id/messages', async (c) => {
+  const user = c.get('user')!;
+  const chatId = str(c.req.param('id'), 'chatId', { min: 1, max: 60 });
+  const body = await c.req.json().catch(() => ({}));
+  // A RETRIED SEND IS THE SAME MESSAGE (0150): the client names each send, and
+  // a second POST of that name answers the message already stored — a double
+  // tap or a lost response never puts the line (or the card) in twice.
+  const clientId = clientIdFrom(body.client_id);
+  // «كاميرا/ملف/بصمة صوتية». Any of the four attachment kinds means "this
+  // message carries a file"; WHICH kind it is comes from where the upload route
+  // filed it (`chatAttachmentKind`), never from this field.
+  const attaching = body.card === undefined && (body.kind === 'image' || body.kind === 'video' || body.kind === 'audio' || body.kind === 'file');
+  /**
+   * ======================================================================
+   *  THE KEY NAMES THE CONVERSATION, NOT THE SENDER.
+   * ======================================================================
+   * This line read `chat/${user.id}/` and had to be changed the day the
+   * upload route re-filed chat attachments under the chat — «الثاني الاسهل
+   * في فتح المحادثه», the owner's own reason. It was not changed, so EVERY
+   * attachment has been refused since: `uploads.ts` builds
+   * `chat/<chatId>/attachments/<id>.webp` (buildMediaKey, purpose='chat',
+   * entityId = the chat), the bytes land in R2, and this check then rejects
+   * the message the upload was for. The customer sees «تعذر إرسال الصورة»
+   * and an orphan object stays in the bucket. Nobody could send a picture in
+   * any conversation on this platform — the order chat included, which is
+   * the screen this is being fixed for.
+   *
+   * AND THE NEW FORM IS THE STRONGER CHECK, not merely the matching one.
+   * `openSend` establishes that this account is in THIS chat; pinning the
+   * key's first segment to the same chat id is therefore the whole question —
+   * a member cannot attach another conversation's file, which the
+   * sender-scoped form never prevented. `uploads.ts` verifies participation
+   * before it stores a byte, so the two halves ask the same question in the
+   * same words.
+   */
+  const ownKey = attaching && typeof body.fileKey === 'string' && body.fileKey.startsWith(`chat/${chatId}/`) ? body.fileKey.trim().slice(0, 300) : null;
+  // The three that depend on nothing but the request travel together; their
+  // answers are taken in the order the refusals have always come in.
+  const opening = openSend(c, chatId, { clientId, replyTo: body.reply_to, fileKey: ownKey });
+  const heading = ownKey ? headMediaObject(c.env, 'private', ownKey) : Promise.resolve(null);
+  opening.catch(() => {});
+  heading.catch(() => {});
+  await rateLimit(c, 'chat-send', 200, 3600);
+  const { door, replay, reply, fileUnsent } = await opening;
+  if (replay) return c.json({ success: true, id: replay.id, message: replay, replayed: true });
+
+  let written: Awaited<ReturnType<typeof writeLine>>;
   if (body.card !== undefined) {
     /*
      * A CARD — an id and a type, and nothing else from the client
      * (worker/lib/chatCards.ts): the server checks the entity belongs to THIS
      * thread's store (and customer), builds the snapshot and writes it once.
      */
-    if (!storeThread) throw badRequest('Cards are sent in a conversation with a store', 'CARD_NOT_ALLOWED_HERE');
+    if (!door.store) throw badRequest('Cards are sent in a conversation with a store', 'CARD_NOT_ALLOWED_HERE');
     const raw = body.card && typeof body.card === 'object' ? (body.card as Record<string, unknown>) : {};
     if (!isCardType(raw.type) || !SENDABLE_CARDS.includes(raw.type)) {
       throw badRequest('That card cannot be sent this way', 'CARD_TYPE_UNSUPPORTED');
     }
     const ref = str(raw.ref, 'card.ref', { min: 1, max: 60 });
-    const card = await resolveSendableCard(c.env, storeThread, user.id, raw.type, ref);
-    sentCard = card;
-    try {
-      await cardInsertStatement(c.env.DB, { id, chatId, senderId: user.id, card, createdAt, clientId }).run();
-    } catch (e) {
-      if (clientId && isClientIdClash(e)) {
-        const again = await storedClientMessage(c.env, chatId, user.id, clientId);
-        if (again) return c.json({ success: true, id: again.id, message: again, replayed: true });
-      }
-      throw e;
-    }
-    stored = {
-      id, sender_id: user.id, kind: 'text', body: card.body, file_key: null,
-      card_type: card.type, card_ref: card.ref, card_snapshot: JSON.stringify(card.snapshot), is_system: 0, created_at: createdAt,
-    };
+    const card = await resolveSendableCard(c.env, door.store, user.id, raw.type, ref);
+    written = await writeLine(c, chatId, door, { kind: 'text', body: card.body, fileKey: null, clientId, card, reply: reply() });
   } else {
-    // «كاميرا/ملف/بصمة صوتية». Any of the four attachment kinds means "this
-    // message carries a file"; WHICH kind it is comes from where the upload route
-    // filed it (`chatAttachmentKind`), never from this field.
-    const attaching = body.kind === 'image' || body.kind === 'video' || body.kind === 'audio' || body.kind === 'file';
     const text = str(body.body, 'message', { max: 4000, required: !attaching });
     let fileKey: string | null = null;
     let attachmentKind: ChatAttachmentKind | null = null;
     if (attaching) {
       fileKey = str(body.fileKey, 'fileKey', { min: 5, max: 300 });
-      /**
-       * ======================================================================
-       *  THE KEY NAMES THE CONVERSATION, NOT THE SENDER.
-       * ======================================================================
-       * This line read `chat/${user.id}/` and had to be changed the day the
-       * upload route re-filed chat attachments under the chat — «الثاني الاسهل
-       * في فتح المحادثه», the owner's own reason. It was not changed, so EVERY
-       * attachment has been refused since: `uploads.ts` builds
-       * `chat/<chatId>/attachments/<id>.webp` (buildMediaKey, purpose='chat',
-       * entityId = the chat), the bytes land in R2, and this check then rejects
-       * the message the upload was for. The customer sees «تعذر إرسال الصورة»
-       * and an orphan object stays in the bucket. Nobody could send a picture in
-       * any conversation on this platform — the order chat included, which is
-       * the screen this is being fixed for.
-       *
-       * AND THE NEW FORM IS THE STRONGER CHECK, not merely the matching one.
-       * `assertParticipant` above has already established that this account is
-       * in THIS chat; pinning the key's first segment to the same chat id is
-       * therefore the whole question — a member cannot attach another
-       * conversation's file, which the sender-scoped form never prevented.
-       * `uploads.ts` verifies participation before it stores a byte, so the two
-       * halves now ask the same question in the same words.
-       */
-      if (!fileKey.startsWith(`chat/${chatId}/`)) throw badRequest('Invalid attachment reference');
-      const head = await headMediaObject(c.env, 'private', fileKey);
-      if (!head) throw badRequest('Attachment upload not found');
+      if (fileKey !== ownKey) throw badRequest('Invalid attachment reference');
+      // A file its sender took back stays taken back: naming its key in a new line must not open it again.
+      if (fileUnsent || !(await heading)) throw badRequest('Attachment upload not found');
       attachmentKind = chatAttachmentKind(fileKey);
     }
     if (!attaching && !text) throw badRequest('Message cannot be empty');
@@ -1184,68 +1445,143 @@ chatRoutes.post('/:id/messages', async (c) => {
     // note or a document is 'text' with an empty body, so a reader that knows
     // nothing of `attachment_kind` shows an empty bubble, never a broken image.
     const kind = attachmentKind === 'image' || attachmentKind === 'video' ? 'image' : 'text';
-    try {
-      await insertPlainMessage(
-        c.env.DB,
-        { id, chatId, senderId: user.id, kind, body: text, fileKey, createdAt },
-        { ...(attachmentKind ? { attachment_kind: attachmentKind } : {}), ...(clientId ? { client_id: clientId } : {}) }
-      );
-    } catch (e) {
-      if (clientId && isClientIdClash(e)) {
-        const again = await storedClientMessage(c.env, chatId, user.id, clientId);
-        if (again) return c.json({ success: true, id: again.id, message: again, replayed: true });
-      }
-      throw e;
-    }
-    stored = { id, sender_id: user.id, kind, body: text, file_key: fileKey, attachment_kind: attachmentKind, created_at: createdAt };
+    written = await writeLine(c, chatId, door, {
+      kind, body: text, fileKey, clientId, reply: reply(),
+      columns: { attachment_kind: attachmentKind, ...mediaSize(attachmentKind, body.media_w, body.media_h) },
+    });
   }
+  return c.json({ success: true, id: written.message.id, message: written.message, ...(written.replayed ? { replayed: true } : {}) });
+});
 
-  await afterMessageWritten(c, { chatId, user, id, createdAt, storeThread, sentCard, filesAdded: !!stored.file_key });
-  // The stored message, in the read path's own shape (its card with its
-  // current state), so a screen can append it instead of re-fetching the
-  // whole thread after every send.
-  const [message] = await publicPage(c.env, chatId, [stored], user.id, false);
-  return c.json({ success: true, id, message });
+// ------------------------------------------------------------ changing a line already sent
+
+/** The line a change names, in this thread, for somebody who may write here. Refusals in the send door's order. */
+async function openLine(c: Context<AppContext>) {
+  const user = c.get('user')!;
+  const db = c.env.DB;
+  const chatId = str(c.req.param('id'), 'chatId', { min: 1, max: 60 });
+  const messageId = str(c.req.param('mid'), 'messageId', { min: 1, max: 60 });
+  const opening = readDoorWith(db, chatId, user.id, [quotedStatement(db, chatId, [messageId])]);
+  opening.catch(() => {});
+  await rateLimit(c, 'chat-change', 600, 3600);
+  const { door, extras } = await opening;
+  const refusal = writeRefusal(door, user.id);
+  if (refusal) throw refusal;
+  const line = extras[0]?.results?.[0];
+  if (!line) throw notFound('Message not found');
+  if (!hasInteractions(line)) throw featureUnavailable();
+  return { user, chatId, door, line, id: String(line.id) };
+}
+
+/** Writes the change and reads the line back in the same trip, then answers it and tells the thread — only if something moved. */
+async function settleLine(
+  c: Context<AppContext>,
+  o: Awaited<ReturnType<typeof openLine>>,
+  writes: D1PreparedStatement[]
+): Promise<{ row: ChatRow; message: ReturnType<typeof chatMessagePublic>; moved: boolean }> {
+  const db = c.env.DB;
+  const res = await db.batch<ChatRow>([
+    ...writes,
+    quotedStatement(db, o.chatId, [o.id]),
+    quotedStatement(db, o.chatId, o.line.reply_to_id ? [String(o.line.reply_to_id)] : []),
+    reactionsStatement(db, [o.id]),
+  ]);
+  const moved = res.slice(0, writes.length).some((r) => Number(r.meta?.changes ?? 0) > 0);
+  const [self, quoted, reacted] = res.slice(writes.length);
+  const row = self?.results?.[0] ?? o.line;
+  const extras = { reply: quoted?.results?.[0] ?? null, reactions: reactionsByLine(reacted?.results).get(o.id) };
+  if (moved) {
+    await afterResponse(c, 'chat change event', () => publishLine(c.env, 'change', o.chatId, o.id, lineViewer(row, o.door, extras)));
+  }
+  const message = isCardType(row.card_type)
+    ? (await publicPage(c.env, o.chatId, [row], o.user.id, false, { thread: o.door.store }))[0]!
+    : chatMessagePublic(row, o.user.id, { ...extras, mayWrite: true });
+  return { row, message, moved };
+}
+
+const cutoff = (windowMs: number) => new Date(Date.now() - windowMs).toISOString();
+
+/**
+ * EDIT — PATCH /:id/messages/:mid {body}. The writer's own plain line or a
+ * file's caption, for CHAT_EDIT_WINDOW_MS. Not a card or a link (what was sent
+ * is a record) and not the server's own lines. The window and «not unsent» are
+ * in the UPDATE's own WHERE as well: an unsend that lands between the check
+ * and the write wins.
+ */
+chatRoutes.patch('/:id/messages/:mid', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const o = await openLine(c);
+  const closed = () => new HttpError(409, 'This message can no longer be edited', 'EDIT_WINDOW_CLOSED');
+  if (o.line.sender_id !== o.user.id) throw forbidden('You can only edit your own messages');
+  if (!editableKind(o.line)) throw badRequest('This message cannot be edited', 'MESSAGE_NOT_EDITABLE');
+  if (isUnsent(o.line) || !editOpen(o.line)) throw closed();
+  const text = str(body.body, 'message', { max: 4000, required: !o.line.file_key });
+  if (!text && !o.line.file_key) throw badRequest('Message cannot be empty');
+  const now = new Date().toISOString();
+  const { row, message } = await settleLine(c, o, [
+    c.env.DB.prepare(
+      `UPDATE chat_messages SET body = ?1, edited_at = ?2, changed_at = ?2
+        WHERE id = ?3 AND chat_id = ?4 AND sender_id = ?5 AND deleted_at IS NULL AND created_at >= ?6 AND body <> ?1`
+    ).bind(text, now, o.id, o.chatId, o.user.id, cutoff(CHAT_EDIT_WINDOW_MS)),
+  ]);
+  if (isUnsent(row) || row.body !== text) throw closed();
+  return c.json({ success: true, message });
 });
 
 /**
- * WHAT EVERY WRITTEN LINE SETS IN MOTION — the message route's tail, shared
- * with the link-card route below so a card never takes a shortcut past the
- * typing reset, the inbox stamp, the support announce or the store's notice.
+ * UNSEND — DELETE /:id/messages/:mid. The writer's own line, for both sides,
+ * for CHAT_UNSEND_WINDOW_MS. The row keeps its text and file (a dispute may
+ * need them); every reader hides them. A second unsend answers the same.
  */
-async function afterMessageWritten(
-  c: Context<AppContext>,
-  m: {
-    chatId: string;
-    user: { id: string; name?: string | null; username?: string | null };
-    id: string;
-    createdAt: string;
-    storeThread: StoreThread | null;
-    sentCard: ResolvedCard | null;
-    /** The line carried an attachment: the other side hears «أرسل … ملفات», grouped. */
-    filesAdded: boolean;
-  }
-): Promise<void> {
-  await setChatTyping(c.env.DB, m.chatId, m.user.id, false).catch(() => {});
-  // The thread's last activity, which the store's inbox pages by (0124).
-  await stampThreadActivity(c.env.DB, m.chatId, m.createdAt);
-  // «محادثة مباشرة مع الفريق» has to reach the team: a customer line on one of
-  // the shop's order threads is announced to «‼️ Support» (debounced; total).
-  await announceCustomerChatMessage(c, m.chatId, m.user.id, m.id);
-  if (m.storeThread) {
-    // …and a line on one of a store's threads reaches its SELLER (or the
-    // customer, when the seller answers). The seller is made a member first: a
-    // thread opened before migration 0118 may not have them, and a
-    // notification pointing at a thread they cannot open would be worse than
-    // none.
-    await c.env.DB.prepare('INSERT OR IGNORE INTO chat_participants (chat_id, user_id) VALUES (?, ?)')
-      .bind(m.chatId, m.storeThread.seller_id)
-      .run()
-      .catch(() => {});
-    await notifyStoreThread(c.env, m.storeThread, m.chatId, m.user.id, m.id, m.sentCard).catch(() => {});
-  }
-  if (m.filesAdded) await notifyFilesAdded(c.env.DB, m.chatId, m.user).catch(() => {});
-}
+chatRoutes.delete('/:id/messages/:mid', async (c) => {
+  const o = await openLine(c);
+  const closed = () => new HttpError(409, 'This message can no longer be unsent', 'UNSEND_WINDOW_CLOSED');
+  if (o.line.sender_id !== o.user.id) throw forbidden('You can only unsend your own messages');
+  if (!unsendableKind(o.line)) throw badRequest('This message cannot be unsent', 'MESSAGE_NOT_UNSENDABLE');
+  if (!isUnsent(o.line) && !unsendOpen(o.line)) throw closed();
+  const now = new Date().toISOString();
+  const { row, message } = await settleLine(c, o, isUnsent(o.line) ? [] : [
+    c.env.DB.prepare(
+      `UPDATE chat_messages SET deleted_at = ?1, changed_at = ?1
+        WHERE id = ?2 AND chat_id = ?3 AND sender_id = ?4 AND deleted_at IS NULL AND created_at >= ?5`
+    ).bind(now, o.id, o.chatId, o.user.id, cutoff(CHAT_UNSEND_WINDOW_MS)),
+  ]);
+  if (!isUnsent(row)) throw closed();
+  return c.json({ success: true, message });
+});
+
+/**
+ * REACT — PUT /:id/messages/:mid/reaction {emoji|null}. One per person per
+ * line; another replaces it, null takes it back. Not on an unsent line or one
+ * of the server's. Nobody's bell rings for it.
+ */
+chatRoutes.put('/:id/messages/:mid/reaction', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const o = await openLine(c);
+  const emoji = body.emoji === null ? null : CHAT_REACTIONS.find((e) => e === body.emoji);
+  if (emoji === undefined) throw badRequest('That reaction is not available', 'REACTION_INVALID');
+  const refused = () => badRequest('You cannot react to this message', 'MESSAGE_NOT_REACTABLE');
+  if (!answerable(o.line)) throw refused();
+  const db = c.env.DB;
+  const now = new Date().toISOString();
+  // The stamp first when taking one back: it lands only if there was one to take.
+  const { row, message } = await settleLine(c, o, emoji === null
+    ? [
+        db.prepare('UPDATE chat_messages SET changed_at = ?1 WHERE id = ?2 AND EXISTS (SELECT 1 FROM chat_reactions WHERE message_id = ?2 AND user_id = ?3)')
+          .bind(now, o.id, o.user.id),
+        db.prepare('DELETE FROM chat_reactions WHERE message_id = ? AND user_id = ?').bind(o.id, o.user.id),
+      ]
+    : [
+        db.prepare(
+          `INSERT INTO chat_reactions (message_id, user_id, chat_id, emoji, created_at)
+           SELECT id, ?2, chat_id, ?3, ?4 FROM chat_messages WHERE id = ?1 AND deleted_at IS NULL
+           ON CONFLICT(message_id, user_id) DO UPDATE SET emoji = excluded.emoji, created_at = excluded.created_at`
+        ).bind(o.id, o.user.id, emoji, now),
+        db.prepare('UPDATE chat_messages SET changed_at = ?1 WHERE id = ?2 AND deleted_at IS NULL').bind(now, o.id),
+      ]);
+  if (isUnsent(row)) throw refused();
+  return c.json({ success: true, message });
+});
 
 /**
  * «أرسل أحمد ملفات» — GROUPED FILE NOTIFICATIONS (0158, docs/COMMUNITY_ECOSYSTEM.md
@@ -1303,37 +1639,18 @@ async function notifyFilesAdded(
 chatRoutes.post('/:id/cards/link', async (c) => {
   await rateLimit(c, 'chat-send', 200, 3600);
   await rateLimit(c, 'link-card', 60, 3600);
-  const user = c.get('user')!;
   const chatId = str(c.req.param('id'), 'chatId', { min: 1, max: 60 });
-  await assertMayWriteInThread(c.env.DB, chatId, user.id);
-  const storeThread = await storeThreadOf(c.env.DB, chatId);
   const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-
   const clientId = clientIdFrom(body.client_id);
-  const replay = await storedClientMessage(c.env, chatId, user.id, clientId);
+  const { door, replay } = await openSend(c, chatId, { clientId });
   if (replay) return c.json({ success: true, id: replay.id, message: replay, replayed: true });
 
   const card = await resolveLinkCard(c.env, body.url);
-  const id = newId('msg');
-  const createdAt = new Date().toISOString();
-  const snapshot = JSON.stringify(linkSnapshot(card));
-  try {
-    await insertPlainMessage(
-      c.env.DB,
-      { id, chatId, senderId: user.id, kind: 'text', body: card.url, fileKey: null, createdAt },
-      { card_snapshot: snapshot, ...(clientId ? { client_id: clientId } : {}) }
-    );
-  } catch (e) {
-    if (clientId && isClientIdClash(e)) {
-      const again = await storedClientMessage(c.env, chatId, user.id, clientId);
-      if (again) return c.json({ success: true, id: again.id, message: again, replayed: true });
-    }
-    throw e;
-  }
-  const stored: Record<string, unknown> = {
-    id, sender_id: user.id, kind: 'text', body: card.url, file_key: null, card_type: null, card_snapshot: snapshot, is_system: 0, created_at: createdAt,
-  };
-  await afterMessageWritten(c, { chatId, user, id, createdAt, storeThread, sentCard: null, filesAdded: false });
-  const [message] = await publicPage(c.env, chatId, [stored], user.id, false);
+  const written = await writeLine(c, chatId, door, {
+    kind: 'text', body: card.url, fileKey: null, clientId, columns: { card_snapshot: JSON.stringify(linkSnapshot(card)) },
+  });
+  if (written.replayed) return c.json({ success: true, id: written.message.id, message: written.message, replayed: true });
+  const { message } = written;
+  const id = message.id;
   return c.json({ success: true, id, message, card }, 201);
 });

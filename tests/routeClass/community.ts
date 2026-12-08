@@ -76,6 +76,7 @@ export default {
       router: adminChatRoutes,
       routes: {
         'GET /summary': 'op',
+        'GET /live': 'op',
         'GET /': 'op',
       },
     },

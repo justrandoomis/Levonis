@@ -21,6 +21,7 @@ import { newId } from '../lib/crypto';
 import { rateLimit } from '../lib/ratelimit';
 import { canHandleDisputes } from '../lib/staffCapabilities';
 import { recordStaffChatFileRead } from './chats';
+import { chatFileUnsent, isOrderThread } from '../lib/chatMessages';
 import { avifDimensions, rasterDimensions, stripCustomerMediaMetadata, validRasterDimensions } from '../lib/imageMetadata';
 import { mp4IsFastStart, sniffVideo } from '../lib/videoSniff';
 import { getSetting, type UploadLimits } from '../lib/settings';
@@ -1254,12 +1255,18 @@ fileRoutes.get('/*', async (c) => {
        * who sent it.
        */
       const chatId = key.split('/')[1] ?? '';
-      const row = await c.env.DB.prepare(
-        'SELECT 1 AS x FROM chat_participants WHERE chat_id = ? AND user_id = ? LIMIT 1'
-      )
-        .bind(chatId, user.id)
-        .first();
+      const [row, unsent] = await Promise.all([
+        c.env.DB.prepare('SELECT 1 AS x FROM chat_participants WHERE chat_id = ? AND user_id = ? LIMIT 1')
+          .bind(chatId, user.id)
+          .first(),
+        chatFileUnsent(c.env.DB, chatId, key),
+      ]);
       if (!row && !isPlatformAdmin(c)) throw forbidden('Not your file');
+      // A FILE ITS SENDER TOOK BACK (0260) is gone for everyone in the
+      // conversation, the sender included: an old link, or a copy of the page
+      // somebody kept open, opens nothing. The bytes stay for a dispute, and
+      // only staff who may read that thread — an order's — still open them.
+      if (unsent && !(isPlatformAdmin(c) && (await isOrderThread(c.env.DB, chatId)))) throw notFound();
       // Staff reading a merchant↔customer thread they are not part of is
       // recorded, file by file as message by message (audit 04 #11).
       if (!row) await recordStaffChatFileRead(c, chatId);

@@ -29,6 +29,7 @@ import { requireAuth, badRequest, forbidden, notFound, conflict, str, int, HttpE
 import { newId } from '../lib/crypto';
 import { rateLimit } from '../lib/ratelimit';
 import { audit } from '../lib/audit';
+import { afterResponse, publishTicket } from '../lib/chatPublish';
 import {
   attachmentDisposition,
   canonicalExtension,
@@ -3367,6 +3368,7 @@ marketplaceRoutes.post('/orders/:id/dispute', requireAuth, async (c) => {
   }
 
   await audit(c.env.DB, user.id, 'community.order_disputed', orderId, { complaint: complaintId });
+  await afterResponse(c, 'complaint event', () => publishTicket(c.env, 'complaint', complaintId, user.id));
   // The request's discussion records the dispute (§9.5).
   await writeRequestSystemUpdate(c.env.DB, String(row.request_id), 'disputed', { by: isCustomer ? 'customer' : 'merchant', order_id: orderId });
   await announceCustomOrder(c.env, orderId, 'disputed', user.id);
@@ -3714,6 +3716,8 @@ marketplaceRoutes.post('/complaints/:id/messages', requireAuth, async (c) => {
     ).bind(messageId, id, user.id, role, text, fileKey, ts),
     c.env.DB.prepare('UPDATE community_complaints SET status = ?, updated_at = ? WHERE id = ?').bind(nextStatus, ts, id),
   ]);
+  // `ownComplaint`: the person writing is the one who filed it.
+  await afterResponse(c, 'complaint event', () => publishTicket(c.env, 'complaint', id, user.id));
   await audit(c.env.DB, user.id, 'community.complaint_message', id, { kind: complaintFileKind(fileKey), length: text.length });
 
   const closed = status === 'resolved' || status === 'rejected' || status === 'closed';

@@ -28,6 +28,7 @@ import { safeParse } from '../lib/types';
 import { requireAdmin, badRequest, conflict, notFound, str, int, oneOf, HttpError } from '../lib/http';
 import { newId } from '../lib/crypto';
 import { audit } from '../lib/audit';
+import { afterResponse, publishTicket } from '../lib/chatPublish';
 import { getSetting, setSetting } from '../lib/settings';
 import { afterCommunityGateWrite, afterStorefrontWrite } from '../lib/edgePolicy';
 import { releaseEscrow, refundEscrow, escrowForOrder, getEscrow } from '../lib/escrowOps';
@@ -1517,9 +1518,9 @@ adminCommunityRoutes.post('/complaints/:id/messages', requireDisputeHandler, asy
   const text = str(body.body, 'body', { min: hasFile ? 0 : 1, max: 4000, required: !hasFile });
   const internal = body.internal === true;
 
-  const complaint = await c.env.DB.prepare('SELECT id, status FROM community_complaints WHERE id = ?')
+  const complaint = await c.env.DB.prepare('SELECT id, status, reporter_id FROM community_complaints WHERE id = ?')
     .bind(id)
-    .first<{ id: string; status: string }>();
+    .first<{ id: string; status: string; reporter_id: string | null }>();
   if (!complaint) throw notFound('Complaint not found');
 
   let fileKey: string | null = null;
@@ -1549,6 +1550,8 @@ adminCommunityRoutes.post('/complaints/:id/messages', requireDisputeHandler, asy
     .bind(nowIso(), id)
     .run();
 
+  // An internal note is the desk's alone: the person it is about does not even hear that the thread moved.
+  await afterResponse(c, 'complaint event', () => publishTicket(c.env, 'complaint', id, internal ? null : complaint.reporter_id));
   await audit(c.env.DB, admin.id, 'admin.complaint_message', id, { internal, length: text.length, file: !!fileKey });
 
   /**

@@ -85,6 +85,7 @@ import {
 import { newId, sha256Hex } from '../lib/crypto';
 import { headMediaObject, isSafeMediaKey } from '../lib/mediaStorage';
 import { audit } from '../lib/audit';
+import { afterResponse, publishTicket } from '../lib/chatPublish';
 import { announceAfterResponse, ticketTopic } from '../lib/adminTopicRouting';
 import { notifySupportReply } from '../lib/engagementNotify';
 import { rateLimit } from '../lib/ratelimit';
@@ -3563,6 +3564,8 @@ supportRoutes.post('/tickets', requireAuth, async (c) => {
   if (!written?.meta?.changes) {
     return c.json({ success: true, ticket: ticketPublic(ticket), replay: true });
   }
+  // Open screens hear of it: the desk's queue, and the customer's other devices (row 390). Never its text.
+  await afterResponse(c, 'ticket event', () => publishTicket(c.env, 'ticket', ticket.id, user.id));
 
   /**
    * THE TICKET DESK IS TOLD A TICKET EXISTS.
@@ -3661,6 +3664,7 @@ supportRoutes.post('/tickets/:id/messages', requireAuth, async (c) => {
       "UPDATE support_tickets SET state = 'waiting_staff', updated_at = ?, last_customer_msg_at = ?, resolved_at = NULL, resolved_by = NULL WHERE id = ?"
     ).bind(now, now, ticket.id),
   ]);
+  await afterResponse(c, 'ticket event', () => publishTicket(c.env, 'ticket', ticket.id, user.id));
 
   /**
    * A REPLY IS THE EVENT THAT MOVES THE TICKET BACK TO US.
@@ -3842,6 +3846,7 @@ supportRoutes.post('/admin/tickets/:id/messages', async (c) => {
       ticket.id
     ),
   ]);
+  await afterResponse(c, 'ticket event', () => publishTicket(c.env, 'ticket', ticket.id, ticket.user_id));
   await audit(c.env.DB, admin.id, 'support.ticket.reply', ticket.id, { chars: message.length, kind: input.kind });
   /**
    * THE CUSTOMER IS TOLD THEIR TICKET WAS ANSWERED.

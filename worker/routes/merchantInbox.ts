@@ -30,6 +30,7 @@ import { requireAuth, str, int, badRequest } from '../lib/http';
 import { requireStoreOwner } from '../lib/merchantAuth';
 import { likePattern, sqlLikeClause } from '../lib/sqlLike';
 import { rateLimit } from '../lib/ratelimit';
+import { lastKindOf, withUnsend } from '../lib/chatMessages';
 
 export const merchantInboxRoutes = new Hono<AppContext>();
 merchantInboxRoutes.use('*', requireAuth);
@@ -40,9 +41,10 @@ export type InboxKind = keyof typeof INBOX_KINDS;
 const KIND_OF_CONTEXT: Record<string, InboxKind> = { store: 'direct', store_order: 'order', request: 'request' };
 
 /** Messages from the other side the caller has not read (`?1` = the caller). */
-const UNREAD_SQL = `(SELECT COUNT(*) FROM chat_messages m
-                      WHERE m.chat_id = ch.id AND m.sender_id <> ?1
-                        AND (cp.last_read_at IS NULL OR m.created_at > cp.last_read_at))`;
+// `COALESCE`, not `IS NULL OR`: the count walks the index after `last_read_at`, not the whole conversation.
+const unreadSql = (live: string) => `(SELECT COUNT(*) FROM chat_messages m
+                      WHERE m.chat_id = ch.id AND m.created_at > COALESCE(cp.last_read_at, '')
+                        AND m.sender_id <> ?1 AND ${live})`;
 
 merchantInboxRoutes.get('/', async (c) => {
   const ctx = await requireStoreOwner(c);
@@ -58,65 +60,73 @@ merchantInboxRoutes.get('/', async (c) => {
   const bar = cursorRaw.lastIndexOf('|');
   const cursor = bar === -1 ? null : { at: cursorRaw.slice(0, bar), id: cursorRaw.slice(bar + 1) };
 
-  const where = ['ch.store_id = ?2'];
-  const binds: unknown[] = [me, ctx.store.id];
-  let n = binds.length;
-  const param = (v: unknown) => {
-    binds.push(v);
-    return `?${++n}`;
-  };
-  if (kindRaw) where.push(`ch.context_type = ${param(INBOX_KINDS[kindRaw as InboxKind])}`);
-  else where.push(`ch.context_type IN ('store','store_order','request')`);
-  if (q.unread === '1') where.push(`${UNREAD_SQL} > 0`);
-  if (cursor) {
-    const at = param(cursor.at);
-    const id = param(cursor.id);
-    where.push(`(COALESCE(ch.last_message_at, '') < ${at} OR (COALESCE(ch.last_message_at, '') = ${at} AND ch.id < ${id}))`);
-  }
-  if (pattern) {
-    const p = param(pattern);
-    where.push(`(
-      ${sqlLikeClause(['ch.context_id'], p)}
-      OR EXISTS (SELECT 1 FROM chat_participants o JOIN users u ON u.id = o.user_id
-                  WHERE o.chat_id = ch.id AND o.user_id <> ?1 AND (${sqlLikeClause(['u.name', 'u.username'], p)}))
-      OR EXISTS (SELECT 1 FROM chat_messages sm WHERE sm.chat_id = ch.id AND (${sqlLikeClause(['sm.body'], p)}))
-    )`);
-  }
-  const lim = param(limit + 1);
+  const { results } = await withUnsend((unsend) => {
+    const where = ['ch.store_id = ?2'];
+    const binds: unknown[] = [me, ctx.store.id];
+    let n = binds.length;
+    const param = (v: unknown) => {
+      binds.push(v);
+      return `?${++n}`;
+    };
+    if (kindRaw) where.push(`ch.context_type = ${param(INBOX_KINDS[kindRaw as InboxKind])}`);
+    else where.push(`ch.context_type IN ('store','store_order','request')`);
+    if (q.unread === '1') where.push(`${unreadSql(unsend.live('m'))} > 0`);
+    if (cursor) {
+      const at = param(cursor.at);
+      const id = param(cursor.id);
+      where.push(`(COALESCE(ch.last_message_at, '') < ${at} OR (COALESCE(ch.last_message_at, '') = ${at} AND ch.id < ${id}))`);
+    }
+    if (pattern) {
+      const p = param(pattern);
+      where.push(`(
+        ${sqlLikeClause(['ch.context_id'], p)}
+        OR EXISTS (SELECT 1 FROM chat_participants o JOIN users u ON u.id = o.user_id
+                    WHERE o.chat_id = ch.id AND o.user_id <> ?1 AND (${sqlLikeClause(['u.name', 'u.username'], p)}))
+        OR EXISTS (SELECT 1 FROM chat_messages sm WHERE sm.chat_id = ch.id AND ${unsend.live('sm')} AND (${sqlLikeClause(['sm.body'], p)}))
+      )`);
+    }
+    const lim = param(limit + 1);
 
-  const { results } = await c.env.DB.prepare(
-    `SELECT ch.id, ch.context_type, ch.context_id, ch.order_id, ch.last_message_at,
-            ${UNREAD_SQL} AS unread,
-            (SELECT CASE
-                      WHEN m.body <> '' THEN substr(m.body, 1, 140)
-                      WHEN m.attachment_kind = 'audio' THEN '🎤'
-                      WHEN m.attachment_kind = 'file' THEN '📄'
-                      WHEN m.attachment_kind = 'video' THEN '🎬'
-                      WHEN m.file_key IS NOT NULL THEN '📷'
-                      ELSE '' END
-               FROM chat_messages m WHERE m.chat_id = ch.id ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_message,
-            (SELECT m.sender_id = ?1 FROM chat_messages m WHERE m.chat_id = ch.id
-              ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_is_mine,
-            (SELECT o.user_id FROM chat_participants o WHERE o.chat_id = ch.id AND o.user_id <> ?1
-              ORDER BY CASE o.role WHEN 'customer' THEN 0 ELSE 1 END LIMIT 1) AS customer_id
-       FROM chats ch
-       JOIN chat_participants cp ON cp.chat_id = ch.id AND cp.user_id = ?1
-      WHERE ${where.join(' AND ')}
-      ORDER BY COALESCE(ch.last_message_at, '') DESC, ch.id DESC
-      LIMIT ${lim}`
-  )
-    .bind(...binds)
-    .all<{
-      id: string;
-      context_type: string;
-      context_id: string;
-      order_id: string | null;
-      last_message_at: string | null;
-      unread: number;
-      last_message: string | null;
-      last_is_mine: number | null;
-      customer_id: string | null;
-    }>();
+    return c.env.DB.prepare(
+      `SELECT ch.id, ch.context_type, ch.context_id, ch.order_id, ch.last_message_at,
+              ${unreadSql(unsend.live('m'))} AS unread,
+              CASE WHEN ${unsend.unsent('m')} THEN ''
+                        WHEN m.body <> '' THEN substr(m.body, 1, 140)
+                        WHEN m.attachment_kind = 'audio' THEN '🎤'
+                        WHEN m.attachment_kind = 'file' THEN '📄'
+                        WHEN m.attachment_kind = 'video' THEN '🎬'
+                        WHEN m.file_key IS NOT NULL THEN '📷'
+                        ELSE '' END AS last_message,
+              m.sender_id = ?1 AS last_is_mine,
+              ${unsend.unsent('m')} AS last_deleted, m.card_type AS last_card_type,
+              m.attachment_kind AS last_attachment_kind, m.file_key AS last_file_key,
+              (SELECT o.user_id FROM chat_participants o WHERE o.chat_id = ch.id AND o.user_id <> ?1
+                ORDER BY CASE o.role WHEN 'customer' THEN 0 ELSE 1 END LIMIT 1) AS customer_id
+         FROM chats ch
+         JOIN chat_participants cp ON cp.chat_id = ch.id AND cp.user_id = ?1
+         LEFT JOIN chat_messages m ON m.rowid = (SELECT x.rowid FROM chat_messages x WHERE x.chat_id = ch.id
+                                                  ORDER BY x.created_at DESC, x.id DESC LIMIT 1)
+        WHERE ${where.join(' AND ')}
+        ORDER BY COALESCE(ch.last_message_at, '') DESC, ch.id DESC
+        LIMIT ${lim}`
+    )
+      .bind(...binds)
+      .all<{
+        id: string;
+        context_type: string;
+        context_id: string;
+        order_id: string | null;
+        last_message_at: string | null;
+        unread: number;
+        last_message: string | null;
+        last_is_mine: number | null;
+        last_deleted: number;
+        last_card_type: string | null;
+        last_attachment_kind: string | null;
+        last_file_key: string | null;
+        customer_id: string | null;
+      }>();
+  });
 
   const rows = (results ?? []).slice(0, limit);
   // The customers' display names in ONE read (json_each: no bound-parameter ceiling).
@@ -141,6 +151,10 @@ merchantInboxRoutes.get('/', async (c) => {
       order_id: r.order_id,
       customer: r.customer_id ? names.get(r.customer_id) ?? { name: '', username: '' } : null,
       last_message: r.last_message ?? '',
+      // As the customer's list says it (row 390): 'deleted' for a line its writer took back.
+      last_kind: r.last_is_mine === null
+        ? null
+        : lastKindOf({ deleted: r.last_deleted, card_type: r.last_card_type, attachment_kind: r.last_attachment_kind, file_key: r.last_file_key }),
       last_message_at: r.last_message_at,
       last_from: r.last_is_mine === null ? null : Number(r.last_is_mine) ? 'store' : 'customer',
       unread: Number(r.unread) || 0,
@@ -157,9 +171,9 @@ merchantInboxRoutes.get('/', async (c) => {
  * membership in each thread, like the list.
  */
 export async function inboxUnreadCounts(db: D1Database, userId: string, storeId: string): Promise<{ threads: number; messages: number }> {
-  const row = await db.prepare(
+  const row = await withUnsend(({ live }) => db.prepare(
     `SELECT COUNT(*) AS threads, COALESCE(SUM(u.n), 0) AS messages FROM (
-       SELECT ${UNREAD_SQL} AS n
+       SELECT ${unreadSql(live('m'))} AS n
          FROM chats ch
          JOIN chat_participants cp ON cp.chat_id = ch.id AND cp.user_id = ?1
         WHERE ch.store_id = ?2 AND ch.context_type IN ('store','store_order','request')
@@ -167,7 +181,7 @@ export async function inboxUnreadCounts(db: D1Database, userId: string, storeId:
      ) u WHERE u.n > 0`
   )
     .bind(userId, storeId)
-    .first<{ threads: number; messages: number }>();
+    .first<{ threads: number; messages: number }>());
   return { threads: Number(row?.threads ?? 0), messages: Number(row?.messages ?? 0) };
 }
 

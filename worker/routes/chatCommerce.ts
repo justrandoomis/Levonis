@@ -48,6 +48,7 @@ import { assertSendable } from './printRequests';
 import { merchantTakesNewWork, offerCountStatement } from '../lib/communityRequests';
 import { assertDirectStanding, directRequest } from '../lib/directRequests';
 import { storeThreadOf, threadRole, type StoreThread } from '../lib/chatThread';
+import { afterResponse, chatLiveOn, publishLine } from '../lib/chatPublish';
 import {
   cardInsertStatement,
   clientIdFrom,
@@ -139,6 +140,8 @@ async function afterCard(
   card: ResolvedCard
 ): Promise<void> {
   await stampThreadActivity(c.env.DB, chatId, at);
+  // No message in the event: each side reads the card with its state now, for them.
+  await afterResponse(c, 'chat card event', () => publishLine(c.env, 'message', chatId, messageId));
   await notifyStoreThread(c.env, thread, chatId, c.get('user')!.id, messageId, card).catch(() => {});
 }
 
@@ -759,6 +762,15 @@ chatCommerceRoutes.post('/:id/custom-products/:pid/cancel', async (c) => {
     throw conflict('This product was bought or changed a moment ago — reload the conversation', 'CUSTOM_PRODUCT_LOCKED');
   }
   await audit(db, user.id, 'community.custom_product_cancelled', productId, { chat: chatId });
+  // The card already in the conversation says something else now.
+  await afterResponse(c, 'chat card event', async () => {
+    if (!chatLiveOn(c.env)) return;
+    const card = await db
+      .prepare("SELECT id FROM chat_messages WHERE chat_id = ? AND card_type = 'custom_product' AND card_ref = ? ORDER BY created_at DESC LIMIT 1")
+      .bind(chatId, productId)
+      .first<{ id: string }>();
+    if (card) await publishLine(c.env, 'change', chatId, card.id);
+  });
   return c.json({ success: true });
 });
 

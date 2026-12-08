@@ -76,6 +76,7 @@ import { deliveryCoverage } from '@levonis/shipping/merchantDelivery';
 import { likePattern, sqlLikeClause } from '../lib/sqlLike';
 import { normalizeLayout } from '@levonis/storeLayout/normalize';
 import { inboxUnreadCounts } from './merchantInbox';
+import { withUnsend } from '../lib/chatMessages';
 import { LOW_STOCK_SQL, OUT_OF_STOCK_SQL } from './merchantCatalog';
 import { merchantHref } from '@levonis/contracts/merchantRoutes';
 import { baghdadDay } from '../lib/baghdadTime';
@@ -232,16 +233,16 @@ merchantAttentionRoutes.get('/', async (c) => {
       // FROM THE OTHER SIDE the owner has not read: the words that wait.
       const [counts, firstRows] = await Promise.all([
         inboxUnreadCounts(db, user.id, storeId),
-        db
+        withUnsend(({ live }) => db
           .prepare(
             `SELECT * FROM (
                SELECT ch.id, ch.last_message_at,
                       (SELECT COUNT(*) FROM chat_messages m
-                        WHERE m.chat_id = ch.id AND m.sender_id <> ?1
-                          AND (cp.last_read_at IS NULL OR m.created_at > cp.last_read_at)) AS unread,
+                        WHERE m.chat_id = ch.id AND m.sender_id <> ?1 AND ${live('m')}
+                          AND m.created_at > COALESCE(cp.last_read_at, '')) AS unread,
                       (SELECT substr(m.body, 1, 140) FROM chat_messages m
-                        WHERE m.chat_id = ch.id AND m.sender_id <> ?1
-                          AND (cp.last_read_at IS NULL OR m.created_at > cp.last_read_at)
+                        WHERE m.chat_id = ch.id AND m.sender_id <> ?1 AND ${live('m')}
+                          AND m.created_at > COALESCE(cp.last_read_at, '')
                         ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_message,
                       (SELECT u.name FROM chat_participants o JOIN users u ON u.id = o.user_id
                         WHERE o.chat_id = ch.id AND o.user_id <> ?1
@@ -254,7 +255,7 @@ merchantAttentionRoutes.get('/', async (c) => {
              ORDER BY COALESCE(t.last_message_at, '') DESC, t.id DESC LIMIT ?3`
           )
           .bind(user.id, storeId, FIRST_ROWS)
-          .all<{ id: string; last_message_at: string | null; unread: number; last_message: string | null; customer_name: string | null }>(),
+          .all<{ id: string; last_message_at: string | null; unread: number; last_message: string | null; customer_name: string | null }>()),
       ]);
       return {
         ...counts,

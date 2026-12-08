@@ -36,11 +36,23 @@ import { Hono } from 'hono';
 import type { AppContext, Env } from '../lib/types';
 import { requireAdmin, str } from '../lib/http';
 import { announceAfterResponse } from '../lib/adminTopicRouting';
-import { chatAttachmentKind } from './chats';
+import { chatAttachmentKind, withUnsend } from '../lib/chatMessages';
+import { openLiveSocket } from '../lib/chatPublish';
 import { canHandleDisputes } from '../lib/staffCapabilities';
 
 export const adminChatRoutes = new Hono<AppContext>();
 adminChatRoutes.use('*', requireAdmin);
+
+/**
+ * THE DESK'S LIVE CONNECTION (row 390): news of the shop's own order threads
+ * and of every ticket — and of complaints only for somebody whose scope opens
+ * that desk (`canHandleDisputes`), the rule the badge below follows.
+ */
+adminChatRoutes.get('/live', async (c) =>
+  openLiveSocket(c, 'desk', { disputes: await canHandleDisputes(c.env, c.get('user')) })
+);
+
+type UnsendSql = Parameters<Parameters<typeof withUnsend>[0]>[0];
 
 /**
  * One row per order thread that has at least one message, with the team's
@@ -48,7 +60,7 @@ adminChatRoutes.use('*', requireAdmin);
  * NULL when either side is — hence the COALESCE to '' on both, so a thread no
  * staff member has ever touched counts every customer line as unread.
  */
-const ORDER_THREADS_SQL = `
+const orderThreadsSql = ({ live, unsent }: UnsendSql) => `
   SELECT ch.id AS id,
          ch.order_id AS order_id,
          o.status AS order_status,
@@ -56,7 +68,8 @@ const ORDER_THREADS_SQL = `
          u.name AS customer_name,
          u.username AS customer_username,
          u.email AS customer_email,
-         lm.body AS last_body,
+         CASE WHEN ${unsent('lm')} THEN '' ELSE lm.body END AS last_body,
+         ${unsent('lm')} AS last_deleted,
          lm.kind AS last_kind,
          lm.attachment_kind AS last_attachment_kind,
          lm.file_key AS last_file_key,
@@ -64,7 +77,7 @@ const ORDER_THREADS_SQL = `
          CASE WHEN lm.sender_id = o.user_id THEN 1 ELSE 0 END AS last_from_customer,
          (SELECT COUNT(*) FROM chat_messages m WHERE m.chat_id = ch.id) AS message_count,
          (SELECT COUNT(*) FROM chat_messages m
-           WHERE m.chat_id = ch.id AND m.sender_id = o.user_id
+           WHERE m.chat_id = ch.id AND m.sender_id = o.user_id AND ${live('m')}
              AND m.created_at > MAX(
                COALESCE((SELECT MAX(s.created_at) FROM chat_messages s
                           WHERE s.chat_id = ch.id AND s.sender_id <> o.user_id), ''),
@@ -120,14 +133,14 @@ export interface SupportInboxCounts {
  * badge counts none rather than people it cannot open.
  */
 export async function supportInboxCounts(db: D1Database, complaints = true): Promise<SupportInboxCounts> {
-  const row = await db
+  const row = await withUnsend((unsend) => db
     .prepare(
       `SELECT
          (SELECT COUNT(*) FROM support_tickets WHERE state IN ('open','waiting_staff')) AS tickets_waiting,
-         (SELECT COUNT(*) FROM (${ORDER_THREADS_SQL}) WHERE unread > 0) AS chats_unread,
+         (SELECT COUNT(*) FROM (${orderThreadsSql(unsend)}) WHERE unread > 0) AS chats_unread,
          (SELECT COUNT(*) FROM community_complaints ct WHERE ${COMPLAINT_AWAITS_DESK_SQL}) AS complaints_open`
     )
-    .first<SupportInboxCounts>();
+    .first<SupportInboxCounts>());
   return {
     tickets_waiting: Number(row?.tickets_waiting) || 0,
     chats_unread: Number(row?.chats_unread) || 0,
@@ -150,11 +163,11 @@ adminChatRoutes.get('/summary', async (c) => {
 adminChatRoutes.get('/', async (c) => {
   const filter = str(c.req.query('filter'), 'filter', { max: 10, required: false });
   const where = filter === 'unread' ? 'WHERE unread > 0' : '';
-  const { results } = await c.env.DB.prepare(
-    `SELECT * FROM (${ORDER_THREADS_SQL}) ${where}
+  const { results } = await withUnsend((unsend) => c.env.DB.prepare(
+    `SELECT * FROM (${orderThreadsSql(unsend)}) ${where}
       ORDER BY CASE WHEN unread > 0 THEN 0 ELSE 1 END, last_at DESC
       LIMIT 100`
-  ).all<Record<string, unknown>>();
+  ).all<Record<string, unknown>>());
   c.header('Cache-Control', 'private, no-store');
   return c.json({
     success: true,
@@ -174,7 +187,8 @@ adminChatRoutes.get('/', async (c) => {
         // (chats.ts `chatMessagePublic`): `chat_messages.kind` only holds
         // 'text' or 'image', so a clip previewed as «صورة» and a voice note
         // or a PDF as a blank line until this looked at the attachment.
-        kind:
+        // A line its writer took back says only that (row 390).
+        kind: Number(r.last_deleted) === 1 ? 'deleted' :
           (typeof r.last_attachment_kind === 'string' && r.last_attachment_kind
             ? r.last_attachment_kind
             : chatAttachmentKind(r.last_file_key)) ?? r.last_kind ?? 'text',
@@ -208,10 +222,15 @@ export async function announceCustomerChatMessage(
   c: { env: Env },
   chatId: string,
   senderId: string,
-  messageId: string
+  messageId: string,
+  /** The order behind the thread and who spoke before this line, when the send read them with its write (row 390). */
+  known?: { order: { id: string; customer_id: string; merchant_id: string | null } | null; previousSender: string | null }
 ): Promise<void> {
   try {
-    const row = await c.env.DB.prepare(
+    if (known && !known.order) return;
+    const row = known?.order
+      ? { order_id: known.order.id, user_id: known.order.customer_id, merchant_id: known.order.merchant_id, prev_sender: known.previousSender }
+      : await c.env.DB.prepare(
       `SELECT o.id AS order_id, o.user_id, o.merchant_id,
               (SELECT m.sender_id FROM chat_messages m
                 WHERE m.chat_id = ch.id AND m.id <> ?2

@@ -32,6 +32,7 @@ import { newId } from './crypto';
 import { isSchemaMissing } from './membershipBenefits';
 import { budgetSwitchOf } from './requestBudget';
 import { threadRole, type StoreThread } from './chatThread';
+import { publishLineQuietly } from './chatPublish';
 import { approvedAtSql, merchantIsPublic, storeIsPublic, withApprovalSchema } from './merchantApproval';
 
 export const CARD_TYPES = ['product', 'custom_product', 'print_request', 'quote', 'order', 'custom_order', 'store'] as const;
@@ -439,11 +440,14 @@ export function cardInsertStatement(
     .bind(...values, ...onlyIf.binds);
 }
 
+export const stampActivityStatement = (db: D1Database, chatId: string, at: string): D1PreparedStatement =>
+  db
+    .prepare('UPDATE chats SET last_message_at = ? WHERE id = ? AND (last_message_at IS NULL OR last_message_at < ?)')
+    .bind(at, chatId, at);
+
 /** The thread's last activity, which the store's inbox pages by (0124). Best effort. */
 export async function stampThreadActivity(db: D1Database, chatId: string, at: string): Promise<void> {
-  await db
-    .prepare('UPDATE chats SET last_message_at = ? WHERE id = ? AND (last_message_at IS NULL OR last_message_at < ?)')
-    .bind(at, chatId, at)
+  await stampActivityStatement(db, chatId, at)
     .run()
     .catch((e) => {
       if (!isSchemaMissing(e)) console.error('chat activity not stamped', chatId, e instanceof Error ? e.message : String(e));
@@ -484,8 +488,9 @@ export async function postSystemCard(
       .first<{ store_id: string; customer_id: string | null }>();
     if (!thread || thread.store_id !== p.expect.storeId || thread.customer_id !== p.expect.customerId) return false;
     const at = new Date().toISOString();
+    const id = newId('msg');
     const res = await cardInsertStatement(env.DB, {
-      id: newId('msg'),
+      id,
       chatId: p.chatId,
       senderId: p.actorId,
       card: p.card,
@@ -495,6 +500,8 @@ export async function postSystemCard(
     }).run();
     if (!Number(res.meta.changes ?? 0)) return false;
     await stampThreadActivity(env.DB, p.chatId, at);
+    // Both sides' open screens hear it and read the card with its state now.
+    await publishLineQuietly(env, p.chatId, id);
     return true;
   } catch (e) {
     console.error('system card not posted', p.chatId, p.eventKey, e instanceof Error ? e.message : String(e));
