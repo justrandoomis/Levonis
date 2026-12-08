@@ -973,8 +973,10 @@ chatRoutes.get('/:id/messages', async (c) => {
     ...(marks
       ? [
           db
-            // Forward only: `/read` stamps the Worker's clock, which can be a moment ahead of the database's.
-            .prepare(`UPDATE chat_participants SET last_read_at = MAX(COALESCE(last_read_at, ''), strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+            // Forward only, and never short of the newest line this same batch read: lines and `/read` carry the
+            // Worker's clock, which can be a moment ahead of the database's, and the thread would stay unread.
+            .prepare(`UPDATE chat_participants SET last_read_at = MAX(COALESCE(last_read_at, ''), strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+                         COALESCE((SELECT MAX(m.created_at) FROM chat_messages m WHERE m.chat_id = ?1), ''))
                        WHERE chat_id = ?1 AND user_id = ?2 AND ${inThreadSql('?1', '?2')}`)
             .bind(chatId, user.id),
         ]

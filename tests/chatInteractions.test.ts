@@ -480,6 +480,11 @@ test('reading: peek leaves no mark, /read goes forward only and never past now',
   raw.prepare("UPDATE chat_participants SET last_read_at = ? WHERE chat_id = 'dm' AND user_id = 'omar'").run(ahead);
   await thread(raw, OMAR, 'dm');
   assert.equal(mark(), ahead);
+  // …and a line stamped a moment ahead of the database's clock is read by opening the thread, not left unread.
+  const newest = new Date(Date.now() + 120_000).toISOString();
+  raw.prepare("UPDATE chat_messages SET created_at = ? WHERE id = ?").run(newest, m.id);
+  await thread(raw, OMAR, 'dm');
+  assert.equal(mark(), newest);
 });
 
 test('/sync answers new and changed lines, the read mark and «typing», and marks nothing read', async () => {
