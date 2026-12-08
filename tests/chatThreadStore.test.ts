@@ -308,6 +308,22 @@ test('twenty threads of sixty lines, per account; a sign-out leaves none, anothe
   assert.equal(g.localStorage.map.size, 0);
 });
 
+test('an unsend is final: what was sent before it and arrives after it does not bring the words back', async () => {
+  const r = rig(range(1, 100).map((n) => line(n)));
+  await r.store.open();
+  const event = (type: 'message' | 'change', m: ChatLine) => r.store.onEvent({ type, chat_id: 'c', message_id: m.id, message: m, at: '' }, 'me');
+  const quote = (n: number) => ({ id: line(n).id, mine: false, kind: 'text', body: `t${n}`, deleted: false });
+  // One line on the screen, one far above what is loaded.
+  for (const n of [90, 20]) event('change', { ...line(n), body: null, deleted: true });
+  event('change', { ...line(90), body: 'an edit from before', edited: true });
+  event('message', line(101, false, { reply_to: quote(90) }));
+  event('message', line(102, false, { reply_to: quote(20) }));
+  const get = (n: number) => r.store.get().lines.find((m) => m.id === line(n).id);
+  assert.deepEqual([get(90)!.deleted, get(90)!.body], [true, null]);
+  for (const n of [101, 102]) assert.deepEqual([get(n)!.reply_to!.deleted, get(n)!.reply_to!.body], [true, ''], String(n));
+  assert.equal(get(20), undefined);
+});
+
 test('a kept draft remembers which line it answers, and nothing the line said', () => {
   const g = globalThis as unknown as { localStorage: Store };
   g.localStorage = new Store();

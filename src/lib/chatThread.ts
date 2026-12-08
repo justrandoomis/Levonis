@@ -50,6 +50,8 @@ export interface ChatLine {
   deleted?: boolean;
   can?: { edit: boolean; unsend: boolean; react: boolean; reply: boolean };
   media?: { w: number; h: number } | null;
+  /** What an edited line said before, oldest first. Only staff reading a store order's thread are told. */
+  earlier_texts?: Array<{ body: string; replaced_at: string }>;
 }
 
 /** A line of the same person this close to the one before it belongs to the same group. */
@@ -134,6 +136,11 @@ export function newestEvents(lines: ChatLine[]): Set<string> {
   return out;
 }
 
+/** An unsent line as the people of the thread have it. */
+export const unsentLine = (m: ChatLine): ChatLine => ({
+  ...m, body: null, fileUrl: null, card: null, link: null, media: null, reactions: [], deleted: true, can: { edit: false, unsend: false, react: false, reply: false },
+});
+
 const FILES = new Set(['image', 'video', 'audio', 'file']);
 /** A line as another line quotes it: the server's own rule (worker/lib/chatMessages.ts `quoteOf`). */
 export const quoteOf = (m: ChatLine): ReplyPreview => ({
@@ -153,16 +160,18 @@ function requote(q: ReplyPreview, m: ChatLine): ReplyPreview {
  * A QUOTE SAYS WHAT ITS LINE SAYS NOW. The server sends the line that was
  * edited or unsent, never the lines that quote it, and «deleted for everyone»
  * must hold in the quotes too. `said` is what an answer brought, for a quoted
- * line that is not in the list.
+ * line that is not in the list, and `gone` the lines known to be unsent: an
+ * answer sent just before the unsend can be delivered after it.
  */
-export function trueQuotes(lines: ChatLine[], said: ChatLine[] = []): ChatLine[] {
+export function trueQuotes(lines: ChatLine[], said: ChatLine[] = [], gone?: ReadonlySet<string>): ChatLine[] {
   if (!lines.some((m) => m.reply_to)) return lines;
   const byId = new Map([...said, ...lines].map((m) => [m.id, m] as const));
   let next: ChatLine[] | null = null;
   lines.forEach((m, i) => {
-    const target = m.reply_to && byId.get(m.reply_to.id);
-    if (!target) return;
-    const q = requote(m.reply_to!, target);
+    if (!m.reply_to) return;
+    const target = byId.get(m.reply_to.id);
+    if (!target && !gone?.has(m.reply_to.id)) return;
+    const q = target ? requote(m.reply_to, target) : m.reply_to.deleted ? m.reply_to : { ...m.reply_to, kind: 'text', body: '', deleted: true };
     if (q !== m.reply_to) (next ??= lines.slice())[i] = { ...m, reply_to: q };
   });
   return next ?? lines;

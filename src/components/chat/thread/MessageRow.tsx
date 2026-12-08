@@ -50,7 +50,7 @@ export interface MessageRowProps {
   open: boolean;
   tab: boolean;
   name: string;
-  /** Staff reading a thread they are not part of: an unsent line keeps its words and its file for them, and for nobody else (CONTRACT.md). */
+  /** Staff reading a thread they are not part of: an unsent line keeps its words and its file for them, an edited one what it said before, and for nobody else (CONTRACT.md). */
   evidence?: boolean;
   /** Who wrote the line this one quotes, when more than «me or them» is known. */
   quoteName?: string;
@@ -300,6 +300,12 @@ function MessageRow(p: MessageRowProps) {
         <div className="lvc-bub" role="article" tabIndex={p.tab ? 0 : -1} data-fill={fill || undefined} data-open={p.open || undefined}>
           <span className="sr-only">{line.mine ? w.you : name}</span>
           {content}
+          {p.evidence && line.earlier_texts?.map((t, i) => (
+            <div key={i} className="lvc-was" data-chat-earlier>
+              <b>{w.beforeEdit} · <time dateTime={t.replaced_at}>{clockText(t.replaced_at, lang)}</time></b>
+              <span dir="auto">{t.body || w.noText}</span>
+            </div>
+          ))}
         </div>
         {(line.card || line.link) && !line.deleted ? meta('lvc-under') : null}
         {reactions.length > 0 && (

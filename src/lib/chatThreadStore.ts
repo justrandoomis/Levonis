@@ -19,7 +19,7 @@ import type { ChatThreadInfo } from './chatCards';
 import { before, foldLines, mergeNewestPage } from './chatPaging';
 import type { CachedThread } from './chatCache';
 import { MAX_LINES } from './chatCache';
-import { trueQuotes, type ChatLine, type DividerAt, type LineReaction } from './chatThread';
+import { trueQuotes, unsentLine, type ChatLine, type DividerAt, type LineReaction } from './chatThread';
 
 /** Lines per page; the screen asks for the next older one long before its top is reached. */
 export const PAGE_LINES = 40;
@@ -103,6 +103,8 @@ export class ThreadStore {
   private restart = false;
   private step = 0;
   private touched = new Map<string, number>();
+  /** Lines the server has called unsent. That is final: what was on its way before it is corrected when it comes. */
+  private gone = new Set<string>();
   private head: Promise<void> | null = null;
   private readTimer: ReturnType<typeof setTimeout> | undefined;
   private readSent = '';
@@ -234,7 +236,7 @@ export class ThreadStore {
     this.set({
       status: 'ready',
       fresh: true,
-      lines: trueQuotes(merged.messages, page),
+      lines: trueQuotes(merged.messages, page, this.gone),
       hasOlder: !!this.olderCursor,
       readOnly: !!data.read_only,
       othersReadAt: later(this.state.othersReadAt, data.read_state?.others_read_at),
@@ -266,7 +268,7 @@ export class ThreadStore {
       this.pagedBack = true;
       this.olderCursor = data.older_cursor ?? null;
       const page = this.unstale(data.messages ?? [], started);
-      this.set({ lines: trueQuotes(foldLines(this.state.lines, page, false), page), hasOlder: !!this.olderCursor });
+      this.set({ lines: trueQuotes(foldLines(this.state.lines, page, false), page, this.gone), hasOlder: !!this.olderCursor });
     } catch {
       this.set({ olderFailed: true });
     } finally {
@@ -346,8 +348,17 @@ export class ThreadStore {
 
   /** The answer to my own send, edit or reaction. */
   apply(line: ChatLine): void {
+    this.show(this.final([line])[0]);
+  }
+
+  private show(line: ChatLine): void {
     this.touch(line.id);
-    this.set({ lines: trueQuotes(foldLines(this.state.lines, [line], this.state.hasOlder), [line]) });
+    this.set({ lines: trueQuotes(foldLines(this.state.lines, [line], this.state.hasOlder), [line], this.gone) });
+  }
+
+  private final(lines: ChatLine[]): ChatLine[] {
+    for (const m of lines) if (m.deleted) this.gone.add(m.id);
+    return lines.map((m) => (this.gone.has(m.id) && !m.deleted ? unsentLine(m) : m));
   }
 
   private touch(id: string): void {
@@ -357,12 +368,13 @@ export class ThreadStore {
 
   private unstale(lines: ChatLine[], started: number): ChatLine[] {
     const have = new Set(this.state.lines.map((m) => m.id));
-    return lines.map((m) => ((this.touched.get(m.id) ?? 0) > started && have.has(m.id) ? this.state.lines.find((x) => x.id === m.id)! : m));
+    return this.final(lines).map((m) => ((this.touched.get(m.id) ?? 0) > started && have.has(m.id) ? this.state.lines.find((x) => x.id === m.id)! : m));
   }
 
-  private fold(lines: ChatLine[], more: Partial<ThreadState> = {}): void {
+  private fold(news: ChatLine[], more: Partial<ThreadState> = {}): void {
     const known = this.state.lines;
-    const next = trueQuotes(foldLines(known, lines, this.state.hasOlder), lines);
+    const lines = this.final(news);
+    const next = trueQuotes(foldLines(known, lines, this.state.hasOlder), lines, this.gone);
     this.set({ ...more, lines: next });
     this.arrived(known, next);
   }
@@ -405,7 +417,7 @@ export class ThreadStore {
     const was = this.state.lines.find((m) => m.id === id);
     if (!was) return;
     const shown = guess(was);
-    this.apply(shown);
+    this.show(shown); // a guess, so nothing is final yet
     try {
       const r = await call();
       if (r.message) this.apply(r.message);
@@ -422,11 +434,7 @@ export class ThreadStore {
     return this.change(id, (m) => ({ ...m, body, edited: true }), () => this.api.send('PATCH', this.path(`/messages/${encodeURIComponent(id)}`), { body }));
   }
   unsend(id: string): Promise<void> {
-    return this.change(
-      id,
-      (m) => ({ ...m, body: null, fileUrl: null, link: null, media: null, reactions: [], deleted: true, can: { edit: false, unsend: false, react: false, reply: false } }),
-      () => this.api.send('DELETE', this.path(`/messages/${encodeURIComponent(id)}`))
-    );
+    return this.change(id, unsentLine, () => this.api.send('DELETE', this.path(`/messages/${encodeURIComponent(id)}`)));
   }
   react(id: string, emoji: string | null): Promise<void> {
     return this.change(id, (m) => ({ ...m, reactions: withReaction(m.reactions, emoji) }), () => this.api.send('PUT', this.path(`/messages/${encodeURIComponent(id)}/reaction`), { emoji }));

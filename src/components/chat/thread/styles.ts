@@ -62,6 +62,9 @@ export const CHAT_CSS = `
 .lvc-meta[data-seen] svg{color:var(--color-gold)}
 .lvc-under{padding:4px 6px 0}
 .lvc-big{font-size:44px;line-height:1.15;padding:2px 4px}
+.lvc-was{margin:0 12px 7px;padding-top:5px;border-top:1px solid color-mix(in oklab,var(--color-text-primary) 12%,transparent);font-size:13px;line-height:19px;color:var(--color-text-muted);white-space:pre-wrap;overflow-wrap:anywhere}
+.lvc-was b,.lvc-was span{display:block}
+.lvc-was b{font-size:11px;font-weight:500}
 .lvc-gone{font-style:italic;color:var(--color-text-muted)}
 .lvc-quote{display:block;width:calc(100% - 12px);margin:6px 6px 0;padding:5px 10px;border-radius:10px;border-inline-start:3px solid var(--color-gold);background:color-mix(in oklab,var(--color-text-primary) 6%,transparent);text-align:start;font-size:13px;line-height:18px;min-width:0}
 .lvc-quote b{display:block;font-weight:700;color:var(--color-gold)}
