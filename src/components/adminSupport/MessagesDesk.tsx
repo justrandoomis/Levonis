@@ -72,7 +72,8 @@ export default function MessagesDesk() {
       try {
         const d = await api.get<{ chats: ChatRow[] }>(
           `/api/admin/chats${filter === 'unread' ? '?filter=unread' : ''}`,
-          silent ? { mascot: 'silent' } : undefined
+          // `headers` keeps it out of the GETs api.ts shares: news must not be answered by a read that left before it.
+          silent ? { mascot: 'silent', headers: {} } : undefined
         );
         // A slow answer to an older question never replaces a newer one.
         if (turn !== asked.current) return;

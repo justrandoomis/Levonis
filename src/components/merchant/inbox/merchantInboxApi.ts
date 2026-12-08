@@ -32,7 +32,8 @@ export const merchantInboxApi = {
     if (opts.unread) qs.set('unread', '1');
     if (opts.limit) qs.set('limit', String(opts.limit));
     const q = qs.toString();
-    return api.get<{ success: true; threads: InboxThread[]; next_cursor: string | null }>(`/api/merchant/inbox${q ? `?${q}` : ''}`, opts.quiet ? { mascot: 'silent' } : undefined);
+    // `headers` keeps a quiet read out of the GETs api.ts shares: news must not be answered by a read that left before it.
+    return api.get<{ success: true; threads: InboxThread[]; next_cursor: string | null }>(`/api/merchant/inbox${q ? `?${q}` : ''}`, opts.quiet ? { mascot: 'silent', headers: {} } : undefined);
   },
   unreadCount() {
     return api.get<{ success: true; threads: number; messages: number }>('/api/merchant/inbox/unread-count', { mascot: 'silent' });

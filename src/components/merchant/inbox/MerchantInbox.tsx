@@ -99,12 +99,14 @@ export default function MerchantInbox({ focusThreadId }: { focusThreadId?: strin
   }, [load]);
 
   // The same question again, quietly: no skeleton, no error over rows that are fine.
+  const quiet = useRef(0);
   const refresh = useCallback(async () => {
     const mine = seq.current;
+    const turn = ++quiet.current;
     try {
       const page = await merchantInboxApi.list({ ...params(), quiet: true });
-      // A filter changed meanwhile: its own read is the newer one.
-      if (mine !== seq.current) return;
+      // A filter changed, or more news came: that read is the newer one.
+      if (mine !== seq.current || turn !== quiet.current) return;
       const next = withFreshPage(shown.current, page.threads, !!page.next_cursor);
       if (next.length === page.threads.length) setCursor(page.next_cursor);
       setRows(next);
