@@ -440,6 +440,55 @@ test('/sync answers new and changed lines, the read mark and «typing», and mar
   await refused(await get(as(raw, STAFF), `/api/chats/dm/sync?after=${cursor}`), 403);
 });
 
+test('/sync brings the replies whose quote was edited or unsent, from this thread only, by index', async () => {
+  const raw = seed();
+  const q = await say(raw, SARA, 'dm', { body: SECRET });
+  const plain = await say(raw, SARA, 'dm', { body: 'not quoted' });
+  const reply = await say(raw, OMAR, 'dm', { body: 'ok', reply_to: q.id });
+  const other = await say(raw, OMAR, 'dm', { body: 'fine', reply_to: plain.id });
+  // Elsewhere, a line that names the same id: never looked at.
+  raw.prepare("INSERT INTO chat_messages (id,chat_id,sender_id,body,reply_to_id) VALUES ('else','other','eve','x',?)").run(q.id);
+  const past = () => raw.prepare('UPDATE chat_messages SET created_at = ?').run(new Date(Date.now() - 60_000).toISOString());
+  past();
+  const sync = async () => (await json(await get(as(raw, OMAR), `/api/chats/dm/sync?after=${new Date().toISOString()}`))).messages as Array<Record<string, any>>;
+  const ids = (l: Array<Record<string, any>>) => l.map((m) => m.id).sort();
+  assert.deepEqual(await sync(), []);
+
+  await patch(as(raw, SARA), `/api/chats/dm/messages/${q.id}`, { body: 'corrected' });
+  let got = await sync();
+  assert.deepEqual(ids(got), ids([q, reply]));
+  assert.equal(got.find((m) => m.id === reply.id)!.reply_to.body, 'corrected');
+
+  await del(as(raw, SARA), `/api/chats/dm/messages/${q.id}`);
+  got = await sync();
+  assert.deepEqual(got.find((m) => m.id === reply.id)!.reply_to, { ...reply.reply_to, kind: 'text', body: '', deleted: true });
+
+  // A reaction changes no words, so no quotes: only the line itself comes back.
+  await put(as(raw, SARA), `/api/chats/dm/messages/${plain.id}/reaction`, { emoji: CHAT_REACTIONS[0] });
+  assert.ok(!ids(await sync()).includes(other.id));
+
+  const plan = raw.prepare("EXPLAIN QUERY PLAN SELECT r.id FROM chat_messages r WHERE r.chat_id = 'dm' AND r.reply_to_id IS NOT NULL AND r.reply_to_id IN (SELECT q.id FROM chat_messages q WHERE q.chat_id = 'dm' AND q.changed_at IS NOT NULL AND q.changed_at > 'a')").all() as Array<{ detail: string }>;
+  assert.ok(plan.some((p) => p.detail.includes('idx_chat_messages_reply')), JSON.stringify(plan));
+  assert.ok(!plan.some((p) => /^SCAN (r|q)\b/.test(p.detail)), JSON.stringify(plan));
+});
+
+test('a line unsent while its answer is being sent is quoted as unsent', async () => {
+  const raw = seed();
+  const q = await say(raw, SARA, 'dm', { body: SECRET });
+  const db = asD1(raw);
+  const batch = db.batch.bind(db);
+  let trips = 0;
+  // Between the check of the send and its write.
+  db.batch = (async (s: D1PreparedStatement[]) => {
+    if (++trips === 2) raw.prepare("UPDATE chat_messages SET deleted_at = '2026-12-09T00:00:00.000Z', changed_at = '2026-12-09T00:00:00.000Z' WHERE id = ?").run(q.id);
+    return batch(s);
+  }) as typeof db.batch;
+  const res = await post(stubApp(db, OMAR, mount, { publishV2: false }), '/api/chats/dm/messages', { body: 'ok', reply_to: q.id });
+  const b = await json(res);
+  assert.equal(res.status, 200, JSON.stringify(b));
+  assert.deepEqual([b.message.reply_to.deleted, b.message.reply_to.body], [true, '']);
+});
+
 test('/sync finds a line stored up to five seconds before the cursor, and says «read again» past a hundred', async () => {
   const raw = seed();
   const cursor = new Date().toISOString();

@@ -41,6 +41,11 @@ ALTER TABLE chat_messages ADD COLUMN media_h INTEGER CHECK (media_h IS NULL OR (
 CREATE INDEX IF NOT EXISTS idx_chat_messages_changed
   ON chat_messages(chat_id, changed_at) WHERE changed_at IS NOT NULL;
 
+-- «Which lines quote this one?» — asked when a line is edited or unsent, and by /sync for each such line:
+-- their quotes must change with it. Holds replies only.
+CREATE INDEX IF NOT EXISTS idx_chat_messages_reply
+  ON chat_messages(chat_id, reply_to_id) WHERE reply_to_id IS NOT NULL;
+
 -- «Was this file unsent?» — asked by /files/chat/... on every picture. Holds unsent attachments only.
 CREATE INDEX IF NOT EXISTS idx_chat_messages_unsent_file
   ON chat_messages(file_key) WHERE deleted_at IS NOT NULL AND file_key IS NOT NULL;

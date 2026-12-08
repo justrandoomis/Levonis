@@ -300,6 +300,28 @@ test('a line reaches both sides, each in their own view, and no third person', a
   assert.equal(h.omar[0].message.deleted, true);
 });
 
+test('a quoted line that is edited or unsent also tells open screens to read its replies again', async () => {
+  const w = world();
+  const q = (await json(await post(w.as(SARA), '/api/chats/dm/messages', { body: 'it is 4471' }))).message;
+  const edit = (body: string) => patch(w.as(SARA), `/api/chats/dm/messages/${q.id}`, { body });
+  await w.heard();
+  await edit('it is 4472');
+  assert.equal((await w.heard()).omar.length, 1, 'nobody quotes it yet');
+  const replies: string[] = [];
+  for (const body of ['ok', 'thanks']) replies.push((await json(await post(w.as(OMAR), '/api/chats/dm/messages', { body, reply_to: q.id }))).message.id);
+  await w.heard();
+  for (const act of [() => edit('it is 4473'), () => send(w.as(SARA), 'DELETE', `/api/chats/dm/messages/${q.id}`)]) {
+    assert.ok((await act()).ok);
+    const h = await w.heard();
+    for (const news of [h.omar, h.sara]) {
+      assert.deepEqual(news.map((e) => [e.type, e.message?.id ?? null]), [['change', q.id], ['change', null]], 'one more event, however many replies');
+      assert.ok(replies.includes(news[1].message_id));
+    }
+  }
+  await put(w.as(OMAR), `/api/chats/dm/messages/${replies[0]}/reaction`, { emoji: CHAT_REACTIONS[0] });
+  assert.equal((await w.heard()).sara.length, 1);
+});
+
 test('membership is read when the event is sent: a person removed from the thread hears nothing more', async () => {
   const w = world();
   w.raw.exec("DELETE FROM chat_participants WHERE chat_id = 'dm' AND user_id = 'omar'");

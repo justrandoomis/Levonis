@@ -17,7 +17,8 @@ export type ChatLiveEvent =
   /** A line was written. `message` is the reader's own view of it (`mine`…), or null when its
    *  card must be read with its current state: then ask `/sync`. */
   | { type: 'message'; chat_id: string; message_id: string; message: unknown | null; at: string }
-  /** A line already on screen changed: edited, unsent, or its reactions changed. */
+  /** A line already on screen changed: edited, unsent, its reactions, or the line it quotes was edited or
+   *  unsent. `message` null: ask `/sync`. */
   | { type: 'change'; chat_id: string; message_id: string; message: unknown | null; at: string }
   /** `user_id` has read everything up to `read_at`. On the desk channel it is «seen» only when `user_id` is the
    *  order's customer; a colleague's read only clears the team's unread count. */

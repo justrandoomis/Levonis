@@ -1006,7 +1006,8 @@ chatRoutes.get('/:id/messages', async (c) => {
  * THE CHEAP QUESTION: WHAT DID I MISS? — GET /:id/sync?after=<cursor>.
  *
  * Lines written or changed (edited, unsent, reacted to) since the cursor a
- * read or an earlier sync answered, how far the others have read, and whether
+ * read or an earlier sync answered, the lines that quote an edited or unsent
+ * one (a screen can hold the reply without the line it quotes), how far the others have read, and whether
  * somebody is typing. It is what a screen asks on every `hello`, when its tab
  * is looked at again, and on a timer where there is no live connection. It
  * never marks the thread read. The client merges by id, so a line it already
@@ -1029,10 +1030,14 @@ chatRoutes.get('/:id/sync', async (c) => {
   const from = since ?? new Date(now).toISOString();
   const fresh = `SELECT id FROM (SELECT id FROM chat_messages WHERE chat_id = ?1 AND created_at > ?2 ORDER BY created_at LIMIT ${SYNC_MAX + 1})`;
   const touched = `SELECT id FROM (SELECT id FROM chat_messages WHERE chat_id = ?1 AND changed_at IS NOT NULL AND changed_at > ?2 ORDER BY changed_at LIMIT ${SYNC_MAX + 1})`;
+  // A quote is read with the line that carries it, so a reply changes when the line it quotes is edited or unsent.
+  const requoted = `SELECT id FROM (SELECT r.id FROM chat_messages r WHERE r.chat_id = ?1 AND r.reply_to_id IS NOT NULL AND r.reply_to_id IN (
+      SELECT q.id FROM chat_messages q WHERE q.chat_id = ?1 AND q.changed_at IS NOT NULL AND q.changed_at > ?2 AND (q.edited_at > ?2 OR q.deleted_at > ?2)
+       ORDER BY q.changed_at LIMIT ${SYNC_MAX + 1}) LIMIT ${SYNC_MAX + 1})`;
   const lines = (ids: string) =>
     db.prepare(`SELECT * FROM chat_messages WHERE id IN (${ids}) ORDER BY created_at, id LIMIT ${SYNC_MAX + 1}`).bind(chatId, from);
   const { door, extras } = await readDoorWith(db, chatId, user.id, [
-    lines(`${fresh} UNION ${touched}`),
+    lines(`${fresh} UNION ${touched} UNION ${requoted}`),
     othersReadStatement(db, chatId, user.id),
     remoteTypingStatement(db, chatId, user.id, now),
     db
@@ -1249,7 +1254,8 @@ async function writeLine(c: Context<AppContext>, chatId: string, door: ThreadDoo
   // The timestamp is bound, not defaulted, so the message this route answers
   // with carries the SAME value the thread will read back.
   const createdAt = new Date().toISOString();
-  const { card = null, reply = null, clientId } = line;
+  const { card = null, clientId } = line;
+  let reply = line.reply ?? null;
   const base = { id, chatId, senderId: user.id, kind: line.kind, body: line.body, fileKey: line.fileKey, createdAt };
   // Written out in the order of `PlainColumns`: a spread put a picture's size before `client_id`, so a database
   // without 0260 dropped the client id first and a retried picture was stored twice.
@@ -1280,7 +1286,10 @@ async function writeLine(c: Context<AppContext>, chatId: string, door: ThreadDoo
         ...typingStatements(db, chatId, user.id, false),
         stampActivityStatement(db, chatId, createdAt),
         ...(seller ? [sellerJoins()] : []),
+        // The quote as it stands with the write: the line may have been edited or unsent since it was checked.
+        quotedStatement(db, chatId, reply ? [String(reply.id)] : []),
       ]);
+      reply = (res[res.length - 1]?.results?.[0] as unknown as ChatRow | undefined) ?? reply;
       before = res[0]?.results?.[0] ?? { any: null, live: null };
     } catch (e) {
       if (!isSchemaMissing(e)) throw e;
@@ -1462,7 +1471,9 @@ async function openLine(c: Context<AppContext>) {
 async function settleLine(
   c: Context<AppContext>,
   o: Awaited<ReturnType<typeof openLine>>,
-  writes: D1PreparedStatement[]
+  writes: D1PreparedStatement[],
+  /** The line's own words change, so the quotes of it do too. */
+  words = false
 ): Promise<{ row: ChatRow; message: ReturnType<typeof chatMessagePublic>; moved: boolean }> {
   const db = c.env.DB;
   const res = await db.batch<ChatRow>([
@@ -1470,13 +1481,19 @@ async function settleLine(
     quotedStatement(db, o.chatId, [o.id]),
     quotedStatement(db, o.chatId, o.line.reply_to_id ? [String(o.line.reply_to_id)] : []),
     reactionsStatement(db, [o.id]),
+    ...(words ? [db.prepare('SELECT id FROM chat_messages WHERE chat_id = ? AND reply_to_id IS NOT NULL AND reply_to_id = ? LIMIT 1').bind(o.chatId, o.id)] : []),
   ]);
   const moved = res.slice(0, writes.length).some((r) => Number(r.meta?.changes ?? 0) > 0);
-  const [self, quoted, reacted] = res.slice(writes.length);
+  const [self, quoted, reacted, quoting] = res.slice(writes.length);
   const row = self?.results?.[0] ?? o.line;
   const extras = { reply: quoted?.results?.[0] ?? null, reactions: reactionsByLine(reacted?.results).get(o.id) };
   if (moved) {
-    await afterResponse(c, 'chat change event', () => publishLine(c.env, 'change', o.chatId, o.id, lineViewer(row, o.door, extras)));
+    const replyId = quoting?.results?.[0]?.id;
+    await afterResponse(c, 'chat change event', async () => {
+      await publishLine(c.env, 'change', o.chatId, o.id, lineViewer(row, o.door, extras));
+      // …and once more for the lines that quote it, however many: without a message, so the screen asks `/sync`, which has them all.
+      if (replyId) await publishLine(c.env, 'change', o.chatId, String(replyId));
+    });
   }
   const message = isCardType(row.card_type)
     ? (await publicPage(c.env, o.chatId, [row], o.user.id, false, { thread: o.door.store }))[0]!
@@ -1508,7 +1525,7 @@ chatRoutes.patch('/:id/messages/:mid', async (c) => {
       `UPDATE chat_messages SET body = ?1, edited_at = ?2, changed_at = ?2
         WHERE id = ?3 AND chat_id = ?4 AND sender_id = ?5 AND deleted_at IS NULL AND created_at >= ?6 AND body <> ?1`
     ).bind(text, now, o.id, o.chatId, o.user.id, cutoff(CHAT_EDIT_WINDOW_MS)),
-  ]);
+  ], true);
   if (isUnsent(row) || row.body !== text) throw closed();
   return c.json({ success: true, message });
 });
@@ -1530,7 +1547,7 @@ chatRoutes.delete('/:id/messages/:mid', async (c) => {
       `UPDATE chat_messages SET deleted_at = ?1, changed_at = ?1
         WHERE id = ?2 AND chat_id = ?3 AND sender_id = ?4 AND deleted_at IS NULL AND created_at >= ?5`
     ).bind(now, o.id, o.chatId, o.user.id, cutoff(CHAT_UNSEND_WINDOW_MS)),
-  ]);
+  ], true);
   if (!isUnsent(row)) throw closed();
   return c.json({ success: true, message });
 });
