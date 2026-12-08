@@ -86,6 +86,8 @@ import { newId, sha256Hex } from '../lib/crypto';
 import { headMediaObject, isSafeMediaKey } from '../lib/mediaStorage';
 import { audit } from '../lib/audit';
 import { afterResponse, publishTicket } from '../lib/chatPublish';
+import { onceByClientId, ownClientId } from '../lib/onceByClientId';
+import { clientIdFrom } from '../lib/chatCards';
 import { announceAfterResponse, ticketTopic } from '../lib/adminTopicRouting';
 import { notifySupportReply } from '../lib/engagementNotify';
 import { rateLimit } from '../lib/ratelimit';
@@ -3347,7 +3349,7 @@ function ticketPublic(t: TicketRow, opts: { admin?: boolean } = {}) {
   };
 }
 
-function messagePublic(m: Record<string, unknown>) {
+function messagePublic(m: Record<string, unknown>, viewerId: string) {
   // Customer-safe: staff identity stays internal; only the is_staff flag ships.
   //
   // THE KEY NEVER SHIPS — THE URL DOES. `file_key` is the R2 object name and
@@ -3365,8 +3367,29 @@ function messagePublic(m: Record<string, unknown>) {
     created_at: m.created_at,
     kind: typeof m.kind === 'string' && m.kind ? m.kind : 'text',
     file_url: fileKey ? `/files/${fileKey}` : null,
+    // Only on the reader's own lines: it matches their pending bubble to what was stored.
+    client_id: ownClientId(m, viewerId),
   };
 }
+
+/** The line a repeated send had already stored, and where its ticket stands now. */
+const storedTicketLine = (db: D1Database, ticketId: string, senderId: string, clientId: string | null) =>
+  db
+    .prepare(
+      `SELECT m.*, t.state AS ticket_state, t.updated_at AS ticket_updated_at
+         FROM support_ticket_messages m JOIN support_tickets t ON t.id = m.ticket_id
+        WHERE m.ticket_id = ? AND m.sender_id = ? AND m.client_id = ?`
+    )
+    .bind(ticketId, senderId, clientId)
+    .first<Record<string, unknown>>();
+
+const repeatedTicketLine = (line: Record<string, unknown>, viewerId: string) => ({
+  success: true,
+  message: messagePublic(line, viewerId),
+  ticket_state: line.ticket_state,
+  updated_at: line.ticket_updated_at,
+  replayed: true,
+});
 
 /**
  * WHAT A TICKET MESSAGE MAY SAY, AND WHAT IT MAY CARRY.
@@ -3615,13 +3638,13 @@ supportRoutes.get('/tickets/:id', requireAuth, async (c) => {
     .first<TicketRow>();
   if (!ticket) throw notFound('Ticket not found');
   const { results: messages } = await c.env.DB.prepare(
-    'SELECT id, body, is_staff, created_at, kind, file_key FROM support_ticket_messages WHERE ticket_id = ? ORDER BY created_at ASC LIMIT 500'
+    'SELECT * FROM support_ticket_messages WHERE ticket_id = ? ORDER BY created_at ASC LIMIT 500'
   )
     .bind(ticket.id)
     .all<Record<string, unknown>>();
   // The files the assistant chat handed to this ticket; the summary stays with staff.
   const attachments = await ticketAttachments(c.env.DB, ticket.id);
-  return c.json({ success: true, ticket: ticketPublic(ticket), messages: messages.map(messagePublic), attachments });
+  return c.json({ success: true, ticket: ticketPublic(ticket), messages: messages.map((m) => messagePublic(m, user.id)), attachments });
 });
 
 supportRoutes.post('/tickets/:id/messages', requireAuth, async (c) => {
@@ -3648,22 +3671,23 @@ supportRoutes.post('/tickets/:id/messages', requireAuth, async (c) => {
    */
   const msgId = newId('tkm');
   // A customer reply on a resolved ticket honestly reopens it (waiting_staff).
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      'INSERT INTO support_ticket_messages (id, ticket_id, sender_id, is_staff, body, kind, file_key, created_at) VALUES (?, ?, ?, 0, ?, ?, ?, ?)'
-    ).bind(
-      msgId,
-      ticket.id,
-      user.id,
-      message,
-      input.kind,
-      input.fileKey,
-      now
-    ),
-    c.env.DB.prepare(
-      "UPDATE support_tickets SET state = 'waiting_staff', updated_at = ?, last_customer_msg_at = ?, resolved_at = NULL, resolved_by = NULL WHERE id = ?"
-    ).bind(now, now, ticket.id),
-  ]);
+  const clientId = clientIdFrom(body.client_id);
+  const repeat = await onceByClientId(
+    clientId,
+    (withId) =>
+      c.env.DB.batch([
+        c.env.DB.prepare(
+          `INSERT INTO support_ticket_messages (id, ticket_id, sender_id, is_staff, body, kind, file_key, created_at${withId ? ', client_id' : ''})
+           VALUES (?, ?, ?, 0, ?, ?, ?, ?${withId ? ', ?' : ''})`
+        ).bind(msgId, ticket.id, user.id, message, input.kind, input.fileKey, now, ...(withId ? [clientId] : [])),
+        c.env.DB.prepare(
+          "UPDATE support_tickets SET state = 'waiting_staff', updated_at = ?, last_customer_msg_at = ?, resolved_at = NULL, resolved_by = NULL WHERE id = ?"
+        ).bind(now, now, ticket.id),
+      ]),
+    () => storedTicketLine(c.env.DB, ticket.id, user.id, clientId)
+  );
+  // A repeated send is answered and nothing else: no event, no announcement, no notice, no audit row.
+  if (repeat) return c.json(repeatedTicketLine(repeat, user.id));
   await afterResponse(c, 'ticket event', () => publishTicket(c.env, 'ticket', ticket.id, user.id));
 
   /**
@@ -3728,7 +3752,10 @@ supportRoutes.post('/tickets/:id/messages', requireAuth, async (c) => {
    */
   return c.json({
     success: true,
-    message: messagePublic({ id: msgId, body: message, is_staff: 0, created_at: now, kind: input.kind, file_key: input.fileKey }),
+    message: messagePublic(
+      { id: msgId, sender_id: user.id, client_id: clientId, body: message, is_staff: 0, created_at: now, kind: input.kind, file_key: input.fileKey },
+      user.id
+    ),
     ticket_state: 'waiting_staff',
     updated_at: now,
   });
@@ -3774,7 +3801,7 @@ supportRoutes.get('/admin/tickets/:id', async (c) => {
     .first<TicketRow>();
   if (!ticket) throw notFound('Ticket not found');
   const { results: messages } = await c.env.DB.prepare(
-    'SELECT id, body, is_staff, created_at, kind, file_key FROM support_ticket_messages WHERE ticket_id = ? ORDER BY created_at ASC LIMIT 500'
+    'SELECT * FROM support_ticket_messages WHERE ticket_id = ? ORDER BY created_at ASC LIMIT 500'
   )
     .bind(ticket.id)
     .all<Record<string, unknown>>();
@@ -3790,7 +3817,7 @@ supportRoutes.get('/admin/tickets/:id', async (c) => {
   return c.json({
     success: true,
     ticket: ticketPublic(ticket, { admin: true }),
-    messages: messages.map(messagePublic),
+    messages: messages.map((m) => messagePublic(m, c.get('user')!.id)),
     handoff: handoff ? { ...handoff, products: shownProducts } : null,
     attachments,
   });
@@ -3828,24 +3855,25 @@ supportRoutes.post('/admin/tickets/:id/messages', async (c) => {
   // response hands back, so the console appends the bubble it just sent
   // instead of reloading the thread on top of itself.
   const msgId = newId('tkm');
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      'INSERT INTO support_ticket_messages (id, ticket_id, sender_id, is_staff, body, kind, file_key, created_at) VALUES (?, ?, ?, 1, ?, ?, ?, ?)'
-    ).bind(
-      msgId,
-      ticket.id,
-      admin.id,
-      message,
-      input.kind,
-      input.fileKey,
-      now
-    ),
-    c.env.DB.prepare("UPDATE support_tickets SET state = 'waiting_customer', updated_at = ?, last_staff_msg_at = ? WHERE id = ?").bind(
-      now,
-      now,
-      ticket.id
-    ),
-  ]);
+  const clientId = clientIdFrom(body.client_id);
+  const repeat = await onceByClientId(
+    clientId,
+    (withId) =>
+      c.env.DB.batch([
+        c.env.DB.prepare(
+          `INSERT INTO support_ticket_messages (id, ticket_id, sender_id, is_staff, body, kind, file_key, created_at${withId ? ', client_id' : ''})
+           VALUES (?, ?, ?, 1, ?, ?, ?, ?${withId ? ', ?' : ''})`
+        ).bind(msgId, ticket.id, admin.id, message, input.kind, input.fileKey, now, ...(withId ? [clientId] : [])),
+        c.env.DB.prepare("UPDATE support_tickets SET state = 'waiting_customer', updated_at = ?, last_staff_msg_at = ? WHERE id = ?").bind(
+          now,
+          now,
+          ticket.id
+        ),
+      ]),
+    () => storedTicketLine(c.env.DB, ticket.id, admin.id, clientId)
+  );
+  // A repeated send is answered and nothing else: no event, no announcement, no notice, no audit row.
+  if (repeat) return c.json(repeatedTicketLine(repeat, admin.id));
   await afterResponse(c, 'ticket event', () => publishTicket(c.env, 'ticket', ticket.id, ticket.user_id));
   await audit(c.env.DB, admin.id, 'support.ticket.reply', ticket.id, { chars: message.length, kind: input.kind });
   /**
@@ -3879,7 +3907,10 @@ supportRoutes.post('/admin/tickets/:id/messages', async (c) => {
   // appends its own reply rather than re-fetching the thread it is looking at.
   return c.json({
     success: true,
-    message: messagePublic({ id: msgId, body: message, is_staff: 1, created_at: now, kind: input.kind, file_key: input.fileKey }),
+    message: messagePublic(
+      { id: msgId, sender_id: admin.id, client_id: clientId, body: message, is_staff: 1, created_at: now, kind: input.kind, file_key: input.fileKey },
+      admin.id
+    ),
     ticket_state: 'waiting_customer',
     updated_at: now,
   });

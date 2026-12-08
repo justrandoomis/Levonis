@@ -22,7 +22,12 @@
 --                      reactions are deleted and counted without a join. The emoji list is the code's
 --                      (packages/contracts/src/chatLive.ts CHAT_REACTIONS); the CHECK only bounds it.
 --
--- ADDITIVE ONLY: six nullable columns, one new table, no row rewritten. Not re-runnable (ALTER; wrangler
+-- support_ticket_messages.client_id, community_complaint_messages.client_id
+--                      the sender's own id for one send, as chat_messages has had since 0150. Unique per
+--                      thread and sender, so a POST the browser repeated stores one line even when both
+--                      copies arrive together (worker/lib/onceByClientId.ts). NULL for every older line.
+--
+-- ADDITIVE ONLY: eight nullable columns, one new table, no row rewritten. Not re-runnable (ALTER; wrangler
 -- runs each file once). DEPLOY-AHEAD: on a database without it the chat reads and sends as before and the
 -- new doors answer 409 CHAT_FEATURE_UNAVAILABLE. Comments use `--` only.
 
@@ -51,3 +56,11 @@ CREATE TABLE IF NOT EXISTS chat_reactions (
 CREATE INDEX IF NOT EXISTS idx_chat_reactions_chat ON chat_reactions(chat_id);
 -- Deleting an account walks its reactions by this, not by a scan.
 CREATE INDEX IF NOT EXISTS idx_chat_reactions_user ON chat_reactions(user_id);
+
+ALTER TABLE support_ticket_messages ADD COLUMN client_id TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_support_ticket_messages_client
+  ON support_ticket_messages(ticket_id, sender_id, client_id) WHERE client_id IS NOT NULL;
+
+ALTER TABLE community_complaint_messages ADD COLUMN client_id TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_community_complaint_messages_client
+  ON community_complaint_messages(complaint_id, sender_id, client_id) WHERE client_id IS NOT NULL;

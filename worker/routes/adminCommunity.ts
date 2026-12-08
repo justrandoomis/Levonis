@@ -29,6 +29,8 @@ import { requireAdmin, badRequest, conflict, notFound, str, int, oneOf, HttpErro
 import { newId } from '../lib/crypto';
 import { audit } from '../lib/audit';
 import { afterResponse, publishTicket } from '../lib/chatPublish';
+import { onceByClientId, ownClientId } from '../lib/onceByClientId';
+import { clientIdFrom } from '../lib/chatCards';
 import { getSetting, setSetting } from '../lib/settings';
 import { afterCommunityGateWrite, afterStorefrontWrite } from '../lib/edgePolicy';
 import { releaseEscrow, refundEscrow, escrowForOrder, getEscrow } from '../lib/escrowOps';
@@ -1386,12 +1388,13 @@ adminCommunityRoutes.post('/merchants/:id/reputation', async (c) => {
  * so the key itself stays on the admin payload; `file_url` and `kind` spare
  * the console from re-deriving what the reporter's thread is already told.
  */
-function withComplaintFile(m: Record<string, unknown>): Record<string, unknown> {
+function withComplaintFile(m: Record<string, unknown>, viewerId: string): Record<string, unknown> {
   const key = typeof m.file_key === 'string' && m.file_key ? m.file_key : null;
   return {
     ...m,
     file_url: key ? `/files/${key}` : null,
     kind: !key ? 'text' : key.split('/')[2] === 'video' ? 'video' : 'image',
+    client_id: ownClientId(m, viewerId),
   };
 }
 
@@ -1443,7 +1446,7 @@ adminCommunityRoutes.get('/complaints/:id', requireDisputeHandler, async (c) => 
   return c.json({
     success: true,
     complaint,
-    messages: messages.results.map(withComplaintFile),
+    messages: messages.results.map((m) => withComplaintFile(m, c.get('user')!.id)),
     escrow,
     escrow_events: events.results,
   });
@@ -1537,18 +1540,30 @@ adminCommunityRoutes.post('/complaints/:id/messages', requireDisputeHandler, asy
   }
 
   const messageId = newId('cmsg');
-  await c.env.DB.prepare(
-    `INSERT INTO community_complaint_messages (id, complaint_id, sender_id, sender_role, body, file_key, internal)
-     VALUES (?,?,?,'admin',?,?,?)`
-  )
-    .bind(messageId, id, admin.id, text, fileKey, internal ? 1 : 0)
-    .run();
-
-  // The complaint itself moved in the sense that matters to a queue sorted by
-  // activity: somebody worked it. `status` is deliberately untouched.
-  await c.env.DB.prepare('UPDATE community_complaints SET updated_at = ? WHERE id = ?')
-    .bind(nowIso(), id)
-    .run();
+  const clientId = clientIdFrom(body.client_id);
+  const repeat = await onceByClientId(
+    clientId,
+    (withId) =>
+      c.env.DB.batch([
+        c.env.DB.prepare(
+          `INSERT INTO community_complaint_messages (id, complaint_id, sender_id, sender_role, body, file_key, internal${withId ? ', client_id' : ''})
+           VALUES (?,?,?,'admin',?,?,?${withId ? ',?' : ''})`
+        ).bind(messageId, id, admin.id, text, fileKey, internal ? 1 : 0, ...(withId ? [clientId] : [])),
+        // The complaint itself moved in the sense that matters to a queue sorted by
+        // activity: somebody worked it. `status` is deliberately untouched.
+        c.env.DB.prepare('UPDATE community_complaints SET updated_at = ? WHERE id = ?').bind(nowIso(), id),
+      ]),
+    () =>
+      c.env.DB.prepare(
+        `SELECT cm.*, u.name AS sender_name FROM community_complaint_messages cm
+           JOIN users u ON u.id = cm.sender_id
+          WHERE cm.complaint_id = ? AND cm.sender_id = ? AND cm.client_id = ?`
+      )
+        .bind(id, admin.id, clientId)
+        .first<Record<string, unknown>>()
+  );
+  // A repeated send is answered and nothing else: no event, no notice to the reporter, no audit row.
+  if (repeat) return c.json({ success: true, message: withComplaintFile(repeat, admin.id), replayed: true });
 
   // An internal note is the desk's alone: the person it is about does not even hear that the thread moved.
   await afterResponse(c, 'complaint event', () => publishTicket(c.env, 'complaint', id, internal ? null : complaint.reporter_id));
@@ -1592,7 +1607,7 @@ adminCommunityRoutes.post('/complaints/:id/messages', requireDisputeHandler, asy
     .bind(messageId)
     .first<Record<string, unknown>>();
 
-  return c.json({ success: true, message: message ? withComplaintFile(message) : message });
+  return c.json({ success: true, message: message ? withComplaintFile(message, admin.id) : message });
 });
 
 // ------------------------------------------------------------- settlement

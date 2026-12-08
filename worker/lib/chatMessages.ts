@@ -120,6 +120,8 @@ function quoteOf(target: ChatRow, viewerId: string) {
   const card = isCardType(target.card_type) ? cardPublic(target, undefined) : null;
   return {
     id: target.id,
+    // Who wrote it, as every line says: staff are several people on one side.
+    sender_id: target.sender_id,
     mine: target.sender_id === viewerId,
     kind: gone ? 'text' : card ? card.kind : attachment ?? target.kind,
     // By character, not by UTF-16 unit: a cut emoji is a broken one.

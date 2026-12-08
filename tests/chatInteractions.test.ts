@@ -128,7 +128,7 @@ test('a reply quotes a line of the SAME thread and nothing else', async () => {
   const raw = seed();
   const q = await say(raw, OMAR, 'dm', { body: 'which colour?' });
   const r = await say(raw, SARA, 'dm', { body: 'black', reply_to: q.id });
-  assert.deepEqual(r.reply_to, { id: q.id, mine: false, kind: 'text', body: 'which colour?', deleted: false });
+  assert.deepEqual(r.reply_to, { id: q.id, sender_id: 'omar', mine: false, kind: 'text', body: 'which colour?', deleted: false });
   assert.equal((await line(raw, OMAR, 'dm', r.id)).reply_to.mine, true);
   const long = await say(raw, OMAR, 'dm', { body: 'x'.repeat(500) });
   assert.ok((await say(raw, SARA, 'dm', { body: 'ok', reply_to: long.id })).reply_to.body.length <= 140);

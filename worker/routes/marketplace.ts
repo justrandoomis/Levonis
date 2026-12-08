@@ -30,6 +30,8 @@ import { newId } from '../lib/crypto';
 import { rateLimit } from '../lib/ratelimit';
 import { audit } from '../lib/audit';
 import { afterResponse, publishTicket } from '../lib/chatPublish';
+import { onceByClientId, ownClientId } from '../lib/onceByClientId';
+import { clientIdFrom } from '../lib/chatCards';
 import {
   attachmentDisposition,
   canonicalExtension,
@@ -3582,6 +3584,8 @@ export function complaintMessagePublic(m: ComplaintMsgRow, viewerId: string) {
     created_at: m.created_at,
     kind: complaintFileKind(fileKey),
     file_url: fileKey ? `/files/${fileKey}` : null,
+    // Only on the reader's own lines: it matches their pending bubble to what was stored.
+    client_id: ownClientId(m, viewerId),
   };
 }
 
@@ -3639,7 +3643,7 @@ marketplaceRoutes.get('/complaints/:id', requireAuth, async (c) => {
   const id = str(c.req.param('id'), 'id', { min: 1, max: 60 });
   const complaint = await ownComplaint(c, id);
   const { results } = await c.env.DB.prepare(
-    `SELECT id, sender_id, sender_role, body, file_key, created_at
+    `SELECT *
        FROM community_complaint_messages
       WHERE complaint_id = ? AND internal = 0
       ORDER BY created_at, rowid
@@ -3709,13 +3713,36 @@ marketplaceRoutes.post('/complaints/:id/messages', requireAuth, async (c) => {
   const nextStatus = status === 'waiting_customer' || status === 'waiting_merchant' ? 'under_review' : status;
   const messageId = newId('cmsg');
   const ts = nowIso();
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      `INSERT INTO community_complaint_messages (id, complaint_id, sender_id, sender_role, body, file_key, internal, created_at)
-       VALUES (?,?,?,?,?,?,0,?)`
-    ).bind(messageId, id, user.id, role, text, fileKey, ts),
-    c.env.DB.prepare('UPDATE community_complaints SET status = ?, updated_at = ? WHERE id = ?').bind(nextStatus, ts, id),
-  ]);
+  const clientId = clientIdFrom(body.client_id);
+  const repeat = await onceByClientId(
+    clientId,
+    (withId) =>
+      c.env.DB.batch([
+        c.env.DB.prepare(
+          `INSERT INTO community_complaint_messages (id, complaint_id, sender_id, sender_role, body, file_key, internal, created_at${withId ? ', client_id' : ''})
+           VALUES (?,?,?,?,?,?,0,?${withId ? ',?' : ''})`
+        ).bind(messageId, id, user.id, role, text, fileKey, ts, ...(withId ? [clientId] : [])),
+        c.env.DB.prepare('UPDATE community_complaints SET status = ?, updated_at = ? WHERE id = ?').bind(nextStatus, ts, id),
+      ]),
+    () =>
+      c.env.DB.prepare(
+        `SELECT cm.*, ct.status AS complaint_status, ct.updated_at AS complaint_updated_at
+           FROM community_complaint_messages cm JOIN community_complaints ct ON ct.id = cm.complaint_id
+          WHERE cm.complaint_id = ? AND cm.sender_id = ? AND cm.client_id = ? AND cm.internal = 0`
+      )
+        .bind(id, user.id, clientId)
+        .first<ComplaintMsgRow>()
+  );
+  // A repeated send is answered and nothing else: no event, no announcement, no audit row.
+  if (repeat) {
+    return c.json({
+      success: true,
+      message: complaintMessagePublic(repeat, user.id),
+      status: repeat.complaint_status,
+      updated_at: repeat.complaint_updated_at,
+      replayed: true,
+    });
+  }
   // `ownComplaint`: the person writing is the one who filed it.
   await afterResponse(c, 'complaint event', () => publishTicket(c.env, 'complaint', id, user.id));
   await audit(c.env.DB, user.id, 'community.complaint_message', id, { kind: complaintFileKind(fileKey), length: text.length });
@@ -3735,7 +3762,7 @@ marketplaceRoutes.post('/complaints/:id/messages', requireAuth, async (c) => {
   return c.json({
     success: true,
     message: complaintMessagePublic(
-      { id: messageId, sender_id: user.id, sender_role: role, body: text, file_key: fileKey, created_at: ts },
+      { id: messageId, sender_id: user.id, sender_role: role, body: text, file_key: fileKey, created_at: ts, client_id: clientId },
       user.id
     ),
     status: nextStatus,
