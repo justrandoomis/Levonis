@@ -28,7 +28,7 @@ import {
   Scale, Settings2, TrendingUp, ChevronLeft, Check, ClipboardList, Star, Printer, Paperclip,
 } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
-import { tabOwner } from '../../lib/assistOwner';
+import { screenOwner, useScreenAccount } from '../../lib/chatAccount';
 import { uploadChatFile } from '../../lib/chatUpload';
 import { newClientId } from '../../lib/chatCards';
 import MessageMedia from '../adminSupport/MessageMedia';
@@ -145,6 +145,7 @@ function refused(e: unknown, t: T): string {
  * existed only three menus deep under the community panel was not in it.
  */
 export function ComplaintsDesk({ dir }: { dir: 'ltr' | 'rtl' }) {
+  useScreenAccount();
   const rtl = dir === 'rtl';
   const t: T = (ar, en) => (rtl ? ar : en);
   return <Disputes t={t} />;
@@ -1832,7 +1833,7 @@ function DisputeDetail({ id, t, onBack }: { id: string; t: T; onBack: () => void
     setReply('');
     const tempId = addPending(caption, kind, localUrl, asNote);
     try {
-      const uploaded = await uploadChatFile(file, id, { owner: tabOwner(), purpose: 'complaint' });
+      const uploaded = await uploadChatFile(file, id, { owner: screenOwner(), purpose: 'complaint' });
       const r = await adminCommunityApi.replyToComplaint(id, caption, asNote, nameOfSend(id, caption, asNote, file.name, file.size, file.lastModified), uploaded.key);
       unanswered.current = null;
       settleReply(tempId, r?.message);

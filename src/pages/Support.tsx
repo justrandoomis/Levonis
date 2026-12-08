@@ -4,7 +4,7 @@ import { useLanguage } from '../LanguageContext';
 import { useAuth } from '../AuthContext';
 import { useSignInPrompt } from '../lib/guest';
 import { api, ApiError, newIdempotencyKey } from '../lib/api';
-import { chatApi } from '../lib/chatAccount';
+import { chatApi, useScreenAccount } from '../lib/chatAccount';
 import { ticketSubject } from '../lib/ticketSubject';
 import {
   ArrowLeft,
@@ -954,6 +954,7 @@ function readStoredAssist(raw: unknown): StoredAssist {
 }
 
 export default function Support() {
+  useScreenAccount();
   const navigate = useNavigate();
   const { state, key: locationKey } = useLocation();
   const { lang, dir, loc } = useLanguage();

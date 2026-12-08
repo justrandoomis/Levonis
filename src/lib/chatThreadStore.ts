@@ -19,7 +19,7 @@ import type { ChatThreadInfo } from './chatCards';
 import { before, foldLines, mergeNewestPage } from './chatPaging';
 import type { CachedThread } from './chatCache';
 import { MAX_LINES } from './chatCache';
-import { trueQuotes, unsentLine, type ChatLine, type DividerAt, type LineReaction } from './chatThread';
+import { trueQuotes, unsentLine, writtenFor, type ChatLine, type DividerAt, type LineReaction } from './chatThread';
 
 /** Lines per page; the screen asks for the next older one long before its top is reached. */
 export const PAGE_LINES = 40;
@@ -333,8 +333,8 @@ export class ThreadStore {
     }
     if (e.type !== 'message' && e.type !== 'change') return;
     const line = e.message as ChatLine | null;
-    if (!line || typeof line.id !== 'string') {
-      // Its card has to be read with its state of now. During the first read: right after it.
+    if (!line || typeof line.id !== 'string' || !writtenFor([line], myId)) {
+      // Its card has to be read with its state of now, or it is somebody else's view of it. During the first read: right after it.
       (this.state.fresh ? this.sync() : this.loadHead().then(this.sync)).catch(() => {});
       return;
     }

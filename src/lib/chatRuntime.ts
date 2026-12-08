@@ -6,13 +6,13 @@
  *
  * Imported by the lazy chat screens only, never by the entry.
  */
-import { api } from './api';
+import { api, ApiError } from './api';
 import { liveConnection } from './chatLive';
 import { MAX_THREADS, readThread } from './chatCache';
 import { Outbox } from './chatOutbox';
 import { ThreadStore, type ThreadApi } from './chatThreadStore';
-import { apiAs } from './chatAccount';
-import { quoteNow, type ChatLine } from './chatThread';
+import { apiAs, askAccount } from './chatAccount';
+import { quoteNow, writtenFor, type ChatLine } from './chatThread';
 import { holdForOwner, uploadChatFile } from './chatUpload';
 import { SendNames } from './sendNames';
 
@@ -48,7 +48,13 @@ export const outbox = new Outbox({
 });
 
 const threadApi: ThreadApi = {
-  get: (path) => api.get(path, { mascot: 'silent' }),
+  get: async <T>(path: string) => {
+    const answer = await api.get<T>(path, { mascot: 'silent' });
+    const lines = (answer as { messages?: ChatLine[] } | null)?.messages ?? [];
+    // Another account's view of this thread: not for this screen, nor for its stored copy.
+    if (!writtenFor(lines, owner) && (await askAccount()) !== 'same') throw new ApiError(0, '', 'ABORTED');
+    return answer;
+  },
   send: (method, path, body) =>
     method === 'POST' ? ownApi.post(path, body, { mascot: 'silent' })
     : method === 'PATCH' ? ownApi.patch(path, body, { mascot: 'silent' })

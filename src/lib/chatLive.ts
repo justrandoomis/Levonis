@@ -16,7 +16,7 @@
  *   • with no connection the screens poll (`useLiveSync`), so a blocked
  *     socket costs seconds, not messages.
  */
-import { watchAccount } from './chatAccount';
+import { askAccount, ASK_EVERY_MS, useScreenAccount } from './chatAccount';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import {
   CHAT_CLOSE_RENEW,
@@ -287,8 +287,9 @@ export const LIVE_SAFETY_MS = 45_000;
  */
 export function useLiveSync(run: () => unknown, opts: { enabled?: boolean; channel?: LiveChannel; pollMs?: number; heard?: boolean } = {}): void {
   const { enabled = true, channel = 'me', pollMs = 2_500, heard = true } = opts;
-  const live = useLiveStatus(channel) === 'live' && heard;
-  useEffect(watchAccount, []);
+  const status = useLiveStatus(channel);
+  const live = status === 'live' && heard;
+  useScreenAccount(status);
   const job = useRef(run);
   job.current = run;
   const busy = useRef(false);
@@ -310,6 +311,7 @@ export function useLiveSync(run: () => unknown, opts: { enabled?: boolean; chann
     } finally {
       busy.current = false;
     }
+    void askAccount(ASK_EVERY_MS);
   });
   useLiveEvents((e) => { if (e.type === 'hello') void go.current(); }, enabled, channel);
   useEffect(() => {

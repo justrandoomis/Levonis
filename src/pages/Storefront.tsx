@@ -30,7 +30,6 @@ import { ArrowLeft, Check, Hammer, Link2, Loader2, MessageCircle, MessageCircleM
 import { useLanguage } from '../LanguageContext';
 import { useAuth } from '../AuthContext';
 import { api, ApiError } from '../lib/api';
-import { chatApi } from '../lib/chatAccount';
 import { storefrontApi, communityFavoritesApi } from '../lib/storefrontApi';
 import type { MerchantProduct } from '../lib/merchant';
 import { useStore } from '../StoreContext';
@@ -506,7 +505,7 @@ function useOpenChat(): { open: () => Promise<void>; failed: boolean } {
     }
     setFailed(false);
     try {
-      const r = await chatApi.post<{ chatId: string }>('/api/chats/open', { merchantId: store.merchant.id });
+      const r = await (await import('../lib/chatAccount')).chatApi.post<{ chatId: string }>('/api/chats/open', { merchantId: store.merchant.id });
       if (onHost) window.location.href = `${MAIN_SITE}/chat/${r.chatId}`;
       else navigate(`/chat/${r.chatId}`);
     } catch {
@@ -767,7 +766,7 @@ function ContactButton({
     setBusy(true);
     setFailed(false);
     try {
-      const r = await chatApi.post<{ chatId: string }>('/api/chats/open', { merchantId });
+      const r = await (await import('../lib/chatAccount')).chatApi.post<{ chatId: string }>('/api/chats/open', { merchantId });
       if (onHost) window.location.href = `${MAIN_SITE}/chat/${r.chatId}`;
       else navigate(`/chat/${r.chatId}`);
     } catch {

@@ -149,7 +149,7 @@ test('the + sheet is its own chunk: the Support page imports only its type', () 
   const sheet = read('src/components/support/AssistAttach.tsx');
   assert.match(sheet, /capture="environment"/);
   assert.match(sheet, /useVoiceRecorder\(\)/);
-  assert.ok(sheet.includes("uploadChatFile(file, null, { owner: tabOwner(), purpose: 'assist' })"));
+  assert.ok(sheet.includes("uploadChatFile(file, null, { owner: screenOwner(), purpose: 'assist' })"));
 });
 
 /**

@@ -305,7 +305,7 @@ test('twenty threads of sixty lines, per account; a sign-out leaves none, anothe
 
   adoptAssistOwner('u2');
   assert.equal(readDraft('u1', 'c1'), null);
-  assert.equal(g.localStorage.map.size, 0);
+  assert.deepEqual([...g.localStorage.map], [['levonis.account.v1', 'u2']], 'only who is signed in');
 });
 
 test('an unsend is final: what was sent before it and arrives after it does not bring the words back', async () => {

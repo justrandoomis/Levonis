@@ -40,9 +40,11 @@ export function clearAssistSession(): void {
  * sign-out leaves none.
  * Unsent words (drafts, lines on their way) are kept while nobody is signed
  * in, because a session that merely expired must not cost the customer what
- * they wrote, and go when a different account signs in on the device.
+ * they wrote, and go when a different account signs in on the device. At that
+ * moment and not at every load after it: a line refused on an old screen
+ * (src/lib/chatAccount.ts) is kept for its writer.
  */
-function dropOthersChat(next: string): void {
+function dropOthersChat(next: string, changed: boolean): void {
   const sweep = (store: Storage, prefix: RegExp) => {
     for (let i = store.length - 1; i >= 0; i--) {
       const key = store.key(i) ?? '';
@@ -52,7 +54,7 @@ function dropOthersChat(next: string): void {
   };
   try {
     sweep(sessionStorage, /^levonis\.chat\.v1\./);
-    if (next) sweep(localStorage, /^levonis\.(?:chat|support)\.(?:out|draft)\./);
+    if (next && changed) sweep(localStorage, /^levonis\.(?:chat|support)\.(?:out|draft)\./);
   } catch {
     // Storage refused: nothing was kept for anyone.
   }
@@ -74,7 +76,14 @@ function dropOthersChat(next: string): void {
  */
 export function adoptAssistOwner(userId: string | null): void {
   const next = userId ?? '';
-  dropOthersChat(next);
+  let changed = true;
+  try {
+    changed = localStorage.getItem(ACCOUNT_NOTE_KEY) !== next;
+    localStorage.setItem(ACCOUNT_NOTE_KEY, next);
+  } catch {
+    // Storage refused: the other tabs learn it from the server.
+  }
+  dropOthersChat(next, changed);
   let stored: string | null = null;
   let held = false;
   try {
@@ -89,11 +98,6 @@ export function adoptAssistOwner(userId: string | null): void {
     sessionStorage.setItem(OWNER_KEY, next);
   } catch {
     // Storage refused: nothing is kept for anyone.
-  }
-  try {
-    localStorage.setItem(ACCOUNT_NOTE_KEY, next);
-  } catch {
-    // Storage refused: the other tabs learn it from the server.
   }
 }
 

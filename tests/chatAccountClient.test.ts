@@ -18,6 +18,11 @@ let cookie = 'sara';
 const stored: string[] = [];
 const asked: Array<[string, string | null]> = [];
 function answer(path: string, named: string | null): { status: number; body: unknown } {
+  if (path === '/api/auth/me') return { status: 200, body: { success: true, user: { id: cookie } } };
+  if (path.includes('/messages?')) {
+    const m = (who: string, n: number) => ({ id: `m${n}`, sender_id: who, mine: who === cookie, kind: 'text', body: `t${n}`, fileUrl: null, created_at: new Date(Date.UTC(2026, 0, 1, 0, n)).toISOString() });
+    return { status: 200, body: { success: true, messages: [m('sara', 1), m('ali', 2)], older_cursor: null, cursor: new Date(Date.UTC(2026, 0, 2)).toISOString() } };
+  }
   asked.push([path, named]);
   if (named && named !== cookie) return { status: 409, body: { success: false, error: 'x', code: 'ACCOUNT_CHANGED' } };
   stored.push(`${cookie} ${path}`);
@@ -87,6 +92,47 @@ test('a line, a file and a ticket line typed on Sara’s screen are not stored a
   assert.equal(asked.length, refused, 'a refusal is final');
   adoptChatUser(null);
   supportOut.setUser(null);
+});
+
+test('what was refused stays on the device for its writer, through the load that follows', async () => {
+  const { adoptAssistOwner } = await import('../src/lib/assistOwner');
+  const mine = () => [...(localStorage as unknown as Store).map].filter(([k]) => /^levonis\.(chat|support)\.out\.sara\./.test(k)).map(([, v]) => v).join();
+  adoptAssistOwner('ali'); // the other tab: Ali signs in, and everything waiting from before him goes
+  assert.equal(mine(), '');
+  localStorage.setItem('levonis.chat.out.sara.x', 'typed on the old screen');
+  adoptAssistOwner('ali'); // this tab loads anew
+  assert.equal(mine(), 'typed on the old screen');
+  adoptAssistOwner('omar');
+  assert.equal(mine(), '');
+});
+
+test('a read that comes back as another account’s view is not taken into the screen or its stored copy', async () => {
+  const { adoptAssistOwner } = await import('../src/lib/assistOwner');
+  const { adoptChatUser, threadOf } = await import('../src/lib/chatRuntime');
+  cookie = 'sara';
+  adoptAssistOwner('sara');
+  adoptChatUser('sara');
+  const right = threadOf('sara', 'c-right');
+  await right.open();
+  assert.deepEqual(right.get().lines.map((m) => m.mine), [true, false]);
+  cookie = 'ali';
+  const stale = threadOf('sara', 'c-stale');
+  await stale.open().catch(() => {});
+  assert.deepEqual([stale.get().lines, stale.snapshot()], [[], null]);
+  right.onEvent({ type: 'message', chat_id: 'c-right', message_id: 'm3', at: '', message: { ...right.get().lines[0], id: 'm3', mine: false } }, 'sara');
+  await rest();
+  assert.equal(right.get().lines.length, 2, 'nor is an event');
+  adoptChatUser(null);
+});
+
+test('asking who is signed in: another account leaves, the same one and no answer do not', async () => {
+  const { adoptAssistOwner } = await import('../src/lib/assistOwner');
+  const m = await fresh();
+  adoptAssistOwner('sara');
+  assert.deepEqual([await m.askAccount(), reloads], ['same', 0]);
+  cookie = 'ali';
+  assert.deepEqual([await m.askAccount(10_000), reloads], ['unknown', 0], 'asked a moment ago');
+  assert.deepEqual([await m.askAccount(), reloads], ['other', 1]);
 });
 
 test('another tab’s sign-in takes the old screen away; a guest’s screen and the same account stay', async () => {

@@ -1,7 +1,7 @@
 import { useRef, useState, type ChangeEvent } from 'react';
 import { Camera, Image as ImageIcon, Mic, Square, X } from 'lucide-react';
 import { ApiError } from '../../lib/api';
-import { tabOwner } from '../../lib/assistOwner';
+import { screenOwner } from '../../lib/chatAccount';
 import { uploadChatFile } from '../../lib/chatUpload';
 import { formatElapsed, useVoiceRecorder } from '../../lib/voiceRecorder';
 
@@ -149,7 +149,7 @@ export default function AssistAttach({
       // One after the other, so the bubbles land in the order they were picked.
       for (const file of files) {
         if (left <= 0) break;
-        const up = await uploadChatFile(file, null, { owner: tabOwner(), purpose: 'assist' });
+        const up = await uploadChatFile(file, null, { owner: screenOwner(), purpose: 'assist' });
         const mime = up.mime ?? file.type ?? '';
         onAttached({ key: up.key, url: up.url, kind: kindOf(mime), mime });
         left -= 1;

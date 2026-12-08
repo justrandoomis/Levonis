@@ -54,6 +54,10 @@ export interface ChatLine {
   earlier_texts?: Array<{ body: string; replaced_at: string }>;
 }
 
+/** A line says both who wrote it and whether the reader did, so an answer shows whose view it is. */
+export const writtenFor = (lines: ReadonlyArray<{ sender_id?: string; mine?: boolean }>, who: string | null): boolean =>
+  !who || lines.every((m) => !m.sender_id || typeof m.mine !== 'boolean' || m.mine === (m.sender_id === who));
+
 /** A line of the same person this close to the one before it belongs to the same group. */
 export const GROUP_MS = 5 * 60_000;
 
