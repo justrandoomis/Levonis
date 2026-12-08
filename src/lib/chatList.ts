@@ -62,7 +62,7 @@ export function applyListEvent(rows: ChatListRow[], e: ChatLiveEvent): { rows: C
 const MARKS = new Set(['🎤', '📄', '🎬', '📷']);
 
 /** The line under the name: `what` names an attachment or a card, `text` is what was written. */
-export function listPreview(row: ChatListRow): { what: 'deleted' | 'empty' | string; text: string } {
+export function listPreview(row: Pick<ChatListRow, 'last_message' | 'last_at' | 'last_kind'>): { what: 'deleted' | 'empty' | string; text: string } {
   const text = row.last_message ?? '';
   const kind = row.last_kind;
   if (kind === 'deleted') return { what: 'deleted', text: '' };

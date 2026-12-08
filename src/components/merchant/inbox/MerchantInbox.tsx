@@ -26,7 +26,8 @@ import { useLanguage } from '../../../LanguageContext';
 import { useStore } from '../../../StoreContext';
 import { useLiveEvents, useLiveSync } from '../../../lib/chatLive';
 import { listView } from '../../../lib/listView';
-import { kindWord, useChatWords } from '../../chat/thread/words';
+import { listPreview } from '../../../lib/chatList';
+import { kindWord, useChatWords, type ChatWords } from '../../chat/thread/words';
 import { Segmented } from '../../ui/Segmented';
 import { Badge, StatusChip } from '../../ui/Badge';
 import { Button } from '../../ui/Button';
@@ -37,6 +38,12 @@ import { ListRowsSkeleton } from '../../ui/DashboardSkeletons';
 import { useMainSiteHref } from '../dashboard/ui';
 import { relTime } from '../notifications/notificationKinds';
 import { merchantInboxApi, type InboxKind, type InboxThread } from './merchantInboxApi';
+
+/** A voice note or a file without words comes as a bare sign (🎤) for the clients of before: here it has its name. */
+function previewOf(t: InboxThread, w: ChatWords): string {
+  const { what, text } = listPreview({ last_message: t.last_message ?? '', last_at: t.last_message_at, last_kind: t.last_kind });
+  return text || (what && what !== 'empty' ? kindWord(what, w) : '') || w.noMessages;
+}
 
 type KindFilter = 'all' | InboxKind;
 
@@ -268,7 +275,7 @@ export default function MerchantInbox({ focusThreadId }: { focusThreadId?: strin
                         ) : (
                           <>
                             {t.last_from === 'store' && <span>{w.you}: </span>}
-                            <bdi>{t.last_message || kindWord(t.last_kind || 'text', w) || w.noMessages}</bdi>
+                            <bdi>{previewOf(t, w)}</bdi>
                           </>
                         )}
                       </span>
