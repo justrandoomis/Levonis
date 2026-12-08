@@ -71,7 +71,18 @@ interface ChatMessage {
  */
 const CHAT_POLL_MS = 8_000;
 
-export default function OrderChatPanel({ orderId, active }: { orderId: string; active: boolean }) {
+export interface OrderChatPanelProps {
+  orderId: string;
+  active: boolean;
+  /** Whose order it is, when the caller knows: every other writer is the team. */
+  customerId?: string;
+  /** A thread opened with a mouse or a key puts the caret in the box. */
+  focusOnOpen?: boolean;
+  /** The server has taken the read: the queue's badge may be asked for again. */
+  onRead?: () => void;
+}
+
+export default function OrderChatPanel({ orderId, active, customerId, focusOnOpen, onRead }: OrderChatPanelProps) {
   const { loc, lang } = useLanguage();
   const voice = useVoiceRecorder();
   const [chatId, setChatId] = useState<string | null>(null);
@@ -89,6 +100,8 @@ export default function OrderChatPanel({ orderId, active }: { orderId: string; a
   const presence = useChatPresence(readOnly ? null : chatId, active && !error && !readOnly);
   const listRef = useRef<HTMLDivElement | null>(null);
   const openedFor = useRef<string | null>(null);
+  const readRef = useRef(onRead);
+  readRef.current = onRead;
   const cameraRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
@@ -113,6 +126,7 @@ export default function OrderChatPanel({ orderId, active }: { orderId: string; a
       ]);
       setMessages(msgs.messages || []);
       setMeId(me.user?.id ?? null);
+      readRef.current?.();
     } catch (e) {
       setError(e);
     } finally {
@@ -285,7 +299,8 @@ export default function OrderChatPanel({ orderId, active }: { orderId: string; a
           </p>
         )}
         {messages.map((m) => {
-          const mine = m.sender_id === meId;
+          // A colleague's line is the team's, so it stands on the team's side.
+          const mine = customerId ? m.sender_id !== customerId : m.sender_id === meId;
           return (
             <div key={m.id} className={`flex ${mine ? 'justify-end' : 'justify-start'}`}>
               <div
@@ -432,6 +447,7 @@ export default function OrderChatPanel({ orderId, active }: { orderId: string; a
               }
             }}
             rows={1}
+            autoFocus={focusOnOpen}
             data-order-chat-input
             placeholder={loc('اكتب رسالة…', 'Write a message…', 'نامەیەک بنووسە…')}
           />

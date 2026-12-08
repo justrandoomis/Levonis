@@ -104,20 +104,25 @@ test('CONSOLE — one screen, three desks: tickets, order messages and complaint
 test('CONSOLE — «الرسائل» lists the shop’s order threads and opens them in the order modal’s own panel', () => {
   const m = code('src/components/adminSupport/MessagesDesk.tsx');
   assert.match(m, /`\/api\/admin\/chats\$\{filter === 'unread' \? '\?filter=unread' : ''\}`/);
-  assert.match(m, /<OrderChatPanel orderId=\{open\.order_id\} active \/>/);
+  assert.match(m, /<OrderChatPanel key=\{open\.order_id\} orderId=\{open\.order_id\} active /);
   assert.match(m, /import OrderChatPanel from '\.\.\/adminOrders\/OrderChatPanel'/);
 });
 
-test('CONSOLE — the ticket composer is pinned: a shrink-0 sibling AFTER a bounded, scrolling list', () => {
-  const d = code('src/components/adminSupport/TicketsDesk.tsx');
-  const list = d.indexOf('data-support-thread-messages');
-  const composer = d.indexOf('data-support-thread-composer');
+const THREAD = 'src/components/support/SupportThread.tsx';
+const TAB = 'src/components/support/TicketsTab.tsx';
+
+test('THREAD — one conversation view for the customer and the desk, its composer pinned under a bounded, scrolling list', () => {
+  const t = code(THREAD);
+  const list = t.indexOf('data-support-thread-messages');
+  const composer = t.lastIndexOf('<Composer');
   assert.ok(list > 0 && composer > list, 'the composer comes after the list, not inside it');
-  assert.match(d, /ref=\{listRef\} className="min-h-0 flex-1 [^"]*overflow-y-auto/);
-  assert.match(d, /className="shrink-0 [^"]*" data-support-thread-composer/);
-  assert.match(d, /flex h-\[calc\(100dvh-12\.5rem\)\] min-h-\[380px\] flex-col/, 'the thread has a height to scroll within');
-  assert.match(d, /useThreadScroll\(listRef, /);
-  assert.doesNotMatch(d, /scrollIntoView/, 'scrollIntoView would drag the admin page');
+  assert.match(t, /ref=\{listRef\} className=\{`min-h-0 flex-1 overflow-y-auto/);
+  assert.match(t, /className=\{`shrink-0 \$\{composerClassName\}`\}/);
+  assert.match(t, /useThreadScroll\(listRef, /);
+  assert.doesNotMatch(t, /scrollIntoView/, 'scrollIntoView would drag the admin page');
+  assert.doesNotMatch(t.slice(t.indexOf('const Line'), t.indexOf('function Composer')), /object-cover/, 'evidence photos are not cropped');
+  for (const path of ['src/components/adminSupport/TicketsDesk.tsx', TAB]) assert.match(code(path), /<SupportThread/, path);
+  assert.match(code('src/components/adminSupport/DeskSplit.tsx'), /h-\[calc\(100dvh-12\.5rem\)\] min-h-\[380px\]/, 'the desk has a height to scroll within');
 });
 
 test('SCROLL — the list is pinned with scrollTop, and re-pinned when a photo in it finishes loading', () => {
@@ -130,30 +135,21 @@ test('SCROLL — the list is pinned with scrollTop, and re-pinned when a photo i
   assert.match(hook, /addEventListener\('load', onMedia, true\)/);
   assert.match(hook, /addEventListener\('loadedmetadata', onMedia, true\)/);
   assert.doesNotMatch(hook, /scrollIntoView/);
-  for (const path of ['src/pages/Support.tsx', 'src/components/adminCommunity/AdminCommunity.tsx']) {
+  for (const path of [THREAD, 'src/components/adminCommunity/AdminCommunity.tsx']) {
     assert.match(code(path), /useThreadScroll\(listRef, /, path);
   }
 });
 
-test('CONSOLE — the open ticket refreshes itself silently, and a reply appends', () => {
-  const d = code('src/components/adminSupport/TicketsDesk.tsx');
-  assert.match(d, /pollWhileVisible\(\(\) => \{\s*api\s*\.get<[\s\S]*?>\(`\/api\/support\/admin\/tickets\/\$\{id\}`, \{ mascot: 'silent' \}\)/);
-  assert.match(d, /messages: mergeThread\(prev\.messages, d\.messages \|\| \[\]\)/);
-  assert.match(d, /messages: settleThread\(prev\.messages, tempId, settled\)/);
-  // The old reload-on-reply is gone: nothing re-opens the thread after a send.
-  const commit = d.slice(d.indexOf('const commitReply'), d.indexOf('const sendReply'));
-  assert.doesNotMatch(commit, /openThread\(/);
-});
-
-test('CONSOLE — a picked file is on screen BEFORE its upload starts, and is removed if it fails', () => {
-  for (const path of ['src/components/adminSupport/TicketsDesk.tsx', 'src/pages/Support.tsx']) {
-    const src = code(path);
-    const pick = src.slice(src.indexOf('const onPickFile'));
-    const pendingAt = pick.indexOf('addPending(');
-    const uploadAt = pick.indexOf('await uploadFile(');
-    assert.ok(pendingAt > 0 && uploadAt > pendingAt, `${path}: the preview bubble precedes the upload`);
-    assert.match(pick.slice(0, pick.indexOf('finally')), /catch \([a-z]+\) \{\s*dropPending\(/, `${path}: a failed upload removes it`);
-  }
+test('THREAD — an open ticket follows the news silently, merged by id, and a reply never reloads it', () => {
+  const h = code('src/lib/useSupportThread.ts');
+  assert.match(h, /useLiveEvents\(\(e\) => void \(e\.type === 'ticket' && e\.id === id && load\(true\)\), true, channel\)/);
+  assert.match(h, /useLiveSync\(\(\) => load\(true\), \{ channel, pollMs \}\)/, 'a timer only where there is no live connection');
+  assert.match(h, /silent \? \{ mascot: 'silent'/);
+  assert.match(h, /mergeThread\(prev, lines\)/);
+  const desk = code('src/components/adminSupport/TicketsDesk.tsx');
+  assert.match(desk, /read: `\/api\/support\/admin\/tickets\/\$\{id\}`, write: `\/api\/support\/admin\/tickets\/\$\{id\}\/messages`/);
+  assert.match(desk, /channel: 'desk'/);
+  assert.match(code(TAB), /channel: 'me'/);
 });
 
 test('COMPLAINTS — the desk can attach, the reply appends, the thread polls, every status has a chip', () => {
@@ -189,36 +185,31 @@ test('«تذاكري» — the notification’s link opens the ticket or the com
   assert.match(s, /searchParams\.get\('complaint'\)/);
   assert.match(s, /useState<'assistant' \| 'tickets'>\(qTab === 'tickets' \|\| qTicket \|\| qComplaint \? 'tickets' : 'assistant'\)/);
   assert.match(s, /<TicketsTab s=\{s\} lang=\{lang\} refreshKey=\{ticketsRefresh\} target=\{threadTarget\} onTargetOpened=\{\(\) => setThreadTarget\(null\)\} \/>/);
-  assert.match(s, /void openThread\(target\.kind, target\.id\);/);
+  assert.match(code(TAB), /openThread\(target\.kind, target\.id\);/);
   // And the address the server writes is the address this page reads.
   const notify = readFileSync(join(ROOT, 'worker/lib/engagementNotify.ts'), 'utf8');
   assert.match(notify, /`\/support\?tab=tickets&ticket=\$\{encodeURIComponent\(ticketId\)\}`/);
   assert.match(notify, /`\/support\?tab=tickets&complaint=\$\{encodeURIComponent\(complaintId\)\}`/);
 });
 
-test('«تذاكري» — an open thread refreshes silently, keeps the composer pinned, and scrolls only itself', () => {
+test('«تذاكري» — a ticket just sent opens as its own thread, and the tab is its own chunk', () => {
   const s = code('src/pages/Support.tsx');
-  const tab = s.slice(s.indexOf('function TicketsTab'), s.indexOf('export default function Support'));
-  assert.match(tab, /pollWhileVisible\(\(\) => \{\s*api\s*\.get<[\s\S]*?>\(threadPaths\(kind, id\)\.read, \{ mascot: 'silent' \}\)/);
-  assert.match(tab, /mergeThread\(prev\.messages, d\.messages \|\| \[\]\)/);
-  const list = tab.indexOf('data-support-thread>');
-  const composer = tab.indexOf('data-support-thread-composer');
-  assert.ok(list > 0 && composer > list);
-  assert.match(tab, /ref=\{listRef\} className="min-h-0 flex-1 overflow-y-auto/);
-  assert.doesNotMatch(tab, /scrollIntoView/);
-  assert.doesNotMatch(tab, /object-cover/, 'evidence photos are not cropped');
+  const created = s.slice(s.indexOf('const onTicketCreated'), s.indexOf('const latestAssistant'));
+  assert.match(created, /setThreadTarget\(\(prev\) => \(\{ kind: 'ticket', id: t\.id, nonce: \(prev\?\.nonce \?\? 0\) \+ 1 \}\)\)/);
+  assert.match(s, /lazy\(\(\) => import\('\.\.\/components\/support\/TicketsTab'\)\)/);
+  assert.doesNotMatch(s, /^import (?!type )[^;]*from '\.\.\/components\/support\/(?:TicketsTab|SupportThread)';/m);
 });
 
 test('«شكاواي» — the reporter’s complaints are listed beside the tickets and answered through their own routes', () => {
-  const s = code('src/pages/Support.tsx');
-  assert.match(s, /api\.get<\{ complaints: Complaint\[\] \}>\('\/api\/marketplace\/complaints'\)/);
+  const s = code(TAB);
+  assert.match(s, /api\.get<\{ complaints: Complaint\[\] \}>\('\/api\/marketplace\/complaints', how\)/);
   assert.match(s, /read: `\/api\/marketplace\/complaints\/\$\{id\}`, write: `\/api\/marketplace\/complaints\/\$\{id\}\/messages`, purpose: 'complaint' as const/);
   assert.match(s, /openThread\('complaint', c\.id\)/);
 });
 
 test('TICKET FORM — one key per confirm step, sent with the ticket', () => {
   const s = code('src/pages/Support.tsx');
-  const form = s.slice(s.indexOf('function TicketForm'), s.indexOf('export interface ThreadTarget'));
+  const form = s.slice(s.indexOf('function TicketForm'), s.indexOf('interface StoredAssist'));
   const mint = form.indexOf('idemKey.current = newIdempotencyKey();');
   const confirm = form.indexOf("setStep('confirm');");
   assert.ok(mint > 0 && confirm > mint, 'minted as the confirm step opens');
@@ -243,7 +234,7 @@ test('«الرسائل» — the open order thread refreshes itself silently, me
   assert.match(p, /if \(!active \|\| !chatId \|\| error != null\) return;/, 'only while shown, and not over an error');
   assert.match(p, /\}, \[active, chatId, error\]\);/);
   // The console mounts that same panel for the open thread.
-  assert.match(code('src/components/adminSupport/MessagesDesk.tsx'), /<OrderChatPanel orderId=\{open\.order_id\} active \/>/);
+  assert.match(code('src/components/adminSupport/MessagesDesk.tsx'), /<OrderChatPanel key=\{open\.order_id\} orderId=\{open\.order_id\} active /);
 });
 
 test('«الرسائل» — an attachment-only last message is previewed by its real kind', async () => {
@@ -255,7 +246,7 @@ test('«الرسائل» — an attachment-only last message is previewed by its
   assert.equal(previewLabel('image', cs), 'صورة');
   assert.equal(previewLabel('text', cs), '');
   const d = code('src/components/adminSupport/MessagesDesk.tsx');
-  assert.match(d, /const preview = r\.last_message\.body \|\| previewLabel\(k, cs\);/);
+  assert.match(d, /const preview = k === 'deleted' \? cs\.deletedLine : r\.last_message\.body \|\| previewLabel\(k, cs\);/);
   assert.match(d, /k === 'audio' && <Mic/);
   assert.match(d, /k === 'file' && <FileText/);
 });

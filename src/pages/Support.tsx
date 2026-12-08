@@ -3,19 +3,17 @@ import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useLanguage } from '../LanguageContext';
 import { useAuth } from '../AuthContext';
 import { useSignInPrompt } from '../lib/guest';
-import { api, ApiError, newIdempotencyKey, uploadFile } from '../lib/api';
-import { mergeThread, pollWhileVisible, settleThread, useThreadScroll } from '../lib/supportThread';
+import { api, ApiError, newIdempotencyKey } from '../lib/api';
+import { ticketSubject } from '../lib/ticketSubject';
 import {
   ArrowLeft,
   ArrowRight,
   Send,
   LifeBuoy,
-  MessageSquare,
   RefreshCw,
   ChevronDown,
   CheckCircle2,
   AlertTriangle,
-  Paperclip,
   Plus,
   X,
 } from 'lucide-react';
@@ -32,6 +30,8 @@ import VariantImg from '../components/ui/VariantImg';
 import { ASSIST_CLEARED_EVENT, loadAssistContext, loadAssistState, saveAssistContext, saveAssistState } from '../lib/assistSession';
 import ChunkBoundary from '../components/ChunkBoundary';
 import type { AssistAttachment } from '../components/support/AssistAttach';
+import AttachmentThumb from '../components/support/AttachmentThumb';
+import type { ThreadTarget } from '../components/support/TicketsTab';
 import { AssistWaiting, FadeBox, RevealText } from '../components/support/AssistWaiting';
 import { likelyLookup } from '../lib/assistWait';
 
@@ -41,6 +41,12 @@ import { likelyLookup } from '../lib/assistWait';
  * downloads the recorder.
  */
 const AssistAttach = lazy(() => import('../components/support/AssistAttach'));
+
+/**
+ * «تذاكري» is its own chunk too (row 390): the live thread, its outbox and its
+ * composer are for somebody who has a ticket, and most visitors only ask.
+ */
+const TicketsTab = lazy(() => import('../components/support/TicketsTab'));
 
 /**
  * The words of an estimated price (packages/contracts/src/priceEstimates.ts),
@@ -150,7 +156,7 @@ interface ChatMsg {
 
 type AssistPayload = { intent?: string; params?: Record<string, unknown>; text?: string };
 
-interface Ticket {
+export interface Ticket {
   id: string;
   subject: string;
   order_id: string | null;
@@ -161,23 +167,6 @@ interface Ticket {
   updated_at: string;
   message_count?: number;
 }
-interface TicketMsg {
-  id: string;
-  body: string;
-  is_staff: boolean;
-  created_at: string;
-  /** 'text' on every message written before migration 0107. */
-  kind?: 'text' | 'image' | 'video';
-  /** `/files/<key>`, composed by the server. Null for a typed message. */
-  file_url?: string | null;
-  /**
-   * A bubble that exists only in this browser, waiting for the server. It is
-   * rendered at reduced opacity and is replaced by the real row — same id,
-   * same timestamp — the moment the POST answers.
-   */
-  pending?: boolean;
-}
-
 interface OrderOption {
   id: string;
   status: string;
@@ -211,7 +200,7 @@ const STRINGS = {
     openTicketCta: 'إنشاء تذكرة دعم',
     bestCell: 'الأفضل في هذا الصف:',
     ticketFormTitle: 'تذكرة دعم جديدة',
-    subject: 'الموضوع',
+    subject: 'الموضوع (اختياري)',
     message: 'الرسالة',
     linkOrder: 'ربط بطلب (اختياري)',
     linkDevice: 'ربط بجهاز (اختياري)',
@@ -233,21 +222,16 @@ const STRINGS = {
     ticketsSignIn: 'سجّل الدخول لعرض تذاكرك وفتح تذاكر جديدة.',
     signIn: 'تسجيل الدخول',
     replyPlaceholder: 'اكتب ردك...',
-    reply: 'رد',
-    attach: 'إرفاق ملف',
-    uploading: 'جارٍ الرفع…',
-    attachFailed: 'تعذر إرسال الصورة',
     you: 'أنت',
     staff: 'فريق Levonis',
     loading: 'جارٍ التحميل...',
     loadError: 'تعذر التحميل — حاول مجددًا.',
     retry: 'إعادة المحاولة',
-    subjectRequired: 'الموضوع مطلوب (3 أحرف على الأقل)',
+    subjectRequired: 'اكتب 3 أحرف على الأقل، أو اترك الموضوع فارغًا',
     messageRequired: 'الرسالة مطلوبة (5 أحرف على الأقل)',
     complaintsTitle: 'شكاواي',
     complaintLabel: 'شكوى',
     complaintOn: 'على',
-    openImage: 'فتح الصورة بالحجم الكامل',
     attachAdd: 'إرفاق صورة أو فيديو أو رسالة صوتية',
     attachSignIn: 'سجّل الدخول لإرفاق صور أو فيديو أو رسائل صوتية.',
     attachAck: 'استلمت المرفق. سيصل إلى الفريق مع التذكرة عندما تختار «تحدث مع الفريق».',
@@ -316,7 +300,7 @@ const STRINGS = {
     openTicketCta: 'Create a support ticket',
     bestCell: 'Best on this row:',
     ticketFormTitle: 'New support ticket',
-    subject: 'Subject',
+    subject: 'Subject (optional)',
     message: 'Message',
     linkOrder: 'Link an order (optional)',
     linkDevice: 'Link a device (optional)',
@@ -338,21 +322,16 @@ const STRINGS = {
     ticketsSignIn: 'Sign in to view your tickets and open new ones.',
     signIn: 'Sign in',
     replyPlaceholder: 'Write your reply...',
-    reply: 'Reply',
-    attach: 'Attach file',
-    uploading: 'Uploading…',
-    attachFailed: 'Failed to send image',
     you: 'You',
     staff: 'LEVONIS team',
     loading: 'Loading...',
     loadError: 'Failed to load — try again.',
     retry: 'Retry',
-    subjectRequired: 'Subject is required (at least 3 characters)',
+    subjectRequired: 'Write at least 3 characters, or leave the subject empty',
     messageRequired: 'Message is required (at least 5 characters)',
     complaintsTitle: 'My complaints',
     complaintLabel: 'Complaint',
     complaintOn: 'about',
-    openImage: 'Open the full-size image',
     attachAdd: 'Attach a photo, video or voice note',
     attachSignIn: 'Sign in to attach photos, videos or voice notes.',
     attachAck: 'Got it. It goes to the team with the ticket when you choose «Talk to the team».',
@@ -408,7 +387,7 @@ const STRINGS = {
     openTicketCta: 'دروستکردنی تیکێتی پشتگیری',
     bestCell: 'باشترین لەم ڕیزەدا:',
     ticketFormTitle: 'تیکێتی پشتگیری نوێ',
-    subject: 'بابەت',
+    subject: 'بابەت (ئارەزوومەندانە)',
     message: 'پەیام',
     linkOrder: 'بەستنەوە بە داواکارییەک (ئارەزوومەندانە)',
     linkDevice: 'بەستنەوە بە ئامێرێک (ئارەزوومەندانە)',
@@ -430,23 +409,16 @@ const STRINGS = {
     ticketsSignIn: 'بچۆ ژوورەوە بۆ بینینی تیکێتەکانت و کردنەوەی تیکێتی نوێ.',
     signIn: 'چوونەژوورەوە',
     replyPlaceholder: 'وەڵامەکەت بنووسە...',
-    reply: 'وەڵام',
-    attach: 'هاوپێچکردنی فایل',
-    uploading: 'بارکردن…',
-    attachFailed: 'بارکردن سەرکەوتوو نەبوو',
     you: 'تۆ',
     staff: 'تیمی Levonis',
     loading: 'بارکردن...',
     loadError: 'بارکردن سەرکەوتوو نەبوو — دووبارە هەوڵ بدەرەوە.',
     retry: 'هەوڵدانەوە',
-    subjectRequired: 'بابەت پێویستە (لانیکەم 3 پیت)',
+    subjectRequired: 'لانیکەم 3 پیت بنووسە، یان بابەتەکە بە بەتاڵی بهێڵەرەوە',
     messageRequired: 'پەیام پێویستە (لانیکەم 5 پیت)',
-    // OWNER: the complaint lines below are yours to write in Sorani by hand;
-    // they carry the Arabic, except the two states «تذاكري» already says.
-    complaintsTitle: 'شكاواي',
-    complaintLabel: 'شكوى',
-    complaintOn: 'على',
-    openImage: 'کردنەوەی وێنەکە بە قەبارەی تەواو',
+    complaintsTitle: 'سکاڵاکانم',
+    complaintLabel: 'سکاڵا',
+    complaintOn: 'لەسەر',
     attachAdd: 'وێنە، ڤیدیۆ یان نامەی دەنگی هاوپێچ بکە',
     attachSignIn: 'بچۆ ژوورەوە بۆ هاوپێچکردنی وێنە، ڤیدیۆ یان نامەی دەنگی.',
     attachAck: 'وەرمگرت. کاتێک «قسە لەگەڵ تیمەکە بکە» هەڵدەبژێریت، لەگەڵ تیکێتەکە دەگاتە تیمەکە.',
@@ -457,13 +429,13 @@ const STRINGS = {
     attachGone: 'یەکێک لە هاوپێچەکان ئیتر بەردەست نییە. لایببە و دووبارە هاوپێچی بکەرەوە.',
     attachUnavailable: 'لە ئێستادا ناتوانرێت هاوپێچ لەگەڵ تیکێت بنێردرێت. لایانببە و تیکێتەکە بنێرە.',
     complaintStatus: {
-      submitted: 'جديدة',
-      under_review: 'قيد المراجعة',
+      submitted: 'نوێ',
+      under_review: 'لە ژێر پێداچوونەوەدایە',
       waiting_customer: 'چاوەڕوانی وەڵامی تۆیە',
-      waiting_merchant: 'بانتظار التاجر',
+      waiting_merchant: 'چاوەڕوانی فرۆشیارە',
       resolved: 'چارەسەرکراوە',
-      rejected: 'مرفوضة',
-      closed: 'مغلقة',
+      rejected: 'ڕەتکراوەتەوە',
+      closed: 'داخراوە',
     } as Record<string, string>,
     menu: [
       { intent: 'order_status', label: 'دۆخی داواکاریم' },
@@ -486,25 +458,11 @@ const STRINGS = {
   },
 };
 
-type SupportStrings = (typeof STRINGS)['en'];
+export type SupportStrings = (typeof STRINGS)['en'];
 
 /** The assistant / tickets switch: a raised thumb in a well track (the Segmented recipe). */
 const TAB_ON = 'bg-surface-raised border-border-subtle shadow-1 text-text-primary';
 const TAB_OFF = 'border-transparent text-text-secondary hover:text-text-primary';
-
-const STATE_STYLES: Record<Ticket['state'], string> = {
-  open: 'lv-chip [--chip:var(--color-info)]',
-  waiting_customer: 'lv-chip [--chip:var(--color-warning)]',
-  waiting_staff: 'bg-white/[0.06] text-text-secondary',
-  resolved: 'lv-chip [--chip:var(--color-success)]',
-};
-
-function stateLabel(s: SupportStrings, state: Ticket['state']): string {
-  if (state === 'open') return s.stateOpen;
-  if (state === 'waiting_customer') return s.stateWaitingCustomer;
-  if (state === 'waiting_staff') return s.stateWaitingStaff;
-  return s.stateResolved;
-}
 
 function fmtDate(iso: string, lang: string): string {
   try {
@@ -627,25 +585,6 @@ export interface TicketPrefill {
   handoff?: unknown;
 }
 
-/**
- * ONE ATTACHMENT, SMALL: a picture as a thumbnail, a clip or a voice note as
- * its own player. `/files/…` is the private address the server composed; the
- * gate there decides who may read it.
- */
-function AttachmentThumb({ a, label, compact = false }: { a: AssistAttachment; label: string; compact?: boolean }) {
-  if (a.kind === 'audio') {
-    return <audio src={a.url} controls preload="metadata" aria-label={label} className={compact ? 'w-56 max-w-full' : 'w-full max-w-xs'} />;
-  }
-  if (a.kind === 'video') {
-    return <video src={a.url} controls playsInline preload="metadata" className={`rounded-lg bg-black ${compact ? 'h-20 w-28 object-cover' : 'max-h-56 w-full max-w-xs'}`} />;
-  }
-  return (
-    <a href={a.url} target="_blank" rel="noopener noreferrer" className="block">
-      <img src={a.url} alt="" referrerPolicy="no-referrer" className={`rounded-lg bg-surface-raised ${compact ? 'h-20 w-20 object-cover' : 'max-h-56 max-w-full object-contain'}`} />
-    </a>
-  );
-}
-
 function TicketForm({
   s,
   lang,
@@ -714,13 +653,15 @@ function TicketForm({
    * is a different ticket.
    */
   const idemKey = useRef('');
+  const title = ticketSubject(subject, body);
   const goConfirm = () => {
-    if (subject.trim().length < 3) {
-      setFieldErrors({ subject: s.subjectRequired });
-      return;
-    }
     if (body.trim().length < 5) {
       setFieldErrors({ body: s.messageRequired });
+      return;
+    }
+    // Empty is fine (the message names the ticket); one or two letters is a slip the server refuses.
+    if (title.length < 3) {
+      setFieldErrors({ subject: s.subjectRequired });
       return;
     }
     setFieldErrors({});
@@ -735,7 +676,7 @@ function TicketForm({
     try {
       const data = await api.post<{ ticket: Ticket }>('/api/support/tickets', {
         confirm: true,
-        subject: subject.trim(),
+        subject: title,
         body: body.trim(),
         order_id: orderId || undefined,
         unit_id: unitId || undefined,
@@ -797,22 +738,6 @@ function TicketForm({
       {step === 'form' ? (
         <>
           <div>
-            <label htmlFor="support-ticket-subject" className="mb-1.5 block text-xs font-bold text-text-secondary">{s.subject}</label>
-            <input
-              className="lv-input text-sm"
-              id="support-ticket-subject"
-              value={subject}
-              onChange={(e) => {
-                setSubject(e.target.value);
-                if (fieldErrors.subject) setFieldErrors((current) => ({ ...current, subject: undefined }));
-              }}
-              maxLength={200}
-              aria-invalid={!!fieldErrors.subject}
-              aria-describedby={fieldErrors.subject ? 'support-ticket-subject-error' : undefined}
-            />
-            {fieldErrors.subject && <p id="support-ticket-subject-error" role="alert" className="lv-field-error">{fieldErrors.subject}</p>}
-          </div>
-          <div>
             <label htmlFor="support-ticket-message" className="mb-1.5 block text-xs font-bold text-text-secondary">{s.message}</label>
             <textarea
               className="lv-input min-h-28 resize-y py-2.5 text-sm"
@@ -828,6 +753,22 @@ function TicketForm({
               aria-describedby={fieldErrors.body ? 'support-ticket-message-error' : undefined}
             />
             {fieldErrors.body && <p id="support-ticket-message-error" role="alert" className="lv-field-error">{fieldErrors.body}</p>}
+          </div>
+          <div>
+            <label htmlFor="support-ticket-subject" className="mb-1.5 block text-xs font-bold text-text-secondary">{s.subject}</label>
+            <input
+              className="lv-input text-sm"
+              id="support-ticket-subject"
+              value={subject}
+              onChange={(e) => {
+                setSubject(e.target.value);
+                if (fieldErrors.subject) setFieldErrors((current) => ({ ...current, subject: undefined }));
+              }}
+              maxLength={200}
+              aria-invalid={!!fieldErrors.subject}
+              aria-describedby={fieldErrors.subject ? 'support-ticket-subject-error' : undefined}
+            />
+            {fieldErrors.subject && <p id="support-ticket-subject-error" role="alert" className="lv-field-error">{fieldErrors.subject}</p>}
           </div>
           <div>
             <label className="text-xs font-bold text-text-secondary block mb-1.5">{s.linkOrder}</label>
@@ -876,7 +817,7 @@ function TicketForm({
         <>
           <p className="text-xs text-text-secondary">{s.confirmBody}</p>
           <div className="lv-well rounded-md p-3 space-y-1">
-            <div className="text-sm text-text-primary font-bold break-words">{subject}</div>
+            <div className="text-sm text-text-primary font-bold break-words">{title}</div>
             <div className="text-xs text-text-secondary whitespace-pre-wrap break-words">{body}</div>
             {orderId && <div className="text-xs text-text-muted font-mono">{orderId}</div>}
           </div>
@@ -900,622 +841,6 @@ function TicketForm({
           </div>
         </>
       )}
-    </div>
-  );
-}
-
-// ------------------------------------------------------------ tickets tab
-
-/**
- * WHICH CONVERSATION TO OPEN, handed in from the page's query string — the
- * address a notification carries (worker/lib/engagementNotify.ts
- * `supportTicketLink` / `complaintThreadLink`). `nonce` changes on every
- * navigation (the page re-reads the target on each `location.key`), so the
- * same link tapped twice opens the thread twice.
- */
-export interface ThreadTarget {
-  kind: 'ticket' | 'complaint';
-  id: string;
-  nonce: number;
-}
-
-interface Complaint {
-  id: string;
-  category: string;
-  description: string;
-  status: string;
-  resolution?: string;
-  created_at: string;
-  updated_at: string;
-  community_order_id: string | null;
-  merchant_name: string | null;
-  message_count?: number;
-}
-
-/** What the open thread is about — a ticket or a complaint, drawn alike. */
-type ThreadHead =
-  | { kind: 'ticket'; ticket: Ticket }
-  | { kind: 'complaint'; complaint: Complaint };
-
-interface OpenThread {
-  head: ThreadHead;
-  messages: TicketMsg[];
-  /** What the assistant chat handed to this ticket (0209); read once, on open. */
-  attachments?: AssistAttachment[];
-}
-
-/** How often an open thread re-reads itself while the page is visible. */
-const THREAD_POLL_MS = 12_000;
-
-function threadPaths(kind: 'ticket' | 'complaint', id: string) {
-  return kind === 'ticket'
-    ? { read: `/api/support/tickets/${id}`, write: `/api/support/tickets/${id}/messages`, purpose: 'support' as const }
-    : { read: `/api/marketplace/complaints/${id}`, write: `/api/marketplace/complaints/${id}/messages`, purpose: 'complaint' as const };
-}
-
-function headOf(kind: 'ticket' | 'complaint', d: { ticket?: Ticket; complaint?: Complaint }): ThreadHead | null {
-  if (kind === 'ticket') return d.ticket ? { kind: 'ticket', ticket: d.ticket } : null;
-  return d.complaint ? { kind: 'complaint', complaint: d.complaint } : null;
-}
-
-function TicketsTab({
-  s,
-  lang,
-  refreshKey,
-  target,
-  onTargetOpened,
-}: {
-  s: SupportStrings;
-  lang: string;
-  refreshKey: number;
-  target?: ThreadTarget | null;
-  /** The link has been followed; the page forgets it, so switching tabs and
-   *  back does not reopen a thread the customer already closed. */
-  onTargetOpened?: () => void;
-}) {
-  const { isAuthenticated } = useAuth();
-  const { signIn } = useSignInPrompt();
-  const [tickets, setTickets] = useState<Ticket[]>([]);
-  const [complaints, setComplaints] = useState<Complaint[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [open, setOpen] = useState<{ kind: 'ticket' | 'complaint'; id: string } | null>(null);
-  const [thread, setThread] = useState<OpenThread | null>(null);
-  const [threadLoading, setThreadLoading] = useState(false);
-  const [replyText, setReplyText] = useState('');
-  const [replyBusy, setReplyBusy] = useState(false);
-  const [replyError, setReplyError] = useState('');
-  const [uploading, setUploading] = useState(false);
-  const listRef = useRef<HTMLDivElement | null>(null);
-  const fileRef = useRef<HTMLInputElement | null>(null);
-  const tempCounter = useRef(0);
-
-  const load = useCallback(async () => {
-    if (!isAuthenticated) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    setError('');
-    try {
-      const [d, cd] = await Promise.all([
-        api.get<{ tickets: Ticket[] }>('/api/support/tickets'),
-        // A customer who never filed a complaint gets an empty list; one whose
-        // complaints cannot be read right now still gets their tickets.
-        api.get<{ complaints: Complaint[] }>('/api/marketplace/complaints').catch(() => ({ complaints: [] as Complaint[] })),
-      ]);
-      setTickets(d.tickets || []);
-      setComplaints(cd.complaints || []);
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : s.loadError);
-    } finally {
-      setLoading(false);
-    }
-  }, [isAuthenticated, s.loadError]);
-
-  useEffect(() => {
-    load();
-  }, [load, refreshKey]);
-
-  /**
-   * OPENING a thread is the one moment a spinner is honest: there is nothing
-   * on screen yet and the thread has to arrive. REPLYING is not that moment,
-   * and this function is not called for it — see `commitReply`.
-   */
-  const openThread = useCallback(
-    async (kind: 'ticket' | 'complaint', id: string) => {
-      setOpen({ kind, id });
-      setThreadLoading(true);
-      setThread(null);
-      setReplyError('');
-      try {
-        const d = await api.get<{ ticket?: Ticket; complaint?: Complaint; messages: TicketMsg[]; attachments?: Array<{ kind: string; file_url: string; mime?: string }> }>(
-          threadPaths(kind, id).read
-        );
-        const head = headOf(kind, d);
-        // `key` here is only a React key: the address is the `/files/…` the server composed.
-        const attachments = (d.attachments ?? [])
-          .filter((a) => a.kind === 'image' || a.kind === 'video' || a.kind === 'audio')
-          .map((a) => ({ key: a.file_url, url: a.file_url, kind: a.kind as AssistAttachment['kind'], mime: a.mime }));
-        if (head) setThread({ head, messages: d.messages || [], attachments });
-      } catch (e) {
-        setReplyError(e instanceof ApiError ? e.message : s.loadError);
-      } finally {
-        setThreadLoading(false);
-      }
-    },
-    [s.loadError]
-  );
-
-  /**
-   * «افتح «تذاكري»» NOW OPENS THE TICKET. A staff reply's notification links
-   * here with the ticket (or complaint) named, and the page hands it down; it
-   * is opened once per navigation, after sign-in is known.
-   */
-  const targetKey = target && isAuthenticated ? `${target.kind}:${target.id}:${target.nonce}` : '';
-  useEffect(() => {
-    if (!targetKey || !target) return;
-    void openThread(target.kind, target.id);
-    onTargetOpened?.();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [targetKey, openThread]);
-
-  /**
-   * THE THREAD RE-READS ITSELF — the half of «الرد يُضاف» the customer could
-   * not see: support answered while the ticket was open and nothing on the
-   * screen changed until it was closed and reopened. A silent GET every few
-   * seconds while the page is visible, merged by id so a bubble being sent is
-   * never dropped or doubled (src/lib/supportThread.ts).
-   */
-  const openKey = open ? `${open.kind}:${open.id}` : '';
-  useEffect(() => {
-    if (!open || threadLoading) return;
-    const { kind, id } = open;
-    return pollWhileVisible(() => {
-      api
-        .get<{ ticket?: Ticket; complaint?: Complaint; messages: TicketMsg[] }>(threadPaths(kind, id).read, { mascot: 'silent' })
-        .then((d) => {
-          const head = headOf(kind, d);
-          if (!head) return;
-          setThread((prev) => {
-            if (!prev || prev.head.kind !== kind) return prev;
-            const prevId = prev.head.kind === 'ticket' ? prev.head.ticket.id : prev.head.complaint.id;
-            if (prevId !== id) return prev;
-            return { ...prev, head, messages: mergeThread(prev.messages, d.messages || []) };
-          });
-        })
-        .catch(() => undefined);
-    }, THREAD_POLL_MS);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openKey, threadLoading]);
-
-  /**
-   * THE LAST BUBBLE IS THE ONE WORTH SEEING — on open, on every append, and
-   * once more when a photo in the thread has loaded and made it taller.
-   * `scrollTop` on the list itself, not `scrollIntoView`, which also scrolls
-   * every ancestor and can shift the whole page on a phone.
-   */
-  const messageCount = thread ? thread.messages.length : 0;
-  const lastPending = !!thread?.messages[thread.messages.length - 1]?.pending;
-  useThreadScroll(listRef, `${openKey}:${threadLoading ? 1 : 0}`, messageCount, lastPending);
-
-  const nextTempId = () => {
-    tempCounter.current += 1;
-    return `temp-${Date.now()}-${tempCounter.current}`;
-  };
-
-  const sameThread = (prev: OpenThread | null, kind: 'ticket' | 'complaint', id: string) =>
-    !!prev && prev.head.kind === kind && (prev.head.kind === 'ticket' ? prev.head.ticket.id : prev.head.complaint.id) === id;
-
-  const addPending = (kind: 'ticket' | 'complaint', id: string, optimistic: { body: string; kind: 'text' | 'image' | 'video'; file_url: string | null }) => {
-    const tempId = nextTempId();
-    setThread((prev) =>
-      prev && sameThread(prev, kind, id)
-        ? {
-            ...prev,
-            messages: [
-              ...prev.messages,
-              {
-                id: tempId,
-                body: optimistic.body,
-                is_staff: false,
-                created_at: new Date().toISOString(),
-                kind: optimistic.kind,
-                file_url: optimistic.file_url,
-                pending: true,
-              },
-            ],
-          }
-        : prev
-    );
-    return tempId;
-  };
-
-  const dropPending = (kind: 'ticket' | 'complaint', id: string, tempId: string) =>
-    setThread((prev) => (prev && sameThread(prev, kind, id) ? { ...prev, messages: prev.messages.filter((m) => m.id !== tempId) } : prev));
-
-  /**
-   * A REPLY APPENDS. IT DOES NOT RELOAD THE WORLD.
-   *
-   * What this replaced: `await openThread(openId)` followed by `await load()`.
-   * `openThread` set `thread` to null and `threadLoading` to true BEFORE its
-   * GET, so the render swapped the entire conversation for a centred
-   * «جارٍ التحميل...» — every bubble the customer had just been reading
-   * unmounted and came back — and `load()` put the ticket LIST into its own
-   * loading state behind it. Three round trips for one sent sentence, with a
-   * blank screen in the middle of them, on a tablet over Iraqi mobile data.
-   *
-   * Now: the bubble is on screen before the request leaves, the server hands
-   * back the row it wrote (id, timestamp, kind, file url) and that row
-   * replaces the temporary one in place. Nothing else is re-fetched — the
-   * row in the list is patched from the same response.
-   *
-   * ON FAILURE the bubble is REMOVED (by the caller) and the text is put back
-   * in the box. A message that did not reach support must not sit in the
-   * thread looking like it did.
-   */
-  const commitReply = async (
-    kind: 'ticket' | 'complaint',
-    id: string,
-    tempId: string,
-    payload: { body?: string; fileKey?: string },
-    fallback: TicketMsg
-  ) => {
-    const res = await api.post<{ message?: TicketMsg; ticket_state?: Ticket['state']; status?: string; updated_at?: string }>(
-      threadPaths(kind, id).write,
-      payload
-    );
-    setThread((prev) => {
-      if (!prev || !sameThread(prev, kind, id)) return prev;
-      // A Worker that predates the row-returning response still ACCEPTED the
-      // message; keeping the local bubble and clearing `pending` is the
-      // truthful reading of a 200 with no body.
-      const settled: TicketMsg = res?.message ? { ...res.message, pending: false } : { ...fallback, id: tempId, pending: false };
-      const head: ThreadHead =
-        prev.head.kind === 'ticket'
-          ? {
-              kind: 'ticket',
-              ticket: { ...prev.head.ticket, state: res?.ticket_state ?? 'waiting_staff', updated_at: res?.updated_at ?? prev.head.ticket.updated_at },
-            }
-          : {
-              kind: 'complaint',
-              complaint: { ...prev.head.complaint, status: res?.status ?? prev.head.complaint.status, updated_at: res?.updated_at ?? prev.head.complaint.updated_at },
-            };
-      return { ...prev, head, messages: settleThread(prev.messages, tempId, settled) };
-    });
-    if (kind === 'ticket') {
-      setTickets((prev) =>
-        prev.map((t) =>
-          t.id === id
-            ? {
-                ...t,
-                state: res?.ticket_state ?? 'waiting_staff',
-                updated_at: res?.updated_at ?? t.updated_at,
-                message_count: typeof t.message_count === 'number' ? t.message_count + 1 : t.message_count,
-              }
-            : t
-        )
-      );
-    } else {
-      setComplaints((prev) =>
-        prev.map((c) =>
-          c.id === id
-            ? {
-                ...c,
-                status: res?.status ?? c.status,
-                updated_at: res?.updated_at ?? c.updated_at,
-                message_count: typeof c.message_count === 'number' ? c.message_count + 1 : c.message_count,
-              }
-            : c
-        )
-      );
-    }
-  };
-
-  const sendReply = async () => {
-    const text = replyText.trim();
-    if (!open || text.length === 0 || replyBusy) return;
-    const { kind, id } = open;
-    setReplyBusy(true);
-    setReplyText('');
-    setReplyError('');
-    const tempId = addPending(kind, id, { body: text, kind: 'text', file_url: null });
-    try {
-      await commitReply(kind, id, tempId, { body: text }, { id: tempId, body: text, is_staff: false, created_at: new Date().toISOString(), kind: 'text', file_url: null });
-    } catch (e) {
-      dropPending(kind, id, tempId);
-      setReplyText(text);
-      setReplyError(e instanceof ApiError ? e.message : s.netError);
-    } finally {
-      setReplyBusy(false);
-    }
-  };
-
-  /**
-   * «لا توجد طريقة لإرفاق وسائط» — the photograph of the failed print.
-   *
-   * The bubble appears with the LOCAL object URL the instant the file is
-   * chosen and BEFORE the upload starts, because the upload itself is the slow
-   * part and a customer who picked a clip and saw nothing happen picks it
-   * again. A failed upload removes it. The object URL is revoked once the
-   * server's own `/files/…` has replaced it.
-   *
-   * The ticket (or complaint) id is passed to the upload so the object is
-   * filed under IT, and the server refuses one that is not this account's
-   * before a byte is stored.
-   */
-  const onPickFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || !open || uploading || replyBusy) return;
-    const { kind, id } = open;
-    const localUrl = URL.createObjectURL(file);
-    const mediaKind: 'image' | 'video' = file.type.startsWith('video/') ? 'video' : 'image';
-    setUploading(true);
-    setReplyError('');
-    const tempId = addPending(kind, id, { body: '', kind: mediaKind, file_url: localUrl });
-    try {
-      const uploaded = await uploadFile(file, threadPaths(kind, id).purpose, id);
-      await commitReply(kind, id, tempId, { fileKey: uploaded.key }, { id: tempId, body: '', is_staff: false, created_at: new Date().toISOString(), kind: mediaKind, file_url: uploaded.url });
-    } catch (err) {
-      dropPending(kind, id, tempId);
-      setReplyError(err instanceof ApiError ? err.message : s.attachFailed);
-    } finally {
-      setUploading(false);
-      URL.revokeObjectURL(localUrl);
-    }
-  };
-
-  if (!isAuthenticated) {
-    return (
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">
-        <div className="lv-surface mx-auto max-w-3xl space-y-3 py-12 text-center text-text-secondary">
-          <p>{s.ticketsSignIn}</p>
-          <button onClick={() => signIn()} className="lv-button lv-button-primary px-4">
-            {s.signIn}
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  if (open) {
-    const head = thread?.head;
-    /**
-     * THE COMPOSER IS A SIBLING OF THE SCROLLER, NOT ITS LAST CHILD.
-     *
-     * It used to be ordinary flow content inside one scrolling column, so on a
-     * two-message ticket the box sat a few hundred pixels down a full-height
-     * screen — near the TOP, with dead space under it — and on a long ticket
-     * it sat below the fold. Both are the same defect: the input's position
-     * was decided by how much had been said. The assistant tab on this very
-     * page and the order chat already do it the other way; this is that shape,
-     * for a ticket and a complaint alike.
-     */
-    return (
-      <div className="flex min-h-0 flex-1 flex-col">
-        <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4" data-support-thread>
-          <div className="mx-auto max-w-3xl space-y-3">
-            <button onClick={() => setOpen(null)} className="text-xs text-text-secondary hover:text-text-primary font-bold">
-              ← {s.back}
-            </button>
-            {threadLoading ? (
-              <div className="text-center py-8 text-text-muted">{s.loading}</div>
-            ) : head ? (
-              <>
-                <div className="lv-surface p-3">
-                  {head.kind === 'ticket' ? (
-                    <>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-text-primary font-bold text-sm break-words">{head.ticket.subject}</span>
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${STATE_STYLES[head.ticket.state]}`}>
-                          {stateLabel(s, head.ticket.state)}
-                        </span>
-                        {head.ticket.priority === 1 && (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-yellow-500/10 text-yellow-400">{s.proPriority}</span>
-                        )}
-                      </div>
-                      {head.ticket.order_id && <div className="text-xs text-text-muted font-mono mt-1">{head.ticket.order_id}</div>}
-                      {thread.attachments && thread.attachments.length > 0 && (
-                        <div className="mt-2 flex flex-wrap gap-2" data-support-ticket-attachments>
-                          {thread.attachments.map((a) => (
-                            <AttachmentThumb key={a.key} a={a} label={s.voiceNote} compact />
-                          ))}
-                        </div>
-                      )}
-                    </>
-                  ) : (
-                    <>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-text-primary font-bold text-sm">
-                          {s.complaintLabel}
-                          {head.complaint.merchant_name ? ` ${s.complaintOn} ${head.complaint.merchant_name}` : ''}
-                        </span>
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white/[0.06] text-text-secondary">
-                          {s.complaintStatus[head.complaint.status] ?? head.complaint.status}
-                        </span>
-                      </div>
-                      <p className="mt-1 text-xs text-text-secondary whitespace-pre-wrap break-words">{head.complaint.description}</p>
-                    </>
-                  )}
-                </div>
-                <div className="space-y-2">
-                  {thread.messages.map((m) => (
-                    <div key={m.id} className={`flex ${m.is_staff ? 'justify-start' : 'justify-end'}`}>
-                      <div
-                        className={`max-w-[85%] rounded-xl px-3 py-2 text-sm whitespace-pre-wrap break-words ${
-                          m.is_staff ? 'bg-surface text-text-secondary' : 'bg-surface-selected border border-border-subtle text-text-primary'
-                        } ${m.pending ? 'opacity-60' : ''}`}
-                      >
-                        <div className="text-[10px] text-text-muted mb-0.5">
-                          {m.is_staff ? s.staff : s.you} · {m.pending && m.kind && m.kind !== 'text' ? s.uploading : fmtDate(m.created_at, lang)}
-                        </div>
-                        {/* THE WHOLE PHOTOGRAPH, AND A WAY TO OPEN IT. It was
-                            `object-cover` in a 300px box with nothing to tap,
-                            so a serial number or a cracked corner in the
-                            evidence photo was cropped away. */}
-                        {m.kind === 'image' && m.file_url && (
-                          <a href={m.file_url} target="_blank" rel="noopener noreferrer" aria-label={s.openImage} className="mb-1 block">
-                            <img
-                              referrerPolicy="no-referrer"
-                              src={m.file_url}
-                              alt=""
-                              className="max-h-[300px] w-full rounded-lg bg-surface-selected object-contain"
-                            />
-                          </a>
-                        )}
-                        {m.kind === 'video' && m.file_url && (
-                          <video src={m.file_url} controls playsInline preload="metadata" className="mb-1 max-h-[300px] w-full rounded-lg bg-charcoal" />
-                        )}
-                        {m.body}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </>
-            ) : (
-              <div className="text-center py-8 text-danger text-sm">{replyError || s.loadError}</div>
-            )}
-          </div>
-        </div>
-
-        {thread && (
-          <div className="z-40 shrink-0 border-t border-border-subtle bg-surface-raised/98 px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]" data-support-thread-composer>
-            <div className="mx-auto max-w-3xl space-y-2">
-              {replyError && (
-                <div role="alert" className="text-xs text-danger">
-                  {replyError}
-                </div>
-              )}
-              <div className="flex gap-2">
-                <input
-                  ref={fileRef}
-                  type="file"
-                  accept="image/*,video/*"
-                  className="hidden"
-                  onChange={onPickFile}
-                />
-                <IconButton
-                  onClick={() => fileRef.current?.click()}
-                  disabled={uploading || replyBusy}
-                  label={s.attach}
-                  title={s.attach}
-                  variant="secondary"
-                  icon={<Paperclip className="h-4 w-4" />}
-                />
-                <input
-                  className="lv-input flex-1 min-w-0 text-sm"
-                  value={replyText}
-                  onChange={(e) => setReplyText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') sendReply();
-                  }}
-                  maxLength={4000}
-                  placeholder={uploading ? s.uploading : s.replyPlaceholder}
-                  aria-label={s.replyPlaceholder}
-                />
-                <button
-                  onClick={sendReply}
-                  disabled={replyBusy || uploading || replyText.trim().length === 0}
-                  className="lv-button lv-button-primary px-4"
-                >
-                  {s.reply}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  return (
-    <div className="min-h-0 flex-1 overflow-y-auto p-4">
-      <div className="mx-auto max-w-3xl space-y-3">
-        <div className="flex justify-end">
-          <IconButton
-            onClick={() => {
-              void load();
-            }}
-            label={s.retry}
-            variant="secondary"
-            icon={<RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />}
-          />
-        </div>
-        {loading ? (
-          <div className="text-center py-8 text-text-muted">{s.loading}</div>
-        ) : error ? (
-          <div className="text-center py-8 text-danger text-sm space-y-2">
-            <div>{error}</div>
-            <button onClick={load} className="text-xs text-text-secondary underline">
-              {s.retry}
-            </button>
-          </div>
-        ) : tickets.length === 0 && complaints.length === 0 ? (
-          <div className="lv-surface py-12 text-center text-text-muted">{s.ticketsEmpty}</div>
-        ) : (
-          <>
-            {tickets.map((t) => (
-              <button
-                key={t.id}
-                onClick={() => openThread('ticket', t.id)}
-                className="w-full rounded-lg bg-surface p-3 text-start transition-colors hover:bg-surface-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-              >
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-sm font-bold text-text-primary break-words flex-1 min-w-0">{t.subject}</span>
-                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${STATE_STYLES[t.state]}`}>
-                    {stateLabel(s, t.state)}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2 mt-1 text-xs text-text-muted flex-wrap">
-                  <span>{fmtDate(t.created_at, lang)}</span>
-                  {t.priority === 1 && <span className="text-yellow-400 font-bold">{s.proPriority}</span>}
-                  {typeof t.message_count === 'number' && (
-                    <span className="flex items-center gap-1">
-                      <MessageSquare className="w-3 h-3" /> {t.message_count}
-                    </span>
-                  )}
-                </div>
-              </button>
-            ))}
-            {/* «شكاواي» — a complaint filed from a community order, and the
-                shop's answers to it. It lives beside the tickets because it is
-                the same thing to the customer: a conversation with support
-                about something that went wrong. */}
-            {complaints.length > 0 && (
-              <section className="space-y-2 pt-2" aria-label={s.complaintsTitle} data-support-complaints>
-                <h2 className="px-1 text-xs font-bold text-text-muted">{s.complaintsTitle}</h2>
-                {complaints.map((c) => (
-                  <button
-                    key={c.id}
-                    onClick={() => openThread('complaint', c.id)}
-                    className="w-full rounded-lg bg-surface p-3 text-start transition-colors hover:bg-surface-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-                  >
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-sm font-bold text-text-primary break-words flex-1 min-w-0">
-                        {s.complaintLabel}
-                        {c.merchant_name ? ` ${s.complaintOn} ${c.merchant_name}` : ''}
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 bg-white/[0.06] text-text-secondary">
-                        {s.complaintStatus[c.status] ?? c.status}
-                      </span>
-                    </div>
-                    <p className="mt-1 line-clamp-2 text-xs text-text-secondary break-words">{c.description}</p>
-                    <div className="flex items-center gap-2 mt-1 text-xs text-text-muted flex-wrap">
-                      <span>{fmtDate(c.created_at, lang)}</span>
-                      {typeof c.message_count === 'number' && (
-                        <span className="flex items-center gap-1">
-                          <MessageSquare className="w-3 h-3" /> {c.message_count}
-                        </span>
-                      )}
-                    </div>
-                  </button>
-                ))}
-              </section>
-            )}
-          </>
-        )}
-      </div>
     </div>
   );
 }
@@ -1984,6 +1309,8 @@ export default function Support() {
         reply: { intent: 'ticket_created', text: `${s.created} (${t.id})` },
       },
     ]);
+    // Where the answer will come, with what they wrote already in it: not the list, where it must be found again.
+    setThreadTarget((prev) => ({ kind: 'ticket', id: t.id, nonce: (prev?.nonce ?? 0) + 1 }));
     setTab('tickets');
     setTicketJustOpened(true);
   };
@@ -2064,7 +1391,11 @@ export default function Support() {
            list and a `shrink-0` composer side by side inside this height —
            which is impossible while the parent is the thing that scrolls. */
         <div className="flex min-h-0 flex-1 flex-col">
-          <TicketsTab s={s} lang={lang} refreshKey={ticketsRefresh} target={threadTarget} onTargetOpened={() => setThreadTarget(null)} />
+          <ChunkBoundary>
+            <Suspense fallback={<div className="py-8 text-center text-text-muted">{s.loading}</div>}>
+              <TicketsTab s={s} lang={lang} refreshKey={ticketsRefresh} target={threadTarget} onTargetOpened={() => setThreadTarget(null)} />
+            </Suspense>
+          </ChunkBoundary>
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col">

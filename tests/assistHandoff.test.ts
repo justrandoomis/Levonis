@@ -108,7 +108,7 @@ function block(src: string, open: RegExp, keys: readonly string[]): Record<strin
   return out;
 }
 
-const SUPPORT_KEYS = ['attachAdd', 'attachSignIn', 'attachAck', 'fromChat', 'attachmentsLabel', 'removeAttachment', 'voiceNote', 'attachGone', 'attachUnavailable', 'openImage'];
+const SUPPORT_KEYS = ['attachAdd', 'attachSignIn', 'attachAck', 'fromChat', 'attachmentsLabel', 'removeAttachment', 'voiceNote', 'attachGone', 'attachUnavailable'];
 const SHEET_KEYS = ['title', 'gallery', 'camera', 'voice', 'recording', 'stopAttach', 'cancel', 'close', 'uploading', 'full', 'dropped', 'tooLarge', 'limit', 'kind', 'heic', 'failed', 'micDenied', 'micFailed'];
 
 test('the customer page and the + sheet say every new sentence in Arabic, English and real Sorani', () => {

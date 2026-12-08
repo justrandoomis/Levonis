@@ -89,3 +89,17 @@ export function adoptAssistOwner(userId: string | null): void {
     // Storage refused: nothing is kept for anyone.
   }
 }
+
+/**
+ * Who this tab is signed in as, as the auth layer last said: '' for a guest,
+ * null when nobody has said yet. A send that is waiting for the network asks
+ * before it leaves, so the words of one account never go out under the
+ * cookie of another (src/lib/supportOutbox.ts).
+ */
+export function tabOwner(): string | null {
+  try {
+    return sessionStorage.getItem(OWNER_KEY);
+  } catch {
+    return null;
+  }
+}

@@ -1,40 +1,36 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ChevronLeft, MessageSquare } from 'lucide-react';
+import { useAuth } from '../../AuthContext';
 import { useLanguage } from '../../LanguageContext';
-import { api, ApiError, uploadFile } from '../../lib/api';
-import { RefreshCw, MessageSquare, Paperclip, ChevronLeft } from 'lucide-react';
-import { STRINGS, shortDate, type S } from '../adminMemberships/strings';
+import { api, ApiError } from '../../lib/api';
+import type { Reply, SupportLine } from '../../lib/supportOutbox';
+import { useSupportThread } from '../../lib/useSupportThread';
+import { STRINGS, type S } from '../adminMemberships/strings';
+import SupportThread from '../support/SupportThread';
+import { IconButton } from '../ui/Button';
+import { Skeleton } from '../ui/Skeleton';
 import { consoleStrings } from './strings';
-import MessageMedia from './MessageMedia';
 import { refreshSupportCounts } from './supportCounts';
-import { mergeThread, pollWhileVisible, settleThread, useThreadScroll } from '../../lib/supportThread';
+import { useDeskOrder, waitingFirst } from './deskList';
+import { useDeskNews } from './useDeskNews';
+import DeskListHead from './DeskListHead';
+import DeskSplit, { deskRowProps, tabStopId, useDeskWide } from './DeskSplit';
+import { useQuickReplies } from './useQuickReplies';
 
 /**
- * «التذاكر» — the ticket queue and the thread an agent answers from.
+ * «التذاكر» — the ticket queue, and the thread an agent answers from beside it.
  *
- * It was the whole of the support console until the console grew two more
- * queues (src/components/adminSupport/SupportQueue.tsx); the queue itself is
- * unchanged — PRO priority, then age, age always visible — and what changed is
- * the thread, which had the three defects the owner reported on the
- * customer's «تذاكري» and which this screen had identically:
+ * THE QUEUE: tickets waiting for the team first, and inside that the server's
+ * own order (PRO priority, then age; the age is always visible). It is live on
+ * the `desk` channel and holds its order under the pointer (./deskList.ts).
  *
- *   1. THE COMPOSER WAS NOT PINNED. Paperclip, input and «رد» were ordinary
- *      flow content after the last bubble, inside the admin page's own
- *      scrolling panel, so on a long ticket the agent scrolled past every
- *      message to reach the box and nothing brought the newest message into
- *      view. The thread is now a height-bounded column: a scrolling list with
- *      a ref, and the composer as a `shrink-0` sibling that never moves. The
- *      list is scrolled with `scrollTop`, never `scrollIntoView` — that walks
- *      every scrollable ancestor and would drag the admin page itself (the
- *      reason OrderChatPanel.tsx gives for the same choice).
- *   2. THE THREAD NEVER REFRESHED. A customer line that arrived while the
- *      ticket was open was invisible until the agent went back and reopened
- *      it. It now polls silently every ten seconds while visible, and merges
- *      by id so a bubble being sent is never dropped or doubled
- *      (src/lib/supportThread.ts).
- *   3. A PICKED FILE SHOWED NOTHING UNTIL IT HAD UPLOADED. On a 40 MB clip over
- *      mobile data that is a long time with no sign anything happened, and
- *      the agent picks it again. The bubble now appears with the local preview
- *      BEFORE the upload starts, and is removed if the upload fails.
+ * THE THREAD is the customer's own (../support/SupportThread.tsx), read from
+ * the other side: the composer pinned under a list that scrolls by itself,
+ * the customer's next line arriving while it is open, a picked file on screen
+ * before its first byte leaves, and a line that did not go out kept where it
+ * was written with a way to try again. What only the desk has is here: the
+ * state, what the assistant handed over, and the quick replies, which fill the
+ * box and never send.
  */
 
 interface AdminTicket {
@@ -50,18 +46,6 @@ interface AdminTicket {
   user_id?: string;
   email?: string | null;
   username?: string | null;
-}
-interface TicketMsg {
-  id: string;
-  body: string;
-  is_staff: boolean;
-  created_at: string;
-  /** 'text' on every message written before migration 0107. */
-  kind?: 'text' | 'image' | 'video';
-  /** `/files/<key>`, composed by the server. Null for a typed message. */
-  file_url?: string | null;
-  /** On screen, not yet acknowledged by the server. */
-  pending?: boolean;
 }
 
 type L3 = { ar: string; en: string; ckb: string };
@@ -92,13 +76,7 @@ interface TicketAttachment {
   bytes: number;
   created_at: string;
 }
-interface ThreadState {
-  ticket: AdminTicket;
-  messages: TicketMsg[];
-  handoff: TicketHandoff | null;
-  attachments: TicketAttachment[];
-}
-type ThreadReply = { ticket: AdminTicket; messages: TicketMsg[]; handoff?: TicketHandoff | null; attachments?: TicketAttachment[] };
+type ThreadReply = { ticket: AdminTicket; messages: SupportLine[]; handoff?: TicketHandoff | null; attachments?: TicketAttachment[] };
 
 /** A state is information: a flat chip in its tone (build plan §5). */
 const STATE_STYLES: Record<AdminTicket['state'], string> = {
@@ -125,7 +103,7 @@ function ageOf(iso: string, s: S): string {
   return `${Math.floor(hours / 24)} ${s.days}`;
 }
 
-/** How often an open thread and the queue re-read themselves, silently. */
+/** How often an open thread and the queue are read again with no live connection. */
 const THREAD_POLL_MS = 10_000;
 const QUEUE_POLL_MS = 30_000;
 
@@ -133,11 +111,14 @@ const QUEUE_POLL_MS = 30_000;
 function AssistantPanel({
   handoff,
   attachments,
+  startOpen,
   lang,
   cs,
 }: {
   handoff: TicketHandoff | null;
   attachments: TicketAttachment[];
+  /** Folded on a phone, where it would leave no room for the conversation. */
+  startOpen: boolean;
   lang: string;
   cs: ReturnType<typeof consoleStrings>;
 }) {
@@ -145,7 +126,7 @@ function AssistantPanel({
   const productName = (p: TicketHandoff['products'][number]) =>
     (lang === 'en' ? p.name : lang === 'ckb' ? p.name_ku || p.name_ar : p.name_ar) || p.name || p.id;
   return (
-    <details open className="lv-surface p-3 text-xs" data-ticket-handoff>
+    <details open={startOpen} className="lv-surface shrink-0 p-3 text-xs" data-ticket-handoff>
       <summary className="cursor-pointer select-none text-xs font-black text-text-primary">{cs.fromAssistant}</summary>
       {handoff && (
         <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-text-secondary">
@@ -223,36 +204,188 @@ function AssistantPanel({
   );
 }
 
+const waits = (t: AdminTicket) => t.state === 'open' || t.state === 'waiting_staff';
+const whoOf = (t: AdminTicket) => t.username || t.email || t.user_id || '—';
+const STATES = ['open', 'waiting_customer', 'waiting_staff', 'resolved'] as const;
+const NONE: AdminTicket[] = [];
+
+function TicketThread({
+  id,
+  wide,
+  onBack,
+  onChanged,
+}: {
+  id: string;
+  wide: boolean;
+  onBack: () => void;
+  /** The ticket moved: its row is patched, and the queue re-read when `reread`. */
+  onChanged: (id: string, patch: Partial<AdminTicket>, reread: boolean) => void;
+}) {
+  const { lang } = useLanguage();
+  const { user } = useAuth();
+  const s: S = STRINGS[lang] ?? STRINGS.ar;
+  const cs = consoleStrings(lang);
+  const [busy, setBusy] = useState(false);
+  const [stateError, setStateError] = useState('');
+  const userId = user?.id ?? '';
+  const thread = useSupportThread<ThreadReply>({
+    userId,
+    paths: { read: `/api/support/admin/tickets/${id}`, write: `/api/support/admin/tickets/${id}/messages`, purpose: 'support', id },
+    staff: true,
+    channel: 'desk',
+    pollMs: THREAD_POLL_MS,
+    loadError: s.loadError,
+    onStored: (r: Reply) => {
+      const patch = {
+        state: (r.ticket_state as AdminTicket['state'] | undefined) ?? ('waiting_customer' as const),
+        ...(typeof r.updated_at === 'string' ? { updated_at: r.updated_at } : {}),
+      };
+      thread.setData((d) => d && { ...d, ticket: { ...d.ticket, ...patch } });
+      onChanged(id, patch, false);
+      void refreshSupportCounts();
+    },
+  });
+  const ticket = thread.data?.ticket;
+  const handoff = thread.data?.handoff ?? null;
+  const attachments = thread.data?.attachments ?? [];
+
+  /**
+   * A STATE CHANGE REFRESHES THE QUEUE: moving a ticket to «محلولة» takes it
+   * out of the default queue, so the list has to be read again; the thread is
+   * patched in place.
+   */
+  const changeState = async (next: string) => {
+    if (!next) return;
+    setBusy(true);
+    setStateError('');
+    try {
+      await api.patch(`/api/support/admin/tickets/${id}`, { state: next });
+      const state = next as AdminTicket['state'];
+      thread.setData((d) => d && { ...d, ticket: { ...d.ticket, state } });
+      onChanged(id, { state }, true);
+      void refreshSupportCounts();
+    } catch (e) {
+      setStateError(e instanceof ApiError ? e.message : s.loadError);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const back = (
+    <IconButton variant="ghost" onClick={onBack} label={s.tabQueue} title={s.tabQueue} icon={<ChevronLeft className="h-4 w-4 rtl:rotate-180" aria-hidden />} />
+  );
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-2" data-support-thread>
+      <div className="lv-surface shrink-0 space-y-1 px-3 py-2">
+        {!wide && !ticket && back}
+        {ticket && (
+          <>
+            <div className="flex flex-wrap items-center gap-2">
+              {!wide && back}
+              <span dir="auto" className="min-w-0 flex-1 break-words text-sm font-bold text-text-primary">
+                {ticket.subject}
+              </span>
+              {ticket.priority === 1 && <span className="lv-chip rounded-full px-2 py-0.5 text-[11px] font-bold [--chip:var(--color-gold)]">{s.proBadge}</span>}
+              <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${STATE_STYLES[ticket.state]}`}>{ticketStateLabel(s, ticket.state)}</span>
+              <span className="text-[11px] font-bold text-text-muted">
+                {s.colAge}: {ageOf(ticket.created_at, s)}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0 text-xs text-text-muted">
+                <span className="break-all">{ticket.email || ticket.username || ticket.user_id}</span>
+                {ticket.order_id && <span className="font-mono"> · {ticket.order_id}</span>}
+              </div>
+              <select
+                className="lv-input w-auto min-h-9 px-2 py-1.5 text-xs disabled:opacity-50"
+                value=""
+                disabled={busy}
+                onChange={(e) => void changeState(e.target.value)}
+                aria-label={s.moveTo}
+              >
+                <option value="" disabled>
+                  {s.moveTo}
+                </option>
+                {STATES.filter((st) => st !== ticket.state).map((st) => (
+                  <option key={st} value={st}>
+                    {ticketStateLabel(s, st)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </>
+        )}
+        {stateError && (
+          <p role="alert" className="text-xs text-danger">
+            {stateError}
+          </p>
+        )}
+      </div>
+      {thread.data && ticket ? (
+        <div className="lv-surface flex min-h-0 flex-1 flex-col overflow-hidden">
+          <SupportThread
+            userId={userId}
+            threadKey={`ticket:${id}`}
+            lines={thread.lines}
+            staff
+            names={{ staff: s.staffLabel, customer: whoOf(ticket) }}
+            placeholder={s.replyPlaceholder}
+            onText={thread.send}
+            onFile={thread.sendFile}
+            onRetry={thread.retry}
+            onDiscard={thread.discard}
+            focusOnOpen={wide}
+            useExtras={useQuickReplies}
+            header={
+              handoff || attachments.length > 0 ? <AssistantPanel handoff={handoff} attachments={attachments} startOpen={wide} lang={lang} cs={cs} /> : undefined
+            }
+          />
+        </div>
+      ) : thread.error ? (
+        <div role="alert" className="lv-surface space-y-2 py-8 text-center text-sm text-danger">
+          <p>{thread.error}</p>
+          <button type="button" onClick={() => void thread.reload()} className="lv-button lv-button-secondary px-4">
+            {s.retry}
+          </button>
+        </div>
+      ) : (
+        <div className="lv-surface flex-1 space-y-3 p-4" aria-busy="true" aria-label={s.loading}>
+          <Skeleton className="h-12 w-56 rounded-xl" />
+          <Skeleton className="ms-auto h-16 w-56 rounded-xl" />
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function TicketsDesk() {
   const { lang } = useLanguage();
   const s: S = STRINGS[lang] ?? STRINGS.ar;
   const cs = consoleStrings(lang);
+  const wide = useDeskWide();
   const [stateFilter, setStateFilter] = useState('');
-  const [tickets, setTickets] = useState<AdminTicket[]>([]);
+  const [tickets, setTickets] = useState<AdminTicket[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
-  const [thread, setThread] = useState<ThreadState | null>(null);
-  const [threadLoading, setThreadLoading] = useState(false);
-  const [reply, setReply] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [uploading, setUploading] = useState(false);
-  const [threadError, setThreadError] = useState('');
-  const fileRef = useRef<HTMLInputElement | null>(null);
-  const listRef = useRef<HTMLDivElement | null>(null);
-  const tempCounter = useRef(0);
+  const asked = useRef(0);
+  const listRef = useRef<HTMLUListElement | null>(null);
 
-  /** `silent` for the background re-read: no spinner, no error banner. */
+  /** `silent` for news: no spinner, no error banner. */
   const load = useCallback(
     async (silent = false) => {
+      const turn = ++asked.current;
       if (!silent) {
         setLoading(true);
         setError('');
       }
       try {
         const qs = stateFilter ? `?state=${encodeURIComponent(stateFilter)}` : '';
-        const d = await api.get<{ tickets: AdminTicket[] }>(`/api/support/admin/tickets${qs}`, silent ? { mascot: 'silent' } : undefined);
-        setTickets(d.tickets || []);
+        const d = await api.get<{ tickets: AdminTicket[] }>(`/api/support/admin/tickets${qs}`, silent ? { mascot: 'silent', headers: {} } : undefined);
+        if (turn !== asked.current) return;
+        setTickets(waitingFirst(d.tickets || [], waits));
+        setError('');
       } catch (e) {
         if (!silent) setError(e instanceof ApiError ? e.message : s.loadError);
       } finally {
@@ -263,446 +396,145 @@ export default function TicketsDesk() {
   );
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
-  // The queue re-reads itself while it is on screen, so a new ticket appears
-  // without the agent pressing refresh.
-  useEffect(() => {
-    if (openId) return;
-    return pollWhileVisible(() => void load(true), QUEUE_POLL_MS);
-  }, [openId, load]);
-
-  /** Opening a thread is the one moment a spinner is honest. Replying is not. */
-  const openThread = useCallback(
-    async (id: string) => {
-      setOpenId(id);
-      setThread(null);
-      setThreadError('');
-      setThreadLoading(true);
-      try {
-        const d = await api.get<ThreadReply>(`/api/support/admin/tickets/${id}`);
-        setThread({ ticket: d.ticket, messages: d.messages || [], handoff: d.handoff ?? null, attachments: d.attachments || [] });
-      } catch (e) {
-        setThreadError(e instanceof ApiError ? e.message : s.loadError);
-      } finally {
-        setThreadLoading(false);
-      }
+  useDeskNews(
+    () => {
+      void refreshSupportCounts();
+      return wide || !openId ? load(true) : undefined;
     },
-    [s.loadError]
+    { wants: (e) => e.type === 'ticket' && e.kind === 'ticket', pollMs: QUEUE_POLL_MS }
   );
 
-  /**
-   * THE SILENT RE-READ OF AN OPEN THREAD. `mascot:'silent'` keeps the
-   * character still on every tick, the answer is merged rather than swapped
-   * in, and an answer for a ticket that is no longer open is dropped.
-   */
-  useEffect(() => {
-    if (!openId || threadLoading) return;
-    const id = openId;
-    return pollWhileVisible(() => {
-      api
-        .get<ThreadReply>(`/api/support/admin/tickets/${id}`, { mascot: 'silent' })
-        .then((d) => {
-          setThread((prev) =>
-            prev && prev.ticket.id === id
-              ? {
-                  ticket: prev.ticket.state === d.ticket.state && prev.ticket.updated_at === d.ticket.updated_at ? prev.ticket : { ...prev.ticket, ...d.ticket },
-                  messages: mergeThread(prev.messages, d.messages || []),
-                  // Written once with the ticket; the panel keeps what it showed.
-                  handoff: prev.handoff,
-                  attachments: prev.attachments,
-                }
-              : prev
-          );
-        })
-        .catch(() => undefined);
-    }, THREAD_POLL_MS);
-  }, [openId, threadLoading]);
+  const { rows: shown, news, release, handlers } = useDeskOrder(tickets ?? NONE, waits);
+  const order = shown.map((t) => t.id);
+  const stop = tabStopId(order, openId);
 
-  // The newest message is the one worth seeing — on open, on every append,
-  // and again once a photo in it has loaded (src/lib/supportThread.ts).
-  const messageCount = thread ? thread.messages.length : 0;
-  const lastPending = !!thread?.messages[thread.messages.length - 1]?.pending;
-  useThreadScroll(listRef, `${openId ?? ''}:${threadLoading ? 1 : 0}`, messageCount, lastPending);
-
-  const nextTempId = () => {
-    tempCounter.current += 1;
-    return `temp-${Date.now()}-${tempCounter.current}`;
+  const onChanged = useCallback(
+    (id: string, patch: Partial<AdminTicket>, reread: boolean) => {
+      setTickets((prev) => prev && prev.map((t) => (t.id === id ? { ...t, ...patch } : t)));
+      if (reread) void load(true);
+    },
+    [load]
+  );
+  const back = () => {
+    setOpenId(null);
+    void load(true);
   };
 
-  /** Put a bubble on screen before anything leaves; returns its temporary id. */
-  const addPending = (ticketId: string, optimistic: { body: string; kind: 'text' | 'image' | 'video'; file_url: string | null }) => {
-    const tempId = nextTempId();
-    setThread((prev) =>
-      prev && prev.ticket.id === ticketId
-        ? {
-            ...prev,
-            messages: [
-              ...prev.messages,
-              {
-                id: tempId,
-                body: optimistic.body,
-                is_staff: true,
-                created_at: new Date().toISOString(),
-                kind: optimistic.kind,
-                file_url: optimistic.file_url,
-                pending: true,
-              },
-            ],
-          }
-        : prev
-    );
-    return tempId;
-  };
-
-  const dropPending = (ticketId: string, tempId: string) =>
-    setThread((prev) =>
-      prev && prev.ticket.id === ticketId ? { ...prev, messages: prev.messages.filter((m) => m.id !== tempId) } : prev
-    );
-
-  /**
-   * The staff twin of the customer's `commitReply`. Same contract: the bubble
-   * is on screen before the request leaves, the server's own row replaces it,
-   * and a failure REMOVES it rather than leaving a message in the thread that
-   * the customer will never receive.
-   */
-  const commitReply = async (ticketId: string, tempId: string, payload: { body?: string; fileKey?: string }, fallback: TicketMsg) => {
-    const res = await api.post<{ message?: TicketMsg; ticket_state?: AdminTicket['state']; updated_at?: string }>(
-      `/api/support/admin/tickets/${ticketId}/messages`,
-      payload
-    );
-    setThread((prev) => {
-      if (!prev || prev.ticket.id !== ticketId) return prev;
-      const settled: TicketMsg = res?.message ? { ...res.message, pending: false } : { ...fallback, id: tempId, pending: false };
-      return {
-        ...prev,
-        ticket: { ...prev.ticket, state: res?.ticket_state ?? 'waiting_customer', updated_at: res?.updated_at ?? prev.ticket.updated_at },
-        messages: settleThread(prev.messages, tempId, settled),
-      };
-    });
-    setTickets((prev) =>
-      prev.map((t) =>
-        t.id === ticketId
-          ? {
-              ...t,
-              state: res?.ticket_state ?? 'waiting_customer',
-              updated_at: res?.updated_at ?? t.updated_at,
-              message_count: typeof t.message_count === 'number' ? t.message_count + 1 : t.message_count,
-            }
-          : t
-      )
-    );
-    void refreshSupportCounts();
-  };
-
-  const sendReply = async () => {
-    const text = reply.trim();
-    const ticketId = openId;
-    if (!ticketId || text.length === 0 || busy) return;
-    setBusy(true);
-    setReply('');
-    setThreadError('');
-    const tempId = addPending(ticketId, { body: text, kind: 'text', file_url: null });
-    try {
-      await commitReply(ticketId, tempId, { body: text }, { id: tempId, body: text, is_staff: true, created_at: new Date().toISOString(), kind: 'text', file_url: null });
-    } catch (e) {
-      dropPending(ticketId, tempId);
-      setReply(text);
-      setThreadError(e instanceof ApiError ? e.message : s.loadError);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const onPickFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    const ticketId = openId;
-    if (!file || !ticketId || uploading || busy) return;
-    const localUrl = URL.createObjectURL(file);
-    const kind: 'image' | 'video' = file.type.startsWith('video/') ? 'video' : 'image';
-    setUploading(true);
-    setThreadError('');
-    // BEFORE the upload: the preview is the proof something is happening.
-    const tempId = addPending(ticketId, { body: '', kind, file_url: localUrl });
-    try {
-      const uploaded = await uploadFile(file, 'support', ticketId);
-      await commitReply(ticketId, tempId, { fileKey: uploaded.key }, { id: tempId, body: '', is_staff: true, created_at: new Date().toISOString(), kind, file_url: uploaded.url });
-    } catch (err) {
-      dropPending(ticketId, tempId);
-      setThreadError(err instanceof ApiError ? err.message : s.loadError);
-    } finally {
-      setUploading(false);
-      // The server's `/files/…` has replaced the local preview (or the bubble
-      // is gone); either way nothing still points at the object URL.
-      URL.revokeObjectURL(localUrl);
-    }
-  };
-
-  /**
-   * A STATE CHANGE STILL REFRESHES THE QUEUE — and that is not the defect the
-   * reply had. Moving a ticket to «محلولة» removes it from the default queue,
-   * so the list genuinely has to be re-read; the thread is patched in place.
-   */
-  const changeState = async (next: string) => {
-    if (!openId || !next) return;
-    setBusy(true);
-    setThreadError('');
-    try {
-      await api.patch(`/api/support/admin/tickets/${openId}`, { state: next });
-      setThread((prev) => (prev ? { ...prev, ticket: { ...prev.ticket, state: next as AdminTicket['state'] } } : prev));
-      void refreshSupportCounts();
-      await load(true);
-    } catch (e) {
-      setThreadError(e instanceof ApiError ? e.message : s.loadError);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  if (openId) {
-    return (
-      /* THE HEIGHT IS BOUNDED so the list can scroll inside it and the
-         composer can sit under it. 12.5rem is the admin topbar, the page and
-         panel padding and the console's own tab row; the floor keeps the
-         thread usable in a landscape phone. */
-      <div className="flex h-[calc(100dvh-12.5rem)] min-h-[380px] flex-col gap-2" data-support-thread>
-        <div className="shrink-0 space-y-2">
-          <button onClick={() => setOpenId(null)} className="inline-flex min-h-9 items-center gap-1 text-xs font-bold text-text-secondary hover:text-text-primary">
-            <ChevronLeft className="h-4 w-4 rtl:rotate-180" aria-hidden />
-            {s.tabQueue}
-          </button>
-          {thread && (
-            <div className="space-y-1 lv-surface p-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="break-words text-sm font-bold text-text-primary">{thread.ticket.subject}</span>
-                {thread.ticket.priority === 1 && (
-                  <span className="rounded-full px-2 py-0.5 text-[10px] font-bold lv-chip [--chip:var(--color-gold)]">{s.proBadge}</span>
-                )}
-                <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${STATE_STYLES[thread.ticket.state]}`}>
-                  {ticketStateLabel(s, thread.ticket.state)}
-                </span>
-                <span className="text-[10px] font-bold text-text-muted">
-                  {s.colAge}: {ageOf(thread.ticket.created_at, s)}
-                </span>
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0 text-xs text-text-muted">
-                  <span className="break-all">{thread.ticket.email || thread.ticket.username || thread.ticket.user_id}</span>
-                  {thread.ticket.order_id && <span className="font-mono"> · {thread.ticket.order_id}</span>}
-                </div>
-                <select
-                  className="lv-input w-auto min-h-9 px-2 py-1.5 text-xs disabled:opacity-50"
-                  value=""
-                  disabled={busy}
-                  onChange={(e) => changeState(e.target.value)}
-                  aria-label={s.moveTo}
-                >
-                  <option value="" disabled>
-                    {s.moveTo}
-                  </option>
-                  {(['open', 'waiting_customer', 'waiting_staff', 'resolved'] as const)
-                    .filter((st) => st !== thread.ticket.state)
-                    .map((st) => (
-                      <option key={st} value={st}>
-                        {ticketStateLabel(s, st)}
-                      </option>
-                    ))}
-                </select>
-              </div>
-            </div>
-          )}
-          {thread && (thread.handoff || thread.attachments.length > 0) && (
-            <AssistantPanel handoff={thread.handoff} attachments={thread.attachments} lang={lang} cs={cs} />
-          )}
-        </div>
-
-        <div ref={listRef} className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain rounded-xl lv-well p-2" data-support-thread-messages>
-          {threadLoading ? (
-            <div className="py-8 text-center text-text-muted">{s.loading}</div>
-          ) : thread ? (
-            thread.messages.map((m) => (
-              <div key={m.id} className={`flex ${m.is_staff ? 'justify-end' : 'justify-start'}`}>
-                <div
-                  className={`max-w-[85%] whitespace-pre-wrap break-words rounded-xl px-3 py-2 text-sm ${
-                    m.is_staff ? 'border border-iris/30 bg-iris/10 text-text-primary' : 'border border-border-subtle bg-surface-raised text-text-primary'
-                  } ${m.pending ? 'opacity-60' : ''}`}
-                >
-                  <div className="mb-0.5 text-[10px] text-text-muted">
-                    {m.is_staff ? s.staffLabel : s.customer} · {m.pending && m.kind !== 'text' ? s.uploading : shortDate(m.created_at)}
-                  </div>
-                  <MessageMedia kind={m.kind} url={m.file_url} openLabel={cs.openImage} />
-                  {m.body}
-                </div>
-              </div>
-            ))
-          ) : (
-            <div className="py-8 text-center text-sm text-danger">{threadError || s.loadError}</div>
-          )}
-        </div>
-
-        {thread && (
-          <div className="shrink-0 space-y-1.5 border-t border-border-subtle bg-surface pt-2" data-support-thread-composer>
-            {threadError && (
-              <div role="alert" className="text-xs text-danger">
-                {threadError}
-              </div>
-            )}
-            <div className="flex gap-2">
-              <input ref={fileRef} type="file" accept="image/*,video/*" className="hidden" onChange={onPickFile} />
-              <button
-                type="button"
-                onClick={() => fileRef.current?.click()}
-                disabled={uploading || busy}
-                aria-label={s.attach}
-                title={s.attach}
-                className="lv-button lv-button-secondary w-11 shrink-0 px-0"
-              >
-                <Paperclip className="h-4 w-4" />
-              </button>
-              <input
-                className="lv-input min-w-0 flex-1 text-sm"
-                value={reply}
-                onChange={(e) => setReply(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') sendReply();
-                }}
-                maxLength={4000}
-                placeholder={uploading ? s.uploading : s.replyPlaceholder}
-                aria-label={s.replyPlaceholder}
-              />
-              <button
-                onClick={sendReply}
-                disabled={busy || uploading || reply.trim().length === 0}
-                className="lv-button lv-button-primary shrink-0"
-              >
-                {s.reply}
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h3 className="text-sm font-black text-text-primary">{s.queueTitle}</h3>
-        <div className="flex items-center gap-2">
+  const list = (
+    <div className="flex min-h-0 flex-1 flex-col gap-2">
+      <DeskListHead
+        title={cs.tabTickets}
+        loading={loading}
+        onRefresh={() => {
+          release();
+          void load();
+        }}
+        news={news}
+        onShowNews={() => {
+          release();
+          listRef.current?.scrollTo({ top: 0 });
+        }}
+        wide={wide}
+        filter={
           <select
             className="lv-input w-auto min-h-9 px-2 py-1.5 text-xs"
             value={stateFilter}
-            onChange={(e) => setStateFilter(e.target.value)}
+            onChange={(e) => {
+              release();
+              setStateFilter(e.target.value);
+            }}
             aria-label={s.qState}
           >
             <option value="">{s.unresolved}</option>
             <option value="all">{s.all}</option>
-            {(['open', 'waiting_customer', 'waiting_staff', 'resolved'] as const).map((st) => (
+            {STATES.map((st) => (
               <option key={st} value={st}>
                 {ticketStateLabel(s, st)}
               </option>
             ))}
           </select>
-          <button onClick={() => load()} aria-label={s.retry} className="lv-button lv-button-secondary w-11 px-0">
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
-      </div>
-
+        }
+      />
       {error && (
-        <div className="lv-alert lv-alert-danger text-sm text-text-primary">
+        <div role="alert" className="lv-alert lv-alert-danger text-sm text-text-primary">
           {error}{' '}
-          <button onClick={() => load()} className="underline">
+          <button onClick={() => void load()} className="underline">
             {s.retry}
           </button>
         </div>
       )}
-
-      {/* A phone gets rows it can read without scrolling sideways; the table
-          stays for the tablet and the desk, where its columns fit. */}
-      <div className="lv-surface divide-y divide-border-subtle overflow-hidden md:hidden">
-        {tickets.map((t) => (
-          <button
-            key={t.id}
-            onClick={() => openThread(t.id)}
-            className="w-full p-3 text-start transition-colors hover:bg-surface-raised"
-          >
-            <div className="flex items-start justify-between gap-2">
-              <span className="min-w-0 break-words text-sm font-bold text-text-primary">{t.subject}</span>
-              <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${STATE_STYLES[t.state]}`}>{ticketStateLabel(s, t.state)}</span>
-            </div>
-            <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-text-muted">
-              <span className="break-all">{t.email || t.username || '—'}</span>
-              <span>· {ageOf(t.created_at, s)}</span>
-              {t.priority === 1 && <span className="font-bold text-gold">{s.proBadge}</span>}
-              <span className="flex items-center gap-1">
-                <MessageSquare className="h-3 w-3" /> {t.message_count ?? 0}
-              </span>
-            </div>
-          </button>
-        ))}
-        {!loading && tickets.length === 0 && <div className="py-10 text-center text-text-muted">{s.ticketsEmpty}</div>}
-        {loading && tickets.length === 0 && <div className="py-10 text-center text-text-muted">{s.loading}</div>}
-      </div>
-
-      <div className="hidden lv-surface overflow-hidden md:block">
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[760px] border-collapse">
-            <thead>
-              <tr className="border-b border-border-subtle bg-surface-raised">
-                {[s.colTicket, s.colCustomer, s.colPriority, s.colAge, s.qState, s.colMsgs].map((h) => (
-                  <th key={h} className="px-4 py-3 text-start text-xs font-bold uppercase tracking-wider text-text-secondary">
-                    {h}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {tickets.map((t) => (
-                <tr key={t.id} onClick={() => openThread(t.id)} className="cursor-pointer border-b border-border-subtle transition-colors hover:bg-surface-raised">
-                  <td className="px-4 py-3">
-                    <div className="max-w-[260px] break-words text-sm font-bold text-text-primary">{t.subject}</div>
-                    <div className="font-mono text-[10px] text-text-muted">{t.id}</div>
-                  </td>
-                  <td className="px-4 py-3 text-xs text-text-secondary">{t.email || t.username || '—'}</td>
-                  <td className="px-4 py-3">
-                    {t.priority === 1 ? (
-                      <span className="rounded-full px-2 py-0.5 text-[10px] font-bold lv-chip [--chip:var(--color-gold)]">{s.proBadge}</span>
-                    ) : (
-                      <span className="text-xs text-text-muted">{s.ordinary}</span>
-                    )}
-                  </td>
-                  <td className="whitespace-nowrap px-4 py-3 text-sm font-black text-text-primary">{ageOf(t.created_at, s)}</td>
-                  <td className="px-4 py-3">
-                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${STATE_STYLES[t.state]}`}>{ticketStateLabel(s, t.state)}</span>
-                  </td>
-                  <td className="px-4 py-3 text-xs text-text-secondary">
-                    <span className="flex items-center gap-1">
-                      <MessageSquare className="h-3 w-3" /> {t.message_count ?? 0}
+      {tickets === null ? (
+        error ? null : (
+          <div className="lv-surface divide-y divide-border-subtle overflow-hidden" aria-busy="true" aria-label={s.loading}>
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="space-y-2 p-3">
+                <Skeleton className="h-3 w-full" />
+                <Skeleton className="h-3 w-24" />
+              </div>
+            ))}
+          </div>
+        )
+      ) : shown.length === 0 ? (
+        <div className="lv-surface py-10 text-center text-text-muted">{s.ticketsEmpty}</div>
+      ) : (
+        <ul
+          ref={listRef}
+          {...handlers}
+          aria-label={s.queueTitle}
+          className={`lv-surface divide-y divide-border-subtle ${wide ? 'min-h-0 overflow-y-auto overscroll-contain' : 'overflow-hidden'}`}
+          data-support-ticket-list
+        >
+          {shown.map((t) => {
+            const current = openId === t.id;
+            return (
+              <li key={t.id}>
+                <button
+                  type="button"
+                  onClick={() => setOpenId(t.id)}
+                  data-ticket-id={t.id}
+                  {...deskRowProps(t.id, current, t.id === stop)}
+                  className={`w-full p-3 text-start transition-colors hover:bg-surface-selected focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus ${
+                    current ? 'bg-surface-selected' : waits(t) ? 'bg-surface-raised' : ''
+                  }`}
+                >
+                  <span className="flex items-start justify-between gap-2">
+                    <span dir="auto" className={`min-w-0 break-words text-sm text-text-primary ${waits(t) ? 'font-bold' : ''}`}>
+                      {t.subject}
                     </span>
-                  </td>
-                </tr>
-              ))}
-              {!loading && tickets.length === 0 && (
-                <tr>
-                  <td colSpan={6} className="py-10 text-center text-text-muted">
-                    {s.ticketsEmpty}
-                  </td>
-                </tr>
-              )}
-              {loading && tickets.length === 0 && (
-                <tr>
-                  <td colSpan={6} className="py-10 text-center text-text-muted">
-                    {s.loading}
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+                    <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold ${STATE_STYLES[t.state]}`}>{ticketStateLabel(s, t.state)}</span>
+                  </span>
+                  <span className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-text-muted">
+                    <span className="min-w-0 truncate">{whoOf(t)}</span>
+                    <span>
+                      {s.colAge}: {ageOf(t.created_at, s)}
+                    </span>
+                    {t.priority === 1 && <span className="font-bold text-gold">{s.proBadge}</span>}
+                    <span className="flex items-center gap-1">
+                      <MessageSquare className="h-3 w-3" aria-hidden /> {t.message_count ?? 0}
+                    </span>
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </div>
+  );
+
+  return (
+    <DeskSplit
+      wide={wide}
+      openId={openId}
+      order={order}
+      onOpen={setOpenId}
+      onBack={back}
+      list={list}
+      thread={openId ? <TicketThread key={openId} id={openId} wide={wide} onBack={back} onChanged={onChanged} /> : null}
+      empty={cs.pickTicket}
+    />
   );
 }

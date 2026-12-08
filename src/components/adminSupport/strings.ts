@@ -4,11 +4,10 @@
  * `adminMemberships/strings.ts`, where its sentences have lived since it was a
  * membership tab; nothing is copied from there, so the two cannot drift.
  *
- * SORANI. Only short labels, and only where an existing Sorani string in this
- * product already says the same thing (the order chat's «نامە», the queue's
- * «تیکێت», the bell's «نەخوێندراوە»). Anything longer carries the ARABIC with
- * an OWNER marker — the rule the notification copy already follows — because a
- * generated Kurdish sentence is worse than an honest Arabic one.
+ * SORANI. Every line is Sorani, never a copy of the Arabic (DECISIONS row 183).
+ * The words follow the ones the product already uses (the order chat's «نامە»,
+ * the queue's «تیکێت», the bell's «نەخوێندراوە»); the ones added in row 390
+ * were written by Claude and are listed there for a native reader.
  */
 export interface ConsoleStrings {
   tabTickets: string;
@@ -31,6 +30,17 @@ export interface ConsoleStrings {
   back: string;
   openImage: string;
   refresh: string;
+  /** Above a queue whose order is held while somebody is choosing. */
+  newLines: (n: number) => string;
+  /** The keyboard, in one line. */
+  keysHint: string;
+  /** The second pane before a thread is chosen. */
+  pickThread: string;
+  pickTicket: string;
+  deletedLine: string;
+  draft: string;
+  typing: string;
+  reconnecting: string;
   /** «من المساعد»: what the support assistant handed over with a ticket (0209). */
   fromAssistant: string;
   hfPrinter: string;
@@ -66,6 +76,14 @@ export const CONSOLE_STRINGS: Record<'ar' | 'en' | 'ckb', ConsoleStrings> = {
     back: 'رجوع',
     openImage: 'فتح الصورة بالحجم الكامل',
     refresh: 'تحديث',
+    newLines: (n: number) => `رسائل جديدة (${n})`,
+    keysHint: '↑ ↓ للتنقل · Enter للفتح · Esc للرجوع · \u2066Alt+↓\u2069 للتالية',
+    pickThread: 'اختر محادثة من القائمة لقراءتها والرد عليها.',
+    pickTicket: 'اختر تذكرة من القائمة لقراءتها والرد عليها.',
+    deletedLine: 'حُذفت هذه الرسالة',
+    draft: 'مسودة',
+    typing: 'يكتب…',
+    reconnecting: 'جارٍ إعادة الاتصال…',
     fromAssistant: 'من المساعد',
     hfPrinter: 'الطابعة',
     hfOtherPrinter: 'طابعة أخرى',
@@ -97,6 +115,14 @@ export const CONSOLE_STRINGS: Record<'ar' | 'en' | 'ckb', ConsoleStrings> = {
     back: 'Back',
     openImage: 'Open the full-size image',
     refresh: 'Refresh',
+    newLines: (n: number) => `New messages (${n})`,
+    keysHint: '↑ ↓ to move · Enter to open · Esc to go back · Alt+↓ for the next',
+    pickThread: 'Choose a conversation from the list to read and answer it.',
+    pickTicket: 'Choose a ticket from the list to read and answer it.',
+    deletedLine: 'This message was deleted',
+    draft: 'Draft',
+    typing: 'Typing…',
+    reconnecting: 'Reconnecting…',
     fromAssistant: 'From the assistant',
     hfPrinter: 'Printer',
     hfOtherPrinter: 'Another printer',
@@ -110,24 +136,32 @@ export const CONSOLE_STRINGS: Record<'ar' | 'en' | 'ckb', ConsoleStrings> = {
   ckb: {
     tabTickets: 'تیکێتەکان',
     tabMessages: 'نامەکان',
-    tabComplaints: 'الشكاوى', // OWNER: Sorani by hand.
+    tabComplaints: 'سکاڵاکان',
     consoleLabel: 'پشتگیری',
-    waiting: 'بانتظار الرد', // OWNER: Sorani by hand.
-    messagesTitle: 'رسائل الزبائن على طلباتهم', // OWNER: Sorani by hand.
-    messagesHint: 'محادثات «محادثة حول هذا الطلب» — الأحدث غير المقروء أولًا.', // OWNER: Sorani by hand.
+    waiting: 'چاوەڕوانی وەڵام',
+    messagesTitle: 'نامەی کڕیاران دەربارەی داواکارییەکانیان',
+    messagesHint: 'گفتوگۆکانی «گفتوگۆ دەربارەی ئەم داواکارییە»: نەخوێندراوەی نوێ لە پێشەوەیە.',
     unreadOnly: 'نەخوێندراوە',
     allThreads: 'هەموو',
-    messagesEmpty: 'لا توجد رسائل من الزبائن بعد.', // OWNER: Sorani by hand.
+    messagesEmpty: 'هێشتا هیچ نامەیەک لە کڕیارانەوە نییە.',
     unreadBadge: (n: number) => `${n} نەخوێندراوە`,
     image: 'وێنە',
     video: 'ڤیدیۆ',
     audio: 'نامەی دەنگی',
-    file: 'ملف', // OWNER: Sorani by hand.
+    file: 'فایل',
     fromTeam: 'تیم',
     order: 'داواکاری',
     back: 'گەڕانەوە',
-    openImage: 'فتح الصورة بالحجم الكامل', // OWNER: Sorani by hand.
+    openImage: 'کردنەوەی وێنەکە بە قەبارەی تەواو',
     refresh: 'نوێکردنەوە',
+    newLines: (n: number) => `نامەی نوێ (${n})`,
+    keysHint: '↑ ↓ بۆ جووڵان · Enter بۆ کردنەوە · Esc بۆ گەڕانەوە · \u2066Alt+↓\u2069 بۆ دواتر',
+    pickThread: 'گفتوگۆیەک لە لیستەکە هەڵبژێرە بۆ خوێندنەوە و وەڵامدانەوە.',
+    pickTicket: 'تیکێتێک لە لیستەکە هەڵبژێرە بۆ خوێندنەوە و وەڵامدانەوە.',
+    deletedLine: 'ئەم نامەیە سڕایەوە',
+    draft: 'ڕەشنووس',
+    typing: 'دەنووسێت…',
+    reconnecting: 'دووبارە پەیوەست دەبێتەوە…',
     fromAssistant: 'لە یاریدەدەرەکەوە',
     hfPrinter: 'پرینتەر',
     hfOtherPrinter: 'پرینتەرێکی تر',

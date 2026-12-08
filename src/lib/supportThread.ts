@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 /**
  * THE THREAD ON SCREEN AND THE THREAD ON THE SERVER, KEPT AS ONE.
@@ -64,6 +64,19 @@ export function pollWhileVisible(run: () => void, ms: number): () => void {
   };
 }
 
+/** A reader this close to the end is following the conversation (row 390). */
+const FOLLOW_PX = 50;
+/** Past this the way back is offered, whether or not anything arrived. */
+const JUMP_PX = 300;
+
+export interface ThreadScroll {
+  /** Offer the way back to the newest line. */
+  away: boolean;
+  /** Lines that arrived below while the reader was further up. */
+  missed: number;
+  toEnd: () => void;
+}
+
 /**
  * THE NEWEST MESSAGE STAYS IN VIEW — including after its photograph loads.
  *
@@ -75,6 +88,9 @@ export function pollWhileVisible(run: () => void, ms: number): () => void {
  * finishes loading — but only while the reader is AT the bottom; somebody who
  * scrolled up to read an older message is not dragged down by a picture.
  *
+ * NOR BY A LINE THAT ARRIVES. Away from the end nothing moves: the arrivals
+ * are counted (`missed`) beside a way back (`away`, `toEnd`).
+ *
  * `scrollTop` on the list and never `scrollIntoView`, which walks every
  * scrollable ancestor and would move the page (or the admin panel) itself.
  * A new thread starts at its newest message, and so does the reader's own
@@ -85,16 +101,33 @@ export function useThreadScroll(
   openKey: string,
   messageCount: number,
   lastPending: boolean
-): void {
+): ThreadScroll {
   const stick = useRef(true);
-  useEffect(() => {
+  const count = useRef(messageCount);
+  const [away, setAway] = useState(false);
+  const [missed, setMissed] = useState(0);
+  const toEnd = useCallback(() => {
+    const el = listRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
     stick.current = true;
+    setAway(false);
+    setMissed(0);
+  }, [listRef]);
+  // First, and a layout effect like the last one: a new thread is pinned before it is measured.
+  useLayoutEffect(() => {
+    stick.current = true;
+    setAway(false);
+    setMissed(0);
   }, [openKey]);
   useEffect(() => {
     const el = listRef.current;
     if (!el) return;
     const onScroll = () => {
-      stick.current = el.scrollHeight - el.clientHeight - el.scrollTop < 80;
+      const left = el.scrollHeight - el.clientHeight - el.scrollTop;
+      stick.current = left < FOLLOW_PX;
+      setAway(left > JUMP_PX);
+      if (stick.current) setMissed(0);
     };
     const onMedia = () => {
       if (stick.current) el.scrollTop = el.scrollHeight;
@@ -103,18 +136,31 @@ export function useThreadScroll(
     // `load` and `loadedmetadata` do not bubble; the capture phase sees them.
     el.addEventListener('load', onMedia, true);
     el.addEventListener('loadedmetadata', onMedia, true);
+    // The box shrinks when the composer grows or the keyboard opens.
+    const size = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(onMedia);
+    size?.observe(el);
+    // And what is in it grows without a load: «not sent» with its buttons, an edited line.
+    if (el.firstElementChild) size?.observe(el.firstElementChild);
     return () => {
       el.removeEventListener('scroll', onScroll);
       el.removeEventListener('load', onMedia, true);
       el.removeEventListener('loadedmetadata', onMedia, true);
+      size?.disconnect();
     };
   }, [listRef, openKey]);
-  useEffect(() => {
+  // Before paint, so a new line is never seen below the edge first.
+  useLayoutEffect(() => {
+    const added = messageCount - count.current;
+    count.current = messageCount;
     const el = listRef.current;
     if (!el) return;
     if (stick.current || lastPending) {
       el.scrollTop = el.scrollHeight;
       stick.current = true;
+      setMissed(0);
+    } else if (added > 0) {
+      setMissed((n) => n + added);
     }
   }, [listRef, openKey, messageCount, lastPending]);
+  return { away: away || missed > 0, missed, toEnd };
 }
