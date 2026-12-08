@@ -296,6 +296,7 @@ function TicketThread({
               <div className="min-w-0 text-xs text-text-muted">
                 <span className="break-all">{ticket.email || ticket.username || ticket.user_id}</span>
                 {ticket.order_id && <span className="font-mono"> · {ticket.order_id}</span>}
+                <bdi className="block break-all font-mono" data-ticket-id-shown>{ticket.id}</bdi>
               </div>
               <select
                 className="lv-input w-auto min-h-9 px-2 py-1.5 text-xs disabled:opacity-50"
@@ -515,6 +516,7 @@ export default function TicketsDesk() {
                     <span className="flex items-center gap-1">
                       <MessageSquare className="h-3 w-3" aria-hidden /> {t.message_count ?? 0}
                     </span>
+                    <bdi className="break-all font-mono">{t.id}</bdi>
                   </span>
                 </button>
               </li>

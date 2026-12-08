@@ -134,11 +134,21 @@ const ThreadComposer = forwardRef<ComposerHandle, ThreadComposerProps>(function 
 
   // ---------------------------------------------------------------- files
 
+  const held = useRef(files);
+  held.current = files;
+  /** More were chosen than one send takes. */
+  const [full, setFull] = useState(false);
+
   const take = useCallback(
     (list: File[]) => {
-      const picked = list.filter(takes).map((file) => ({ file, url: media(file) ? URL.createObjectURL(file) : '', media: null }));
-      if (!picked.length) return false;
-      setFiles((prev) => [...prev, ...picked].slice(0, FILES_MAX));
+      const wanted = list.filter(takes);
+      if (!wanted.length) return false;
+      const room = Math.max(0, FILES_MAX - held.current.length);
+      setFull(wanted.length > room);
+      const picked = wanted.slice(0, room).map((file) => ({ file, url: media(file) ? URL.createObjectURL(file) : '', media: null }));
+      // Counted at once: two drops can come before the next draw.
+      held.current = [...held.current, ...picked];
+      setFiles((prev) => [...prev, ...picked]);
       for (const f of picked) {
         if (!f.file.type.startsWith('image/')) continue;
         // Its size, before it leaves: the bubble has its place before the picture loads.
@@ -156,8 +166,6 @@ const ThreadComposer = forwardRef<ComposerHandle, ThreadComposerProps>(function 
     el?.setSelectionRange(el.value.length, el.value.length);
   }, []);
   useImperativeHandle(handle, () => ({ add: (list) => void (take(list) && focus()), focus }), [take, focus]);
-  const held = useRef(files);
-  held.current = files;
   useEffect(() => () => held.current.forEach((f) => f.url && URL.revokeObjectURL(f.url)), []);
   const onPick = (e: React.ChangeEvent<HTMLInputElement>) => {
     const list = [...(e.target.files ?? [])];
@@ -205,6 +213,7 @@ const ThreadComposer = forwardRef<ComposerHandle, ThreadComposerProps>(function 
     // Each sent file gets its own address from the outbox; these were the tray's.
     files.forEach((f) => f.url && URL.revokeObjectURL(f.url));
     setFiles([]);
+    setFull(false);
     setDraft('');
     kept.current = { text: '', replyTo: null };
     keep();
@@ -261,6 +270,7 @@ const ThreadComposer = forwardRef<ComposerHandle, ThreadComposerProps>(function 
                   onClick={() => {
                     if (f.url) URL.revokeObjectURL(f.url);
                     setFiles((prev) => prev.filter((_, at) => at !== i));
+                    setFull(false);
                   }}
                   aria-label={`${loc('إزالة المرفق', 'Remove attachment', 'لابردنی هاوپێچ')}: ${f.file.name}`}
                   className="lv-button lv-button-secondary absolute -top-2 -end-2 min-h-7 w-7 rounded-full px-0"
@@ -270,6 +280,11 @@ const ThreadComposer = forwardRef<ComposerHandle, ThreadComposerProps>(function 
               </li>
             ))}
           </ul>
+        )}
+        {full && !editing && (
+          <p role="alert" className="mb-2 text-xs text-danger" data-composer-full>
+            {loc(`حتى ${FILES_MAX} ملفات في الرسالة الواحدة. لم يُضف الباقي.`, `Up to ${FILES_MAX} files in one message. The rest were not added.`, `تا ${FILES_MAX} فایل لە یەک نامەدا. ئەوانی تر زیاد نەکران.`)}
+          </p>
         )}
         {voiceError && (
           <p role="alert" className="mb-2 text-xs text-danger">
