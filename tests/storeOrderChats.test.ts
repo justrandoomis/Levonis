@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import { approveMerchants, freshDb, asD1, stubApp, post, get, json, all, count, row, type StubUser } from './fixtures/app';
 import { chatRoutes } from '../worker/routes/chats';
 import { fileRoutes } from '../worker/routes/uploads';
-import { mergeNewestPage, prependOlder } from '../src/lib/chatPaging';
+import { foldLines, mergeNewestPage } from '../src/lib/chatPaging';
 
 const BUYER: StubUser = { id: 'buyer', role: 'customer', email: 'buyer@x.co' };
 const SELLER: StubUser = { id: 'owner', role: 'merchant', email: 'owner@x.co' };
@@ -252,6 +252,6 @@ test('the chat screen keeps the history it paged back through when the poll brin
 
 test('an older page goes above, without repeating a row already shown', () => {
   const now = [msg('c', '3'), msg('d', '4')];
-  assert.deepEqual(prependOlder(now, [msg('a', '1'), msg('b', '2'), msg('c', '3')]).map((m) => m.id), ['a', 'b', 'c', 'd']);
-  assert.equal(prependOlder(now, [msg('c', '3')]), now);
+  assert.deepEqual(foldLines(now, [msg('a', '1'), msg('b', '2'), msg('c', '3')], false).map((m) => m.id), ['a', 'b', 'c', 'd']);
+  assert.equal(foldLines(now, [msg('c', '3')], false), now);
 });

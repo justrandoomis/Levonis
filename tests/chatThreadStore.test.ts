@@ -33,7 +33,9 @@ function rig(lines: ChatLine[], opts: { unread?: string | null; old?: boolean } 
         if (path.endsWith('/c')) return { chat: info };
         const q = new URL(path, 'http://x').searchParams;
         if (path.includes('/sync')) {
-          const rows = lines.filter((m) => m.created_at > q.get('after')! || m.edited);
+          const changed = (m: ChatLine) => (m as { changed?: string }).changed ?? '';
+          const rows = lines.filter((m) => m.created_at > q.get('after')! || changed(m) > q.get('after')! || m.edited);
+          if (rows.length > 100) return { messages: [], reset: true, cursor: at(3000) };
           return { messages: rows.map((m) => ({ ...m })), cursor: at(3000), read_state: { others_read_at: null }, typing: { typing: false, remainingMs: 0 } };
         }
         const rows = lines.filter((m) => !q.get('before') || m.id < q.get('before')!);
@@ -164,16 +166,99 @@ test('a server from before this round: no /sync, no unread_before, and the threa
   assert.deepEqual([ids(r.store), r.store.get().status], [[1, 2], 'ready']);
 });
 
-test('re-opened after a long scroll, it starts from the last lines and gives the rest back without asking', async () => {
+test('re-opened after a long scroll, it starts from the last lines and pages back again', async () => {
   const r = rig(range(1, 200).map((n) => line(n)));
   await r.store.open();
   for (let i = 0; i < 4; i++) await r.store.loadOlder();
   assert.equal(ids(r.store).length, 200);
   await r.store.open();
   assert.equal(ids(r.store).length, MAX_LINES);
-  const asked = r.calls.length;
-  for (let i = 0; i < 4; i++) await r.store.loadOlder();
-  assert.deepEqual([ids(r.store), r.calls.length], [range(1, 200), asked]);
+  while (r.store.get().hasOlder) await r.store.loadOlder();
+  assert.deepEqual(ids(r.store), range(1, 200));
+});
+
+/** What happens to a line while its thread is closed: the server's copy, and the moment it changed. */
+const unsent = (m: ChatLine, when: string) => Object.assign(m, { deleted: true, body: null, edited: false, changed: when });
+
+test('a line unsent while the thread was closed is not shown again, wherever in the thread it is', async () => {
+  for (const from of ['memory', 'storage'] as const) {
+    const server = range(1, 200).map((n) => line(n));
+    server[149].reply_to = { id: 'm0145', mine: false, kind: 'text', body: 't145', deleted: false };
+    const r = rig(server);
+    await r.store.open();
+    for (let i = 0; i < 4; i++) await r.store.loadOlder();
+    const kept = r.store.snapshot();
+    unsent(server[144], at(2500)); // among the sixty that are kept, before the newest forty
+    unsent(server[19], at(2500)); // far above them
+    const store = from === 'memory' ? r.store : new ThreadStore('c', r.api, kept);
+    await store.open();
+    const body = (n: number) => store.get().lines.find((m) => m.id === line(n).id)?.body;
+    assert.deepEqual([body(145), body(146)], [null, 't146'], `${from}: by /sync from where it was last true`);
+    assert.deepEqual(store.get().lines.find((m) => m.id === 'm0150')!.reply_to, { id: 'm0145', mine: false, kind: 'text', body: '', deleted: true });
+    while (store.get().hasOlder) await store.loadOlder();
+    assert.deepEqual([body(20), body(21)], [null, 't21'], `${from}: by its page`);
+    assert.deepEqual(ids(store), range(1, 200));
+  }
+});
+
+test('an older page replaces the lines it finds', async () => {
+  const server = range(1, 100).map((n) => line(n));
+  const r = rig(server);
+  await r.store.open();
+  await r.store.loadOlder();
+  const kept = { ...r.store.snapshot()!, cursor: at(2900) }; // a /sync from here would not mention it
+  unsent(server[44], at(2500));
+  const store = new ThreadStore('c', r.api, kept);
+  await store.open();
+  await store.loadOlder();
+  assert.equal(store.get().lines.find((m) => m.id === 'm0045')!.body, null);
+});
+
+test('more changed than /sync tells: the list restarts from the page, with no hole and in order', async () => {
+  const server = range(1, 60).map((n) => line(n));
+  const r = rig(server);
+  await r.store.open();
+  for (const n of range(61, 200)) server.push(line(n, false, { changed: at(2500) } as Partial<ChatLine>));
+  r.hold(true);
+  const sync = r.store.sync();
+  server.push(line(201));
+  r.store.onEvent({ type: 'message', chat_id: 'c', message_id: 'm0201', message: line(201), at: '' }, 'me');
+  r.hold(false);
+  await sync;
+  assert.deepEqual(ids(r.store), range(162, 201));
+  await r.store.loadOlder();
+  assert.deepEqual(ids(r.store), range(122, 201));
+});
+
+test('my own line that lands before the page is read does not hide what was missed', async () => {
+  const server = range(1, 60).map((n) => line(n));
+  const r = rig(server);
+  await r.store.open();
+  for (const n of range(61, 106)) server.push(line(n, n === 106));
+  r.hold(true);
+  const open = r.store.open();
+  r.store.apply(line(106, true));
+  r.hold(false);
+  await open;
+  assert.deepEqual(ids(r.store), range(67, 106));
+  await r.store.loadOlder();
+  assert.deepEqual(ids(r.store), range(27, 106));
+});
+
+test('unsent or edited live: every quote of the line follows, and comes back when my own change is refused', async () => {
+  const quote = (n: number, body: string) => ({ id: line(n).id, mine: n === 1, kind: 'text', body, deleted: false });
+  const r = rig([line(1, true), line(2, false, { reply_to: quote(1, 't1') }), line(3), line(4, true, { reply_to: quote(3, 't3') })]);
+  await r.store.open();
+  const quoted = (i: number) => r.store.get().lines[i].reply_to!;
+  r.store.onEvent({ type: 'change', chat_id: 'c', message_id: 'm0003', message: { ...line(3), body: 'corrected', edited: true }, at: '' }, 'me');
+  assert.equal(quoted(3).body, 'corrected');
+  r.store.onEvent({ type: 'change', chat_id: 'c', message_id: 'm0003', message: { ...line(3), body: null, deleted: true }, at: '' }, 'me');
+  assert.deepEqual([quoted(3).deleted, quoted(3).body], [true, '']);
+  r.fails.set('DELETE', refusal(409));
+  const mine = r.store.unsend('m0001');
+  assert.equal(quoted(1).deleted, true);
+  await assert.rejects(mine);
+  assert.deepEqual([quoted(1).deleted, quoted(1).body], [false, 't1']);
 });
 
 test('what a pointer-down asked for is what the opening shows', async () => {
@@ -217,7 +302,16 @@ test('twenty threads of sixty lines, per account; a sign-out leaves none, anothe
   adoptAssistOwner(null);
   assert.equal(readThread('u1', 'c24'), null);
   assert.equal(readDraft('u1', 'c1')?.text, 'half a');
+
   adoptAssistOwner('u2');
   assert.equal(readDraft('u1', 'c1'), null);
   assert.equal(g.localStorage.map.size, 0);
+});
+
+test('a kept draft remembers which line it answers, and nothing the line said', () => {
+  const g = globalThis as unknown as { localStorage: Store };
+  g.localStorage = new Store();
+  writeDraft('u1', 'c1', { text: 'yes', replyTo: { id: 'm1', mine: false, kind: 'text', body: 'secret', deleted: false } });
+  assert.equal(readDraft('u1', 'c1')?.replyTo?.id, 'm1');
+  assert.ok(![...g.localStorage.map.values()].join().includes('secret'));
 });

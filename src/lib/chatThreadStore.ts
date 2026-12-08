@@ -16,10 +16,10 @@
  */
 import type { ChatLiveEvent } from '../../packages/contracts/src/chatLive';
 import type { ChatThreadInfo } from './chatCards';
-import { foldLines, mergeNewestPage, prependOlder } from './chatPaging';
+import { before, foldLines, mergeNewestPage } from './chatPaging';
 import type { CachedThread } from './chatCache';
 import { MAX_LINES } from './chatCache';
-import type { ChatLine, DividerAt, LineReaction } from './chatThread';
+import { trueQuotes, type ChatLine, type DividerAt, type LineReaction } from './chatThread';
 
 /** Lines per page; the screen asks for the next older one long before its top is reached. */
 export const PAGE_LINES = 40;
@@ -95,10 +95,12 @@ export class ThreadStore {
   private state: ThreadState;
   private watchers = new Set<() => void>();
   private olderCursor: string | null = null;
-  /** Loaded before, not drawn now: a thread re-opened after a long scroll starts from its last lines again. */
-  private parked: ChatLine[] = [];
   private pagedBack = false;
   private cursor = '';
+  /** The lines from before the newest page have not been asked about since `cursor`. */
+  private behind = false;
+  /** Too much changed to be told line by line: the next page is the whole list. */
+  private restart = false;
   private step = 0;
   private touched = new Map<string, number>();
   private head: Promise<void> | null = null;
@@ -122,6 +124,7 @@ export class ThreadStore {
     this.state = cached
       ? { ...FIRST, status: 'ready', lines: cached.lines, info: cached.info, othersReadAt: cached.othersReadAt, readOnly: cached.readOnly }
       : FIRST;
+    this.cursor = cached?.cursor ?? '';
   }
 
   get = (): ThreadState => this.state;
@@ -150,25 +153,38 @@ export class ThreadStore {
    * The screen opened the thread. The lines it left are drawn at once; the
    * divider and «what is new» are decided again by this opening's answer.
    */
-  open(): Promise<void> {
-    if (this.state.lines.length > MAX_LINES) {
-      this.parked = [...this.parked, ...this.state.lines.slice(0, -MAX_LINES)];
-      this.set({ lines: this.state.lines.slice(-MAX_LINES), hasOlder: true });
-    }
+  async open(): Promise<void> {
     // A read asked for on pointer-down is still on its way, or has only just landed: this opening takes it.
     const taken = this.ahead && (!!this.head || (this.state.fresh && Date.now() - this.headAt < AHEAD_MS));
     this.ahead = false;
-    if (!taken) this.set({ divider: null, fresh: false, status: this.state.lines.length ? 'ready' : 'loading' });
+    if (!taken) this.renew();
     if (!this.state.info) void this.loadInfo();
     if (taken && !this.head) return this.sync();
-    return this.loadHead();
+    await this.loadHead();
+    if (this.behind) await this.sync();
+  }
+
+  /**
+   * Nothing was heard of the thread while it was closed, so what is kept of it
+   * is the last lines only, and everything before the newest page is asked for
+   * again: by `/sync` from where the last answer stood, and page by page.
+   */
+  private renew(): void {
+    const { lines, hasOlder } = this.state;
+    const cut = lines.length > MAX_LINES;
+    this.olderCursor = null;
+    this.pagedBack = false;
+    this.set({
+      lines: cut ? lines.slice(-MAX_LINES) : lines, hasOlder: cut || hasOlder,
+      divider: null, fresh: false, status: lines.length ? 'ready' : 'loading',
+    });
   }
 
   /** Ahead of the opening (pointer-down in the list, or a quiet moment). Never marks anything read. */
   prefetch(): void {
     if (this.watched || this.head || (this.ahead && Date.now() - this.headAt < AHEAD_MS)) return;
     this.ahead = true;
-    this.set({ divider: null, fresh: false });
+    this.renew();
     this.loadHead().catch(() => {});
     if (!this.state.info) void this.loadInfo();
   }
@@ -204,22 +220,22 @@ export class ThreadStore {
     const page = this.unstale(data.messages ?? [], started);
     const first = !this.state.fresh;
     const known = this.state.lines;
-    const merged = mergeNewestPage(known, page, !!data.older_cursor);
+    const merged = mergeNewestPage(known, page, !!data.older_cursor, this.restart || (first && !this.cursor) ? null : this.cursor || undefined);
+    this.restart = false;
     if (!this.pagedBack || merged.reset) {
       this.olderCursor = data.older_cursor ?? null;
-      if (merged.reset) {
-        this.pagedBack = false;
-        this.parked = [];
-      }
+      if (merged.reset) this.pagedBack = false;
     }
     this.headAt = Date.now();
-    this.cursor = data.cursor ?? this.cursor;
+    // The page says nothing of the lines before it: while there are any, the next /sync starts where they were last true.
+    this.behind = !!this.cursor && !!data.cursor && !!page.length && before(merged.messages[0], page[0]);
+    if (!this.behind) this.cursor = data.cursor ?? this.cursor;
     const unread = data.unread_before;
     this.set({
       status: 'ready',
       fresh: true,
-      lines: merged.messages,
-      hasOlder: this.parked.length > 0 || !!this.olderCursor,
+      lines: trueQuotes(merged.messages, page),
+      hasOlder: !!this.olderCursor,
       readOnly: !!data.read_only,
       othersReadAt: later(this.state.othersReadAt, data.read_state?.others_read_at),
       ...(first
@@ -240,21 +256,17 @@ export class ThreadStore {
 
   async loadOlder(): Promise<void> {
     if (this.state.loadingOlder) return;
-    if (this.parked.length) {
-      const back = this.parked.slice(-PAGE_LINES);
-      this.parked = this.parked.slice(0, -PAGE_LINES);
-      this.set({ lines: prependOlder(this.state.lines, back), hasOlder: this.parked.length > 0 || !!this.olderCursor });
-      return;
-    }
     const from = this.olderCursor;
     if (!from) return;
+    const started = this.step;
     this.set({ loadingOlder: true, olderFailed: false });
     try {
       const data = await this.api.get<HeadAnswer>(this.path(`/messages?peek=1&limit=${PAGE_LINES}&before=${encodeURIComponent(from)}`));
       if (this.olderCursor !== from) return; // the list restarted meanwhile
       this.pagedBack = true;
       this.olderCursor = data.older_cursor ?? null;
-      this.set({ lines: prependOlder(this.state.lines, data.messages ?? []), hasOlder: !!this.olderCursor });
+      const page = this.unstale(data.messages ?? [], started);
+      this.set({ lines: trueQuotes(foldLines(this.state.lines, page, false), page), hasOlder: !!this.olderCursor });
     } catch {
       this.set({ olderFailed: true });
     } finally {
@@ -300,7 +312,11 @@ export class ThreadStore {
       if (s === 401) this.set({ status: 'signedOut' });
       throw e;
     }
-    if (data.reset) return this.loadHead();
+    if (data.reset) {
+      this.restart = true;
+      return this.loadHead();
+    }
+    this.behind = false;
     this.cursor = data.cursor || this.cursor;
     this.fold(this.unstale(data.messages ?? [], started), { othersReadAt: later(this.state.othersReadAt, data.read_state?.others_read_at) });
     if (data.typing) this.onTyping?.(data.typing.typing === true, data.typing.remainingMs);
@@ -331,7 +347,7 @@ export class ThreadStore {
   /** The answer to my own send, edit or reaction. */
   apply(line: ChatLine): void {
     this.touch(line.id);
-    this.set({ lines: foldLines(this.state.lines, [line], this.state.hasOlder) });
+    this.set({ lines: trueQuotes(foldLines(this.state.lines, [line], this.state.hasOlder), [line]) });
   }
 
   private touch(id: string): void {
@@ -346,7 +362,7 @@ export class ThreadStore {
 
   private fold(lines: ChatLine[], more: Partial<ThreadState> = {}): void {
     const known = this.state.lines;
-    const next = foldLines(known, lines, this.state.hasOlder);
+    const next = trueQuotes(foldLines(known, lines, this.state.hasOlder), lines);
     this.set({ ...more, lines: next });
     this.arrived(known, next);
   }
@@ -395,7 +411,9 @@ export class ThreadStore {
       if (r.message) this.apply(r.message);
     } catch (e) {
       // Back to what it was, unless something newer has been said about the line meanwhile.
-      if (this.state.lines.find((m) => m.id === id) === shown) this.apply(was);
+      const now = this.state.lines.find((m) => m.id === id);
+      const said = (m?: ChatLine) => JSON.stringify({ ...m, reply_to: null });
+      if (said(now) === said(shown)) this.apply(was);
       throw e;
     }
   }
@@ -416,7 +434,7 @@ export class ThreadStore {
 
   snapshot(): CachedThread | null {
     const s = this.state;
-    return s.status === 'ready' && s.fresh ? { lines: s.lines.slice(-MAX_LINES), info: s.info, othersReadAt: s.othersReadAt, readOnly: s.readOnly } : null;
+    return s.status === 'ready' && s.fresh ? { lines: s.lines.slice(-MAX_LINES), info: s.info, othersReadAt: s.othersReadAt, readOnly: s.readOnly, cursor: this.cursor } : null;
   }
 }
 

@@ -14,7 +14,9 @@
  *     a line that came over the socket while the page was being read survives;
  *   • the one exception is a GAP: more arrived than a page holds, so the list
  *     and the page do not touch. Keeping both would hide the hole between
- *     them; the list restarts from the page (`reset: true`);
+ *     them; the list restarts from the page (`reset: true`). They touch when
+ *     the list has the page's OLDEST line: any other line they share may have
+ *     come by itself over the socket, with the hole before it;
  *   • an untouched line keeps its object, and an untouched list its array, so
  *     a quiet answer re-renders nothing.
  */
@@ -69,24 +71,23 @@ export function foldLines<T extends PagedMessage>(current: T[], incoming: T[], h
   return all;
 }
 
+/**
+ * `wholeTo`: up to this moment the list is known to have no hole (the cursor of
+ * the last answer). Null: nothing from before the page can be vouched for.
+ */
 export function mergeNewestPage<T extends PagedMessage>(
   current: T[],
   page: T[],
-  hasOlder: boolean
+  hasOlder: boolean,
+  wholeTo?: string | null
 ): { messages: T[]; reset: boolean } {
-  if (hasOlder && page.length && current.length) {
-    const ids = new Set(page.map((m) => m.id));
-    if (!current.some((m) => ids.has(m.id)) && before(current[0], page[0])) {
+  if (hasOlder && page.length && current.length && before(current[0], page[0])) {
+    const meets = wholeTo !== null && (wholeTo === undefined || page[0].created_at <= wholeTo) && current.some((m) => m.id === page[0].id);
+    if (!meets) {
       const last = page[page.length - 1];
       const newer = current.filter((m) => before(last, m));
       return { messages: newer.length ? [...page, ...newer] : page, reset: true };
     }
   }
   return { messages: foldLines(current, page, false), reset: false };
-}
-
-export function prependOlder<T extends PagedMessage>(current: T[], older: T[]): T[] {
-  const have = new Set(current.map((m) => m.id));
-  const fresh = older.filter((m) => !have.has(m.id));
-  return fresh.length ? [...fresh, ...current] : current;
 }

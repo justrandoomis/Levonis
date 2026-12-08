@@ -7,6 +7,7 @@
 import type { ChatCard } from './chatCards';
 import type { ChatLink } from '../components/community/links/api';
 import { CKB_MONTHS } from '../components/orders/format';
+import { wordless } from './chatCache';
 
 export interface ReplyPreview {
   id: string;
@@ -131,6 +132,46 @@ export function newestEvents(lines: ChatLine[]): Set<string> {
     out.add(m.id);
   }
   return out;
+}
+
+const FILES = new Set(['image', 'video', 'audio', 'file']);
+/** A line as another line quotes it: the server's own rule (worker/lib/chatMessages.ts `quoteOf`). */
+export const quoteOf = (m: ChatLine): ReplyPreview => ({
+  id: m.id,
+  sender_id: m.sender_id,
+  mine: m.mine,
+  kind: m.deleted ? 'text' : m.kind,
+  body: m.deleted || FILES.has(m.kind) ? '' : [...(m.body ?? '')].slice(0, 140).join(''),
+  deleted: !!m.deleted,
+});
+function requote(q: ReplyPreview, m: ChatLine): ReplyPreview {
+  const { kind, body, deleted } = quoteOf(m);
+  return q.kind === kind && q.body === body && q.deleted === deleted ? q : { ...q, kind, body, deleted };
+}
+
+/**
+ * A QUOTE SAYS WHAT ITS LINE SAYS NOW. The server sends the line that was
+ * edited or unsent, never the lines that quote it, and «deleted for everyone»
+ * must hold in the quotes too. `said` is what an answer brought, for a quoted
+ * line that is not in the list.
+ */
+export function trueQuotes(lines: ChatLine[], said: ChatLine[] = []): ChatLine[] {
+  if (!lines.some((m) => m.reply_to)) return lines;
+  const byId = new Map([...said, ...lines].map((m) => [m.id, m] as const));
+  let next: ChatLine[] | null = null;
+  lines.forEach((m, i) => {
+    const target = m.reply_to && byId.get(m.reply_to.id);
+    if (!target) return;
+    const q = requote(m.reply_to!, target);
+    if (q !== m.reply_to) (next ??= lines.slice())[i] = { ...m, reply_to: q };
+  });
+  return next ?? lines;
+}
+
+/** The quote of an answer that is not sent yet. No news comes of a line that is not loaded, so its words are not shown. */
+export function quoteNow(q: ReplyPreview, lines: ChatLine[]): ReplyPreview {
+  const target = lines.find((m) => m.id === q.id);
+  return target ? requote(q, target) : wordless(q);
 }
 
 /**

@@ -185,3 +185,20 @@ test('the waits are 1, 2, 4, 8, 16, 30 s, spread; what may be tried again', () =
   assert.deepEqual([0, 408, 429, 500, 503, 400, 401, 403, 404, 409, 413].map((s) => retryPolicy(err(s))), ['forever', 'some', 'some', 'some', 'some', 'never', 'never', 'never', 'never', 'never', 'never']);
   assert.equal(retryPolicy(new TypeError('decode')), 'never');
 });
+
+test('one broken entry does not keep the others from coming back', () => {
+  const storage = new Store();
+  storage.setItem(`${OUT_PREFIX}u.bad`, '{');
+  storage.setItem(`${OUT_PREFIX}u.good`, JSON.stringify({ chatId: 'c', body: 'hi', replyTo: null, createdAt: new Date().toISOString() }));
+  assert.deepEqual(rig([], storage).box.of('c').map((e) => e.clientId), ['good']);
+});
+
+test('a waiting line quotes as the thread is now, and its stored copy has none of the quoted words', async () => {
+  const r = rig();
+  r.hold(new Promise(() => {}));
+  r.box.text('c', 'a', 'yes', { id: 'm1', mine: false, kind: 'text', body: 'secret', deleted: false });
+  await tick();
+  assert.ok(![...r.storage.map.values()].join().includes('secret'));
+  r.box.requote('c', (q) => ({ ...q, body: '', deleted: true }));
+  assert.deepEqual([r.box.of('c')[0].replyTo?.deleted, r.box.of('c')[0].replyTo?.id], [true, 'm1']);
+});

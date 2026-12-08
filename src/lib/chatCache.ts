@@ -28,6 +28,8 @@ export interface CachedThread {
   info: ChatThreadInfo | null;
   othersReadAt: string | null;
   readOnly: boolean;
+  /** How far these lines are true: what changed after it is asked for when the thread is opened again. */
+  cursor?: string;
 }
 
 const read = <T>(kind: 'sessionStorage' | 'localStorage', key: string): T | null => {
@@ -81,6 +83,9 @@ export interface Draft {
   replyTo: ReplyPreview | null;
 }
 
+/** How the quote of an answer that is not sent yet is kept on the device: which line, not what it said. The line may be unsent before the answer leaves. */
+export const wordless = (q: ReplyPreview): ReplyPreview => (q.body ? { ...q, body: '' } : q);
+
 const draftKey = (uid: string, chatId: string) => `${DRAFT_PREFIX}${uid}.${chatId}`;
 
 export function readDraft(uid: string, chatId: string): Draft | null {
@@ -90,7 +95,7 @@ export function readDraft(uid: string, chatId: string): Draft | null {
 
 /** An empty box with nothing quoted is no draft. */
 export function writeDraft(uid: string, chatId: string, draft: Draft | null): void {
-  write('localStorage', draftKey(uid, chatId), draft && (draft.text.trim() || draft.replyTo) ? draft : null);
+  write('localStorage', draftKey(uid, chatId), draft && (draft.text.trim() || draft.replyTo) ? { ...draft, replyTo: draft.replyTo && wordless(draft.replyTo) } : null);
 }
 
 /** Every draft of the account, for the list: chat id → text. */

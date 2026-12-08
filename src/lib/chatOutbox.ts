@@ -31,6 +31,7 @@
  * Everything outside (the request, the upload, storage, time) is passed in, so
  * the rules are tested without a browser: tests/chatOutbox.test.ts.
  */
+import { wordless } from './chatCache';
 import type { ChatLine, ReplyPreview } from './chatThread';
 
 export type OutKind = 'text' | 'image' | 'video' | 'audio' | 'file';
@@ -167,11 +168,18 @@ export class Outbox {
     if (!storage) return;
     const prefix = `${OUT_PREFIX}${uid}.`;
     const found: OutEntry[] = [];
+    const read = (key: string): Partial<OutEntry> | null => {
+      try {
+        return JSON.parse(storage.getItem(key) ?? 'null') as Partial<OutEntry> | null;
+      } catch {
+        return null; // one broken entry is no reason to lose the others
+      }
+    };
     try {
       for (let i = 0; i < storage.length; i++) {
         const key = storage.key(i);
         if (!key?.startsWith(prefix)) continue;
-        const e = JSON.parse(storage.getItem(key) ?? 'null') as Partial<OutEntry> | null;
+        const e = read(key);
         if (!e || typeof e.chatId !== 'string' || typeof e.body !== 'string' || typeof e.createdAt !== 'string') continue;
         const stale = !(this.now() - Date.parse(e.createdAt) < STALE_MS);
         found.push({
@@ -180,7 +188,7 @@ export class Outbox {
         });
       }
     } catch {
-      /* storage refused or a broken entry: what was read is kept */
+      /* storage refused: what was read is kept */
     }
     this.entries = found.sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
   }
@@ -190,7 +198,7 @@ export class Outbox {
     try {
       this.deps.storage()?.setItem(
         this.keyOf(e.clientId),
-        JSON.stringify({ chatId: e.chatId, body: e.body, replyTo: e.replyTo, createdAt: e.createdAt, state: e.state === 'failed' ? 'failed' : 'queued' })
+        JSON.stringify({ chatId: e.chatId, body: e.body, replyTo: e.replyTo && wordless(e.replyTo), createdAt: e.createdAt, state: e.state === 'failed' ? 'failed' : 'queued' })
       );
     } catch {
       /* storage full or refused: the line still goes, it just does not survive a reload */
@@ -271,6 +279,14 @@ export class Outbox {
     for (const e of done) for (const fn of [...this.sentListeners]) fn(chatId, lines.find((l) => l.client_id === e.clientId)!, e);
     this.changed(chatId);
     this.pump(chatId);
+  }
+
+  /** The conversation's lines changed: what waits here quotes them as they are now. */
+  requote(chatId: string, now: (q: ReplyPreview) => ReplyPreview): void {
+    for (const e of this.of(chatId)) {
+      const replyTo = e.replyTo && now(e.replyTo);
+      if (replyTo !== e.replyTo) this.patch(e, { replyTo });
+    }
   }
 
   /** The way to the server is open again: what waits for its turn goes now. */

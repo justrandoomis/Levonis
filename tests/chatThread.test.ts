@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { emojiOnly, parseText, safeHref } from '../src/lib/chatText';
 import { foldLines, mergeNewestPage } from '../src/lib/chatPaging';
-import { buildRows, clockText, dayText, firstUnread, listTime, markBlocks, newestEvents, newestSeen, unseenCount, type ChatLine, type Row } from '../src/lib/chatThread';
+import { buildRows, clockText, dayText, firstUnread, listTime, markBlocks, newestEvents, quoteNow, quoteOf, trueQuotes, newestSeen, unseenCount, type ChatLine, type Row } from '../src/lib/chatThread';
 
 const kinds = (s: string) => parseText(s).filter((p) => p.t !== 'text');
 
@@ -113,6 +113,35 @@ test('an answer without the sender name keeps the one on screen', () => {
 test('after a gap the list restarts from the page and keeps what came live after it', () => {
   const r = mergeNewestPage([line('a', 0), line('z', 99)], [line('x', 50), line('y', 51)], true);
   assert.deepEqual([r.reset, r.messages.map((m) => m.id)], [true, ['x', 'y', 'z']]);
+});
+
+test('one line that came by itself does not bridge a hole: the list and the page meet at the page\'s oldest line', () => {
+  const known = [line('a', 0), line('b', 1), line('z', 60)];
+  const page = [line('x', 50), line('y', 51), line('z', 60)];
+  const r = mergeNewestPage(known, page, true);
+  assert.deepEqual([r.reset, r.messages.map((m) => m.id)], [true, ['x', 'y', 'z']]);
+  // Its oldest line is here, but came over the socket after the last moment the list was known to be whole.
+  assert.equal(mergeNewestPage([line('a', 0), line('x', 50)], page, true, line('b', 1).created_at).reset, true);
+  assert.equal(mergeNewestPage([line('a', 0), line('x', 50)], page, true, line('x', 50).created_at).reset, false);
+});
+
+// ------------------------------------------------------------ quotes
+
+test('a quote says what its line says now, whether the line is loaded or only came by', () => {
+  const said = line('a', 0);
+  const answer = line('b', 1, true, { reply_to: quoteOf({ ...said, body: 'secret' }) });
+  const gone = { ...said, body: null, deleted: true };
+  for (const lines of [trueQuotes([gone, answer]), trueQuotes([answer], [gone])]) {
+    const q = lines[lines.length - 1].reply_to!;
+    assert.deepEqual([q.deleted, q.body, q.id], [true, '', 'a']);
+  }
+  const edited = trueQuotes([{ ...said, body: 'x'.repeat(139) + '👍👍', edited: true }, answer]);
+  assert.equal(edited[1].reply_to!.body, 'x'.repeat(139) + '👍', 'cut by character, as the server does');
+  assert.equal(trueQuotes(edited), edited, 'nothing to correct is nothing to draw');
+  assert.equal(quoteOf(line('p', 2, false, { kind: 'image', body: 'a caption' })).body, '');
+  // An answer not sent yet: the words only while the line is loaded.
+  assert.equal(quoteNow(answer.reply_to!, [gone]).deleted, true);
+  assert.equal(quoteNow(answer.reply_to!, []).body, '');
 });
 
 // ------------------------------------------------------------ times
