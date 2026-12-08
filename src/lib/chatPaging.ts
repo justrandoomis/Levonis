@@ -1,35 +1,72 @@
 /**
- * A CONVERSATION READ IN PAGES, NEWEST FIRST — the two rules the chat screen
- * needs to keep what is on screen and what the server returns as one list.
+ * A CONVERSATION READ IN PAGES, NEWEST FIRST: how what is on screen and what
+ * the server says become one list (DECISIONS row 390).
  *
- * `GET /api/chats/:id/messages` answers the NEWEST page of a thread (oldest →
- * newest within it) with an `older_cursor` when more exists, and pages back
- * with `?before=` (worker/routes/chats.ts). It used to answer the OLDEST 500,
- * so a long thread never showed its latest messages at all (audit 04 B5).
+ * Lines reach the screen by four roads: the newest page (`/messages`), an
+ * older page (`?before=`), what changed since a cursor (`/sync`), and the live
+ * socket. They overlap and they race, so every road ends in the same rules:
  *
- *   • `mergeNewestPage` folds the 5-second poll's newest page into what the
- *     reader already has. Older pages they scrolled back through are KEPT —
- *     the poll must not throw away history they are reading — unless the new
- *     page no longer touches them (more arrived between two polls than one
- *     page holds), in which case keeping them would show a silent gap, and
- *     the list restarts from the newest page with `reset: true`.
- *   • `prependOlder` puts an older page above, dropping any row already shown.
- *
- * Both return the SAME array when nothing changed, so a quiet poll does not
- * re-render the thread.
+ *   • a line is its `id`; the newer copy replaces the older one in place, so
+ *     an edit, a reaction or a card's new state shows without a re-read;
+ *   • order is the server's own (created_at, id);
+ *   • a line the server has stored never disappears: an unsent one stays as
+ *     «deleted». So a page is folded INTO the list and never replaces it, and
+ *     a line that came over the socket while the page was being read survives;
+ *   • the one exception is a GAP: more arrived than a page holds, so the list
+ *     and the page do not touch. Keeping both would hide the hole between
+ *     them; the list restarts from the page (`reset: true`);
+ *   • an untouched line keeps its object, and an untouched list its array, so
+ *     a quiet answer re-renders nothing.
  */
 export interface PagedMessage {
   id: string;
   created_at: string;
+  client_id?: string | null;
 }
 
-/** Order by (created_at, id) — the server's keyset order. */
-function before(a: PagedMessage, b: PagedMessage): boolean {
+/** Order by (created_at, id), the server's keyset order. */
+export function before(a: PagedMessage, b: PagedMessage): boolean {
   return a.created_at < b.created_at || (a.created_at === b.created_at && a.id < b.id);
 }
 
-function sameList<T extends PagedMessage>(a: T[], b: T[]): boolean {
-  return a.length === b.length && a.every((m, i) => m.id === b[i].id);
+const same = (a: unknown, b: unknown): boolean => a === b || JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * Puts `incoming` into `current`. With `hasOlder`, a line from before the
+ * oldest one on screen is left out: it belongs to a page not loaded yet (a
+ * reaction on a year-old line comes through `/sync` too), and showing it alone
+ * would hide everything between.
+ */
+export function foldLines<T extends PagedMessage>(current: T[], incoming: T[], hasOlder: boolean): T[] {
+  if (!incoming.length) return current;
+  const at = new Map(current.map((m, i) => [m.id, i] as const));
+  let next: T[] | null = null;
+  const fresh: T[] = [];
+  for (const m of incoming) {
+    const i = at.get(m.id);
+    if (i === undefined) {
+      if (hasOlder && current.length && before(m, current[0])) continue;
+      at.set(m.id, -1);
+      fresh.push(m);
+      continue;
+    }
+    if (i < 0) continue;
+    const have = (next ?? current)[i];
+    // The sender's own name for the line is also its place on the screen: an answer without it does not take it away.
+    const line = have.client_id && !m.client_id ? { ...m, client_id: have.client_id } : m;
+    if (same(have, line)) continue;
+    next ??= current.slice();
+    next[i] = line;
+  }
+  if (!fresh.length) return next ?? current;
+  const all = [...(next ?? current), ...fresh];
+  for (let i = Math.max(1, current.length); i < all.length; i++) {
+    if (before(all[i], all[i - 1])) {
+      all.sort((a, b) => (before(a, b) ? -1 : before(b, a) ? 1 : 0));
+      break;
+    }
+  }
+  return all;
 }
 
 export function mergeNewestPage<T extends PagedMessage>(
@@ -37,19 +74,15 @@ export function mergeNewestPage<T extends PagedMessage>(
   page: T[],
   hasOlder: boolean
 ): { messages: T[]; reset: boolean } {
-  if (!hasOlder || !page.length) {
-    // The page IS the whole thread (or the thread is empty).
-    return { messages: sameList(current, page) ? current : page, reset: false };
+  if (hasOlder && page.length && current.length) {
+    const ids = new Set(page.map((m) => m.id));
+    if (!current.some((m) => ids.has(m.id)) && before(current[0], page[0])) {
+      const last = page[page.length - 1];
+      const newer = current.filter((m) => before(last, m));
+      return { messages: newer.length ? [...page, ...newer] : page, reset: true };
+    }
   }
-  const first = page[0];
-  const pageIds = new Set(page.map((m) => m.id));
-  const kept = current.filter((m) => !pageIds.has(m.id) && before(m, first));
-  // A gap: the reader's newest row is older than the page and not in it —
-  // more messages arrived than one page holds. Restart from the newest page.
-  const touches = current.some((m) => pageIds.has(m.id)) || current.length === 0;
-  if (!touches && kept.length) return { messages: page, reset: true };
-  const next = [...kept, ...page];
-  return { messages: sameList(current, next) ? current : next, reset: false };
+  return { messages: foldLines(current, page, false), reset: false };
 }
 
 export function prependOlder<T extends PagedMessage>(current: T[], older: T[]): T[] {

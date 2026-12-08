@@ -32,6 +32,30 @@ export function clearAssistSession(): void {
 }
 
 /**
+ * THE CHAT SCREENS' COPIES FOLLOW THE SAME RULE (src/lib/chatCache.ts and
+ * chatOutbox.ts, every key with its account's id). The tab's cached threads of
+ * anyone but the account now signed in go at once, so a sign-out leaves none.
+ * Unsent words (drafts, lines on their way) are kept while nobody is signed
+ * in, because a session that merely expired must not cost the customer what
+ * they wrote, and go when a different account signs in on the device.
+ */
+function dropOthersChat(next: string): void {
+  const sweep = (store: Storage, prefix: RegExp) => {
+    for (let i = store.length - 1; i >= 0; i--) {
+      const key = store.key(i) ?? '';
+      const rest = key.replace(prefix, '');
+      if (rest !== key && !(next && rest.startsWith(`${next}.`))) store.removeItem(key);
+    }
+  };
+  try {
+    sweep(sessionStorage, /^levonis\.chat\.v1\./);
+    if (next) sweep(localStorage, /^levonis\.chat\.(?:out|draft)\./);
+  } catch {
+    // Storage refused: nothing was kept for anyone.
+  }
+}
+
+/**
  * A SIGNED-IN CONVERSATION NEVER PASSES TO ANOTHER IDENTITY.
  *
  * Signing out navigates inside the app, without a reload, and the storage of
@@ -47,6 +71,7 @@ export function clearAssistSession(): void {
  */
 export function adoptAssistOwner(userId: string | null): void {
   const next = userId ?? '';
+  dropOthersChat(next);
   let stored: string | null = null;
   let held = false;
   try {

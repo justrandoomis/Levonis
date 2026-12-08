@@ -244,8 +244,10 @@ test('the chat screen keeps the history it paged back through when the poll brin
   // More arrived than a page holds: keeping the old rows would hide a gap.
   const gap = mergeNewestPage(poll.messages, [msg('x', '8'), msg('y', '9')], true);
   assert.deepEqual(gap, { messages: [msg('x', '8'), msg('y', '9')], reset: true });
-  // A short thread IS its only page.
-  assert.deepEqual(mergeNewestPage(onScreen, [msg('a', '1')], false).messages, [msg('a', '1')]);
+  // A short thread's only page is the whole thread, and a line that came over the live socket while the
+  // page was being read stays: a stored line never disappears (an unsent one stays as «deleted»; row 390).
+  assert.deepEqual(mergeNewestPage([], [msg('a', '1')], false).messages, [msg('a', '1')]);
+  assert.deepEqual(mergeNewestPage([msg('a', '1'), msg('b', '2')], [msg('a', '1')], false).messages, [msg('a', '1'), msg('b', '2')]);
 });
 
 test('an older page goes above, without repeating a row already shown', () => {
