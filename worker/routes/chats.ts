@@ -1266,10 +1266,15 @@ async function writeLine(c: Context<AppContext>, chatId: string, door: ThreadDoo
   const createdAt = new Date().toISOString();
   const { card = null, reply = null, clientId } = line;
   const base = { id, chatId, senderId: user.id, kind: line.kind, body: line.body, fileKey: line.fileKey, createdAt };
+  // Written out in the order of `PlainColumns`: a spread put a picture's size before `client_id`, so a database
+  // without 0260 dropped the client id first and a retried picture was stored twice.
   const columns: PlainColumns = {
-    attachment_kind: null, card_snapshot: null, ...line.columns, client_id: clientId,
+    attachment_kind: line.columns?.attachment_kind ?? null,
+    card_snapshot: line.columns?.card_snapshot ?? null,
+    client_id: clientId,
     reply_to_id: reply ? String(reply.id) : null,
-    media_w: line.columns?.media_w ?? null, media_h: line.columns?.media_h ?? null,
+    media_w: line.columns?.media_w ?? null,
+    media_h: line.columns?.media_h ?? null,
   };
   const cardInsert = () => cardInsertStatement(db, { id, chatId, senderId: user.id, card: card!, createdAt, clientId });
   const seller = door.store?.seller_id ?? null;

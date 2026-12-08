@@ -491,6 +491,15 @@ test('two lines at the same moment still ring the other side exactly once', asyn
   assert.equal(count(raw, "SELECT COUNT(*) n FROM user_notifications WHERE user_id = 'ali'"), 1);
 });
 
+test('a database without 0260: a picture with a size, sent twice under one client id, is one line', async () => {
+  const raw = seed(dbThrough('0250'));
+  const pic = { kind: 'image', fileKey: 'chat/dm/attachments/a.webp', media_w: 10, media_h: 10, client_id: 'client-old-pic' };
+  const first = await say(raw, SARA, 'dm', pic);
+  assert.equal(first.client_id, 'client-old-pic');
+  assert.equal((await say(raw, SARA, 'dm', pic)).id, first.id);
+  assert.equal(count(raw, 'SELECT COUNT(*) n FROM chat_messages'), 1);
+});
+
 test('a database without 0260 reads, lists, sends and syncs; the new doors say 409', async () => {
   const raw = seed(dbThrough('0250'));
   const m = await say(raw, SARA, 'dm', { body: 'hello', client_id: 'client-old-1' });
