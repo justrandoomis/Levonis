@@ -153,7 +153,7 @@ function Thread({ uid, chatId, readOnly, active, customerId, customerName, focus
   const reply = useMemo(() => answering && quoteNow(answering, state.lines), [answering, state.lines]);
   const [editing, setEditing] = useState<ChatLine | null>(null);
   const [photo, setPhoto] = useState<string | null>(null);
-  const [said, setSaid] = useState('');
+  const [said, setSaid] = useState<{ id: string; text: string } | null>(null);
   const [over, setOver] = useState(false);
   const [down, setDown] = useState(false);
   const composer = useRef<ComposerHandle | null>(null);
@@ -172,7 +172,7 @@ function Thread({ uid, chatId, readOnly, active, customerId, customerName, focus
     store.onTyping = presence.report;
     store.onArrival = (lines) => {
       const last = lines.filter((m) => !customerId || m.sender_id === customerId).pop();
-      if (last) setSaid(`${customer}: ${quoteText(last, words)}`);
+      if (last) setSaid({ id: last.id, text: `${customer}: ${quoteText(last, words)}` });
     };
     return () => {
       store.onTyping = null;
@@ -352,7 +352,7 @@ function Thread({ uid, chatId, readOnly, active, customerId, customerName, focus
         {over && <div className="lvc-drop">{w.drop}</div>}
       </div>
       <p className="sr-only" role="status" aria-live="polite">
-        {said}
+        {said && !state.lines.some((m) => m.id === said.id && m.deleted) && said.text}
       </p>
       {readOnly ? (
         <ReadOnlyNote />

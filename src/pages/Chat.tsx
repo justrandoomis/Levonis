@@ -101,7 +101,7 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
   const [customFor, setCustomFor] = useState<CustomProductPrefill | null>(null);
   const [photo, setPhoto] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; bad?: boolean } | null>(null);
-  const [heard, setHeard] = useState('');
+  const [heard, setHeard] = useState<{ id: string; text: string } | null>(null);
   const [dropping, setDropping] = useState(false);
   const [confirm, dialog] = useConfirm();
   useKeyboardFit(layout);
@@ -119,7 +119,7 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
     store.onArrival = (lines) => {
       mascot.trigger('notify');
       const m = lines[lines.length - 1];
-      setHeard(`${now.current.otherName}: ${m.body || kindWord(m.kind, now.current.w)}`);
+      setHeard({ id: m.id, text: `${now.current.otherName}: ${m.body || kindWord(m.kind, now.current.w)}` });
     };
     return () => {
       store.onTyping = null;
@@ -546,7 +546,7 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
         {cut && state.status !== 'failed' && <p role="status" className="lvc-net" data-chat-net>{out.some((e) => e.state !== 'failed') ? w.waiting : w.reconnecting}</p>}
         {dropping && <div className="lvc-drop">{w.drop}</div>}
       </div>
-      <p className="sr-only" aria-live="polite" data-chat-heard>{heard}</p>
+      <p className="sr-only" aria-live="polite" data-chat-heard>{heard && !state.lines.some((m) => m.id === heard.id && m.deleted) && heard.text}</p>
 
       {notice && (
         <p role={notice.bad ? 'alert' : 'status'} className={notice.bad ? 'lv-alert lv-alert-danger mx-3 mt-2 text-xs' : 'text-center text-xs text-text-muted font-medium'}>{notice.text}</p>
