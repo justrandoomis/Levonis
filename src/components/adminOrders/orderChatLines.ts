@@ -9,17 +9,19 @@
  * A changed copy is made once per line, so a row that did not change is the
  * same object on the next draw and is not drawn again.
  */
-import type { ChatLine } from '../../lib/chatThread';
+import type { ChatLine, ReplyPreview } from '../../lib/chatThread';
+
+/** Who wrote the quoted line; it need not be among the lines loaded here. */
+type Quote = ReplyPreview & { sender_id?: string };
 
 const copies = new WeakMap<ChatLine, ChatLine>();
 
 export function teamLines(lines: ChatLine[], customerId: string | undefined): ChatLine[] {
   if (!customerId) return lines;
-  const byId = new Map(lines.map((m) => [m.id, m]));
   return lines.map((m) => {
-    const quoted = m.reply_to ? byId.get(m.reply_to.id) : undefined;
+    const quoted = m.reply_to as Quote | null | undefined;
     const mine = m.sender_id !== customerId;
-    const quotedMine = quoted ? quoted.sender_id !== customerId : m.reply_to?.mine;
+    const quotedMine = quoted?.sender_id ? quoted.sender_id !== customerId : quoted?.mine;
     if (m.system || (mine === m.mine && quotedMine === m.reply_to?.mine)) return m;
     const had = copies.get(m);
     if (had && had.mine === mine && had.reply_to?.mine === quotedMine) return had;

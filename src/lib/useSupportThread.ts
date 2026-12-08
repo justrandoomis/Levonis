@@ -10,10 +10,11 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { api, ApiError } from './api';
+import { newClientId } from './chatCards';
 import { useLiveEvents, useLiveSync } from './chatLive';
 import { mergeThread } from './supportThread';
 import type { OutEntry } from './chatOutbox';
-import { adoptSupportUser, boxId, bubbleKeys, lineName, onStored as hearStored, pathsOf, settleFrom, supportOut, type Reply, type Side, type SupportLine } from './supportOutbox';
+import { adoptSupportUser, boxId, onStored as hearStored, pathsOf, settleFrom, supportOut, type Reply, type Side, type SupportLine } from './supportOutbox';
 
 export interface DrawnLine extends SupportLine {
   /** The bubble's React key: the same before and after the line is stored. */
@@ -24,9 +25,9 @@ export interface DrawnLine extends SupportLine {
 }
 
 /** The stored lines, then what is still on its way. */
-export function drawnLines(stored: readonly SupportLine[], out: readonly OutEntry[], staff: boolean, keys: ReadonlyMap<string, string>): DrawnLine[] {
+export function drawnLines(stored: readonly SupportLine[], out: readonly OutEntry[], staff: boolean): DrawnLine[] {
   return [
-    ...stored.map((m) => ({ ...m, key: keys.get(m.id) ?? m.id, mine: m.is_staff === staff })),
+    ...stored.map((m) => ({ ...m, key: m.client_id || m.id, mine: m.is_staff === staff })),
     ...out.map((o) => ({
       id: o.clientId,
       key: o.clientId,
@@ -102,19 +103,18 @@ export function useSupportThread<D extends { messages?: SupportLine[] }>({ userI
   useLiveEvents((e) => void (e.type === 'ticket' && e.id === id && load(true)), true, channel);
   useLiveSync(() => load(true), { channel, pollMs });
 
-  const lines = useMemo(() => drawnLines(stored, out, staff, bubbleKeys), [stored, out, staff]);
-  const newest = stored.length ? stored[stored.length - 1].created_at : '';
+  const lines = useMemo(() => drawnLines(stored, out, staff), [stored, out, staff]);
   return {
     data,
     setData,
     lines,
     error,
     reload: () => load(false),
-    send: useCallback((text: string) => supportOut.text(box, lineName(newest), text), [box, newest]),
+    send: useCallback((text: string) => supportOut.text(box, newClientId(), text), [box]),
     sendFiles: useCallback(
       (files: File[], caption: string) =>
-        supportOut.files(box, files.map((file) => ({ clientId: lineName(newest), file, kind: file.type.startsWith('video/') ? ('video' as const) : ('image' as const) })), caption),
-      [box, newest]
+        supportOut.files(box, files.map((file) => ({ clientId: newClientId(), file, kind: file.type.startsWith('video/') ? ('video' as const) : ('image' as const) })), caption),
+      [box]
     ),
     retry: useCallback((key: string) => supportOut.retry(key), []),
     discard: useCallback((key: string) => supportOut.remove(key), []),

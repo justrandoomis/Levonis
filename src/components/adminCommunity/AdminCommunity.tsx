@@ -28,6 +28,7 @@ import {
   Scale, Settings2, TrendingUp, ChevronLeft, Check, ClipboardList, Star, Printer, Paperclip,
 } from 'lucide-react';
 import { api, ApiError, uploadFile } from '../../lib/api';
+import { newClientId } from '../../lib/chatCards';
 import MessageMedia from '../adminSupport/MessageMedia';
 import { refreshSupportCounts } from '../adminSupport/supportCounts';
 import { mergeThread, pollWhileVisible, settleThread, useThreadScroll } from '../../lib/supportThread';
@@ -1599,6 +1600,13 @@ function DisputeDetail({ id, t, onBack }: { id: string; t: T; onBack: () => void
   const fileRef = useRef<HTMLInputElement | null>(null);
   const composerRef = useRef<HTMLDivElement | null>(null);
   const tempCounter = useRef(0);
+  /** The last send nobody answered for. The same words sent again are that send, not a second line. */
+  const unanswered = useRef<{ what: string; name: string } | null>(null);
+  const nameOfSend = (...parts: unknown[]): string => {
+    const what = JSON.stringify(parts);
+    if (unanswered.current?.what !== what) unanswered.current = { what, name: newClientId() };
+    return unanswered.current.name;
+  };
 
   const load = useCallback(() => {
     adminCommunityApi.complaint(id).then(setD).catch(() => {});
@@ -1786,7 +1794,8 @@ function DisputeDetail({ id, t, onBack }: { id: string; t: T; onBack: () => void
     setReply('');
     const tempId = addPending(text, 'text', null, asNote);
     try {
-      const r = await adminCommunityApi.replyToComplaint(id, text, asNote);
+      const r = await adminCommunityApi.replyToComplaint(id, text, asNote, nameOfSend(id, text, asNote));
+      unanswered.current = null;
       settleReply(tempId, r?.message);
       setInternal(false);
       void refreshSupportCounts();
@@ -1822,7 +1831,8 @@ function DisputeDetail({ id, t, onBack }: { id: string; t: T; onBack: () => void
     const tempId = addPending(caption, kind, localUrl, asNote);
     try {
       const uploaded = await uploadFile(file, 'complaint', id);
-      const r = await adminCommunityApi.replyToComplaint(id, caption, asNote, uploaded.key);
+      const r = await adminCommunityApi.replyToComplaint(id, caption, asNote, nameOfSend(id, caption, asNote, file.name, file.size, file.lastModified), uploaded.key);
+      unanswered.current = null;
       settleReply(tempId, r?.message);
       setInternal(false);
       void refreshSupportCounts();

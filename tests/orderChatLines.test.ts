@@ -14,10 +14,11 @@ test('a colleague stands with me, and keeps what the server allowed', () => {
 });
 
 test('a quote of a colleague is the team’s too', () => {
-  const q = { id: 'b', mine: false, kind: 'text', body: 'b', deleted: false };
-  const out = teamLines([line('b', 'omar'), line('d', 'sara', { reply_to: q })], 'sara');
-  assert.equal(out[1].reply_to?.mine, true);
-  assert.equal(out[1].mine, false);
+  // The quoted line is older than what is loaded: its writer comes with the quote.
+  const q = (sender_id: string, mine = false) => ({ id: 'old', sender_id, mine, kind: 'text', body: 'b', deleted: false });
+  const out = teamLines([line('d', 'sara', { reply_to: q('omar') }), line('e', 'me', { reply_to: q('sara') }), line('f', 'omar', { reply_to: q('me', true) })], 'sara');
+  assert.deepEqual(out.map((m) => m.reply_to?.mine), [true, false, true]);
+  assert.equal(out[0].mine, false);
 });
 
 test('a line that did not change is the same object, so its row is not drawn again', () => {

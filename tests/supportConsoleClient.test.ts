@@ -116,7 +116,11 @@ test('THREAD — one conversation view for the customer and the desk, its compos
   const list = t.indexOf('data-support-thread-messages');
   const composer = t.lastIndexOf('<ThreadComposer');
   assert.ok(list > 0 && composer > list, 'the composer comes after the list, not inside it');
-  assert.match(t, /ref=\{listRef\} className=\{`min-h-0 flex-1 overflow-y-auto/);
+  assert.match(t, /ref=\{listRef\} className="lvc-list min-h-0 flex-1 overflow-y-auto/);
+  // One look for a ticket and a chat: the chat's own stylesheet, never a second set of bubbles.
+  assert.match(t, /<style>\{CHAT_CSS\}<\/style>/);
+  assert.match(t, /className="lvc-in"/, 'a short thread rests on the composer');
+  assert.doesNotMatch(t, /bg-surface-raised|rounded-xl/);
   assert.match(t, /className=\{`shrink-0 \$\{composerClassName\}`\}/);
   assert.match(t, /useThreadScroll\(listRef, /);
   assert.doesNotMatch(t, /scrollIntoView/, 'scrollIntoView would drag the admin page');
@@ -156,13 +160,16 @@ test('THREAD — an open ticket follows the news silently, merged by id, and a r
 test('COMPLAINTS — the desk can attach, the reply appends, the thread polls, every status has a chip', () => {
   const c = code('src/components/adminCommunity/AdminCommunity.tsx');
   assert.match(c, /await uploadFile\(file, 'complaint', id\)/);
-  assert.match(c, /adminCommunityApi\.replyToComplaint\(id, caption, asNote, uploaded\.key\)/);
+  assert.match(c, /adminCommunityApi\.replyToComplaint\(id, caption, asNote, nameOfSend\([^)]*\), uploaded\.key\)/);
   assert.match(c, /settleReply\(tempId, r\?\.message\)/);
   assert.match(c, /`\/api\/admin\/community\/complaints\/\$\{id\}`, \{ mascot: 'silent' \}/);
   assert.match(c, /<MessageMedia/);
   assert.match(c, /\['', 'submitted', 'under_review', 'waiting_customer', 'waiting_merchant', 'resolved', 'rejected', 'closed'\]/);
   const reply = code('src/lib/merchant.ts');
-  assert.match(reply, /replyToComplaint: \(id: string, body: string, internal: boolean, fileKey\?: string\)/);
+  assert.match(reply, /replyToComplaint: \(id: string, body: string, internal: boolean, clientId: string, fileKey\?: string\)/);
+  // One name per send, kept while nobody has answered for it: the same words again are not a second line.
+  assert.match(c, /replyToComplaint\(id, text, asNote, nameOfSend\(id, text, asNote\)\);\s*unanswered\.current = null;/);
+  assert.match(reply, /client_id: clientId/);
   assert.match(code('src/lib/api.ts'), /purpose: 'receipt' \| 'avatar' \| 'chat' \| 'product' \| 'community' \| 'support' \| 'complaint'/);
 });
 

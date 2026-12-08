@@ -1103,10 +1103,12 @@ export const adminCommunityApi = {
    * call, never left to a default, because the difference between the two is
    * whether the person who complained reads it.
    */
-  replyToComplaint: (id: string, body: string, internal: boolean, fileKey?: string) =>
+  replyToComplaint: (id: string, body: string, internal: boolean, clientId: string, fileKey?: string) =>
     api.post<{ message: AdminComplaintMessage }>(`/api/admin/community/complaints/${id}/messages`, {
       body,
       internal,
+      // One name per send: a repeat is answered with the line already stored (0260).
+      client_id: clientId,
       // An attachment uploaded with purpose 'complaint' — see the route.
       ...(fileKey ? { fileKey } : {}),
     }),
