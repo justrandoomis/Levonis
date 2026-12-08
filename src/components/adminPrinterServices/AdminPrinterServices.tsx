@@ -298,7 +298,7 @@ export default function AdminPrinterServices({ productId, onDirtyChange, reloadK
       {showBar ? <p className="text-[11px] text-text-muted leading-relaxed" data-printer-services-bar-note>{say(loc, S.barNote)}</p> : null}
       {!showBar && message ? <p role="status" className="text-[12px] text-text-secondary">{message}</p> : null}
 
-      <fieldset disabled={readOnly} className="m-0 min-w-0 border-none p-0 space-y-3">
+      <fieldset disabled={readOnly} className="m-0 min-w-0 p-0 space-y-3">
         <section className="lv-surface p-3 space-y-2" data-printer-step="this">
           <div className="flex min-h-11 items-center gap-2">{stepTitle(1, S.step1)}</div>
           {usable ? <p className="text-[12px] text-text-secondary leading-relaxed">{say(loc, S.step1Hint)}</p> : null}

@@ -180,7 +180,7 @@ export default function SharedPriceListTab({ draft, upd, loc, published, product
       </div>
 
       {/* Locked: every figure readable, none editable. The parent's fieldset still disables all of it for a non-owner. */}
-      <fieldset disabled={!unlocked} className="m-0 min-w-0 border-none p-0 space-y-3" data-shared-fields>
+      <fieldset disabled={!unlocked} className="m-0 min-w-0 p-0 space-y-3" data-shared-fields>
         {group('anchor', say(loc, S.grpAnchor), say(loc, anchored ? S.anchorOnSummary : S.anchorOffSummary),
           <div className="space-y-2 text-[12px] text-text-secondary" data-price-anchor={anchored ? 'smart' : 'none'}>
             <label className="flex min-h-11 items-center gap-2 text-[13px] font-semibold text-text-primary">
