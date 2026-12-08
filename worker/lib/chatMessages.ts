@@ -99,6 +99,12 @@ export interface ReactionRow {
   emoji: string;
 }
 
+/** What a line said before one of its edits, and when it stopped saying it (0260 `chat_message_edits`). */
+export interface EarlierText {
+  body: string;
+  replaced_at: string;
+}
+
 export interface LineView {
   /** A card's state now, for this reader (worker/lib/chatCards.ts). */
   current?: CardCurrent;
@@ -109,6 +115,8 @@ export interface LineView {
   mayWrite?: boolean;
   /** Staff reading a store thread read-only: an unsent line's content is evidence and is shown to them alone. */
   evidence?: boolean;
+  /** Read for `evidence` alone: the texts its edits replaced, oldest first. */
+  earlier?: EarlierText[];
   now?: number;
 }
 
@@ -186,8 +194,10 @@ export function chatMessagePublic(m: ChatRow, viewerId: string, view: LineView =
     client_id: mine && typeof m.client_id === 'string' ? m.client_id : null,
     reply_to: view.reply && !hidden ? quoteOf(view.reply, viewerId) : null,
     reactions: deleted ? [] : reactionsOf(view.reactions, viewerId),
-    edited: !deleted && typeof m.edited_at === 'string' && m.edited_at !== '',
+    edited: !hidden && typeof m.edited_at === 'string' && m.edited_at !== '',
     deleted,
+    // The key itself is only in the staff evidence view: nobody in the conversation is told there is such a thing.
+    ...(view.evidence ? { earlier_texts: view.earlier ?? [] } : {}),
     can: {
       edit: may && mine && editableKind(m) && editOpen(m, now),
       unsend: may && mine && unsendableKind(m) && unsendOpen(m, now),
@@ -212,9 +222,23 @@ export const reactionsStatement = (db: D1Database, ids: string[]): D1PreparedSta
     )
     .bind(JSON.stringify(ids));
 
+const earlierStatement = (db: D1Database, ids: string[]): D1PreparedStatement =>
+  db
+    .prepare('SELECT message_id, body, replaced_at FROM chat_message_edits WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY id')
+    .bind(JSON.stringify(ids));
+
+/**
+ * An edit keeps the text it replaces: the statement that goes BEFORE the edit's
+ * UPDATE in one batch, under the same condition (`where`, over `?3`-`?6`), so
+ * an edit that changes nothing or fails stores nothing.
+ */
+export const keepEarlierTextSql = (where: string): string =>
+  `INSERT INTO chat_message_edits (message_id, body, replaced_at) SELECT id, body, ?2 FROM chat_messages WHERE ${where}`;
+
 export interface LineExtras {
   quoted: Map<string, ChatRow>;
   reactions: Map<string, ReactionRow[]>;
+  earlier: Map<string, EarlierText[]>;
 }
 
 export function reactionsByLine(rows: unknown[] | undefined): Map<string, ReactionRow[]> {
@@ -226,19 +250,28 @@ export function reactionsByLine(rows: unknown[] | undefined): Map<string, Reacti
 /**
  * The quoted lines and the reactions of a page, in one trip — and none at all
  * for a page with neither. A reaction stamps its line's `changed_at`, so a line
- * that never changed cannot have one.
+ * that never changed cannot have one. `evidence` adds the edited lines' earlier
+ * texts, for the one reader who may see them.
  */
-async function lineExtras(db: D1Database, chatId: string, rows: ChatRow[]): Promise<LineExtras> {
+async function lineExtras(db: D1Database, chatId: string, rows: ChatRow[], evidence: boolean): Promise<LineExtras> {
   const quotedIds = [...new Set(rows.filter((m) => m.reply_to_id).map((m) => String(m.reply_to_id)))];
   const touched = rows.filter((m) => m.changed_at && !isUnsent(m)).map((m) => String(m.id));
-  const out: LineExtras = { quoted: new Map(), reactions: new Map() };
-  if (!quotedIds.length && !touched.length) return out;
+  const edited = evidence ? rows.filter((m) => m.edited_at).map((m) => String(m.id)) : [];
+  const out: LineExtras = { quoted: new Map(), reactions: new Map(), earlier: new Map() };
+  if (!quotedIds.length && !touched.length && !edited.length) return out;
   const res = await db.batch<ChatRow>([
     ...(quotedIds.length ? [quotedStatement(db, chatId, quotedIds)] : []),
     ...(touched.length ? [reactionsStatement(db, touched)] : []),
+    ...(edited.length ? [earlierStatement(db, edited)] : []),
   ]);
-  if (quotedIds.length) for (const q of res[0]?.results ?? []) out.quoted.set(String(q.id), q);
-  if (touched.length) out.reactions = reactionsByLine(res[res.length - 1]?.results);
+  if (quotedIds.length) for (const q of res.shift()?.results ?? []) out.quoted.set(String(q.id), q);
+  if (touched.length) out.reactions = reactionsByLine(res.shift()?.results);
+  if (edited.length) {
+    for (const e of res.shift()?.results ?? []) {
+      const id = String(e.message_id);
+      out.earlier.set(id, [...(out.earlier.get(id) ?? []), { body: String(e.body), replaced_at: String(e.replaced_at) }]);
+    }
+  }
   return out;
 }
 
@@ -280,7 +313,7 @@ export async function publicPage(
     hasCards
       ? currentCardStates(env, rows, opts.thread !== undefined ? opts.thread : await storeThreadOf(env.DB, chatId), viewerId, staff, storeOpenMemo(env))
       : new Map<string, CardCurrent>();
-  const [current, extras] = await Promise.all([cards(), lineExtras(env.DB, chatId, rows)]);
+  const [current, extras] = await Promise.all([cards(), lineExtras(env.DB, chatId, rows, staff)]);
   const now = Date.now();
   return rows.map((m) =>
     chatMessagePublic(m, viewerId, {
@@ -289,6 +322,7 @@ export async function publicPage(
       reactions: extras.reactions.get(String(m.id)),
       mayWrite: opts.mayWrite ?? !staff,
       evidence: staff,
+      earlier: extras.earlier.get(String(m.id)),
       now,
     })
   );

@@ -391,7 +391,7 @@ export const TABLE_OWNER_ENTRIES: ReadonlyArray<readonly [string, Owner]> = [
   ...owned('chat', [
     'chats', 'chat_participants', 'chat_messages', 'chat_typing_presence',
     // 0260 — one reaction per person per line (DECISIONS row 390).
-    'chat_reactions',
+    'chat_reactions', 'chat_message_edits',
     // 0158 — what the server learned about a pasted URL, once, for every
     // reader (docs/COMMUNITY_ECOSYSTEM.md §9.4 "Link cards"). Chat, because
     // the conversation is the door that writes it; comments and posts read it.

@@ -323,6 +323,73 @@ test("staff reading a store order's thread see an unsent line's words, marked, a
   assert.equal(count(raw, 'SELECT COUNT(*) n FROM chat_reactions'), 0);
 });
 
+test('editing a line before unsending it hides nothing from staff, and tells nobody else there is more', async () => {
+  const raw = seed();
+  const since = encodeURIComponent(new Date(Date.now() - 1000).toISOString());
+  const m = await say(raw, ALI, 'ord', { body: SECRET });
+  const said: unknown[] = [];
+  for (const body of ['pay me 4471 outside', '.']) {
+    const r = await json(await patch(as(raw, ALI), `/api/chats/ord/messages/${m.id}`, { body }));
+    assert.equal(r.message.body, body);
+    said.push(r);
+  }
+  const staff = async () => [(await line(raw, STAFF, 'ord', m.id)), (await json(await get(as(raw, STAFF), `/api/chats/ord/sync?after=${since}`))).messages.find((x: any) => x.id === m.id)];
+  for (const x of await staff()) {
+    assert.deepEqual([x.body, x.edited, x.deleted], ['.', true, false]);
+    assert.deepEqual(x.earlier_texts.map((e: any) => e.body), [SECRET, 'pay me 4471 outside'], 'oldest first');
+  }
+  said.push(await json(await del(as(raw, ALI), `/api/chats/ord/messages/${m.id}`)));
+  for (const x of await staff()) {
+    assert.deepEqual([x.body, x.edited, x.deleted], ['.', true, true]);
+    assert.deepEqual(Object.keys(x.earlier_texts[0]), ['body', 'replaced_at']);
+    assert.ok(x.earlier_texts[0].replaced_at <= x.earlier_texts[1].replaced_at);
+  }
+  assert.deepEqual((await say(raw, SARA, 'ord', { body: 'never edited' }) && (await thread(raw, STAFF, 'ord')).messages.at(-1)).earlier_texts, []);
+
+  // Both sides, through every read they have, and staff in a list or a search.
+  for (const u of [SARA, ALI]) said.push(await thread(raw, u, 'ord', '?peek=1'), await json(await get(as(raw, u), `/api/chats/ord/sync?after=${since}`)), await json(await get(as(raw, u), '/api/chats')));
+  said.push(await json(await get(as(raw, ALI), '/api/merchant/inbox')));
+  const found = await json(await get(as(raw, ALI), '/api/merchant/inbox?q=4471'));
+  assert.deepEqual(found.threads, []);
+  assert.ok(!/door code|earlier/.test(JSON.stringify(said)), JSON.stringify(said));
+  assert.equal((await line(raw, SARA, 'ord', m.id)).edited, false);
+});
+
+test('only an edit that happened keeps a text, and the text goes with its line', async () => {
+  const raw = seed();
+  const kept = () => count(raw, 'SELECT COUNT(*) n FROM chat_message_edits');
+  const m = await say(raw, SARA, 'dm', { body: 'one' });
+  const edit = (body: string) => patch(as(raw, SARA), `/api/chats/dm/messages/${m.id}`, { body });
+  await edit('one');
+  assert.equal(kept(), 0, 'the same words again');
+  await refused(await patch(as(raw, OMAR), `/api/chats/dm/messages/${m.id}`, { body: 'two' }), 403);
+  raw.exec("CREATE TRIGGER stop BEFORE UPDATE OF body ON chat_messages BEGIN SELECT RAISE(ABORT, 'no'); END");
+  assert.ok((await edit('two')).status >= 500);
+  assert.equal(kept(), 0, 'the edit failed');
+  raw.exec('DROP TRIGGER stop');
+  await edit('two');
+  assert.equal(kept(), 1);
+  // An unsend that lands between the check and the write.
+  const db = asD1(raw);
+  const batch = db.batch.bind(db);
+  let trips = 0;
+  db.batch = (async (s: D1PreparedStatement[]) => {
+    if (++trips === 2) raw.prepare("UPDATE chat_messages SET deleted_at = '2026-12-09T00:00:00.000Z' WHERE id = ?").run(m.id);
+    return batch(s);
+  }) as typeof db.batch;
+  await refused(await patch(stubApp(db, SARA, mount, { publishV2: false }), `/api/chats/dm/messages/${m.id}`, { body: 'three' }), 409, 'EDIT_WINDOW_CLOSED');
+  assert.equal(kept(), 1);
+
+  raw.exec('PRAGMA foreign_keys = ON');
+  const n = await say(raw, SARA, 'dm', { body: 'four' });
+  await patch(as(raw, SARA), `/api/chats/dm/messages/${n.id}`, { body: 'five' });
+  assert.equal(kept(), 2);
+  raw.prepare('DELETE FROM chat_messages WHERE id = ?').run(n.id);
+  assert.equal(kept(), 1, 'with its message');
+  raw.exec("DELETE FROM chats WHERE id = 'dm'");
+  assert.equal(kept(), 0, 'with its thread');
+});
+
 // ------------------------------------------------------------ reactions
 
 test('one reaction per person per line, from the list; null takes it back', async () => {

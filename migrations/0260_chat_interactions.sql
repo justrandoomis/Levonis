@@ -7,7 +7,8 @@
 -- chat_messages.reply_to_id  the line of the SAME thread this one answers. No REFERENCES: an ALTER cannot
 --                      add one that SQLite will check without a rebuild, and the send route reads the
 --                      target in this thread before it writes. A target that is gone reads as no quote.
--- edited_at            when its writer last changed the text (within CHAT_EDIT_WINDOW_MS of sending).
+-- edited_at            when its writer last changed the text (within CHAT_EDIT_WINDOW_MS of sending). What it
+--                      said before is in chat_message_edits.
 -- deleted_at           when its writer unsent it for both sides (within CHAT_UNSEND_WINDOW_MS). The row
 --                      KEEPS its body and file_key — a dispute may need them — and every reader hides
 --                      them: the thread, the lists, the searches and the file door. Staff who may read
@@ -22,12 +23,16 @@
 --                      reactions are deleted and counted without a join. The emoji list is the code's
 --                      (packages/contracts/src/chatLive.ts CHAT_REACTIONS); the CHECK only bounds it.
 --
+-- chat_message_edits   every text an edit replaced, written in the edit's own batch: without it, editing a line to
+--                      «.» and then unsending it left no trace of what was said. Evidence, read by the staff
+--                      view of a store order's thread and by nothing else. It goes with its line.
+--
 -- support_ticket_messages.client_id, community_complaint_messages.client_id
 --                      the sender's own id for one send, as chat_messages has had since 0150. Unique per
 --                      thread and sender, so a POST the browser repeated stores one line even when both
 --                      copies arrive together (worker/lib/onceByClientId.ts). NULL for every older line.
 --
--- ADDITIVE ONLY: eight nullable columns, one new table, no row rewritten. Not re-runnable (ALTER; wrangler
+-- ADDITIVE ONLY: eight nullable columns, two new tables, no row rewritten. Not re-runnable (ALTER; wrangler
 -- runs each file once). DEPLOY-AHEAD: on a database without it the chat reads and sends as before and the
 -- new doors answer 409 CHAT_FEATURE_UNAVAILABLE. Comments use `--` only.
 
@@ -61,6 +66,14 @@ CREATE TABLE IF NOT EXISTS chat_reactions (
 CREATE INDEX IF NOT EXISTS idx_chat_reactions_chat ON chat_reactions(chat_id);
 -- Deleting an account walks its reactions by this, not by a scan.
 CREATE INDEX IF NOT EXISTS idx_chat_reactions_user ON chat_reactions(user_id);
+
+CREATE TABLE IF NOT EXISTS chat_message_edits (
+  id INTEGER PRIMARY KEY,
+  message_id TEXT NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+  body TEXT NOT NULL,
+  replaced_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chat_message_edits_message ON chat_message_edits(message_id);
 
 ALTER TABLE support_ticket_messages ADD COLUMN client_id TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_support_ticket_messages_client

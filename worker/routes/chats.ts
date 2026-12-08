@@ -22,6 +22,7 @@ import {
   editableKind,
   hasInteractions,
   isUnsent,
+  keepEarlierTextSql,
   lastKindOf,
   publicPage,
   quotedStatement,
@@ -1508,7 +1509,9 @@ const cutoff = (windowMs: number) => new Date(Date.now() - windowMs).toISOString
  * file's caption, for CHAT_EDIT_WINDOW_MS. Not a card or a link (what was sent
  * is a record) and not the server's own lines. The window and «not unsent» are
  * in the UPDATE's own WHERE as well: an unsend that lands between the check
- * and the write wins.
+ * and the write wins. The replaced text is kept as evidence (0260
+ * `chat_message_edits`), so editing a line before unsending it hides nothing
+ * from the staff who may read a store order's thread.
  */
 chatRoutes.patch('/:id/messages/:mid', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
@@ -1520,11 +1523,11 @@ chatRoutes.patch('/:id/messages/:mid', async (c) => {
   const text = str(body.body, 'message', { max: 4000, required: !o.line.file_key });
   if (!text && !o.line.file_key) throw badRequest('Message cannot be empty');
   const now = new Date().toISOString();
+  const still = 'id = ?3 AND chat_id = ?4 AND sender_id = ?5 AND deleted_at IS NULL AND created_at >= ?6 AND body <> ?1';
+  const binds = [text, now, o.id, o.chatId, o.user.id, cutoff(CHAT_EDIT_WINDOW_MS)];
   const { row, message } = await settleLine(c, o, [
-    c.env.DB.prepare(
-      `UPDATE chat_messages SET body = ?1, edited_at = ?2, changed_at = ?2
-        WHERE id = ?3 AND chat_id = ?4 AND sender_id = ?5 AND deleted_at IS NULL AND created_at >= ?6 AND body <> ?1`
-    ).bind(text, now, o.id, o.chatId, o.user.id, cutoff(CHAT_EDIT_WINDOW_MS)),
+    c.env.DB.prepare(keepEarlierTextSql(still)).bind(...binds),
+    c.env.DB.prepare(`UPDATE chat_messages SET body = ?1, edited_at = ?2, changed_at = ?2 WHERE ${still}`).bind(...binds),
   ], true);
   if (isUnsent(row) || row.body !== text) throw closed();
   return c.json({ success: true, message });
