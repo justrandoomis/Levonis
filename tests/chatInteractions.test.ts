@@ -388,6 +388,11 @@ test('reading: peek leaves no mark, /read goes forward only and never past now',
   const opened = await thread(raw, OMAR, 'dm');
   assert.equal(opened.unread_before, before, 'where the divider goes: the mark BEFORE this read moved it');
   assert.ok(mark()! >= before!);
+  // Two clocks: a mark a moment ahead of the database's is not pulled back by opening the thread.
+  const ahead = new Date(Date.now() + 60_000).toISOString();
+  raw.prepare("UPDATE chat_participants SET last_read_at = ? WHERE chat_id = 'dm' AND user_id = 'omar'").run(ahead);
+  await thread(raw, OMAR, 'dm');
+  assert.equal(mark(), ahead);
 });
 
 test('/sync answers new and changed lines, the read mark and «typing», and marks nothing read', async () => {
