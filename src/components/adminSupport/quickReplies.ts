@@ -18,7 +18,7 @@
  * When the guide changes, change it here too: tests/quickReplies.test.ts reads
  * the phone, the address and the links out of the guide and compares.
  */
-import { normalizeSearchText } from '../../lib/listNav';
+import { normalizeSearchText } from '../../lib/localeNumber';
 
 export type ReplyLang = 'ar' | 'en' | 'ckb';
 type L3 = Record<ReplyLang, string>;

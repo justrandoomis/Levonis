@@ -8,15 +8,10 @@
  * component that answered them privately answered them slightly differently,
  * which is how one menu wraps and the next one stops. They live here, pure,
  * so the rules are tested once (`tests/uiPrimitivesLogic.test.ts`).
- *
- * SEARCH TEXT IS NORMALISED FOR THE KEYBOARDS PEOPLE HERE ACTUALLY HAVE. An
- * Arabic keyboard types ك and ي where a Kurdish one types ک and ی; somebody
- * searching «اسعار» must find «أسعار»; a diacritic or a tatweel must not hide
- * a word; and «١٢» must find «12». None of that is translation — the letters
- * are folded to one spelling for COMPARISON only, and nothing folded is ever
- * displayed.
  */
-import { toAsciiDigits } from './localeNumber';
+import { normalizeSearchText } from './localeNumber';
+
+export { normalizeSearchText };
 
 /**
  * The index one step from `current`, skipping disabled rows, wrapping at the
@@ -41,22 +36,6 @@ export function stepIndex(
 /** The first (or last) enabled index, or -1 when every row is disabled. */
 export function edgeIndex(edge: 'first' | 'last', count: number, disabled?: (index: number) => boolean): number {
   return stepIndex(-1, edge === 'first' ? 1 : -1, count, disabled);
-}
-
-const MARKS = /[\u064B-\u065F\u0670\u0640\u200E\u200F]|\u200C|\u200D/g;
-
-/** Folds a string for comparison: case, Arabic/Kurdish letter variants, marks, digits. */
-export function normalizeSearchText(s: string): string {
-  return toAsciiDigits(s)
-    .toLowerCase()
-    .replace(MARKS, '')
-    .replace(/[أإآٱ]/g, 'ا')
-    .replace(/[ىیئ]/g, 'ي')
-    .replace(/ک/g, 'ك')
-    .replace(/[ةە]/g, 'ه')
-    .replace(/ؤ/g, 'و')
-    .replace(/\s+/g, ' ')
-    .trim();
 }
 
 /**

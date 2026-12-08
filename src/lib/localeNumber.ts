@@ -95,3 +95,31 @@ export function formatPercent(value: number, lang: 'ar' | 'en' | 'ckb', maximumF
     signDisplay: signed ? 'exceptZero' : 'auto',
   });
 }
+
+const MARKS = /[\u064B-\u065F\u0670\u0640\u200E\u200F]|\u200C|\u200D/g;
+
+/**
+ * Folds a string for comparison: case, Arabic/Kurdish letter variants, marks, digits.
+ *
+ * SEARCH TEXT IS NORMALISED FOR THE KEYBOARDS PEOPLE HERE ACTUALLY HAVE. An
+ * Arabic keyboard types ك and ي where a Kurdish one types ک and ی; somebody
+ * searching «اسعار» must find «أسعار»; a diacritic or a tatweel must not hide
+ * a word; and «١٢» must find «12». None of that is translation — the letters
+ * are folded to one spelling for COMPARISON only, and nothing folded is ever
+ * displayed.
+ *
+ * It is here and not in lib/listNav.ts because the support desk searches too and has no menu: from there it
+ * made the list arithmetic a file of its own for every page that has one (tests/bundleBudget.test.ts).
+ */
+export function normalizeSearchText(s: string): string {
+  return toAsciiDigits(s)
+    .toLowerCase()
+    .replace(MARKS, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/[ىیئ]/g, 'ي')
+    .replace(/ک/g, 'ك')
+    .replace(/[ةە]/g, 'ه')
+    .replace(/ؤ/g, 'و')
+    .replace(/\s+/g, ' ')
+    .trim();
+}

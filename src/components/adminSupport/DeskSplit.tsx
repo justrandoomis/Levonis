@@ -15,7 +15,6 @@
  */
 import { useCallback, useEffect, useRef } from 'react';
 import type React from 'react';
-import { edgeIndex } from '../../lib/listNav';
 import { useMediaQuery } from '../../lib/useMediaQuery';
 
 export const DESK_WIDE_QUERY = '(min-width: 1024px)';
@@ -92,7 +91,7 @@ export default function DeskSplit({
     const rows = rowsOf(rootRef.current);
     const at = rows.indexOf(row);
     const to =
-      vertical ? Math.min(rows.length - 1, Math.max(0, at + vertical)) : e.key === 'Home' ? edgeIndex('first', rows.length) : e.key === 'End' ? edgeIndex('last', rows.length) : -1;
+      vertical ? Math.min(rows.length - 1, Math.max(0, at + vertical)) : e.key === 'Home' ? 0 : e.key === 'End' ? rows.length - 1 : -1;
     if (to < 0) return;
     e.preventDefault();
     rows[to]?.focus();

@@ -14,7 +14,6 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 're
 import type React from 'react';
 import { MessageSquareText, Search } from 'lucide-react';
 import { useLanguage } from '../../LanguageContext';
-import { stepIndex } from '../../lib/listNav';
 import { IconButton } from '../ui/Button';
 import { findReplies, insertReply, replyLangOf, slashQuery, type QuickReply, type ReplyLang } from './quickReplies';
 
@@ -134,7 +133,7 @@ export function useQuickReplies({ value, onChange, inputRef, customerText, disab
     if (!items.length) return false;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      setActive((i) => stepIndex(i, e.key === 'ArrowDown' ? 1 : -1, items.length));
+      setActive((i) => (e.key === 'ArrowDown' ? i + 1 : Math.max(i, 0) + items.length - 1) % items.length);
       return true;
     }
     if ((e.key === 'Enter' && !e.shiftKey) || (e.key === 'Tab' && !e.shiftKey && !byButton)) {
