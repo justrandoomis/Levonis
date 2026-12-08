@@ -7,6 +7,7 @@ import { PRIVATE_DELEGATION_ENABLED, isOwner, normalizeAdminScope } from './admi
 import { loadPrivateGrants } from './costAccess';
 import { isCapabilityGrant } from './merchantApproval';
 import { HttpError } from './http';
+import { afterResponse, closeSessionSockets, renewSessionSockets } from './chatPublish';
 import { serverMessage } from '../../packages/contracts/src/costRefusals';
 import { isDemoId } from '../../packages/contracts/src/demoData';
 
@@ -308,15 +309,40 @@ function clearCookie(c: Context<AppContext>): void {
   });
 }
 
+/**
+ * THE LIVE CHAT ENDS WITH THE SESSION. A socket was checked when it opened and
+ * would otherwise keep receiving an account's messages after its session is
+ * gone (worker/lib/chatHub.ts). EVERY place that deletes a session row for a
+ * reason other than its age calls this, after the delete
+ * (tests/chatLiveSessions.test.ts walks them); an expired one is covered by
+ * the socket's own age limit.
+ */
+export async function endLiveSockets(
+  c: Context<AppContext>,
+  userId: string | null | undefined,
+  which: { session?: string; except?: string } = {}
+): Promise<void> {
+  if (userId) await afterResponse(c, 'closing chat sockets', () => closeSessionSockets(c.env, userId, which));
+}
+
 export async function destroySession(c: Context<AppContext>): Promise<void> {
   const sessionId = c.get('sessionId');
   if (sessionId) {
     await c.env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(sessionId).run();
+    await endLiveSockets(c, c.get('user')?.id, { session: sessionId });
   }
   clearCookie(c);
 }
 
-export async function destroyAllSessions(c: Context<AppContext>, userId: string): Promise<void> {
+/**
+ * `keepsDevice`: the caller opens a new session for this device at once (a
+ * password change), so this device's socket reconnects with the new cookie
+ * while every other device's is closed for good.
+ */
+export async function destroyAllSessions(c: Context<AppContext>, userId: string, opts: { keepsDevice?: boolean } = {}): Promise<void> {
   await c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(userId).run();
+  const own = opts.keepsDevice ? c.get('sessionId') : null;
+  await endLiveSockets(c, userId, own ? { except: own } : {});
+  if (own) await afterResponse(c, 'renewing a chat socket', () => renewSessionSockets(c.env, userId, own));
   clearCookie(c);
 }

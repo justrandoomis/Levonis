@@ -28,6 +28,7 @@ import {
   createSession,
   destroySession,
   destroyAllSessions,
+  endLiveSockets,
   liveSessionCondition,
   loadSessionUser,
   FRESH_SESSION_SECONDS,
@@ -129,13 +130,15 @@ const PASSWORD_MAX = 128;
  * sign in exactly as for any account.
  */
 async function stampAndRecord(
-  env: Env,
+  c: Context<AppContext>,
   target: StampTarget,
   stamp: D1PreparedStatement,
   via: string
 ): Promise<OwnerFirstProof | null> {
+  const env = c.env;
   const proof = await runStamp(env.DB, env, target, stamp);
   if (proof) {
+    await endLiveSockets(c, target.userId, target.keepSessionId ? { except: target.keepSessionId } : {});
     await audit(env.DB, target.userId, 'auth.owner_first_proof', target.userId, {
       via,
       sessions_ended: proof.sessionsEnded,
@@ -1346,6 +1349,7 @@ authRoutes.delete('/sessions/:id', requireMainHost, requireAuth, async (c) => {
     return c.json({ success: false, error: 'CANNOT_REVOKE_CURRENT' }, 400);
   }
   await c.env.DB.prepare('DELETE FROM sessions WHERE id = ? AND user_id = ?').bind(target, user.id).run();
+  await endLiveSockets(c, user.id, { session: target });
   await audit(c.env.DB, user.id, 'auth.session.revoked', user.id, {});
   return c.json({ success: true });
 });
@@ -1360,6 +1364,7 @@ authRoutes.post('/sessions/revoke-others', requireMainHost, requireAuth, async (
   const res = currentId
     ? await c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND id != ?').bind(user.id, currentId).run()
     : await c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id).run();
+  await endLiveSockets(c, user.id, currentId ? { except: currentId } : {});
   const revoked = Number(res.meta?.changes ?? 0);
   await audit(c.env.DB, user.id, 'auth.sessions.revoked_others', user.id, { revoked });
   return c.json({ success: true, revoked });
@@ -1407,7 +1412,7 @@ authRoutes.post('/change-password', requireMainHost, requireAuth, async (c) => {
     throw new HttpError(401, serverMessage('REAUTH_REQUIRED'), 'REAUTH_REQUIRED');
   }
   // Revoke every other session, then start a fresh one for this device.
-  await destroyAllSessions(c, user.id);
+  await destroyAllSessions(c, user.id, { keepsDevice: true });
   await createSession(c, user.id, {
     sql: 'EXISTS (SELECT 1 FROM users WHERE id = ? AND password_hash = ?)',
     binds: [user.id, hash],
@@ -1553,6 +1558,7 @@ authRoutes.post('/reset-password', async (c) => {
     ).bind(row.user_id, row.user_id, hash),
   ]);
   if (Number(wrote[0]?.meta?.changes ?? 0) === 0) throw badRequest(genericMsg, 'TOKEN_USED');
+  await endLiveSockets(c, row.user_id);
   await audit(c.env.DB, row.user_id, 'auth.password_reset', row.user_id);
 
   // Best-effort security notice to the account owner, in their own locale.
@@ -2413,7 +2419,7 @@ authRoutes.post('/verify-email/confirm', async (c) => {
     // UNIQUE(users.email) rejects an address taken in the meantime.
     try {
       proof = await stampAndRecord(
-        c.env,
+        c,
         { userId: row.user_id, kind: 'move', address: row.new_email, keepSessionId },
         c.env.DB.prepare(
           "UPDATE users SET email = ?, email_verified_at = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?"
@@ -2427,7 +2433,7 @@ authRoutes.post('/verify-email/confirm', async (c) => {
     }
   } else {
     proof = await stampAndRecord(
-      c.env,
+      c,
       { userId: row.user_id, kind: 'stamp', address: holder?.email ?? '', keepSessionId },
       c.env.DB.prepare(`UPDATE users SET email_verified_at = ${STAMP_ONCE} WHERE id = ?`).bind(now, row.user_id),
       'email_link'
@@ -2975,7 +2981,7 @@ authRoutes.post('/otp/verify', async (c) => {
   if (channel === 'email' && !isStamped(account.email_verified_at)) {
     if (accepted && isOwner(c.env, account)) {
       proof = await stampAndRecord(
-        c.env,
+        c,
         { userId: account.id, kind: 'stamp', address: account.email, keepSessionId: null },
         c.env.DB.prepare(`UPDATE users SET email_verified_at = ${STAMP_ONCE} WHERE id = ? AND email = ?`).bind(
           new Date().toISOString(),

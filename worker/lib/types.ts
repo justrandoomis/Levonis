@@ -27,6 +27,11 @@ export interface Env {
    * `wrangler dev --local` every call fails, so a failed call is basic mode too.
    */
   AI?: Ai;
+  /**
+   * The chat's live connection (wrangler.jsonc `durable_objects`, worker/lib/chatHub.ts). Optional: in a unit test, on
+   * env.dark and after a rollback by configuration it is undefined, nothing is published and every screen polls.
+   */
+  CHAT_HUB?: DurableObjectNamespace;
   ASSETS: Fetcher;
   /**
    * DEV ONLY (the Bambu import's local dry run, scripts/e2e-bambu-import.mjs): a loopback origin that serves the

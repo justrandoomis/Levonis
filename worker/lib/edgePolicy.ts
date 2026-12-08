@@ -1005,6 +1005,7 @@ export async function afterPrintCatalogueWrite(c: Context<AppContext>): Promise<
  */
 export const noStoreUnlessSet: MiddlewareHandler<AppContext> = async (c, next) => {
   await next();
+  if (c.res.status === 101) return; // a WebSocket upgrade: no body to store
   if (c.res.headers.has('Cache-Control')) return;
   try {
     c.res.headers.set('Cache-Control', SESSION_CACHE_CONTROL);

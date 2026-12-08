@@ -229,6 +229,16 @@
    */
   "images": { "binding": "IMAGES" },
 
+  // THE CHAT'S LIVE CONNECTION (DECISIONS row 390, approved by the owner 2026-12-08; worker/lib/chatHub.ts): one
+  // Durable Object per signed-in account (`user:<id>`) and one for the support desk (`desk`). It holds open sockets
+  // and nothing else: no storage is written, and without the binding the chat polls. `durable_objects` is NOT
+  // inherited by environments, so the live Worker (env.staging) repeats it; here it serves `wrangler dev`.
+  // TURNING IT OFF: remove the two `durable_objects` blocks and deploy. Leave `migrations` and the class export
+  // where they are: Cloudflare keeps an applied class migration, and a Worker that stops exporting the class is refused.
+  "durable_objects": { "bindings": [{ "name": "CHAT_HUB", "class_name": "ChatHub" }] },
+  // Inherited by every environment. A tag, once deployed, is never edited or removed: a change is a new tag.
+  "migrations": [{ "tag": "v1-chat-hub", "new_sqlite_classes": ["ChatHub"] }],
+
   // Non-secret runtime configuration.
   //
   // ⚠ THIS BLOCK MAY ONLY CONTAIN NAMES WITH A REAL VALUE. A name declared
@@ -386,6 +396,8 @@
        * here or anywhere in the repository; the owner picks them in admin.
        */
       "ai": { "binding": "AI" },
+      // The chat's live connection (the note beside the top-level block). Not inherited, so it is repeated here.
+      "durable_objects": { "bindings": [{ "name": "CHAT_HUB", "class_name": "ChatHub" }] },
       "vars": {
         // ONLY NAMES WITH A REAL VALUE — see the top-level `vars` note. Every
         // other name this block used to declare empty (GOOGLE_CLIENT_ID,

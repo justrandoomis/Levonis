@@ -39,6 +39,10 @@ export function originCheck() {
 export function securityHeaders() {
   return async (c: Context<AppContext>, next: Next) => {
     await next();
+    // A WebSocket upgrade (101) carries its socket ON the Response object, and
+    // setting a header here rebuilds that object without it. It has no body
+    // and no document for any of these headers to protect.
+    if (c.res.status === 101) return;
     for (const [name, value] of Object.entries(STATIC_SECURITY_HEADERS)) c.header(name, value);
     c.header('Strict-Transport-Security', STRICT_TRANSPORT_SECURITY);
     // The SPA policy, unless the route already chose one: the print documents

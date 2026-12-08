@@ -151,6 +151,7 @@ import {
 } from '../lib/productDeletion';
 import { runGuardedMediaCleanupJobs } from '../lib/mediaRefs';
 import { supportInboxCounts } from './adminChats';
+import { afterResponse, closeDeskSockets } from '../lib/chatPublish';
 import { canHandleDisputes, canReviewKyc } from '../lib/staffCapabilities';
 import { searchIndexStatus } from '../lib/search/store';
 import { INSPECTION_NOT_DONE_MESSAGE, isInspectionGateAbort, openInspectionBlocksDispatch, orderServiceTasksView, orderServicesView } from '../lib/printerServices';
@@ -1109,6 +1110,11 @@ adminRoutes.patch('/users/:id', limitRoute('admin-user-patch', 60), async (c) =>
     .bind(id)
     .first<{ role: string; admin_scope: string | null; is_investor: number }>();
   const storedScope = stored?.role === 'admin' ? normalizeAdminScope(stored.admin_scope) : null;
+  // The support desk's live connection follows the role: closed for someone who is no longer an admin, and asked
+  // again what it may carry when the scope moved (worker/lib/chatHub.ts).
+  if (target.role === 'admin' && (stored?.role !== 'admin' || scope !== undefined)) {
+    await afterResponse(c, 'closing desk sockets', () => closeDeskSockets(c.env, id, stored?.role !== 'admin'));
+  }
   const fields = updates.map((u) => u.split(' ')[0]);
   if (scope !== undefined && !fields.includes('admin_scope')) fields.push('admin_scope');
   await audit(c.env.DB, admin.id, 'admin.user_update', id, {

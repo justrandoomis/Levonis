@@ -34,6 +34,7 @@ import { CoreEntrypoint } from './base';
 import { maskPhone } from '../lib/phone';
 import { scopeFor } from '@levonis/platform-kit/scope';
 import { canViewCost } from '../lib/adminScope';
+import { closeSessionSockets } from '../lib/chatPublish';
 
 interface SessionRow {
   user_id: string;
@@ -160,8 +161,10 @@ export class IdentityEntrypoint extends CoreEntrypoint {
   async revoke(sidHash: string, ctx?: RpcCtx): Promise<{ revoked: boolean }> {
     await this.assertHop('revoke', [sidHash], ctx);
     const env = this.ready();
-    const res = await env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(sidHash).run();
-    return { revoked: (res.meta.changes ?? 0) > 0 };
+    const gone = await env.DB.prepare('DELETE FROM sessions WHERE id = ? RETURNING user_id').bind(sidHash).first<{ user_id: string }>();
+    // The live chat ends with the session (worker/lib/session.ts `endLiveSockets`); the row is already gone.
+    if (gone) await closeSessionSockets(env, gone.user_id, { session: sidHash }).catch(() => {});
+    return { revoked: !!gone };
   }
 
   /** The public half of the core's signing key, for callers verifying its principals and events. */

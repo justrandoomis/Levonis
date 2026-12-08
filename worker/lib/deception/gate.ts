@@ -169,6 +169,9 @@ async function accountOf(c: Context<AppContext>, s: GateState): Promise<SessionU
 }
 
 function withCookie(res: Response, line: string): Response {
+  // A WebSocket upgrade keeps its socket on this very object: a copy would drop
+  // it, and the cookie can wait for the next ordinary answer.
+  if (res.status === 101) return res;
   try {
     res.headers.append('Set-Cookie', line);
     return res;

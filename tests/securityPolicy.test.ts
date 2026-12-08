@@ -170,7 +170,21 @@ test('the page cannot be framed, re-based, made to submit elsewhere or host plug
 test('the app talks only to itself (plus Google sign-in, the analytics beacon and the Meta Pixel)', () => {
   assert.deepEqual(directive(spaCsp(), 'connect-src'), [
     "'self'", 'blob:', GOOGLE_SIGNIN_ORIGIN, CLOUDFLARE_INSIGHTS_BEACON, META_PIXEL_BEACON,
+    // The chat's live connection, for a Safari whose 'self' does not match wss: (row 390).
+    'wss://levonis-iq.com/api/chats/live', 'wss://levonis-iq.com/api/admin/chats/live',
   ]);
+});
+
+test('a WebSocket may be opened to the two chat addresses and nowhere else: no bare scheme, no wildcard, no other host', () => {
+  const sockets = (directive(spaCsp(), 'connect-src') ?? []).filter((s) => /^wss?:/.test(s));
+  assert.equal(sockets.length, 2);
+  for (const s of sockets) {
+    const u = new URL(s);
+    assert.equal(u.protocol, 'wss:');
+    assert.equal(u.host, 'levonis-iq.com');
+    assert.match(u.pathname, /^\/api\/(admin\/)?chats\/live$/);
+  }
+  assert.ok(!documentCsp().includes('wss:'), 'a printed document opens no socket');
 });
 
 test('THE FONTS ARE OURS (P1a): no Google Fonts origin anywhere in the SPA policy', () => {

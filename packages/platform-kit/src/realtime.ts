@@ -1,12 +1,14 @@
 /**
  * Realtime behind an adapter (`01-TARGET.md` §7, ADR-008): producers always
- * call `hub.publish(channel, msg)`; `NoopHub` today, `DoHub` when Durable
- * Objects are approved, `MemoryHub` for tests.
+ * call `hub.publish(channel, msg)`; `DoHub` where the Durable Object is bound
+ * (the chat, approved 2026-12-08: worker/lib/chatHub.ts), `NoopHub` where it
+ * is not, `MemoryHub` for tests.
  */
 export interface RealtimeMessage {
   type: string;
   at: string;
-  data: Record<string, unknown>;
+  /** The event's own fields; each channel's contract names them (`@levonis/contracts/chatLive`). */
+  [field: string]: unknown;
 }
 
 export interface RealtimeHub {

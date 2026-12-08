@@ -35,6 +35,7 @@ import type { Context } from 'hono';
 import type { AppContext, Env, SessionUser } from '../types';
 import { isUnverifiedOwner, viewerClass } from '../adminScope';
 import { baghdadDay } from '../baghdadTime';
+import { closeSessionSockets } from '../chatPublish';
 import { newId } from '../crypto';
 import { notify } from '../notifications';
 import { contextOf, recordSecurityEvent, type SecurityDetail } from '../securityEvents';
@@ -507,6 +508,8 @@ export async function openIncident(c: Context<AppContext>, input: IncidentInput)
         return null;
       }
     );
+    // A blocked account is refused every request; the live chat it already has open ends too.
+    if (accountKey) await closeSessionSockets(c.env, accountKey).catch(() => {});
     if (!res) return false;
     const written = res.slice(firstBlock, firstBlock + blockCount).some((r) => Number((r as { meta?: { changes?: number } }).meta?.changes ?? 0) > 0);
     if (written) {

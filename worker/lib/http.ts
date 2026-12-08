@@ -112,9 +112,27 @@ export function originCheck() {
   };
 }
 
+/**
+ * MAY THIS PAGE OPEN A WEBSOCKET HERE? `originCheck` skips GET, a handshake is
+ * a GET, and a socket has no CORS: without this any site could open one with
+ * its visitor's cookie and read what arrives (cross-site WebSocket hijacking).
+ * The same allow-list as above, but a MISSING Origin is refused too: every
+ * browser sends one on a handshake.
+ */
+export function socketOriginAllowed(c: Context<AppContext>): boolean {
+  const origin = c.req.header('Origin');
+  if (!origin) return false;
+  if (origin === new URL(c.req.url).origin) return true;
+  return (c.env.EXTRA_ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean).includes(origin);
+}
+
 export function securityHeaders() {
   return async (c: Context<AppContext>, next: Next) => {
     await next();
+    // A WebSocket upgrade (101) carries its socket ON the Response object, and
+    // setting a header here rebuilds that object without it. It has no body
+    // and no document for any of these headers to protect.
+    if (c.res.status === 101) return;
     for (const [name, value] of Object.entries(STATIC_SECURITY_HEADERS)) c.header(name, value);
     c.header('Strict-Transport-Security', STRICT_TRANSPORT_SECURITY);
     // The SPA policy, unless the route already chose one: the print documents

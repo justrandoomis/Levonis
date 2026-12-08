@@ -1546,3 +1546,6 @@ export { IdentityEntrypoint } from './entrypoints/IdentityEntrypoint';
 export { LedgerEntrypoint } from './entrypoints/LedgerEntrypoint';
 export { CatalogEntrypoint } from './entrypoints/CatalogEntrypoint';
 export { OrdersEntrypoint } from './entrypoints/OrdersEntrypoint';
+// THE CHAT'S DURABLE OBJECT (wrangler.jsonc `durable_objects`, DECISIONS row 390).
+// Once its class migration has been deployed this export must stay, bound or not.
+export { ChatHub } from './lib/chatHub';

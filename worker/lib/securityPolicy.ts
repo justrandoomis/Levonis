@@ -184,10 +184,26 @@ export const STATIC_SECURITY_HEADERS: Readonly<Record<string, string>> = {
 };
 
 /**
+ * THE CHAT'S LIVE CONNECTION, NAMED FOR OLDER SAFARI (DECISIONS row 390). The
+ * standard lets `'self'` in connect-src match `wss:` to the page's own host,
+ * and Chrome does. Safari did not: WebKit bug 201591 was still reported on
+ * Safari 15.3. An iPhone on it would never connect and would poll for ever.
+ * So the two addresses are written out whole, on the one host that answers
+ * them: no other path, no other host, and never a bare `wss:`, which would let
+ * an injected script send what it read to any server. A copy of the site on
+ * another domain relies on `'self'` alone, and polls where that is not enough.
+ */
+export const CHAT_LIVE_SOCKETS = [
+  'wss://levonis-iq.com/api/chats/live',
+  'wss://levonis-iq.com/api/admin/chats/live',
+] as const;
+
+/**
  * The policy for the SPA and the JSON API. Deliberately independent of the
  * deployment's domain: the app talks only to its own origin (LEVO Studio is
  * a LINK the user follows, never a fetch), so the same text can be written
- * into the static `_headers` file at build time.
+ * into the static `_headers` file at build time. CHAT_LIVE_SOCKETS is the one
+ * exception: a constant, for the live domain only.
  */
 export function spaCsp(): string {
   return policy([
@@ -197,7 +213,7 @@ export function spaCsp(): string {
     ['font-src', ["'self'", 'data:']],
     ['img-src', ["'self'", 'data:', 'blob:', 'https:']],
     ['media-src', ["'self'", 'blob:', 'https:']],
-    ['connect-src', ["'self'", 'blob:', GOOGLE_SIGNIN_ORIGIN, CLOUDFLARE_INSIGHTS_BEACON, META_PIXEL_BEACON]],
+    ['connect-src', ["'self'", 'blob:', GOOGLE_SIGNIN_ORIGIN, CLOUDFLARE_INSIGHTS_BEACON, META_PIXEL_BEACON, ...CHAT_LIVE_SOCKETS]],
     ['frame-src', [GOOGLE_SIGNIN_ORIGIN, TURNSTILE_ORIGIN]],
     ['worker-src', ["'self'", 'blob:']],
     ['manifest-src', ["'self'"]],

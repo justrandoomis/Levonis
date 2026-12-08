@@ -9,6 +9,7 @@ import { rateLimit } from '../lib/ratelimit';
 import { getMediaObject } from '../lib/mediaStorage';
 import { announceAfterResponse } from '../lib/adminTopicRouting';
 import { rematchAfterResponse } from '../lib/printMatchingStore';
+import { afterResponse, closeDeskSockets } from '../lib/chatPublish';
 import { requireFreshSession, requireOwner } from '../lib/costAccess';
 import { MERCHANT_REVIEW_GRANT, isOwner, normalizeAdminScope } from '../lib/adminScope';
 import {
@@ -362,6 +363,7 @@ adminMerchantApplicationRoutes.post('/reviewers/:userId/grant', requireOwner, as
     if (!/UNIQUE constraint failed: admin_capability_grants\./.test(msg)) throw e;
     return c.json({ success: true, granted: true, already: true });
   }
+  await afterResponse(c, 'renewing desk sockets', () => closeDeskSockets(c.env, target.id, false));
   return c.json({ success: true, granted: true, already: false });
 });
 
@@ -388,6 +390,8 @@ adminMerchantApplicationRoutes.post('/reviewers/:userId/revoke', requireOwner, a
     ])
   );
   const changed = Number(res[0]?.meta?.changes ?? 0);
+  // The desk's live connection asks again whether it may carry complaints (DISPUTES).
+  await afterResponse(c, 'renewing desk sockets', () => closeDeskSockets(c.env, target.id, false));
   return c.json({ success: true, granted: false, already: changed === 0 });
 });
 
