@@ -12,7 +12,7 @@ import { notify, notifyGrouped, peopleAr, stampGroupedCkb } from '../lib/notific
 import { newMessageNotice, notifyMerchant } from '../lib/merchantNotify';
 import { linkSnapshot, resolveLinkCard } from '../lib/linkCards';
 import { announceCustomerChatMessage } from './adminChats';
-import { readDoor, readDoorWith, seenAtSql, storeOrderThread, threadRole, writeRefusal, type StoreThread, type ThreadDoor } from '../lib/chatThread';
+import { blockedThreadSql, readDoor, readDoorWith, seenAtSql, storeOrderThread, threadRole, writeRefusal, type StoreThread, type ThreadDoor } from '../lib/chatThread';
 import {
   answerable,
   chatAttachmentKind,
@@ -369,7 +369,7 @@ function chatListSql(schema: 'full' | 'no-unsend' | 'oldest'): string {
             ${newer ? 'lm.attachment_kind' : 'NULL'} AS lm_attachment_kind,
             ${newer ? 'lm.card_type' : 'NULL'} AS lm_card_type,
             ${unsend ? 'lm.deleted_at IS NOT NULL' : '0'} AS lm_deleted,
-            CASE WHEN lm.sender_id = ?1 THEN ${seenAtSql('ch.id', '?1')} END AS others_read_at
+            CASE WHEN lm.sender_id = ?1${newer ? ` AND NOT ${blockedThreadSql('ch', '?1')}` : ''} THEN ${seenAtSql('ch.id', '?1')} END AS others_read_at
        FROM shown
        JOIN chats ch ON ch.id = shown.chat_id
        LEFT JOIN chat_messages lm ON lm.rowid = shown.last_row
@@ -944,6 +944,10 @@ const SYNC_CARDS = 20;
 
 const othersReadStatement = (db: D1Database, chatId: string, userId: string) =>
   db.prepare(`SELECT ${seenAtSql('?1', '?2')} AS at`).bind(chatId, userId);
+/** How far the others have read: withheld across a block, as the live `read` event is (`announceRead`). */
+const readState = (door: ThreadDoor, at: unknown): { others_read_at: string | null } => ({
+  others_read_at: !door.blocked && typeof at === 'string' ? at : null,
+});
 
 /**
  * Who reads this thread: a member, or staff reading a merchant↔customer order
@@ -1011,7 +1015,7 @@ chatRoutes.get('/:id/messages', async (c) => {
     has_more: hasMore,
     older_cursor: hasMore && oldest ? `${String(oldest.created_at)}|${String(oldest.id)}` : null,
     read_only: readOnly,
-    read_state: { others_read_at: (extras[1]?.results?.[0]?.at as string | null | undefined) ?? null },
+    read_state: readState(door, extras[1]?.results?.[0]?.at),
     cursor: askedAt,
     // Where the unread divider goes: how far this reader had read BEFORE this answer.
     unread_before: readOnly ? null : door.lastReadAt,
@@ -1074,7 +1078,7 @@ chatRoutes.get('/:id/sync', async (c) => {
       mayWrite: !readOnly && !writeRefusal(door, user.id),
       thread: door.store,
     }),
-    read_state: { others_read_at: (extras[1]?.results?.[0]?.at as string | null | undefined) ?? null },
+    read_state: readState(door, extras[1]?.results?.[0]?.at),
     // «يكتب…» is between the parties: staff who only read are not shown it, as GET /:id/typing refuses them.
     typing: readOnly ? { typing: false, remainingMs: 0 } : typingFrom(extras[2]?.results?.[0] as { expires: number | null } | undefined, now),
     cursor: new Date(now).toISOString(),

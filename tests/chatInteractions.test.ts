@@ -367,6 +367,25 @@ test('a block closes every new door of a direct message, and the thread still re
 
 // ------------------------------------------------------------ reading
 
+test('across a block neither side learns when the other reads; an order thread is not a direct message', async () => {
+  const raw = seed();
+  const seen = async (u: StubUser, chat: string) => {
+    const page = await thread(raw, u, chat, '?peek=1');
+    const sync = await json(await get(as(raw, u), `/api/chats/${chat}/sync?after=${encodeURIComponent(page.cursor)}`));
+    const row = (await json(await get(as(raw, u), '/api/chats'))).chats.find((x: any) => x.id === chat);
+    return [page.read_state.others_read_at !== null, sync.read_state.others_read_at !== null, row?.last_read];
+  };
+  for (const chat of ['dm', 'ord']) await say(raw, SARA, chat, { body: 'hi' });
+  raw.exec("INSERT INTO user_blocks (user_id, blocked_id) VALUES ('omar','sara'),('ali','sara')");
+  await thread(raw, OMAR, 'dm');
+  await thread(raw, ALI, 'ord');
+  assert.deepEqual(await seen(SARA, 'dm'), [false, false, false], 'the one who was blocked');
+  assert.deepEqual((await seen(OMAR, 'dm')).slice(0, 2), [false, false], 'the one who blocked');
+  assert.deepEqual(await seen(SARA, 'ord'), [true, true, true], "an order's thread is the order's business");
+  raw.exec('DELETE FROM user_blocks');
+  assert.deepEqual(await seen(SARA, 'dm'), [true, true, true]);
+});
+
 test('reading: peek leaves no mark, /read goes forward only and never past now', async () => {
   const raw = seed();
   const mark = () => row<{ at: string | null }>(raw, "SELECT last_read_at AS at FROM chat_participants WHERE chat_id = 'dm' AND user_id = 'omar'")!.at;

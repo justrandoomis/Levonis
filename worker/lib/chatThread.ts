@@ -116,6 +116,17 @@ export const seenAtSql = (chat: string, reader: string): string =>
        AND NOT EXISTS (SELECT 1 FROM chats sc JOIN orders so ON so.id = sc.order_id
                         WHERE sc.id = p.chat_id AND so.merchant_id IS NULL AND so.user_id NOT IN (${reader}, p.user_id)))`;
 
+/**
+ * A GENERAL thread across a block (0154), either way, as SQL over a `chats`
+ * alias. Nothing is sent in it, and neither side learns when the other reads.
+ */
+export const blockedThreadSql = (ch: string, me: string): string =>
+  `(${ch}.order_id IS NULL AND ${ch}.context_type = '' AND EXISTS (
+     SELECT 1 FROM chat_participants x
+      WHERE x.chat_id = ${ch}.id AND x.user_id <> ${me}
+        AND (EXISTS (SELECT 1 FROM user_blocks b WHERE b.user_id = ${me} AND b.blocked_id = x.user_id)
+          OR EXISTS (SELECT 1 FROM user_blocks b WHERE b.user_id = x.user_id AND b.blocked_id = ${me}))))`;
+
 export interface ThreadDoor {
   member: boolean;
   /** This account's own `last_read_at`, as it stood before the request. */
@@ -162,12 +173,7 @@ export function doorStatement(db: D1Database, chatId: string, userId: string): D
               END AS store_customer_id,
               o.id AS o_id, o.user_id AS o_customer_id, o.merchant_id AS o_merchant_id,
               om.user_id AS o_seller_id, os.id AS o_store_id,
-              CASE WHEN ch.order_id IS NULL AND ch.context_type = '' THEN EXISTS (
-                SELECT 1 FROM chat_participants x
-                 WHERE x.chat_id = ch.id AND x.user_id <> ?2
-                   AND (EXISTS (SELECT 1 FROM user_blocks b WHERE b.user_id = ?2 AND b.blocked_id = x.user_id)
-                     OR EXISTS (SELECT 1 FROM user_blocks b WHERE b.user_id = x.user_id AND b.blocked_id = ?2)))
-              ELSE 0 END AS blocked
+              ${blockedThreadSql('ch', '?2')} AS blocked
          FROM chats ch
          LEFT JOIN chat_participants me ON me.chat_id = ch.id AND me.user_id = ?2
          LEFT JOIN merchant_stores s ON s.id = ch.store_id AND ch.context_type IN ('store', 'store_order', 'request')
