@@ -7,7 +7,7 @@ import OrderChatPanel from '../adminOrders/OrderChatPanel';
 import { Skeleton } from '../ui/Skeleton';
 import { consoleStrings, previewLabel } from './strings';
 import { refreshSupportCounts } from './supportCounts';
-import { listWhen } from '../../lib/threadWhen';
+import { listTime } from '../../lib/chatThread';
 import { useDeskOrder } from './deskList';
 import { useDeskNews } from './useDeskNews';
 import DeskListHead from './DeskListHead';
@@ -214,7 +214,7 @@ export default function MessagesDesk() {
                       <span dir="auto" className={`min-w-0 truncate text-sm ${r.unread > 0 ? 'font-bold text-text-primary' : 'text-text-primary'}`}>
                         {nameOf(r)}
                       </span>
-                      <span className="shrink-0 text-[11px] text-text-muted">{listWhen(r.last_message.at, lang)}</span>
+                      <span className="shrink-0 text-[11px] text-text-muted">{listTime(r.last_message.at, lang)}</span>
                     </span>
                     <span className="mt-0.5 flex items-center gap-1.5 text-xs text-text-secondary">
                       {!r.last_message.from_customer && <span className="shrink-0 text-text-muted">{cs.fromTeam}:</span>}

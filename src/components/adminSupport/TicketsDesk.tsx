@@ -230,9 +230,9 @@ function TicketThread({
   const userId = user?.id ?? '';
   const thread = useSupportThread<ThreadReply>({
     userId,
-    paths: { read: `/api/support/admin/tickets/${id}`, write: `/api/support/admin/tickets/${id}/messages`, purpose: 'support', id },
-    staff: true,
-    channel: 'desk',
+    kind: 'ticket',
+    id,
+    side: 'staff',
     pollMs: THREAD_POLL_MS,
     loadError: s.loadError,
     onStored: (r: Reply) => {
@@ -332,7 +332,7 @@ function TicketThread({
             names={{ staff: s.staffLabel, customer: whoOf(ticket) }}
             placeholder={s.replyPlaceholder}
             onText={thread.send}
-            onFile={thread.sendFile}
+            onFiles={thread.sendFiles}
             onRetry={thread.retry}
             onDiscard={thread.discard}
             focusOnOpen={wide}

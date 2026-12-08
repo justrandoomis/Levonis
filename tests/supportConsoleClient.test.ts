@@ -147,9 +147,10 @@ test('THREAD — an open ticket follows the news silently, merged by id, and a r
   assert.match(h, /silent \? \{ mascot: 'silent'/);
   assert.match(h, /mergeThread\(prev, lines\)/);
   const desk = code('src/components/adminSupport/TicketsDesk.tsx');
-  assert.match(desk, /read: `\/api\/support\/admin\/tickets\/\$\{id\}`, write: `\/api\/support\/admin\/tickets\/\$\{id\}\/messages`/);
-  assert.match(desk, /channel: 'desk'/);
-  assert.match(code(TAB), /channel: 'me'/);
+  // Each side names itself; its routes and its live channel follow (tests/supportOutbox.test.ts pins the routes).
+  assert.match(desk, /kind: 'ticket',\s*id,\s*side: 'staff'/);
+  assert.match(code(TAB), /side: 'own'/);
+  assert.match(h, /staff \? \('desk' as const\) : \('me' as const\)/);
 });
 
 test('COMPLAINTS — the desk can attach, the reply appends, the thread polls, every status has a chip', () => {
@@ -203,7 +204,7 @@ test('«تذاكري» — a ticket just sent opens as its own thread, and the t
 test('«شكاواي» — the reporter’s complaints are listed beside the tickets and answered through their own routes', () => {
   const s = code(TAB);
   assert.match(s, /api\.get<\{ complaints: Complaint\[\] \}>\('\/api\/marketplace\/complaints', how\)/);
-  assert.match(s, /read: `\/api\/marketplace\/complaints\/\$\{id\}`, write: `\/api\/marketplace\/complaints\/\$\{id\}\/messages`, purpose: 'complaint' as const/);
+  assert.match(code('src/lib/supportOutbox.ts'), /purpose === 'complaint' \? `\/api\/marketplace\/complaints\/\$\{id\}`/);
   assert.match(s, /openThread\('complaint', c\.id\)/);
 });
 

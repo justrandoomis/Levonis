@@ -10,32 +10,42 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { api, ApiError } from './api';
-import { useLiveEvents, useLiveSync, type LiveChannel } from './chatLive';
+import { useLiveEvents, useLiveSync } from './chatLive';
 import { mergeThread } from './supportThread';
-import { supportOutbox, type OutLine, type Reply, type SupportLine, type SupportPaths } from './supportOutbox';
+import type { OutEntry } from './chatOutbox';
+import { adoptSupportUser, boxId, bubbleKeys, lineName, onStored as hearStored, pathsOf, settleFrom, supportOut, type Reply, type Side, type SupportLine } from './supportOutbox';
 
 export interface DrawnLine extends SupportLine {
   /** The bubble's React key: the same before and after the line is stored. */
   key: string;
   mine: boolean;
   /** Set while the line is this browser's alone. */
-  out?: OutLine;
+  out?: OutEntry;
 }
 
 /** The stored lines, then what is still on its way. */
-export function drawnLines(stored: readonly SupportLine[], out: readonly OutLine[], staff: boolean, keys: ReadonlyMap<string, string>): DrawnLine[] {
+export function drawnLines(stored: readonly SupportLine[], out: readonly OutEntry[], staff: boolean, keys: ReadonlyMap<string, string>): DrawnLine[] {
   return [
     ...stored.map((m) => ({ ...m, key: keys.get(m.id) ?? m.id, mine: m.is_staff === staff })),
-    ...out.map((o) => ({ id: o.key, key: o.key, body: o.body, is_staff: staff, mine: true, created_at: o.created_at, kind: o.kind, file_url: o.preview ?? null, out: o })),
+    ...out.map((o) => ({
+      id: o.clientId,
+      key: o.clientId,
+      body: o.body,
+      is_staff: staff,
+      mine: true,
+      created_at: o.createdAt,
+      kind: o.kind === 'file' ? ('image' as const) : o.kind,
+      file_url: o.localUrl ?? o.fileUrl ?? null,
+      out: o,
+    })),
   ];
 }
 
 export interface SupportThreadOptions {
   userId: string;
-  paths: SupportPaths;
-  /** The desk's side of the thread. */
-  staff: boolean;
-  channel: LiveChannel;
+  kind: 'ticket' | 'complaint';
+  id: string;
+  side: Side;
   /** How often it is read with no live connection. */
   pollMs: number;
   loadError: string;
@@ -43,7 +53,7 @@ export interface SupportThreadOptions {
   onStored?: (reply: Reply) => void;
 }
 
-export function useSupportThread<D extends { messages?: SupportLine[] }>({ userId, paths, staff, channel, pollMs, loadError, onStored }: SupportThreadOptions) {
+export function useSupportThread<D extends { messages?: SupportLine[] }>({ userId, kind, id, side, pollMs, loadError, onStored }: SupportThreadOptions) {
   const [data, setData] = useState<D | null>(null);
   const [stored, setStored] = useState<SupportLine[]>([]);
   const [error, setError] = useState('');
@@ -51,21 +61,20 @@ export function useSupportThread<D extends { messages?: SupportLine[] }>({ userI
   refusal.current = loadError;
   const heard = useRef(onStored);
   heard.current = onStored;
-  const { read, write, purpose, id } = paths;
-
-  const box = useMemo(
-    () => supportOutbox(userId, { read, write, purpose, id }, staff, () => refusal.current),
-    [userId, read, write, purpose, id, staff]
-  );
-  const out = useSyncExternalStore(box.watch, box.get, box.get);
+  const staff = side === 'staff';
+  const channel = staff ? ('desk' as const) : ('me' as const);
+  const box = boxId(side, kind === 'ticket' ? 'support' : 'complaint', id);
+  useEffect(() => adoptSupportUser(userId), [userId]);
+  const read = () => supportOut.of(box);
+  const out = useSyncExternalStore(supportOut.subscribe, read, read);
 
   const load = useCallback(
     async (silent: boolean) => {
       try {
         // `headers` opts out of sharing a GET that may have left before the news it answers.
-        const d = await api.get<D>(read, silent ? { mascot: 'silent', headers: {} } : undefined);
+        const d = await api.get<D>(pathsOf(box).read, silent ? { mascot: 'silent', headers: {} } : undefined);
         const lines = d.messages ?? [];
-        box.settleFrom(lines);
+        settleFrom(box, lines);
         setData(d);
         setStored((prev) => mergeThread(prev, lines));
         setError('');
@@ -73,7 +82,7 @@ export function useSupportThread<D extends { messages?: SupportLine[] }>({ userI
         if (!silent) setError(e instanceof ApiError ? e.message : refusal.current);
       }
     },
-    [read, box]
+    [box]
   );
 
   useEffect(() => {
@@ -82,9 +91,9 @@ export function useSupportThread<D extends { messages?: SupportLine[] }>({ userI
 
   useEffect(
     () =>
-      box.onStored((reply) => {
+      hearStored(box, (reply) => {
         const row = reply.message;
-        if (row) setStored((prev) => (prev.some((m) => m.id === row.id) ? prev : [...prev, row]));
+        setStored((prev) => (prev.some((m) => m.id === row.id) ? prev : [...prev, row]));
         heard.current?.(reply);
       }),
     [box]
@@ -93,18 +102,21 @@ export function useSupportThread<D extends { messages?: SupportLine[] }>({ userI
   useLiveEvents((e) => void (e.type === 'ticket' && e.id === id && load(true)), true, channel);
   useLiveSync(() => load(true), { channel, pollMs });
 
-  const lines = useMemo(() => drawnLines(stored, out, staff, box.keys), [stored, out, staff, box]);
+  const lines = useMemo(() => drawnLines(stored, out, staff, bubbleKeys), [stored, out, staff]);
   const newest = stored.length ? stored[stored.length - 1].created_at : '';
   return {
     data,
     setData,
     lines,
     error,
-    loading: !data && !error,
     reload: () => load(false),
-    send: useCallback((text: string) => box.addText(text, newest), [box, newest]),
-    sendFile: useCallback((file: File, caption: string) => box.addFile(file, caption, newest), [box, newest]),
-    retry: useCallback((key: string) => box.retry(key), [box]),
-    discard: useCallback((key: string) => box.discard(key), [box]),
+    send: useCallback((text: string) => supportOut.text(box, lineName(newest), text), [box, newest]),
+    sendFiles: useCallback(
+      (files: File[], caption: string) =>
+        supportOut.files(box, files.map((file) => ({ clientId: lineName(newest), file, kind: file.type.startsWith('video/') ? ('video' as const) : ('image' as const) })), caption),
+      [box, newest]
+    ),
+    retry: useCallback((key: string) => supportOut.retry(key), []),
+    discard: useCallback((key: string) => supportOut.remove(key), []),
   };
 }

@@ -5,12 +5,12 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-const DRAFT = 'levonis-support-draft:';
+const DRAFT = 'levonis.support.draft.';
 const SAVE_MS = 300;
 
 export function readDraft(userId: string, thread: string): string {
   try {
-    return localStorage.getItem(`${DRAFT}${userId}:${thread}`) ?? '';
+    return localStorage.getItem(`${DRAFT}${userId}.${thread}`) ?? '';
   } catch {
     return '';
   }
@@ -23,7 +23,7 @@ export function useThreadDraft(userId: string, thread: string): [string, (next: 
   const save = useCallback(() => {
     clearTimeout(timer.current);
     try {
-      const at = `${DRAFT}${userId}:${thread}`;
+      const at = `${DRAFT}${userId}.${thread}`;
       if (latest.current.trim()) localStorage.setItem(at, latest.current);
       else localStorage.removeItem(at);
     } catch {

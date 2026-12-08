@@ -14,8 +14,8 @@ import { useLanguage } from '../../LanguageContext';
 import { api, ApiError } from '../../lib/api';
 import { useLiveEvents, useLiveSync } from '../../lib/chatLive';
 import { useSignInPrompt } from '../../lib/guest';
-import type { Reply, SupportLine, SupportPaths } from '../../lib/supportOutbox';
-import { listWhen } from '../../lib/threadWhen';
+import type { Reply, SupportLine } from '../../lib/supportOutbox';
+import { listTime } from '../../lib/chatThread';
 import { useSupportThread } from '../../lib/useSupportThread';
 import type { SupportStrings, Ticket } from '../../pages/Support';
 import { IconButton } from '../ui/Button';
@@ -62,12 +62,6 @@ interface ThreadReply {
 const THREAD_POLL_MS = 12_000;
 const LIST_POLL_MS = 45_000;
 
-function threadPaths(kind: 'ticket' | 'complaint', id: string): SupportPaths {
-  return kind === 'ticket'
-    ? { read: `/api/support/tickets/${id}`, write: `/api/support/tickets/${id}/messages`, purpose: 'support' as const, id }
-    : { read: `/api/marketplace/complaints/${id}`, write: `/api/marketplace/complaints/${id}/messages`, purpose: 'complaint' as const, id };
-}
-
 const STATE_STYLES: Record<Ticket['state'], string> = {
   open: 'lv-chip [--chip:var(--color-info)]',
   waiting_customer: 'lv-chip [--chip:var(--color-warning)]',
@@ -109,12 +103,11 @@ function OpenThread({
   onBack: () => void;
   onSent: (kind: 'ticket' | 'complaint', id: string, reply: Reply) => void;
 }) {
-  const [paths] = useState(() => threadPaths(kind, id));
   const thread = useSupportThread<ThreadReply>({
     userId,
-    paths,
-    staff: false,
-    channel: 'me',
+    kind,
+    id,
+    side: 'own',
     pollMs: THREAD_POLL_MS,
     loadError: s.loadError,
     onStored: (reply) => {
@@ -164,7 +157,7 @@ function OpenThread({
           names={{ staff: s.staff, customer: s.you }}
           placeholder={s.replyPlaceholder}
           onText={thread.send}
-          onFile={thread.sendFile}
+          onFiles={thread.sendFiles}
           onRetry={thread.retry}
           onDiscard={thread.discard}
           focusOnOpen
@@ -322,7 +315,7 @@ export default function TicketsTab({
   const row = 'w-full rounded-lg bg-surface p-3 text-start transition-colors hover:bg-surface-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus';
   const meta = (at: string, count?: number, extra?: string) => (
     <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-text-muted">
-      <span>{listWhen(at, lang)}</span>
+      <span>{listTime(at, lang)}</span>
       {extra && <span className="font-bold">{extra}</span>}
       {typeof count === 'number' && (
         <span className="flex items-center gap-1">

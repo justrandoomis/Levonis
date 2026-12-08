@@ -50,7 +50,7 @@ function dropOthersChat(next: string): void {
   };
   try {
     sweep(sessionStorage, /^levonis\.chat\.v1\./);
-    if (next) sweep(localStorage, /^levonis\.chat\.(?:out|draft)\./);
+    if (next) sweep(localStorage, /^levonis\.(?:chat|support)\.(?:out|draft)\./);
   } catch {
     // Storage refused: nothing was kept for anyone.
   }

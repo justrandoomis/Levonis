@@ -22,21 +22,21 @@ import { ArrowDown, Check, Clock, Paperclip, RefreshCw, Send, Trash2, X } from '
 import { useLanguage } from '../../LanguageContext';
 import { useThreadScroll } from '../../lib/supportThread';
 import { useThreadDraft } from '../../lib/threadDraft';
-import { clockTime, dayHeader, sameDay } from '../../lib/threadWhen';
+import { clockText, dayText, daysAgo, GROUP_MS } from '../../lib/chatThread';
 import type { DrawnLine } from '../../lib/useSupportThread';
 import { usePrefersReducedMotion } from '../../lib/motion';
 import { POINTER_FINE_QUERY, useMediaQuery } from '../../lib/useMediaQuery';
 import MessageMedia from '../adminSupport/MessageMedia';
 import { IconButton } from '../ui/Button';
 
-/** One writer, close in time: one group, one tail, one name. */
-const GROUP_MS = 5 * 60_000;
 /** How long a send may take before anything is said about it. */
 const QUIET_MS = 1_000;
 /** The box grows to this, then scrolls inside itself. */
 const BOX_MAX_PX = 160;
 const FILES_MAX = 6;
 
+const sameDay = (a: string, b: string) => daysAgo(a) === daysAgo(b);
+/** One writer, close in time: one group, one tail. */
 export const groupsWith = (a: DrawnLine | undefined, b: DrawnLine | undefined): boolean =>
   !!a && !!b && a.is_staff === b.is_staff && sameDay(a.created_at, b.created_at) && Math.abs(Date.parse(b.created_at) - Date.parse(a.created_at)) < GROUP_MS;
 
@@ -82,6 +82,7 @@ const Line = memo(function Line({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const failed = line.out?.state === 'failed';
+  const why = failed && line.out?.error instanceof Error ? line.out.error.message : '';
   // The group's last bubble has its tail on its writer's side, in both directions.
   const tail = last ? { [line.mine ? 'borderEndEndRadius' : 'borderEndStartRadius']: 4 } : undefined;
   return (
@@ -101,10 +102,10 @@ const Line = memo(function Line({
           </span>
         )}
         <span className="mt-0.5 flex items-center justify-end gap-1 text-[11px] text-text-muted">
-          <time dateTime={line.created_at}>{clockTime(line.created_at, lang)}</time>
+          <time dateTime={line.created_at}>{clockText(line.created_at, lang)}</time>
           {line.mine &&
             (failed ? null : line.out ? (
-              <SendingMark since={line.out.created_at} loc={loc} />
+              <SendingMark since={line.out.createdAt} loc={loc} />
             ) : (
               <Check className="h-3 w-3" role="img" aria-label={loc('أُرسلت', 'Sent', 'نێردرا')} data-line-state="sent" />
             ))}
@@ -114,7 +115,7 @@ const Line = memo(function Line({
         <div className="flex max-w-[85%] flex-wrap items-center justify-end gap-x-1 text-xs text-danger" data-line-state="failed" role="alert">
           <span className="min-w-0 break-words">
             {loc('لم تُرسل', 'Not sent', 'نەنێردرا')}
-            {line.out?.error ? `: ${line.out.error}` : ''}
+            {why ? `: ${why}` : ''}
           </span>
           <button type="button" onClick={() => onRetry(line.key)} data-line-retry className="inline-flex min-h-11 items-center gap-1 px-2 font-bold underline">
             <RefreshCw className="h-3.5 w-3.5" aria-hidden />
@@ -339,7 +340,8 @@ export interface SupportThreadProps {
   names: { staff: string; customer: string };
   placeholder: string;
   onText: (text: string) => void;
-  onFile: (file: File, caption: string) => void;
+  /** The words belong to the first of them: one message with a caption, not one per file. */
+  onFiles: (files: File[], caption: string) => void;
   onRetry: (key: string) => void;
   onDiscard: (key: string) => void;
   /** What the thread is about, at the top of what scrolls. */
@@ -358,7 +360,7 @@ export default function SupportThread({
   names,
   placeholder,
   onText,
-  onFile,
+  onFiles,
   onRetry,
   onDiscard,
   header,
@@ -413,7 +415,7 @@ export default function SupportThread({
                 <div key={l.key}>
                   {newDay && (
                     <p className="my-3 text-center text-[11px] font-bold text-text-muted" data-day-header>
-                      {dayHeader(l.created_at, lang)}
+                      {dayText(l.created_at, lang)}
                     </p>
                   )}
                   <Line
@@ -465,8 +467,7 @@ export default function SupportThread({
         }}
         onFiles={(files, caption) => {
           toEnd();
-          // The words belong to the first picture: one message, not one per file.
-          files.forEach((f, i) => onFile(f, i === 0 ? caption : ''));
+          onFiles(files, caption);
         }}
         dropped={dropped}
         onDropTaken={dropTaken}
