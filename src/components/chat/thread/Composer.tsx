@@ -398,7 +398,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(p, 
               }}
               className="min-h-20 rounded-md flex flex-col items-center justify-center gap-1.5 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus hover:bg-surface-raised"
             >
-              <div className="w-10 h-10 bg-surface-raised rounded-md flex items-center justify-center">
+              <div className="w-10 h-10 lv-well rounded-md flex items-center justify-center">
                 <opt.icon className="w-5 h-5 text-text-primary" strokeWidth={1.5} />
               </div>
               <span className="text-[11px] text-text-muted text-center leading-tight line-clamp-2">{opt.label}</span>
