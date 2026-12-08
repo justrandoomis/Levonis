@@ -1,1 +1,10 @@
-<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Commerce chat</title></head><body class="bg-canvas"><div id="root"></div><script type="module" src="/tests/browser/commerce-chat-fixture.tsx"></script></body></html>
+<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Commerce chat</title></head><body class="bg-canvas"><div id="root"></div><script>
+// The app asks who is signed in while its modules load, before the fixture can answer, and a conversation is drawn for an account only.
+const who = new URLSearchParams(location.search).get('side') === 'merchant' ? { id: 'ali', username: 'ali' } : { id: 'buyer', username: 'sara' };
+const real = window.fetch;
+window.fetch = (input, init) => {
+  const path = new URL(typeof input === 'string' ? input : input.url ?? String(input), location.href).pathname;
+  const body = path === '/api/auth/me' ? { success: true, user: { ...who, name: who.username, role: 'customer' } } : path === '/api/storefront/resolve' ? { success: true, store: null } : null;
+  return body ? Promise.resolve(new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } })) : real(input, init);
+};
+</script><script type="module" src="/tests/browser/commerce-chat-fixture.tsx"></script></body></html>

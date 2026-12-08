@@ -6,6 +6,7 @@
  */
 import type React from 'react';
 import { Loader2 } from 'lucide-react';
+import { CKB_MONTHS } from '../../orders/format';
 
 export type Tone = 'good' | 'wait' | 'stop' | 'muted';
 
@@ -126,5 +127,6 @@ export function shortDate(iso: unknown, lang: string): string {
   if (typeof iso !== 'string' || !iso) return '';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
+  if (lang === 'ckb') return `${d.getDate()}ی ${CKB_MONTHS[d.getMonth()]}`;
   return d.toLocaleDateString(lang === 'en' ? 'en-GB' : 'ar-IQ-u-nu-latn', { day: 'numeric', month: 'short' });
 }

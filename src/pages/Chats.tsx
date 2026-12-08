@@ -31,7 +31,7 @@ import { useLiveEvents, useLiveSync } from '../lib/chatLive';
 import { adoptChatUser, outbox, threadOf } from '../lib/chatRuntime';
 import ChatRow, { type RowPending } from '../components/chat/list/ChatRow';
 import { classifyError, ErrorState, EmptyState, UnauthorizedState } from '../components/ui/AsyncStates';
-import { ListRowsSkeleton } from '../components/ui/DashboardSkeletons';
+import { Skeleton, SkeletonGroup } from '../components/ui/Skeleton';
 import { IconButton } from '../components/ui/Button';
 import { Search, MessageSquare, X, Bot, LifeBuoy, ChevronLeft, ChevronRight } from 'lucide-react';
 
@@ -260,7 +260,19 @@ export default function Chats() {
       </div>
     );
   } else if (!rows) {
-    listBody = <ListRowsSkeleton rows={6} />;
+    listBody = (
+      <SkeletonGroup>
+        {[40, 55, 35, 50, 45, 60].map((width, i) => (
+          <div key={i} aria-hidden="true" className="flex items-center gap-3 px-4 py-3 min-h-[64px] border-b border-border-subtle">
+            <Skeleton className="h-12 w-12 shrink-0 rounded-full" />
+            <div className="min-w-0 flex-1 space-y-2">
+              <Skeleton className="h-3.5 w-1/3" />
+              <div style={{ width: `${width}%` }}><Skeleton className="h-3" /></div>
+            </div>
+          </div>
+        ))}
+      </SkeletonGroup>
+    );
   } else if (filtered.length === 0) {
     listBody = (
       <div className="px-4">
@@ -375,7 +387,7 @@ export default function Chats() {
           className="w-full min-h-[64px] flex items-center gap-3 px-4 py-3 text-start transition-colors hover:bg-white/5 active:bg-[var(--clay-well-bg)]"
         >
           <span className="size-11 rounded-md bg-olive/20 border border-olive/40 flex items-center justify-center shrink-0">
-            <LifeBuoy aria-hidden="true" className="w-5 h-5 text-olive" />
+            <LifeBuoy aria-hidden="true" className="w-5 h-5 text-text-primary" />
           </span>
           <span className="flex-1 min-w-0">
             <span className="block font-bold text-[15px] text-text-primary">{s.contact}</span>

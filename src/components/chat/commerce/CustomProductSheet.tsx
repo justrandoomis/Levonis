@@ -94,7 +94,7 @@ export default function CustomProductSheet({
       const up = await uploadFile(file, 'community');
       setImage({ url: up.url, key: up.key });
     } catch {
-      toast.error(loc('تعذّر رفع الصورة', 'The picture could not be uploaded'));
+      toast.error(loc('تعذّر رفع الصورة', 'The picture could not be uploaded', 'وێنەکە بار نەکرا'));
     } finally {
       setUploading(false);
     }
@@ -102,13 +102,13 @@ export default function CustomProductSheet({
 
   function validate(): boolean {
     const next: Partial<Record<keyof Form, string>> = {};
-    if (f.name.trim().length < 2) next.name = loc('اكتب اسم المنتج', 'Name the product');
+    if (f.name.trim().length < 2) next.name = loc('اكتب اسم المنتج', 'Name the product', 'ناوی بەرهەم بنووسە');
     const price = Number(f.price);
-    if (!Number.isInteger(price) || price < 1) next.price = loc('اكتب السعر بالدينار', 'Enter the price in dinars');
+    if (!Number.isInteger(price) || price < 1) next.price = loc('اكتب السعر بالدينار', 'Enter the price in dinars', 'نرخ بە دینار بنووسە');
     const prep = Number(f.prep);
-    if (!Number.isInteger(prep) || prep < 0 || prep > 365) next.prep = loc('من 0 إلى 365 يومًا', 'From 0 to 365 days');
+    if (!Number.isInteger(prep) || prep < 0 || prep > 365) next.prep = loc('من 0 إلى 365 يومًا', 'From 0 to 365 days', 'لە 0 تا 365 ڕۆژ');
     const valid = Number(f.valid);
-    if (!Number.isInteger(valid) || valid < 1 || valid > 60) next.valid = loc('من يوم إلى 60 يومًا', 'From 1 to 60 days');
+    if (!Number.isInteger(valid) || valid < 1 || valid > 60) next.valid = loc('من يوم إلى 60 يومًا', 'From 1 to 60 days', 'لە 1 تا 60 ڕۆژ');
     setErrors(next);
     return Object.keys(next).length === 0;
   }
@@ -131,11 +131,11 @@ export default function CustomProductSheet({
         quote_id: prefill.quoteId ?? null,
         client_id: sendId.current,
       });
-      toast.success(loc('أُرسل المنتج الخاص', 'The private product was sent'));
+      toast.success(loc('أُرسل المنتج الخاص', 'The private product was sent', 'بەرهەمە تایبەتەکە نێردرا'));
       onSent();
       onClose();
     } catch (err) {
-      const fallback = loc('تعذّر إرسال المنتج', 'The product could not be sent');
+      const fallback = loc('تعذّر إرسال المنتج', 'The product could not be sent', 'بەرهەمەکە نەنێردرا');
       const { apiRefusal } = await import('../../../lib/refusalStrings');
       toast.error(err instanceof ApiError ? apiRefusal(err, lang, fallback) : fallback);
     } finally {
@@ -154,20 +154,19 @@ export default function CustomProductSheet({
       dirty={!busy && (f.name !== (prefill.name ?? '') || f.price !== (prefill.price_iqd ? String(prefill.price_iqd) : '') || !!image)}
       header={
         <div className="border-b border-border-subtle px-4 pb-3 pt-1">
-          <h2 id={titleId} className="text-center text-[16px] font-extrabold text-text-primary">{loc('منتج خاص للزبون', 'Private product')}</h2>
+          <h2 id={titleId} className="text-center text-[16px] font-extrabold text-text-primary">{loc('منتج خاص للزبون', 'Private product', 'بەرهەمی تایبەت بۆ کڕیار')}</h2>
           <p className="mt-1 text-center text-[12px] text-text-muted">
             {prefill.quoteId
-              ? loc('يحلّ محل عرض السعر: يُغلق العرض ويشتري الزبون المنتج من سلة متجرك.', 'Replaces the quote: the quote closes and the customer buys this through your store cart.')
-              : loc('يراه هذا الزبون وحده ويشتريه من سلة متجرك. لا يُعدَّل بعد إرساله.', 'Only this customer sees it and buys it through your store cart. It cannot be edited once sent.')}
+              ? loc('يحلّ محل عرض السعر: يُغلق العرض ويشتري الزبون المنتج من سلة متجرك.', 'Replaces the quote: the quote closes and the customer buys this through your store cart.', 'جێی پێشنیاری نرخ دەگرێتەوە: پێشنیارەکە دادەخرێت و کڕیار ئەمە لە سەبەتەی فرۆشگاکەتەوە دەکڕێت.')
+              : loc('يراه هذا الزبون وحده ويشتريه من سلة متجرك. لا يُعدَّل بعد إرساله.', 'Only this customer sees it and buys it through your store cart. It cannot be edited once sent.', 'تەنها ئەم کڕیارە دەیبینێت و لە سەبەتەی فرۆشگاکەتەوە دەیکڕێت. دوای ناردن دەستکاری ناکرێت.')}
           </p>
-          {/* OWNER: Sorani to be written by hand (this sheet). */}
         </div>
       }
       footer={
         <div className="flex gap-2 px-4 py-3">
-          <Button variant="secondary" onClick={onClose} disabled={busy}>{loc('إلغاء', 'Cancel')}</Button>
+          <Button variant="secondary" onClick={onClose} disabled={busy}>{loc('إلغاء', 'Cancel', 'هەڵوەشاندنەوە')}</Button>
           <Button variant="primary" block loading={busy} disabled={uploading} onClick={() => formRef.current?.requestSubmit()} data-custom-product-submit>
-            {loc('أرسل المنتج', 'Send the product')}
+            {loc('أرسل المنتج', 'Send the product', 'بەرهەمەکە بنێرە')}
           </Button>
         </div>
       }
@@ -175,7 +174,7 @@ export default function CustomProductSheet({
       <form ref={formRef} onSubmit={(e) => void submit(e)} noValidate className="flex flex-col gap-4 px-4 py-4">
         {!prefill.quoteId && (
           <Button variant="secondary" size="sm" icon={<ShoppingBag className="w-4 h-4" aria-hidden="true" />} onClick={() => setBaseOpen(true)} data-custom-product-base>
-            {loc('ابدأ من منتج في متجرك', 'Start from one of your products')}
+            {loc('ابدأ من منتج في متجرك', 'Start from one of your products', 'لە یەکێک لە بەرهەمەکانی فرۆشگاکەتەوە دەست پێ بکە')}
           </Button>
         )}
         <div className="flex items-center gap-3">
@@ -195,36 +194,36 @@ export default function CustomProductSheet({
           </div>
           <div className="flex flex-col gap-1.5">
             <Button variant="secondary" size="sm" loading={uploading} onClick={() => fileRef.current?.click()}>
-              {image ? loc('تغيير الصورة', 'Change the picture') : loc('أضف صورة', 'Add a picture')}
+              {image ? loc('تغيير الصورة', 'Change the picture', 'گۆڕینی وێنە') : loc('أضف صورة', 'Add a picture', 'وێنەیەک زیاد بکە')}
             </Button>
             {image && (
               <Button variant="ghost" size="sm" icon={<X className="w-4 h-4" aria-hidden="true" />} onClick={() => setImage(null)}>
-                {loc('إزالة', 'Remove')}
+                {loc('إزالة', 'Remove', 'لابردن')}
               </Button>
             )}
           </div>
         </div>
-        <Field label={loc('اسم المنتج', 'Product name')} error={errors.name} required>
+        <Field label={loc('اسم المنتج', 'Product name', 'ناوی بەرهەم')} error={errors.name} required>
           <Input value={f.name} onChange={set('name')} maxLength={140} />
         </Field>
-        <Field label={loc('الوصف', 'Description')} optional>
+        <Field label={loc('الوصف', 'Description', 'وەسف')} optional>
           <Textarea value={f.description} onChange={set('description')} rows={3} maxLength={2000} />
         </Field>
         <div className="grid grid-cols-2 gap-3">
-          <Field label={loc('السعر (د.ع)', 'Price (IQD)')} error={errors.price} required>
+          <Field label={loc('السعر (د.ع)', 'Price (IQD)', 'نرخ (د.ع)')} error={errors.price} required>
             <Input value={f.price} onChange={set('price')} inputMode="numeric" ltr data-custom-product-price />
           </Field>
-          <Field label={loc('التجهيز (أيام)', 'Preparation (days)')} error={errors.prep}>
+          <Field label={loc('التجهيز (أيام)', 'Preparation (days)', 'ئامادەکردن (ڕۆژ)')} error={errors.prep}>
             <Input value={f.prep} onChange={set('prep')} inputMode="numeric" ltr />
           </Field>
         </div>
-        <Field label={loc('متاح للشراء لمدة (أيام)', 'Available to buy for (days)')} error={errors.valid}>
+        <Field label={loc('متاح للشراء لمدة (أيام)', 'Available to buy for (days)', 'بۆ کڕین بەردەستە بۆ ماوەی (ڕۆژ)')} error={errors.valid}>
           <Input value={f.valid} onChange={set('valid')} inputMode="numeric" ltr />
         </Field>
         <p className="rounded-lg bg-surface-raised px-3 py-2 text-[12px] leading-relaxed text-text-secondary">
           {loc(
             'قطعة واحدة. يدفع الزبون من محفظته عند الشراء، ويصبح مستحقك متاحًا بعد تأكيده الاستلام أو بعد 3 أيام من التسليم.',
-            'One piece. The customer pays from their wallet at checkout; your share becomes available after they confirm receipt or 3 days after delivery.'
+            'One piece. The customer pays from their wallet at checkout; your share becomes available after they confirm receipt or 3 days after delivery.', 'یەک دانە. کڕیار لە کاتی کڕیندا لە جزدانەکەیەوە پارە دەدات، و بەشی تۆ دوای پشتڕاستکردنەوەی وەرگرتن یان 3 ڕۆژ دوای گەیاندن بەردەست دەبێت.'
           )}
         </p>
       </form>
@@ -233,7 +232,7 @@ export default function CustomProductSheet({
           open={baseOpen}
           onClose={() => setBaseOpen(false)}
           chatId={chatId}
-          title={loc('ابدأ من منتج', 'Start from a product')}
+          title={loc('ابدأ من منتج', 'Start from a product', 'لە بەرهەمێکەوە دەست پێ بکە')}
           onPick={(_id, p) => startFrom(p)}
         />
       )}

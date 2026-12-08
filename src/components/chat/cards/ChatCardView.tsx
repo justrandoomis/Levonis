@@ -57,18 +57,17 @@ function ProductCardView({ card, mine }: CardProps) {
   const moved = live && cur.price_changed === true;
   const compare = live ? (cur.original_price_iqd as number | null) : snap.original_price_iqd;
 
-  // OWNER: Sorani to be written by hand (every sentence of this card).
   const status: Record<string, { text: string; tone: 'good' | 'wait' | 'muted' }> = {
-    available: { text: loc('متوفر', 'In stock'), tone: 'good' },
-    out_of_stock: { text: loc('نفدت الكمية', 'Out of stock'), tone: 'wait' },
-    store_closed: { text: loc('المتجر لا يستقبل طلبات الآن', 'The store is not taking orders now'), tone: 'wait' },
-    unavailable: { text: loc('لم يعد متاحًا', 'No longer available'), tone: 'muted' },
+    available: { text: loc('متوفر', 'In stock', 'بەردەستە'), tone: 'good' },
+    out_of_stock: { text: loc('نفدت الكمية', 'Out of stock', 'تەواو بوو'), tone: 'wait' },
+    store_closed: { text: loc('المتجر لا يستقبل طلبات الآن', 'The store is not taking orders now', 'فرۆشگاکە ئێستا داواکاری وەرناگرێت'), tone: 'wait' },
+    unavailable: { text: loc('لم يعد متاحًا', 'No longer available', 'چیتر بەردەست نییە'), tone: 'muted' },
   };
   const st = status[cur.status];
   const acts = cur.actions ?? [];
 
   return (
-    <CardShell mine={mine} kind="product" label={loc(`منتج: ${name}`, `Product: ${name}`)}>
+    <CardShell mine={mine} kind="product" label={loc(`منتج: ${name}`, `Product: ${name}`, `بەرهەم: ${name}`)}>
       {snap.image ? (
         <VariantImg sizes="320px" referrerPolicy="no-referrer" src={snap.image} alt="" loading="lazy" className="aspect-[4/3] w-full object-cover bg-surface-raised" />
       ) : (
@@ -86,7 +85,7 @@ function ProductCardView({ card, mine }: CardProps) {
           <p className="text-[12px] text-text-secondary" data-card-price-moved>
             {loc(
               `تغيّر السعر — كان ${priceText(money, Number(snap.price_iqd), snap.price_max_iqd)} عند الإرسال`,
-              `Price changed — it was ${priceText(money, Number(snap.price_iqd), snap.price_max_iqd)} when sent`
+              `Price changed — it was ${priceText(money, Number(snap.price_iqd), snap.price_max_iqd)} when sent`, `نرخ گۆڕاوە، لە کاتی ناردندا ${priceText(money, Number(snap.price_iqd), snap.price_max_iqd)} بوو`
             )}
           </p>
         )}
@@ -96,17 +95,17 @@ function ProductCardView({ card, mine }: CardProps) {
             {acts.includes('add_to_cart') && (
               <CardButton action="add_to_cart" variant="primary" busy={cart.busy} onClick={() => void cart.add(card.ref, name)}>
                 <ShoppingBag className="w-4 h-4" aria-hidden="true" />
-                {loc('أضف إلى السلة', 'Add to cart')}
+                {loc('أضف إلى السلة', 'Add to cart', 'زیادکردن بۆ سەبەتە')}
               </CardButton>
             )}
             {acts.includes('choose_options') && (
               <CardButton action="choose_options" variant="primary" onClick={() => navigate(snap.url)}>
-                {loc('اختر الخيار', 'Choose an option')}
+                {loc('اختر الخيار', 'Choose an option', 'هەڵبژاردەیەک دیاری بکە')}
               </CardButton>
             )}
             {acts.includes('view') && (
               <CardButton action="view" onClick={() => navigate(snap.url)}>
-                {loc('عرض', 'View')}
+                {loc('عرض', 'View', 'بینین')}
               </CardButton>
             )}
           </div>
@@ -126,7 +125,7 @@ function StoreCardView({ card, mine }: CardProps) {
   const cur = card.current;
   const name = typeof cur.name === 'string' && cur.name ? cur.name : snap.name;
   return (
-    <CardShell mine={mine} kind="store" label={loc(`متجر: ${name}`, `Store: ${name}`)}>
+    <CardShell mine={mine} kind="store" label={loc(`متجر: ${name}`, `Store: ${name}`, `فرۆشگا: ${name}`)}>
       <div className="p-3 flex items-center gap-3">
         <div className="w-12 h-12 rounded-full overflow-hidden bg-surface-raised flex items-center justify-center shrink-0">
           {snap.logo ? (
@@ -139,8 +138,7 @@ function StoreCardView({ card, mine }: CardProps) {
           <h3 dir="auto" className="text-[14px] font-bold truncate">{name}</h3>
           {snap.tagline && <p dir="auto" className="text-[12px] text-text-secondary line-clamp-2">{snap.tagline}</p>}
           <p className="mt-0.5 text-[12px] text-text-muted">
-            {cur.status === 'open' ? loc('يستقبل الطلبات', 'Taking orders') : cur.status === 'closed' ? loc('غير متاح الآن', 'Not available right now') : ''}
-            {/* OWNER: Sorani to be written by hand. */}
+            {cur.status === 'open' ? loc('يستقبل الطلبات', 'Taking orders', 'داواکاری وەردەگرێت') : cur.status === 'closed' ? loc('غير متاح الآن', 'Not available right now', 'ئێستا بەردەست نییە') : ''}
           </p>
         </div>
       </div>
@@ -148,7 +146,7 @@ function StoreCardView({ card, mine }: CardProps) {
         <div className="px-3 pb-3">
           <button type="button" onClick={() => navigate(snap.url)} className="lv-button lv-button-secondary lv-button-sm w-full" data-card-action="view">
             <ExternalLink className="w-4 h-4" aria-hidden="true" />
-            {loc('زيارة المتجر', 'Visit the store')}
+            {loc('زيارة المتجر', 'Visit the store', 'سەردانی فرۆشگا')}
           </button>
         </div>
       )}

@@ -56,8 +56,7 @@ export default function OrdersSheet({ open, onClose, chatId }: { open: boolean; 
       testId="chat-orders-sheet"
       header={
         <h2 id={titleId} className="border-b border-border-subtle px-4 pb-3 pt-1 text-center text-[16px] font-extrabold text-text-primary">
-          {loc('الطلبات', 'Orders')}
-          {/* OWNER: Sorani to be written by hand (this sheet). */}
+          {loc('الطلبات', 'Orders', 'داواکارییەکان')}
         </h2>
       }
     >
@@ -65,13 +64,13 @@ export default function OrdersSheet({ open, onClose, chatId }: { open: boolean; 
         {!data && !failed && (
           <div role="status" className="flex justify-center py-8">
             <Loader2 className="w-5 h-5 animate-spin text-text-muted" aria-hidden="true" />
-            <span className="sr-only">{loc('جارٍ التحميل…', 'Loading…')}</span>
+            <span className="sr-only">{loc('جارٍ التحميل…', 'Loading…', 'بار دەکرێت…')}</span>
           </div>
         )}
-        {failed && <p className="px-4 py-8 text-center text-[13px] text-text-secondary">{loc('تعذّر تحميل الطلبات', 'The orders could not be loaded')}</p>}
+        {failed && <p className="px-4 py-8 text-center text-[13px] text-text-secondary">{loc('تعذّر تحميل الطلبات', 'The orders could not be loaded', 'داواکارییەکان بار نەکران')}</p>}
         {empty && (
           <p className="px-4 py-10 text-center text-[13px] text-text-muted">
-            {merchant ? loc('لم يشترِ هذا الزبون من متجرك بعد', 'This customer has not bought from your store yet') : loc('لا طلبات لك من هذا المتجر بعد', 'You have no orders from this store yet')}
+            {merchant ? loc('لم يشترِ هذا الزبون من متجرك بعد', 'This customer has not bought from your store yet', 'ئەم کڕیارە هێشتا هیچی لە فرۆشگاکەت نەکڕیوە') : loc('لا طلبات لك من هذا المتجر بعد', 'You have no orders from this store yet', 'هێشتا هیچ داواکارییەکت لەم فرۆشگایە نییە')}
           </p>
         )}
         {data?.custom_orders.map((o) => (
@@ -105,7 +104,7 @@ export default function OrdersSheet({ open, onClose, chatId }: { open: boolean; 
             <span className="min-w-0 flex-1">
               <span dir="auto" className="block truncate text-[14px] font-semibold text-text-primary">
                 {o.first_item || o.id}
-                {o.items > 1 ? loc(` و${o.items - 1} غيرها`, ` +${o.items - 1} more`) : ''}
+                {o.items > 1 ? loc(` و${o.items - 1} غيرها`, ` +${o.items - 1} more`, ` و ${o.items - 1}ی تر`) : ''}
               </span>
               <span className="flex items-center gap-1.5 text-[12px] text-text-secondary">
                 <span className={`inline-block w-1.5 h-1.5 rounded-full ${DOT[toneOf(o.status)]}`} aria-hidden="true" />

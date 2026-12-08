@@ -1,10 +1,8 @@
 /**
  * THE WORDS A CARD SAYS — its status, the event a system card records, how a
  * job is handed over. One place, so the same state reads the same way on every
- * card and in the orders panel. Arabic and English; Sorani is written by hand
- * (the `loc` fallback shows the Arabic until then).
- *
- * OWNER: Sorani to be written by hand for every sentence in this file.
+ * card and in the orders panel. The Sorani is Claude's (2026-12-08, row 390),
+ * listed for a native reader in the round's report.
  */
 import type { ChatCard } from '../../../lib/chatCards';
 
@@ -17,61 +15,61 @@ export function statusText(type: ChatCard['type'], status: string, loc: Loc, sid
     case 'quote':
       return (
         {
-          pending: mine ? loc('بانتظار ردّك', 'Waiting for your answer') : loc('بانتظار ردّ الزبون', 'Waiting for the customer'),
-          accepted: loc('مقبول — المبلغ في الضمان', 'Accepted — the money is held'),
-          declined: loc('مرفوض', 'Declined'),
-          withdrawn: loc('سُحب', 'Withdrawn'),
-          expired: loc('انتهت صلاحيته', 'Expired'),
-          superseded: mine ? loc('بانتظار تأكيد المتجر بعد تعديلك', 'Waiting for the store to re-confirm') : loc('عدّل الزبون الطلب — أكّد عرضك أو عدّله', 'The customer changed the job — re-confirm or edit'),
-          changed: loc('حُدِّث هذا العرض — انظر الأحدث', 'This quote was updated — see the latest'),
-          closed: loc('الطلب لم يعد يستقبل عروضًا', 'The request no longer takes quotes'),
+          pending: mine ? loc('بانتظار ردّك', 'Waiting for your answer', 'چاوەڕوانی وەڵامی تۆیە') : loc('بانتظار ردّ الزبون', 'Waiting for the customer', 'چاوەڕوانی وەڵامی کڕیارە'),
+          accepted: loc('مقبول — المبلغ في الضمان', 'Accepted — the money is held', 'قبوڵ کرا، پارەکە ڕاگیراوە'),
+          declined: loc('مرفوض', 'Declined', 'ڕەت کرایەوە'),
+          withdrawn: loc('سُحب', 'Withdrawn', 'کشێنرایەوە'),
+          expired: loc('انتهت صلاحيته', 'Expired', 'ماوەکەی بەسەرچوو'),
+          superseded: mine ? loc('بانتظار تأكيد المتجر بعد تعديلك', 'Waiting for the store to re-confirm', 'دوای دەستکارییەکەت چاوەڕوانی پشتڕاستکردنەوەی فرۆشگایە') : loc('عدّل الزبون الطلب — أكّد عرضك أو عدّله', 'The customer changed the job — re-confirm or edit', 'کڕیار داواکارییەکەی گۆڕی؛ پێشنیارەکەت پشتڕاست بکەوە یان دەستکاری بکە'),
+          changed: loc('حُدِّث هذا العرض — انظر الأحدث', 'This quote was updated — see the latest', 'ئەم پێشنیارە نوێ کرایەوە، دوایینەکە ببینە'),
+          closed: loc('الطلب لم يعد يستقبل عروضًا', 'The request no longer takes quotes', 'داواکارییەکە چیتر پێشنیار وەرناگرێت'),
         } as Record<string, string>
       )[status] ?? '';
     case 'print_request':
       return (
         {
-          open: mine ? loc('أُرسل للمتجر — بانتظار عرض السعر', 'Sent — waiting for a quote') : loc('بانتظار عرض سعرك', 'Waiting for your quote'),
-          receiving_offers: mine ? loc('وصلك عرض سعر', 'You have a quote') : loc('أرسلت عرضًا', 'You sent a quote'),
-          in_progress: loc('قيد التنفيذ', 'In progress'),
-          completed: loc('مكتمل', 'Completed'),
-          cancelled: loc('أُلغي', 'Cancelled'),
-          expired: loc('انتهت مدته', 'Expired'),
-          disputed: loc('نزاع مفتوح', 'In dispute'),
-          draft: loc('مسودة', 'Draft'),
+          open: mine ? loc('أُرسل للمتجر — بانتظار عرض السعر', 'Sent — waiting for a quote', 'بۆ فرۆشگا نێردرا، چاوەڕوانی پێشنیاری نرخە') : loc('بانتظار عرض سعرك', 'Waiting for your quote', 'چاوەڕوانی پێشنیاری نرخی تۆیە'),
+          receiving_offers: mine ? loc('وصلك عرض سعر', 'You have a quote', 'پێشنیاری نرخت پێگەیشت') : loc('أرسلت عرضًا', 'You sent a quote', 'پێشنیارێکت نارد'),
+          in_progress: loc('قيد التنفيذ', 'In progress', 'لە جێبەجێکردندایە'),
+          completed: loc('مكتمل', 'Completed', 'تەواو بوو'),
+          cancelled: loc('أُلغي', 'Cancelled', 'هەڵوەشێنرایەوە'),
+          expired: loc('انتهت مدته', 'Expired', 'ماوەکەی بەسەرچوو'),
+          disputed: loc('نزاع مفتوح', 'In dispute', 'ناکۆکی کراوەیە'),
+          draft: loc('مسودة', 'Draft', 'ڕەشنووس'),
         } as Record<string, string>
       )[status] ?? '';
     case 'custom_product':
       return (
         {
-          available: mine ? loc('متاح لك وحدك', 'Available to you only') : loc('بانتظار شراء الزبون', 'Waiting for the customer to buy'),
-          purchased: loc('تم الشراء', 'Bought'),
-          cancelled: loc('ألغاه المتجر', 'Cancelled by the store'),
-          expired: loc('انتهت صلاحيته', 'Expired'),
-          unavailable: loc('غير متاح', 'Not available'),
+          available: mine ? loc('متاح لك وحدك', 'Available to you only', 'تەنها بۆ تۆ بەردەستە') : loc('بانتظار شراء الزبون', 'Waiting for the customer to buy', 'چاوەڕوانی کڕینی کڕیارە'),
+          purchased: loc('تم الشراء', 'Bought', 'کڕدرا'),
+          cancelled: loc('ألغاه المتجر', 'Cancelled by the store', 'فرۆشگا هەڵیوەشاندەوە'),
+          expired: loc('انتهت صلاحيته', 'Expired', 'ماوەکەی بەسەرچوو'),
+          unavailable: loc('غير متاح', 'Not available', 'بەردەست نییە'),
         } as Record<string, string>
       )[status] ?? '';
     case 'order':
       return (
         {
-          pending: loc('بانتظار تأكيد المتجر', 'Waiting for the store to confirm'),
-          confirmed: loc('أكّده المتجر', 'Confirmed by the store'),
-          processing: loc('قيد التجهيز', 'Being prepared'),
-          shipped: loc('شُحن', 'Shipped'),
-          delivered: loc('وصل', 'Delivered'),
-          cancelled: loc('أُلغي وأُعيد المبلغ', 'Cancelled and refunded'),
+          pending: loc('بانتظار تأكيد المتجر', 'Waiting for the store to confirm', 'چاوەڕوانی پشتڕاستکردنەوەی فرۆشگایە'),
+          confirmed: loc('أكّده المتجر', 'Confirmed by the store', 'فرۆشگا پشتڕاستی کردەوە'),
+          processing: loc('قيد التجهيز', 'Being prepared', 'ئامادە دەکرێت'),
+          shipped: loc('شُحن', 'Shipped', 'نێردرا'),
+          delivered: loc('وصل', 'Delivered', 'گەیشت'),
+          cancelled: loc('أُلغي وأُعيد المبلغ', 'Cancelled and refunded', 'هەڵوەشێنرایەوە و پارەکە گەڕێنرایەوە'),
         } as Record<string, string>
       )[status] ?? '';
     case 'custom_order':
       return (
         {
-          funded: loc('المبلغ في الضمان — لم يبدأ التنفيذ', 'Money held — work not started'),
-          in_progress: loc('قيد التنفيذ', 'In progress'),
-          merchant_marked_delivered: mine ? loc('سُلِّم — أكّد الاستلام', 'Delivered — confirm receipt') : loc('سُلِّم — بانتظار تأكيد الزبون', 'Delivered — waiting for the customer'),
-          customer_confirmed: loc('أكّد الزبون الاستلام', 'Confirmed by the customer'),
-          completed: loc('مكتمل — أُفرج عن المبلغ', 'Completed — money released'),
-          disputed: loc('نزاع — المبلغ مجمّد', 'Disputed — money frozen'),
-          refunded: loc('أُعيد المبلغ للزبون', 'Refunded to the customer'),
-          cancelled: loc('أُلغي وأُعيد المبلغ', 'Cancelled and refunded'),
+          funded: loc('المبلغ في الضمان — لم يبدأ التنفيذ', 'Money held — work not started', 'پارەکە ڕاگیراوە، کار دەستی پێ نەکردووە'),
+          in_progress: loc('قيد التنفيذ', 'In progress', 'لە جێبەجێکردندایە'),
+          merchant_marked_delivered: mine ? loc('سُلِّم — أكّد الاستلام', 'Delivered — confirm receipt', 'ڕادەست کرا، وەرگرتن پشتڕاست بکەوە') : loc('سُلِّم — بانتظار تأكيد الزبون', 'Delivered — waiting for the customer', 'ڕادەست کرا، چاوەڕوانی پشتڕاستکردنەوەی کڕیارە'),
+          customer_confirmed: loc('أكّد الزبون الاستلام', 'Confirmed by the customer', 'کڕیار وەرگرتنی پشتڕاست کردەوە'),
+          completed: loc('مكتمل — أُفرج عن المبلغ', 'Completed — money released', 'تەواو بوو، پارەکە ئازاد کرا'),
+          disputed: loc('نزاع — المبلغ مجمّد', 'Disputed — money frozen', 'ناکۆکی هەیە، پارەکە بەستراوە'),
+          refunded: loc('أُعيد المبلغ للزبون', 'Refunded to the customer', 'پارەکە بۆ کڕیار گەڕێنرایەوە'),
+          cancelled: loc('أُلغي وأُعيد المبلغ', 'Cancelled and refunded', 'هەڵوەشێنرایەوە و پارەکە گەڕێنرایەوە'),
         } as Record<string, string>
       )[status] ?? '';
     default:
@@ -86,14 +84,14 @@ export function eventText(card: ChatCard | null, loc: Loc): string | null {
   if (card.type === 'custom_order') {
     return (
       {
-        funded: loc('قُبل العرض وحُجز المبلغ في الضمان', 'Quote accepted — the money is held in escrow'),
-        started: loc('بدأ المتجر العمل على الطلب', 'The store started the work'),
-        delivered: loc('سلّم المتجر الطلب — بانتظار تأكيد الاستلام', 'The store delivered — waiting for confirmation'),
-        confirmed: loc('أكّد الزبون الاستلام', 'The customer confirmed receipt'),
-        completed: loc('اكتمل الطلب وأُفرج عن المبلغ للمتجر', 'Order completed — the money was released to the store'),
-        disputed: loc('فُتح نزاع — المبلغ مجمّد حتى يقرّر فريق Levonis', 'A dispute was opened — the money is frozen until Levonis decides'),
-        refunded: loc('قرّر فريق Levonis إعادة المبلغ للزبون', 'Levonis decided to refund the customer'),
-        cancelled: loc('أُلغي الطلب وأُعيد المبلغ', 'The order was cancelled and refunded'),
+        funded: loc('قُبل العرض وحُجز المبلغ في الضمان', 'Quote accepted — the money is held in escrow', 'پێشنیارەکە قبوڵ کرا و پارەکە ڕاگیرا'),
+        started: loc('بدأ المتجر العمل على الطلب', 'The store started the work', 'فرۆشگا دەستی بە کارەکە کرد'),
+        delivered: loc('سلّم المتجر الطلب — بانتظار تأكيد الاستلام', 'The store delivered — waiting for confirmation', 'فرۆشگا ڕادەستی کرد، چاوەڕوانی پشتڕاستکردنەوەی وەرگرتنە'),
+        confirmed: loc('أكّد الزبون الاستلام', 'The customer confirmed receipt', 'کڕیار وەرگرتنی پشتڕاست کردەوە'),
+        completed: loc('اكتمل الطلب وأُفرج عن المبلغ للمتجر', 'Order completed — the money was released to the store', 'داواکارییەکە تەواو بوو و پارەکە بۆ فرۆشگا ئازاد کرا'),
+        disputed: loc('فُتح نزاع — المبلغ مجمّد حتى يقرّر فريق Levonis', 'A dispute was opened — the money is frozen until Levonis decides', 'ناکۆکییەک کرایەوە؛ پارەکە بەستراوە تا تیمی Levonis بڕیار دەدات'),
+        refunded: loc('قرّر فريق Levonis إعادة المبلغ للزبون', 'Levonis decided to refund the customer', 'تیمی Levonis بڕیاری دا پارەکە بۆ کڕیار بگەڕێنێتەوە'),
+        cancelled: loc('أُلغي الطلب وأُعيد المبلغ', 'The order was cancelled and refunded', 'داواکارییەکە هەڵوەشێنرایەوە و پارەکە گەڕێنرایەوە'),
         // The order timeline's updates (0160, POST /orders/:id/updates) — one card each, in
         // all three languages (D6; review 2026-09-30), in the notices' own Sorani words.
         progress: loc('أضاف المتجر تحديثًا على التنفيذ', 'The store posted a progress update', 'فرۆشگاکە نوێکردنەوەیەکی لەسەر جێبەجێکردنەکە دانا'),
@@ -107,13 +105,13 @@ export function eventText(card: ChatCard | null, loc: Loc): string | null {
   if (card.type === 'order') {
     return (
       {
-        placed: loc('تم إنشاء الطلب ودُفع من المحفظة', 'Order placed and paid from the wallet'),
-        confirmed: loc('أكّد المتجر الطلب', 'The store confirmed the order'),
-        processing: loc('المتجر يجهّز الطلب', 'The store is preparing the order'),
-        shipped: loc('شُحن الطلب', 'The order was shipped'),
-        delivered: loc('وصل الطلب — أكّد الاستلام', 'The order arrived — confirm receipt'),
-        received: loc('أكّد الزبون استلام الطلب', 'The customer confirmed receipt'),
-        cancelled: loc('أُلغي الطلب وأُعيد المبلغ للمحفظة', 'The order was cancelled and refunded to the wallet'),
+        placed: loc('تم إنشاء الطلب ودُفع من المحفظة', 'Order placed and paid from the wallet', 'داواکارییەکە دروست کرا و لە جزدانەوە پارەی درا'),
+        confirmed: loc('أكّد المتجر الطلب', 'The store confirmed the order', 'فرۆشگا داواکارییەکەی پشتڕاست کردەوە'),
+        processing: loc('المتجر يجهّز الطلب', 'The store is preparing the order', 'فرۆشگا داواکارییەکە ئامادە دەکات'),
+        shipped: loc('شُحن الطلب', 'The order was shipped', 'داواکارییەکە نێردرا'),
+        delivered: loc('وصل الطلب — أكّد الاستلام', 'The order arrived — confirm receipt', 'داواکارییەکە گەیشت، وەرگرتن پشتڕاست بکەوە'),
+        received: loc('أكّد الزبون استلام الطلب', 'The customer confirmed receipt', 'کڕیار وەرگرتنی پشتڕاست کردەوە'),
+        cancelled: loc('أُلغي الطلب وأُعيد المبلغ للمحفظة', 'The order was cancelled and refunded to the wallet', 'داواکارییەکە هەڵوەشێنرایەوە و پارەکە بۆ جزدان گەڕێنرایەوە'),
       } as Record<string, string>
     )[e] ?? null;
   }
@@ -124,9 +122,9 @@ export function eventText(card: ChatCard | null, loc: Loc): string | null {
 export function deliveryText(method: unknown, loc: Loc): string {
   return (
     {
-      merchant_delivery: loc('توصيل من المتجر', 'Delivered by the store'),
-      courier: loc('شركة توصيل', 'By courier'),
-      pickup: loc('استلام من المتجر', 'Pickup from the store'),
+      merchant_delivery: loc('توصيل من المتجر', 'Delivered by the store', 'گەیاندن لەلایەن فرۆشگاوە'),
+      courier: loc('شركة توصيل', 'By courier', 'کۆمپانیای گەیاندن'),
+      pickup: loc('استلام من المتجر', 'Pickup from the store', 'وەرگرتن لە فرۆشگا'),
     } as Record<string, string>
   )[String(method ?? '')] ?? '';
 }
@@ -165,9 +163,9 @@ export function customOrderReminder(s: { covers_all?: unknown; substitutes?: unk
 /** «٣ أيام» / «3 days» — a count of days, singular and plural handled plainly. */
 export function daysText(n: number, loc: Loc): string {
   const d = Math.max(0, Math.round(n));
-  if (d === 0) return loc('جاهز فورًا', 'Ready now');
-  if (d === 1) return loc('يوم واحد', '1 day');
-  if (d === 2) return loc('يومان', '2 days');
-  if (d <= 10) return loc(`${d} أيام`, `${d} days`);
-  return loc(`${d} يومًا`, `${d} days`);
+  if (d === 0) return loc('جاهز فورًا', 'Ready now', 'ئێستا ئامادەیە');
+  if (d === 1) return loc('يوم واحد', '1 day', 'یەک ڕۆژ');
+  if (d === 2) return loc('يومان', '2 days', 'دوو ڕۆژ');
+  if (d <= 10) return loc(`${d} أيام`, `${d} days`, `${d} ڕۆژ`);
+  return loc(`${d} يومًا`, `${d} days`, `${d} ڕۆژ`);
 }

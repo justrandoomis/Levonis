@@ -29,9 +29,9 @@ export function useAddToCart(originChatId?: string) {
         { productId, qty: 1, replaceCart, ...(originChatId ? { origin_chat_id: originChatId } : {}) },
         { mascot: 'silent' }
       );
-      toast.success(loc('أُضيف إلى السلة', 'Added to cart'), {
+      toast.success(loc('أُضيف إلى السلة', 'Added to cart', 'بۆ سەبەتە زیاد کرا'), {
         description: name,
-        action: { label: loc('إتمام الشراء', 'Check out'), onClick: () => navigate('/cart') },
+        action: { label: loc('إتمام الشراء', 'Check out', 'تەواوکردنی کڕین'), onClick: () => navigate('/cart') },
       });
       return true;
     } catch (e) {
@@ -40,16 +40,15 @@ export function useAddToCart(originChatId?: string) {
         const current = d.cart_seller_name || (d.cart_seller_type === 'levonis' ? 'LEVONIS' : loc('متجر آخر', 'another store', 'فرۆشگایەکی تر'));
         setBusy(false);
         const replace = await confirm({
-          title: loc(`سلتك فيها منتجات من ${current}`, `Your cart has items from ${current}`),
+          title: loc(`سلتك فيها منتجات من ${current}`, `Your cart has items from ${current}`, `سەبەتەکەت بەرهەمی ${current}ی تێدایە`),
           consequence: loc(
             `السلة تحمل منتجات متجر واحد. إفراغها يحذف ما فيها الآن ويضيف «${name}».`,
-            `A cart holds one store's items. Emptying it removes what is in it now and adds “${name}”.`
+            `A cart holds one store's items. Emptying it removes what is in it now and adds “${name}”.`, `سەبەتە تەنها بەرهەمی یەک فرۆشگا هەڵدەگرێت. بەتاڵکردنی ئەوەی ئێستا تێیدایە لادەبات و «${name}» زیاد دەکات.`
           ),
-          confirmLabel: loc('إفراغ السلة وإضافة المنتج', 'Empty the cart and add'),
-          cancelLabel: loc('أبقِ سلتي', 'Keep my cart'),
+          confirmLabel: loc('إفراغ السلة وإضافة المنتج', 'Empty the cart and add', 'سەبەتە بەتاڵ بکە و زیادی بکە'),
+          cancelLabel: loc('أبقِ سلتي', 'Keep my cart', 'سەبەتەکەم بهێڵەوە'),
           destructive: true,
         });
-        // OWNER: Sorani to be written by hand (this question).
         return replace ? add(productId, name, true) : false;
       }
       const fallback = loc('تعذّرت الإضافة', 'Could not add to cart', 'نەتوانرا زیاد بکرێت');

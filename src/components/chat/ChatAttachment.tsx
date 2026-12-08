@@ -72,7 +72,7 @@ export default function ChatAttachment({
         src={url}
         data-chat-audio
         className={`block w-64 max-w-full ${className}`}
-        aria-label={loc('رسالة صوتية', 'Voice message')}
+        aria-label={loc('رسالة صوتية', 'Voice message', 'نامەی دەنگی')}
       />
     );
   }
@@ -99,7 +99,7 @@ export default function ChatAttachment({
         className={`inline-flex min-h-11 items-center gap-2 underline underline-offset-2 ${className}`}
       >
         <FileText className="h-4 w-4 shrink-0" aria-hidden />
-        {loc('فتح الملف المرفق', 'Open the attached file')}
+        {loc('فتح الملف المرفق', 'Open the attached file', 'کردنەوەی فایلە هاوپێچکراوەکە')}
       </a>
     );
   }
@@ -107,7 +107,7 @@ export default function ChatAttachment({
     <a href={url} target="_blank" rel="noopener noreferrer" data-chat-image>
       <img
         src={url}
-        alt={loc('صورة مرفقة', 'Attached image')}
+        alt={loc('صورة مرفقة', 'Attached image', 'وێنەی هاوپێچکراو')}
         className={`block rounded-lg max-w-full ${className}`}
         referrerPolicy="no-referrer"
       />

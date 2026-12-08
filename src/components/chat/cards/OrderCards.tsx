@@ -39,7 +39,7 @@ function useRun() {
       toast.success(done);
       await actions?.refresh();
     } catch (e) {
-      const fallback = loc('تعذّر إتمام العملية', 'That could not be done');
+      const fallback = loc('تعذّر إتمام العملية', 'That could not be done', 'ئەوە نەکرا');
       const { apiRefusal } = await import('../../../lib/refusalStrings');
       toast.error(e instanceof ApiError ? apiRefusal(e, lang, fallback) : fallback);
       if (e instanceof ApiError && e.status === 409) await actions?.refresh();
@@ -67,31 +67,31 @@ export function StoreOrderCardView({ card, mine }: Props) {
 
   const received = async () => {
     const yes = await confirm({
-      title: loc('وصلك الطلب؟', 'Did your order arrive?'),
+      title: loc('وصلك الطلب؟', 'Did your order arrive?', 'داواکارییەکەت گەیشت؟'),
       consequence: loc(
         'تأكيد الاستلام يُفرج عن مستحق المتجر. لا تؤكّد قبل أن يصلك الطلب كاملًا.',
-        'Confirming releases the store’s share. Do not confirm before the whole order has arrived.'
+        'Confirming releases the store’s share. Do not confirm before the whole order has arrived.', 'پشتڕاستکردنەوە بەشی فرۆشگا ئازاد دەکات. پێش ئەوەی هەموو داواکارییەکەت بگات پشتڕاستی مەکەوە.'
       ),
-      confirmLabel: loc('نعم، استلمته', 'Yes, I received it'),
+      confirmLabel: loc('نعم، استلمته', 'Yes, I received it', 'بەڵێ، وەرمگرت'),
     });
-    if (yes) await run('confirm_receipt', () => chatCommerceApi.confirmReceipt(orderId), loc('شكرًا — سُجّل استلامك', 'Thanks — your receipt is recorded'));
+    if (yes) await run('confirm_receipt', () => chatCommerceApi.confirmReceipt(orderId), loc('شكرًا — سُجّل استلامك', 'Thanks — your receipt is recorded', 'سوپاس، وەرگرتنەکەت تۆمار کرا'));
   };
 
   return (
-    <CardShell mine={mine} kind="order" label={loc(`طلب ${orderId}`, `Order ${orderId}`)}>
+    <CardShell mine={mine} kind="order" label={loc(`طلب ${orderId}`, `Order ${orderId}`, `داواکاری ${orderId}`)}>
       <div className="p-3 flex gap-3">
         {typeof s.image === 'string' && s.image && (
           <VariantImg sizes="56px" referrerPolicy="no-referrer" src={s.image} alt="" loading="lazy" className="w-14 h-14 rounded-lg object-cover bg-surface-raised shrink-0" />
         )}
         <div className="min-w-0 flex-1 flex flex-col gap-1.5">
-          <CardKicker icon={Receipt}>{loc('طلب من المتجر', 'Store order')}</CardKicker>
+          <CardKicker icon={Receipt}>{loc('طلب من المتجر', 'Store order', 'داواکاری لە فرۆشگا')}</CardKicker>
           <p dir="ltr" className="text-[13px] font-bold tabular-nums text-start">{orderId}</p>
           {lines.length > 0 && (
             <ul className="text-[12.5px] text-text-secondary">
               {lines.map((l, i) => (
                 <li key={i} dir="auto" className="truncate">{l.qty > 1 ? `${l.qty}× ` : ''}{l.name}</li>
               ))}
-              {items > lines.reduce((n, l) => n + (Number(l.qty) || 0), 0) && <li>{loc('وغيرها…', 'and more…')}</li>}
+              {items > lines.reduce((n, l) => n + (Number(l.qty) || 0), 0) && <li>{loc('وغيرها…', 'and more…', 'و هی تر…')}</li>}
             </ul>
           )}
           <p className="text-[15px] font-extrabold tabular-nums">{moneyBoth(Number(s.total_iqd ?? 0))}</p>
@@ -103,12 +103,12 @@ export function StoreOrderCardView({ card, mine }: Props) {
           <CardActions>
             {can.has('confirm_receipt') && (
               <CardButton action="confirm_receipt" variant="primary" busy={busy === 'confirm_receipt'} onClick={() => void received()}>
-                {loc('استلمت طلبي', 'I received it')}
+                {loc('استلمت طلبي', 'I received it', 'وەرمگرت')}
               </CardButton>
             )}
             {can.has('view') && (
               <CardButton action="view" onClick={() => navigate(side === 'merchant' ? merchantHref.order(orderId) : `/orders/${encodeURIComponent(orderId)}`)}>
-                {loc('تفاصيل الطلب', 'Order details')}
+                {loc('تفاصيل الطلب', 'Order details', 'وردەکاری داواکاری')}
               </CardButton>
             )}
           </CardActions>
@@ -135,31 +135,31 @@ export function CustomOrderCardView({ card, mine }: Props) {
 
   const deliver = async () => {
     const yes = await confirm({
-      title: loc('سلّمت الطلب للزبون؟', 'Did you hand the order over?'),
-      consequence: loc('سيُطلب من الزبون تأكيد الاستلام، والمبلغ يبقى في الضمان حتى يؤكّد.', 'The customer is asked to confirm; the money stays held until they do.'),
-      confirmLabel: loc('نعم، سلّمته', 'Yes, delivered'),
+      title: loc('سلّمت الطلب للزبون؟', 'Did you hand the order over?', 'داواکارییەکەت ڕادەستی کڕیار کرد؟'),
+      consequence: loc('سيُطلب من الزبون تأكيد الاستلام، والمبلغ يبقى في الضمان حتى يؤكّد.', 'The customer is asked to confirm; the money stays held until they do.', 'داوا لە کڕیار دەکرێت پشتڕاستی بکاتەوە؛ تا ئەو کاتە پارەکە ڕاگیراو دەمێنێت.'),
+      confirmLabel: loc('نعم، سلّمته', 'Yes, delivered', 'بەڵێ، ڕادەستم کرد'),
     });
-    if (yes) await run('deliver', () => chatCommerceApi.markDelivered(orderId), loc('سُجّل التسليم', 'Delivery recorded'));
+    if (yes) await run('deliver', () => chatCommerceApi.markDelivered(orderId), loc('سُجّل التسليم', 'Delivery recorded', 'ڕادەستکردن تۆمار کرا'));
   };
   // A partial or substituted order says so where it is confirmed (P1-05 review 5).
   const chips = customOrderChips(s, loc);
   const reminder = customOrderReminder(s, loc);
   const confirmIt = async () => {
     const yes = await confirm({
-      title: loc('وصلك العمل كما اتفقتما؟', 'Did you get what you agreed?'),
+      title: loc('وصلك العمل كما اتفقتما؟', 'Did you get what you agreed?', 'کارەکە وەک ڕێککەوتنەکەتان گەیشت؟'),
       consequence: [reminder, loc(
         'تأكيد الاستلام يُفرج عن المبلغ للمتجر ولا يمكن التراجع عنه. إن كانت هناك مشكلة، افتح نزاعًا من صفحة الطلب بدلًا من ذلك.',
-        'Confirming releases the money to the store and cannot be undone. If something is wrong, open a dispute from the order page instead.'
+        'Confirming releases the money to the store and cannot be undone. If something is wrong, open a dispute from the order page instead.', 'پشتڕاستکردنەوە پارەکە بۆ فرۆشگا ئازاد دەکات و ناگەڕێتەوە. ئەگەر کێشەیەک هەیە، لەبری ئەوە لە پەڕەی داواکارییەوە ناکۆکی بکەرەوە.'
       )].filter(Boolean).join(' '),
-      confirmLabel: loc('نعم، أؤكّد الاستلام', 'Yes, confirm'),
+      confirmLabel: loc('نعم، أؤكّد الاستلام', 'Yes, confirm', 'بەڵێ، پشتڕاستی دەکەمەوە'),
     });
-    if (yes) await run('confirm', () => chatCommerceApi.confirmCustomOrder(orderId), loc('شكرًا — اكتمل الطلب', 'Thanks — the order is complete'));
+    if (yes) await run('confirm', () => chatCommerceApi.confirmCustomOrder(orderId), loc('شكرًا — اكتمل الطلب', 'Thanks — the order is complete', 'سوپاس، داواکارییەکە تەواو بوو'));
   };
 
   return (
-    <CardShell mine={mine} kind="custom_order" label={loc(`طلب مخصص: ${String(s.title ?? '')}`, `Custom order: ${String(s.title ?? '')}`)}>
+    <CardShell mine={mine} kind="custom_order" label={loc(`طلب مخصص: ${String(s.title ?? '')}`, `Custom order: ${String(s.title ?? '')}`, `داواکاریی تایبەت: ${String(s.title ?? '')}`)}>
       <div className="p-3 flex flex-col gap-1.5">
-        <CardKicker icon={Hammer}>{loc('عمل مخصص — في الضمان', 'Custom work — held in escrow')}</CardKicker>
+        <CardKicker icon={Hammer}>{loc('عمل مخصص — في الضمان', 'Custom work — held in escrow', 'کاری تایبەت، پارەکە ڕاگیراوە')}</CardKicker>
         <h3 dir="auto" className="text-[14px] font-bold leading-snug">{String(s.title ?? '')}</h3>
         {chips.length > 0 && (
           <p className="flex flex-wrap gap-1.5" data-custom-order-coverage>
@@ -170,21 +170,21 @@ export function CustomOrderCardView({ card, mine }: Props) {
         )}
         <p className="text-[15px] font-extrabold tabular-nums">{moneyBoth(Number(s.price_iqd ?? 0))}</p>
         {Number(s.completion_days ?? 0) > 0 && (
-          <p className="text-[12.5px] text-text-secondary">{loc('مدة التنفيذ: ', 'Ready in: ')}{daysText(Number(s.completion_days), loc)}</p>
+          <p className="text-[12.5px] text-text-secondary">{loc('مدة التنفيذ: ', 'Ready in: ', 'ماوەی جێبەجێکردن: ')}{daysText(Number(s.completion_days), loc)}</p>
         )}
         <StatusLine tone={toneOf(cur.status)}>{statusText('custom_order', cur.status, loc, side)}</StatusLine>
         {can.size > 0 && (
           <CardActions>
             {can.has('start') && (
-              <CardButton action="start" variant="primary" busy={busy === 'start'} onClick={() => void run('start', () => chatCommerceApi.startWork(orderId), loc('بدأ العمل — أُبلغ الزبون', 'Work started — the customer is told'))}>
-                {loc('ابدأ العمل', 'Start the work')}
+              <CardButton action="start" variant="primary" busy={busy === 'start'} onClick={() => void run('start', () => chatCommerceApi.startWork(orderId), loc('بدأ العمل — أُبلغ الزبون', 'Work started — the customer is told', 'کار دەستی پێکرد و کڕیار ئاگادار کرایەوە'))}>
+                {loc('ابدأ العمل', 'Start the work', 'دەست بە کار بکە')}
               </CardButton>
             )}
-            {can.has('deliver') && <CardButton action="deliver" variant="primary" busy={busy === 'deliver'} onClick={() => void deliver()}>{loc('تم التسليم', 'Mark delivered')}</CardButton>}
-            {can.has('confirm') && <CardButton action="confirm" variant="primary" busy={busy === 'confirm'} onClick={() => void confirmIt()}>{loc('أكّد الاستلام', 'Confirm receipt')}</CardButton>}
+            {can.has('deliver') && <CardButton action="deliver" variant="primary" busy={busy === 'deliver'} onClick={() => void deliver()}>{loc('تم التسليم', 'Mark delivered', 'ڕادەست کرا')}</CardButton>}
+            {can.has('confirm') && <CardButton action="confirm" variant="primary" busy={busy === 'confirm'} onClick={() => void confirmIt()}>{loc('أكّد الاستلام', 'Confirm receipt', 'وەرگرتن پشتڕاست بکەوە')}</CardButton>}
             {can.has('view') && (
               <CardButton action="view" onClick={() => navigate(side === 'merchant' ? merchantHref.customOrder(orderId) : `/requests/${encodeURIComponent(requestId)}`)}>
-                {loc('صفحة الطلب', 'Order page')}
+                {loc('صفحة الطلب', 'Order page', 'پەڕەی داواکاری')}
               </CardButton>
             )}
           </CardActions>

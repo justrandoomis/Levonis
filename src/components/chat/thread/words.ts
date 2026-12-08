@@ -118,7 +118,7 @@ const ckb: ChatWords = {
   sendFailed: 'هاوپێچەکە نەنێردرا', cardFailed: 'کارتەکە نەنێردرا',
   typing: 'دەنووسێت…', draft: 'ڕەشنووس', noMessages: 'هێشتا نامە نییە', unread: (n: number) => `نەخوێندراوە: ${n}`,
   album: 'ئەلبووم', camera: 'وێنەگرتن', store: 'فرۆشگا', profileCard: 'کارتی کەسی', orders: 'داواکارییەکان', quote: 'پێشنیاری نرخ',
-  customProduct: 'بەرهەمی تایبەت', printRequest: 'داوای چاپ', product: 'بەرهەم', storeCard: 'کارتی فرۆشگا',
+  customProduct: 'بەرهەمی تایبەت', printRequest: 'داواکاری چاپکردن', product: 'بەرهەم', storeCard: 'کارتی فرۆشگا',
   quoteGone: 'نامە سەرەتاییەکە نەدۆزرایەوە.',
   geoNone: 'ئەم وێبگەڕە ناتوانێت شوێن دیاری بکات', geoFinding: 'شوێنەکەت دیاری دەکرێت…',
   geoDenied: 'شوێن ڕێگەپێدراو نییە. لە ڕێکخستنەکانی وێبگەڕ چالاکی بکە.', geoFailed: 'شوێنەکەت دیاری نەکرا. دووبارە هەوڵ بدەوە.',
