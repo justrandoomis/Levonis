@@ -11,12 +11,16 @@ import { liveConnection } from './chatLive';
 import { MAX_THREADS, readThread } from './chatCache';
 import { Outbox } from './chatOutbox';
 import { ThreadStore, type ThreadApi } from './chatThreadStore';
-import type { ChatLine } from './chatThread';
-import { uploadChatFile } from './chatUpload';
+import { quoteNow, type ChatLine } from './chatThread';
+import { holdForOwner, uploadChatFile } from './chatUpload';
+import { SendNames } from './sendNames';
+
+let owner: string | null = null;
 
 export const outbox = new Outbox({
-  send: (r) =>
-    api.post<{ id: string; message?: ChatLine }>(
+  send: async (r) => {
+    holdForOwner(owner);
+    return api.post<{ id: string; message?: ChatLine }>(
       `/api/chats/${encodeURIComponent(r.chatId)}/messages`,
       {
         kind: r.kind,
@@ -28,8 +32,9 @@ export const outbox = new Outbox({
       },
       // The character reacts to a person's tap, not to each quiet retry after it.
       { timeoutMs: 15_000, ...(r.attempt > 1 ? { mascot: 'silent' as const } : {}) }
-    ),
-  upload: uploadChatFile,
+    );
+  },
+  upload: (file, chatId, opts) => uploadChatFile(file, chatId, { ...opts, owner }),
   storage: () => {
     try {
       return localStorage;
@@ -57,7 +62,9 @@ const threadApi: ThreadApi = {
 const previews = new Map<string, string>();
 export const localPreview = (m: { client_id?: string | null }): string | undefined => (m.client_id ? previews.get(m.client_id) : undefined);
 
-let owner: string | null = null;
+/** Cards and links: a repeated tap after a lost answer is the same send, for ten minutes. After that it is meant. */
+export const cardNames = new SendNames(10 * 60_000);
+
 let started = false;
 const threads = new Map<string, ThreadStore>();
 
@@ -87,6 +94,7 @@ export function adoptChatUser(uid: string | null): void {
   threads.clear();
   for (const url of previews.values()) URL.revokeObjectURL(url);
   previews.clear();
+  cardNames.clear();
   outbox.setUser(uid);
 }
 
@@ -97,7 +105,11 @@ export function threadOf(uid: string, chatId: string): ThreadStore {
     threads.delete(chatId); // the most recently used goes to the end
   } else {
     t = new ThreadStore(chatId, threadApi, readThread(uid, chatId));
-    t.onLines = (lines) => outbox.confirm(chatId, lines);
+    t.onLines = (lines) => {
+      outbox.confirm(chatId, lines);
+      outbox.requote(chatId, (q) => quoteNow(q, lines));
+    };
+    outbox.requote(chatId, (q) => quoteNow(q, t!.get().lines));
   }
   threads.set(chatId, t);
   for (const [id, old] of threads) {

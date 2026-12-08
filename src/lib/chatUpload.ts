@@ -9,7 +9,19 @@
  * about a retry by one rule.
  */
 import { ApiError, uploadTimeoutMs } from './api';
+import { tabOwner } from './assistOwner';
 import { requestErrorText } from './requestErrorText';
+
+/**
+ * WHAT WAITS LEAVES UNDER ITS WRITER'S SESSION OR NOT AT ALL. The outbox goes
+ * on trying through a sign-out, and the cookie of the next try may be another
+ * account's. Asked in the same turn as the request leaves; a refusal counts as
+ * «no connection», so the line waits here for its own writer.
+ */
+export function holdForOwner(owner: string | null): void {
+  const tab = tabOwner();
+  if (tab !== null && tab !== owner) throw new ApiError(0, '', 'ABORTED');
+}
 
 export interface UploadedFile {
   key: string;
@@ -20,16 +32,20 @@ export interface UploadedFile {
 
 export async function uploadChatFile(
   file: File,
-  chatId: string,
-  opts: { onProgress?: (share: number) => void; signal?: AbortSignal } = {}
+  entityId: string,
+  opts: { owner: string | null; purpose?: 'chat' | 'support' | 'complaint'; onProgress?: (share: number) => void; signal?: AbortSignal }
 ): Promise<UploadedFile> {
+  const { purpose = 'chat' } = opts;
+  holdForOwner(opts.owner);
   const cancelled = () => new ApiError(0, requestErrorText('cancelled'), 'ABORTED');
   const { prepareUploadImage } = await import('./imagePreprocess');
-  const prepared = await prepareUploadImage(file, 'chat');
+  const prepared = await prepareUploadImage(file, purpose);
   if (opts.signal?.aborted) throw cancelled();
+  // Preparing a picture takes seconds, and the account may have changed in them.
+  holdForOwner(opts.owner);
   const form = new FormData();
-  form.append('purpose', 'chat');
-  form.append('entity_id', chatId);
+  form.append('purpose', purpose);
+  form.append('entity_id', entityId);
   form.append('file', prepared.file);
   form.append('originalName', file.name);
   if (prepared.width) form.append('width', String(prepared.width));

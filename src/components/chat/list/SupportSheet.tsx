@@ -6,7 +6,8 @@
  * Sending again never files a second ticket: the sheet first reads the
  * viewer's tickets and, while one is open (state ≠ resolved), adds to it. When
  * they cannot be read it says so and offers to try again, because sending
- * blind could open a duplicate. A same-tick guard stops a double tap.
+ * blind could open a duplicate. A same-tick guard stops a double tap, and the
+ * same words sent again after a lost answer are the same send (lib/sendNames.ts).
  * What was typed stays when the sheet is closed or the send fails.
  */
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
@@ -15,6 +16,7 @@ import { Loader2, Send, X } from 'lucide-react';
 import { useLanguage } from '../../../LanguageContext';
 import { api, ApiError } from '../../../lib/api';
 import { subjectOf } from '../../../lib/chatList';
+import { supportMessages } from '../../../lib/sendNames';
 import { ErrorState } from '../../ui/AsyncStates';
 import { IconButton } from '../../ui/Button';
 import { Sheet } from '../../ui/Sheet';
@@ -88,6 +90,7 @@ export default function SupportSheet({ open, onClose }: { open: boolean; onClose
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const lock = useRef(false);
+  const [deliver] = useState(() => supportMessages((path, data) => api.post(path, data), subjectOf));
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -117,12 +120,7 @@ export default function SupportSheet({ open, onClose }: { open: boolean; onClose
     setSubmitting(true);
     setFormError('');
     try {
-      let id = ticket?.id;
-      if (id) await api.post(`/api/support/tickets/${encodeURIComponent(id)}/messages`, { body });
-      else {
-        const res = await api.post<{ ticket: Ticket }>('/api/support/tickets', { confirm: true, source: 'manual', subject: subjectOf(body), body });
-        id = res.ticket.id;
-      }
+      const id = await deliver(body, ticket?.id ?? null);
       setMessage('');
       onClose();
       navigate(`/support?tab=tickets&ticket=${encodeURIComponent(id)}`);
