@@ -10,7 +10,7 @@
  *     of the server is not met by every phone at the same instant; the network
  *     coming back, or the tab being looked at again, tries at once;
  *   • a connection that dies silently (a phone changing from Wi-Fi to 4G) is
- *     found by the ping and replaced;
+ *     found by the ping and replaced, and so is a handshake nobody answers;
  *   • every (re)connection starts with the server's `hello`, and a screen
  *     answers it by asking `/sync`: what was missed is read, never guessed;
  *   • with no connection the screens poll (`useLiveSync`), so a blocked
@@ -31,6 +31,8 @@ export type LiveStatus = 'idle' | 'connecting' | 'live' | 'down';
 
 const PATHS: Record<LiveChannel, string> = { me: '/api/chats/live', desk: '/api/admin/chats/live' };
 const PONG_WAIT_MS = 10_000;
+/** A handshake with no answer by then (a captive portal, a dead network) is given up and tried again. */
+const OPEN_WAIT_MS = 15_000;
 /** A connection must hold this long before a drop is treated as new rather than as one more failure. */
 const STABLE_MS = 10_000;
 /** A tab nobody looks at keeps its socket this long, then lets it go. */
@@ -51,6 +53,8 @@ type SocketLike = Pick<WebSocket, 'send' | 'close' | 'readyState'> & {
   onerror: ((e: Event) => void) | null;
 };
 
+const openSocket = (url: string): SocketLike => new WebSocket(url) as unknown as SocketLike;
+
 export class LiveConnection {
   private listeners = new Set<(e: ChatLiveEvent) => void>();
   private watchers = new Set<() => void>();
@@ -62,12 +66,13 @@ export class LiveConnection {
   private retry: ReturnType<typeof setTimeout> | undefined;
   private ping: ReturnType<typeof setInterval> | undefined;
   private pong: ReturnType<typeof setTimeout> | undefined;
+  private opening: ReturnType<typeof setTimeout> | undefined;
   private linger: ReturnType<typeof setTimeout> | undefined;
   private hidden: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     private readonly url: () => string,
-    private readonly open: (url: string) => SocketLike = (u) => new WebSocket(u) as unknown as SocketLike
+    private readonly open: (url: string) => SocketLike = openSocket
   ) {}
 
   getStatus = (): LiveStatus => this.status;
@@ -98,10 +103,10 @@ export class LiveConnection {
     };
   }
 
-  /** Try now instead of at the end of the wait. */
+  /** Try now instead of at the end of the wait; a socket that looks open is asked whether it still is. */
   nudge = (): void => {
-    if (!this.listeners.size || this.socket || this.signedOut) return;
-    this.connect();
+    if (this.socket) this.sendPing();
+    else this.connect();
   };
 
   private onVisibility = (): void => {
@@ -110,8 +115,7 @@ export class LiveConnection {
       this.hidden = setTimeout(() => this.drop('down'), HIDDEN_CLOSE_MS);
       return;
     }
-    if (this.socket) this.sendPing();
-    else this.nudge();
+    this.nudge();
   };
 
   private set(status: LiveStatus): void {
@@ -123,7 +127,7 @@ export class LiveConnection {
   private connect(): void {
     clearTimeout(this.retry);
     if (this.socket || !this.listeners.size || this.signedOut) return;
-    if (typeof WebSocket === 'undefined') return this.set('down');
+    if (this.open === openSocket && typeof WebSocket === 'undefined') return this.set('down');
     if (this.status !== 'down') this.set('connecting');
     let socket: SocketLike;
     try {
@@ -132,8 +136,10 @@ export class LiveConnection {
       return this.failed();
     }
     this.socket = socket;
+    this.opening = setTimeout(() => this.abandon(socket), OPEN_WAIT_MS);
     socket.onopen = () => {
       if (this.socket !== socket) return;
+      clearTimeout(this.opening);
       this.openedAt = Date.now();
       this.set('live');
       clearInterval(this.ping);
@@ -166,8 +172,10 @@ export class LiveConnection {
         this.signedOut = true;
         return this.set('down');
       }
-      if (e.code === CHAT_CLOSE_RENEW) {
+      // At once, but only after a connection that held: a server that renews every new one would be stormed.
+      if (e.code === CHAT_CLOSE_RENEW && this.held()) {
         this.failures = 0;
+        this.openedAt = 0;
         return this.connect();
       }
       this.failed();
@@ -179,34 +187,44 @@ export class LiveConnection {
 
   private sendPing(): void {
     const socket = this.socket;
-    if (!socket || socket.readyState !== 1) return;
+    if (!socket || socket.readyState === 0) return;
+    // Closing, and the browser never said so: nothing more will arrive on it.
+    if (socket.readyState !== 1) return this.abandon(socket);
     try {
       socket.send(CHAT_PING);
     } catch {
       /* the missing pong replaces it */
     }
     if (this.pong) return;
-    this.pong = setTimeout(() => {
-      if (this.socket !== socket) return;
-      this.forget();
-      try {
-        socket.close();
-      } catch {
-        /* already gone */
-      }
-      this.failed();
-    }, PONG_WAIT_MS);
+    this.pong = setTimeout(() => this.abandon(socket), PONG_WAIT_MS);
+  }
+
+  /** This socket stopped answering: leave it and open another. */
+  private abandon(socket: SocketLike): void {
+    if (this.socket !== socket) return;
+    this.forget();
+    try {
+      socket.close();
+    } catch {
+      /* already gone */
+    }
+    this.failed();
+  }
+
+  private held(): boolean {
+    return this.openedAt > 0 && Date.now() - this.openedAt > STABLE_MS;
   }
 
   private forget(): void {
     clearInterval(this.ping);
+    clearTimeout(this.opening);
     clearTimeout(this.pong);
     this.pong = undefined;
     this.socket = null;
   }
 
   private failed(): void {
-    this.failures = this.openedAt && Date.now() - this.openedAt > STABLE_MS ? 1 : this.failures + 1;
+    this.failures = this.held() ? 1 : this.failures + 1;
     this.openedAt = 0;
     this.set('down');
     clearTimeout(this.retry);

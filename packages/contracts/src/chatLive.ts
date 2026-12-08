@@ -19,7 +19,8 @@ export type ChatLiveEvent =
   | { type: 'message'; chat_id: string; message_id: string; message: unknown | null; at: string }
   /** A line already on screen changed: edited, unsent, or its reactions changed. */
   | { type: 'change'; chat_id: string; message_id: string; message: unknown | null; at: string }
-  /** The other side has read everything up to `read_at`. */
+  /** `user_id` has read everything up to `read_at`. On the desk channel it is «seen» only when `user_id` is the
+   *  order's customer; a colleague's read only clears the team's unread count. */
   | { type: 'read'; chat_id: string; user_id: string; read_at: string; at: string }
   /** `typing:false` clears it at once; `typing:true` expires after `ttl_ms` with no further news. */
   | { type: 'typing'; chat_id: string; typing: boolean; ttl_ms: number; at: string }
