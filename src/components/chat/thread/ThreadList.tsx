@@ -70,6 +70,8 @@ export interface ThreadListProps {
   /** The name of one writer, where a side has several people; it names the quoted line too. */
   nameOf?: (senderId: string) => string | null | undefined;
   avatar: string | null;
+  /** Staff reading two people: the name and picture of each writer, so the customer is never drawn as the store. */
+  whoOf?: (senderId: string) => { name: string; avatar: string | null } | null;
   lang: string;
   w: ChatWords;
   /** Large uploads, drawn where their lines will be. */
@@ -378,9 +380,11 @@ function ThreadList(p: ThreadListProps) {
   const menuLine = menu ? lineOf.current(menu.key) ?? null : null;
   const quoteName = (q: ChatLine['reply_to']): string | undefined => {
     if (!q?.sender_id) return undefined;
-    return q.sender_id === uid ? w.you : p.nameOf?.(q.sender_id) || undefined;
+    return q.sender_id === uid ? w.you : p.nameOf?.(q.sender_id) || p.whoOf?.(q.sender_id)?.name || undefined;
   };
-  const draw = (r: LineRow) => (
+  const draw = (r: LineRow) => {
+    const who = r.line.sender_id ? p.whoOf?.(r.line.sender_id) : null;
+    return (
     <MessageRow
       key={r.key}
       rowKey={r.key}
@@ -394,15 +398,17 @@ function ThreadList(p: ThreadListProps) {
       flash={flash === r.key}
       open={menu?.key === r.key}
       tab={tabKey === r.key}
-      name={name}
+      name={who?.name ?? name}
+      named={!!p.whoOf}
       evidence={state.readOnly}
       quoteName={quoteName(r.line.reply_to)}
-      avatar={avatar}
+      avatar={who ? who.avatar : avatar}
       lang={lang}
       w={w}
       actions={rowActions}
     />
-  );
+    );
+  };
 
   const jumpOn = away || (unseen > 0 && !near);
   return (

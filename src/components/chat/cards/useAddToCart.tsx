@@ -10,7 +10,8 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useLanguage } from '../../../LanguageContext';
-import { api, ApiError } from '../../../lib/api';
+import { ApiError } from '../../../lib/api';
+import { chatApi } from '../../../lib/chatAccount';
 import { toast } from '../../../lib/toastStore';
 import { useConfirm } from '../../ui/ConfirmDialog';
 
@@ -23,7 +24,7 @@ export function useAddToCart(originChatId?: string) {
   async function add(productId: string, name: string, replaceCart = false): Promise<boolean> {
     setBusy(true);
     try {
-      await api.post(
+      await chatApi.post(
         '/api/cart/merchant-items',
         // The thread is where the order will be announced — never a price.
         { productId, qty: 1, replaceCart, ...(originChatId ? { origin_chat_id: originChatId } : {}) },

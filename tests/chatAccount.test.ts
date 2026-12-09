@@ -25,6 +25,8 @@ import { uploadSessionRoutes } from '../worker/routes/uploadSessions';
 import { supportRoutes } from '../worker/routes/support';
 import { marketplaceRoutes } from '../worker/routes/marketplace';
 import { adminCommunityRoutes } from '../worker/routes/adminCommunity';
+import { cartRoutes } from '../worker/routes/cart';
+import { orderRoutes } from '../worker/routes/orders';
 import { CHAT_ACCOUNT_CHANGED, CHAT_ACCOUNT_HEADER } from '../packages/contracts/src/chatLive';
 
 const restoreGlobals = installWorkersGlobals();
@@ -40,12 +42,12 @@ const ROUTERS = [
   ['/api/marketplace', marketplaceRoutes], ['/api/admin/community', adminCommunityRoutes],
 ] as const;
 const mount: Mount = (a) => { for (const [at, r] of ROUTERS) a.route(at, r); };
-/** Every writing route of these routers; of the two big ones, the complaints only. */
+/** Every writing route of these routers; of the two big ones, the complaints and a chat card's steps only. */
 const DOORS = [...new Set(ROUTERS.flatMap(([at, r]) =>
   r.routes
     .filter((x) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(x.method))
     .map((x) => `${x.method} ${at}${x.path === '/' ? '' : x.path}`.replace(/:[a-z]+/gi, 'x1'))
-    .filter((d) => !/\/api\/(marketplace|admin\/community)\//.test(d) || d.includes('/complaints/'))
+    .filter((d) => !/\/api\/(marketplace|admin\/community)\//.test(d) || d.includes('/complaints/') || /^POST \/api\/marketplace\/(offers|orders|requests)\/x1\//.test(d))
 ))];
 
 function world() {
@@ -67,6 +69,10 @@ test('the list of doors is the one in the contract', () => {
     'POST /api/uploads', 'POST /api/uploads/sessions', 'PUT /api/uploads/sessions/x1/parts/x1', 'POST /api/uploads/sessions/x1/complete',
     'POST /api/support/tickets', 'POST /api/support/tickets/x1/messages', 'POST /api/support/admin/tickets/x1/messages',
     'POST /api/marketplace/complaints/x1/messages', 'POST /api/admin/community/complaints/x1/messages',
+    // A chat card's steps (src/lib/chatCommerceApi.ts).
+    'POST /api/marketplace/offers/x1/accept', 'POST /api/marketplace/offers/x1/decline', 'POST /api/marketplace/offers/x1/withdraw',
+    'POST /api/marketplace/offers/x1/reconfirm', 'POST /api/marketplace/orders/x1/start', 'POST /api/marketplace/orders/x1/delivered',
+    'POST /api/marketplace/orders/x1/confirm', 'POST /api/marketplace/requests/x1/cancel',
   ]) assert.ok(DOORS.includes(d), `${d} is not among\n${DOORS.join('\n')}`);
 });
 
@@ -85,6 +91,21 @@ test('another account: every writing door says 409 and never touches the databas
   assert.equal((await get(a, '/api/chats/dm/messages', drawnFor('sara'))).status, 409);
   await Promise.all(pending);
   assert.equal(touched, 0, 'no line, no notice, no limit counted');
+});
+
+test("a chat card's cart and «استلمت طلبي» doors: another account is refused before the database, its own one is not", async () => {
+  const both: Mount = (a) => { a.route('/api/cart', cartRoutes); a.route('/api/orders', orderRoutes); };
+  const dead = new Proxy({}, { get: () => () => { throw new Error('the database was asked'); } });
+  const ali = stubApp(dead as never, ALI, both, { publishV2: false });
+  for (const path of ['/api/cart/merchant-items', '/api/orders/o1/confirm-receipt']) {
+    const res = await post(ali, path, { productId: 'p1', qty: 1 }, drawnFor('sara'));
+    assert.deepEqual([path, res.status, (await json(res)).code], [path, 409, CHAT_ACCOUNT_CHANGED]);
+    const own = stubApp(asD1(world()), SARA, both, { publishV2: false });
+    for (const headers of [drawnFor('sara'), {}]) {
+      assert.notEqual((await json(await post(own, path, { productId: 'p1', qty: 1 }, headers))).code, CHAT_ACCOUNT_CHANGED, path);
+    }
+  }
+  await Promise.all(pending);
 });
 
 test('the same account, an empty header or none: nothing is refused for it, and nothing is slower', async (t) => {

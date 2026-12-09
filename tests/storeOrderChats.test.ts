@@ -255,3 +255,16 @@ test('an older page goes above, without repeating a row already shown', () => {
   assert.deepEqual(foldLines(now, [msg('a', '1'), msg('b', '2'), msg('c', '3')], false).map((m) => m.id), ['a', 'b', 'c', 'd']);
   assert.equal(foldLines(now, [msg('c', '3')], false), now);
 });
+
+test('B6: staff are told which writer is the store and which the customer; the two sides are told nothing new', async () => {
+  const raw = seed();
+  const { chatId } = await json(await post(as(raw, BUYER), '/api/chats/open', { orderId: 'ord1' }));
+  const staff = (await json(await get(as(raw, ADMIN), `/api/chats/${chatId}`))).chat;
+  assert.equal(staff.role, 'staff');
+  assert.equal(staff.store.name, 'Ali 3D');
+  assert.deepEqual(staff.sides, { store_user_id: 'owner', customer_id: 'buyer', customer: { name: 'Sara', username: '' } });
+  for (const who of [BUYER, SELLER]) {
+    const chat = (await json(await get(as(raw, who), `/api/chats/${chatId}`))).chat;
+    assert.equal('sides' in chat, false, who.id);
+  }
+});

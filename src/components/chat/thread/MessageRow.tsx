@@ -50,6 +50,8 @@ export interface MessageRowProps {
   open: boolean;
   tab: boolean;
   name: string;
+  /** Two people on this side (staff reading): each group of lines says whose it is. */
+  named?: boolean;
   /** Staff reading a thread they are not part of: an unsent line keeps its words and its file for them, an edited one what it said before, and for nobody else (CONTRACT.md). */
   evidence?: boolean;
   /** Who wrote the line this one quotes, when more than «me or them» is known. */
@@ -297,6 +299,7 @@ function MessageRow(p: MessageRowProps) {
         </span>
       )}
       <div className="lvc-col">
+        {p.named && p.first && !line.mine && !line.system && <b dir="auto" className="block px-1 pb-0.5 text-xs font-semibold text-text-secondary truncate">{name}</b>}
         <div className="lvc-bub" role="article" tabIndex={p.tab ? 0 : -1} data-fill={fill || undefined} data-open={p.open || undefined}>
           <span className="sr-only">{line.mine ? w.you : name}</span>
           {content}

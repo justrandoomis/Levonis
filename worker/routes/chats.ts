@@ -780,6 +780,18 @@ chatRoutes.get('/:id', async (c) => {
       .first<{ name: string | null; username: string | null }>();
     other = u ? { name: String(u.name ?? ''), username: String(u.username ?? '') } : null;
   }
+  // Staff read two people: which writer is the store and which the customer, so neither is drawn as the other.
+  let sides: { store_user_id: string; customer_id: string; customer: { name: string; username: string } } | null = null;
+  if (thread && role === 'staff') {
+    const u = await c.env.DB.prepare('SELECT name, username FROM users WHERE id = ?')
+      .bind(thread.customer_id)
+      .first<{ name: string | null; username: string | null }>();
+    sides = {
+      store_user_id: String(thread.seller_id),
+      customer_id: String(thread.customer_id),
+      customer: { name: String(u?.name ?? ''), username: String(u?.username ?? '') },
+    };
+  }
 
   const party = role === 'customer' || role === 'merchant';
   // Starting custom work follows Levo Community's switch (D9).
@@ -796,6 +808,7 @@ chatRoutes.get('/:id', async (c) => {
       read_only: writeBlocked,
       store,
       other,
+      ...(sides ? { sides } : {}),
       can: {
         product_card: !!thread && party && !writeBlocked,
         store_card: !!thread && party && !writeBlocked,

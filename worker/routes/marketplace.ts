@@ -175,6 +175,10 @@ import { budgetFor, budgetReaderOf, budgetSwitchOf, budgetVisibleOf, snapshotHas
 
 export const marketplaceRoutes = new Hono<AppContext>();
 marketplaceRoutes.use('/complaints/*', sameAccount);
+// A chat card's steps (src/lib/chatCommerceApi.ts) name the account their screen was drawn for, as the chat's own doors do.
+marketplaceRoutes.use('/offers/*', sameAccount);
+marketplaceRoutes.use('/orders/*', sameAccount);
+marketplaceRoutes.use('/requests/*', sameAccount);
 
 const nowIso = () => new Date().toISOString();
 

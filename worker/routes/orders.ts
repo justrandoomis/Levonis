@@ -270,6 +270,7 @@ import { addonChanged, addonWithoutPrinter, applyPrinterDiscount, attachedLineOf
 import { membershipPlanById, orderMembershipPendingRefusal, orderMembershipQuotePayload, quoteOrderMembership, tierLabel, type MembershipPlanRow } from './memberships';
 import { publishedFromSetting } from '../lib/printerServices';
 import { PRINTER_PERSONAL_PAUSED_TEXT, courierDeliveryOf, orderServicesView, serviceTaskStatements, servicesForMethod, SERVICES_DELIVERY_METHOD_MESSAGE, SERVICES_DELIVERY_METHOD_TEXT, SERVICES_PICKUP_METHOD, SERVICES_PICKUP_METHOD_MESSAGE, SERVICES_PICKUP_METHOD_TEXT, withAttachedLink, withServicesSnapshot } from '../lib/printerServices';
+import { sameAccount } from '../lib/chatAccount';
 
 /**
  * 409 PRODUCT_CURRENTLY_UNAVAILABLE naming the products (the clean start, spec addendum A.5): a line
@@ -281,6 +282,8 @@ export function productsUnavailable(productIds: readonly string[]): HttpError {
 
 export const orderRoutes = new Hono<AppContext>();
 orderRoutes.use('*', requireAuth);
+// «استلمت طلبي» from a chat card names the account its screen was drawn for (src/lib/chatCommerceApi.ts).
+orderRoutes.use('/:id/confirm-receipt', sameAccount);
 
 /**
  * THE CEIL THAT USED TO LIVE HERE IS GONE, AND THIS IS WHERE IT WENT.

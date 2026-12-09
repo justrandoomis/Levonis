@@ -109,18 +109,27 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
   useCharacterBusy(state.status === 'loading' || out.some((e) => e.state === 'uploading'));
 
   const otherName = (thread?.store && thread.role !== 'merchant' ? thread.store.name : thread?.other?.name || thread?.other?.username) || '';
+  // Staff read the store and the customer: each line is drawn as the one who wrote it, never all as the store.
+  const sides = thread?.role === 'staff' && thread.store ? thread.sides ?? null : null;
+  const whoOf = useMemo(() => {
+    if (!sides || !thread?.store) return undefined;
+    const shop = { name: thread.store.name, avatar: thread.store.logoUrl };
+    const buyer = { name: sides.customer.name || sides.customer.username || w.customer, avatar: null };
+    return (senderId: string) => (senderId === sides.store_user_id ? shop : senderId === sides.customer_id ? buyer : null);
+  }, [sides, thread?.store, w.customer]);
+  const nameFor = (senderId: string) => whoOf?.(senderId)?.name ?? otherName;
 
   // ---------------------------------------------------------------- staying true
 
   const presence = useChatPresence(id, listening && !state.readOnly, { poll: false });
-  const now = useRef({ w, otherName });
-  now.current = { w, otherName };
+  const now = useRef({ w, nameFor });
+  now.current = { w, nameFor };
   useEffect(() => {
     store.onTyping = presence.report;
     store.onArrival = (lines) => {
       mascot.trigger('notify');
       const m = lines[lines.length - 1];
-      setHeard({ id: m.id, text: `${now.current.otherName}: ${m.body || kindWord(m.kind, now.current.w)}` });
+      setHeard({ id: m.id, text: `${now.current.nameFor(m.sender_id)}: ${m.body || kindWord(m.kind, now.current.w)}` });
     };
     return () => {
       store.onTyping = null;
@@ -370,11 +379,11 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
   const photos = useMemo<ViewerPhoto[]>(() => {
     if (!photo) return [];
     const stored = state.lines.filter((m) => m.kind === 'image' && (!m.deleted || state.readOnly) && !!(localPreview(m) ?? m.fileUrl)).map((m) => ({
-      key: lineKey(m), url: localPreview(m) ?? m.fileUrl!, stored: m.fileUrl, at: m.created_at, from: m.mine ? w.you : otherName, caption: m.body ?? '',
+      key: lineKey(m), url: localPreview(m) ?? m.fileUrl!, stored: m.fileUrl, at: m.created_at, from: m.mine ? w.you : nameFor(m.sender_id), caption: m.body ?? '',
     }));
     const going = out.filter((e) => e.kind === 'image' && e.localUrl).map((e) => ({ key: e.clientId, url: e.localUrl!, stored: null, at: e.createdAt, from: w.you, caption: e.body }));
     return [...stored, ...going];
-  }, [photo, state.lines, state.readOnly, out, w, otherName]);
+  }, [photo, state.lines, state.readOnly, out, w, otherName, whoOf]); // eslint-disable-line react-hooks/exhaustive-deps -- nameFor reads these two
 
   // ---------------------------------------------------------------- the menus
 
@@ -532,7 +541,7 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
             uid={uid}
             sends={sends}
             name={otherName}
-            // Staff see two people here, and the server does not say which of them is the store.
+            whoOf={whoOf}
             avatar={thread?.store && thread.role === 'customer' ? thread.store.logoUrl : null}
             lang={lang}
             w={w}

@@ -7,6 +7,9 @@
  *   accept · decline · withdraw · re-confirm   /api/marketplace/offers/:id/…  (the existing escrow)
  *   the custom order's steps                   /api/marketplace/orders/:id/…
  *   «استلمت طلبي» for a store order            /api/orders/:id/confirm-receipt
+ *
+ * Every write names the account the screen was drawn for (src/lib/chatAccount.ts):
+ * a card's step from a tab left open under another account is refused, not done.
  */
 import { api } from './api';
 import { chatApi } from './chatAccount';
@@ -72,22 +75,22 @@ export const chatCommerceApi = {
     chatApi.post<{ request: { id: string } }>(`/api/chats/${enc(chatId)}/print-requests`, b),
   sendPrintRequest: (chatId: string, requestId: string) =>
     chatApi.post(`/api/chats/${enc(chatId)}/print-requests/${enc(requestId)}/send`, { client_id: newClientId() }),
-  cancelRequest: (requestId: string) => api.post(`/api/marketplace/requests/${enc(requestId)}/cancel`, {}),
+  cancelRequest: (requestId: string) => chatApi.post(`/api/marketplace/requests/${enc(requestId)}/cancel`, {}),
 
   // ---- the store's quote
   quote: (chatId: string, b: QuoteInput) => chatApi.post<{ offer: { id: string } }>(`/api/chats/${enc(chatId)}/quotes`, b),
   editQuote: (chatId: string, offerId: string, b: Partial<QuoteInput>) =>
     chatApi.patch(`/api/chats/${enc(chatId)}/quotes/${enc(offerId)}`, b),
-  withdraw: (offerId: string) => api.post(`/api/marketplace/offers/${enc(offerId)}/withdraw`, {}),
-  reconfirm: (offerId: string) => api.post(`/api/marketplace/offers/${enc(offerId)}/reconfirm`, {}),
+  withdraw: (offerId: string) => chatApi.post(`/api/marketplace/offers/${enc(offerId)}/withdraw`, {}),
+  reconfirm: (offerId: string) => chatApi.post(`/api/marketplace/offers/${enc(offerId)}/reconfirm`, {}),
 
   // ---- the customer's answer — acceptance is the escrow's own door
   accept: (offerId: string, seen: { price_iqd: number; revision: number }) =>
-    api.post<{ order: { id: string }; replayed?: boolean }>(`/api/marketplace/offers/${enc(offerId)}/accept`, {
+    chatApi.post<{ order: { id: string }; replayed?: boolean }>(`/api/marketplace/offers/${enc(offerId)}/accept`, {
       expected_price_iqd: seen.price_iqd,
       offer_revision: seen.revision,
     }),
-  decline: (offerId: string) => api.post(`/api/marketplace/offers/${enc(offerId)}/decline`, {}),
+  decline: (offerId: string) => chatApi.post(`/api/marketplace/offers/${enc(offerId)}/decline`, {}),
 
   // ---- a private product
   customProduct: (chatId: string, b: CustomProductInput) =>
@@ -97,10 +100,10 @@ export const chatCommerceApi = {
 
   // ---- the orders, both flows
   orders: (chatId: string) => api.get<ThreadOrders>(`/api/chats/${enc(chatId)}/orders`, { mascot: 'silent' }),
-  startWork: (orderId: string) => api.post(`/api/marketplace/orders/${enc(orderId)}/start`, {}),
-  markDelivered: (orderId: string) => api.post(`/api/marketplace/orders/${enc(orderId)}/delivered`, {}),
-  confirmCustomOrder: (orderId: string) => api.post(`/api/marketplace/orders/${enc(orderId)}/confirm`, {}),
-  confirmReceipt: (orderId: string) => api.post(`/api/orders/${enc(orderId)}/confirm-receipt`, {}),
+  startWork: (orderId: string) => chatApi.post(`/api/marketplace/orders/${enc(orderId)}/start`, {}),
+  markDelivered: (orderId: string) => chatApi.post(`/api/marketplace/orders/${enc(orderId)}/delivered`, {}),
+  confirmCustomOrder: (orderId: string) => chatApi.post(`/api/marketplace/orders/${enc(orderId)}/confirm`, {}),
+  confirmReceipt: (orderId: string) => chatApi.post(`/api/orders/${enc(orderId)}/confirm-receipt`, {}),
 };
 
 /** How a quote is handed over — the closed list the server accepts (worker/lib/requestRevisions.ts). */

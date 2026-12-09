@@ -58,6 +58,8 @@ export interface ChatThreadInfo {
   read_only: boolean;
   store: { id: string; name: string; slug: string; logoUrl: string | null; url: string; open: boolean } | null;
   other: { name: string; username: string } | null;
+  /** Staff only: which writer is the store and which the customer. */
+  sides?: { store_user_id: string; customer_id: string; customer: { name: string; username: string } };
   can: Record<string, boolean>;
 }
 

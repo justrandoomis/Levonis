@@ -194,6 +194,7 @@ import { membershipPlanById, orderMembershipQuotePayload, quoteOrderMembership }
 import { resolveWinterPack, winterPackNotOffered, winterPackProductId, winterPackUnavailable, withWinterPacks } from '../lib/winterFilamentPack';
 import { spoolKey, winterPackId, winterPackLinesMatch, winterPackSize, winterPackTitle, type WinterPackSize } from '@levonis/pricing/winterFilamentPack';
 import { addonsOf, anchorFeeFor, parseSelection, settledSelectionText, servicesOfferFor, kitsForPrinter, offeredMembershipTiers, CART_MEMBERSHIP_CONFLICT, EXTRAS_NOT_PRINTER, KIT_LINE_LOCKED, KIT_UNAVAILABLE, MEMBERSHIP_NOT_OFFERED, type FilamentKit, SERVICES_CODES, SERVICES_NOT_OFFERED, SERVICES_REQUIRED, type PrinterClasses, type PrinterServicesConfig } from '@levonis/pricing/printerServices';
+import { sameAccount } from '../lib/chatAccount';
 
 /** The cart line's printer-services block (absent for every other line). */
 function cartServicesView(
@@ -234,6 +235,8 @@ export function servicesClash(posted: string, stored: string | null | undefined)
 
 export const cartRoutes = new Hono<AppContext>();
 cartRoutes.use('*', requireAuth);
+// «أضف إلى السلة» from a chat card names the account its screen was drawn for (src/components/chat/cards/useAddToCart.tsx).
+cartRoutes.use('/merchant-items', sameAccount);
 
 /** 409 when a re-add would silently change the line's extended-warranty choice. */
 export const CART_WARRANTY_CONFLICT = 'CART_WARRANTY_CONFLICT';
