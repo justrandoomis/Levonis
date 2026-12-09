@@ -1089,7 +1089,8 @@ chatRoutes.post('/:id/read', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   const at = typeof body.up_to === 'string' ? Date.parse(body.up_to.slice(0, 40)) : NaN;
   const upTo = Number.isFinite(at) ? new Date(Math.min(at, Date.now())).toISOString() : null;
-  await rateLimit(c, 'chat-read', 240, 60);
+  // The screen says it at most twice a second (READ_DEBOUNCE_MS), and the gateway's write class allows no more.
+  await rateLimit(c, 'chat-read', 120, 60);
   const db = c.env.DB;
   const { door, extras } = await readDoorWith(
     db,
