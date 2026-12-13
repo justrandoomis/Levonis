@@ -22,6 +22,22 @@ const LanguageContext = createContext<LanguageContextType | undefined>(undefined
 const LANG_KEY = 'levo_lang';
 
 /**
+ * THE LANGUAGE, ALSO AS A COOKIE (PageSpeed round, 2026-12-13). The home document preloads its first hero still,
+ * and that still is drawn per language (worker/lib/homeOpeningStill.ts `homeLangFromCookie`); the choice above
+ * lives in this browser only, so the document could not tell which one. A plain first-party preference — the
+ * language and nothing else, no identity — rewritten with every language the page shows. No cookie: a first
+ * visit, which reads Arabic (`initialLang`).
+ */
+export const LANG_COOKIE = 'lv_lang';
+export function writeLangCookie(next: Language): void {
+  try {
+    document.cookie = `${LANG_COOKIE}=${next}; Path=/; Max-Age=31536000; SameSite=Lax${location.protocol === 'https:' ? '; Secure' : ''}`;
+  } catch {
+    /* cookies unavailable — the document simply preloads nothing for this reader */
+  }
+}
+
+/**
  * Module-level mirror of the current language, kept in sync by the provider,
  * so the standalone `loc` export also works outside component render.
  */
@@ -209,6 +225,7 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
     currentLang = lang;
     document.documentElement.dir = dir;
     document.documentElement.lang = lang;
+    writeLangCookie(lang);
   }, [dir, lang]);
 
   /**

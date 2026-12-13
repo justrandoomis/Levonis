@@ -3,7 +3,7 @@ import { searchImageRoutes } from './routes/searchImage';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import type { AppContext, Env } from './lib/types';
-import { homeStillPreloads } from './lib/homeOpeningStill';
+import { homeLangFromCookie, homeStillPreloads } from './lib/homeOpeningStill';
 import { ANONYMOUS_LIFETIME, edgeMemo, noStoreUnlessSet, peekAnonymousCopy, productCardKey, purgeCatalogueFromJob, setEdgeRefreshDispatcher } from './lib/edgePolicy';
 import { openingLeadFromDetail } from './lib/productOpeningLead';
 import { securityEventsDoor } from './lib/securityEvents';
@@ -1056,13 +1056,20 @@ async function assetWithPreview(c: Context<AppContext>): Promise<Response> {
         home ? peekAnonymousCopy(c, '/api/home') : null,
       ]);
       const chunks = openingChunkPreloads(manifest, opening);
-      const images = home ? homeStillPreloads(homeCopy, Date.now()) : [];
+      // …for the language this reader's page shows (its `lv_lang` cookie; none = a first visit = Arabic).
+      const homeLang = home ? homeLangFromCookie(c.req.header('Cookie')) : undefined;
+      const images = home ? homeStillPreloads(homeCopy, Date.now(), { lang: homeLang }) : [];
       const html = injectDocumentPreloads(await asset.clone().text(), { ...chunks, image: null, images, resolve, fetches: opening.fetches });
       const headers = new Headers(asset.headers);
       headers.delete('Content-Length');
       headers.set('ETag', await weakEtag(html));
+      // The home's still is chosen by the language cookie: a shared cache must keep one copy per cookie, never
+      // hand one language's preload to another's reader (the ETag differs too, so a revalidation cannot either).
+      // And a document for any reader but the default one (Arabic, no cookie) is not shared at all.
+      if (home) headers.append('Vary', 'Cookie');
+      const ownLanguage = home && homeLang !== 'ar';
       // There are no catalogue prices or session data in this document.
-      return conditional(new Response(html, { status: asset.status, headers }), c.req.header('If-None-Match'), documentCacheControl(!!c.get('user') || headers.has('Set-Cookie')));
+      return conditional(new Response(html, { status: asset.status, headers }), c.req.header('If-None-Match'), documentCacheControl(!!c.get('user') || headers.has('Set-Cookie') || ownLanguage));
     } catch {
       return asset;
     }

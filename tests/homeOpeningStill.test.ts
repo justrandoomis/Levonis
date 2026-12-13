@@ -15,7 +15,8 @@ import { ROOT } from './fixtures/d1';
 import { APEX, asD1, ctx, freshDb, pending } from './fixtures/app';
 import { fetchPublished } from './fixtures/autoPublish';
 import worker from '../worker/index';
-import { homeStillPreloads } from '../worker/lib/homeOpeningStill';
+import { HOME_LANG_COOKIE, homeLangFromCookie, homeStillPreloads } from '../worker/lib/homeOpeningStill';
+import { LANG_COOKIE, writeLangCookie } from '../src/LanguageContext';
 import { MANIFEST_PATH } from '../worker/lib/socialPreview';
 import { PURGE_MARKER_CACHE } from '../worker/lib/edgePolicy';
 import { DOCUMENT_CACHE_CONTROL } from '../worker/lib/securityPolicy';
@@ -44,7 +45,7 @@ test('one slide for everyone: each cut its own still, as the <img> asks for it',
   ]);
 });
 
-test('a slide per theme: each under its colour scheme; a slide per language: nothing, the document cannot know', () => {
+test('a slide per theme: each under its colour scheme; a slide per language: only with the language known', () => {
   const themed = homeStillPreloads(home([slide('d', { theme: 'dark' }), slide('l', { theme: 'light' })]), NOW);
   assert.deepEqual(themed.slice(0, 2), [
     line(S('d-s'), `(prefers-color-scheme: dark) and ${HERO_CUT_MEDIA.phone}`),
@@ -53,7 +54,7 @@ test('a slide per theme: each under its colour scheme; a slide per language: not
   assert.equal(themed.length, 6);
   const langs = home([slide('ar', { lang: 'ar' }), slide('en', { lang: 'en' }), slide('ckb', { lang: 'ckb' })]);
   assert.deepEqual(homeStillPreloads(langs, NOW), [], 'a wrong file at high priority would compete with the right one');
-  // A language the request carried would decide it (nothing passes one today).
+  // The language the request carries (its lv_lang cookie, worker/index.ts) decides it.
   assert.deepEqual(homeStillPreloads(langs, NOW, { lang: 'en' })[0], line(S('en-s'), HERO_CUT_MEDIA.phone));
 });
 
@@ -160,5 +161,89 @@ test('the home document: the still from the guest copy this colo holds — with 
       `<link rel="preload" as="image" fetchpriority="high" href="${S('a-s')}" imagesrcset="${variantSrcSet(S('a-s'))}" imagesizes="${HERO_STILL_SIZES}" media="${HERO_CUT_MEDIA.phone}">`
     );
     assert.match(html, /<link rel="preload" as="fetch" crossorigin href="\/api\/home">/, 'the read is still started too');
+  });
+});
+
+test('the language: the app writes it as a plain first-party cookie with every language it shows', () => {
+  assert.equal(LANG_COOKIE, HOME_LANG_COOKIE, 'the app and the Worker name the same cookie');
+  const scope = globalThis as { document?: unknown; location?: unknown };
+  const written: string[] = [];
+  const doc = {};
+  Object.defineProperty(doc, 'cookie', { set: (v: string) => written.push(v), get: () => '' });
+  scope.document = doc;
+  try {
+    scope.location = { protocol: 'https:' };
+    writeLangCookie('en');
+    scope.location = { protocol: 'http:' };
+    writeLangCookie('ckb');
+  } finally {
+    delete scope.document;
+    delete scope.location;
+  }
+  assert.deepEqual(written, [
+    'lv_lang=en; Path=/; Max-Age=31536000; SameSite=Lax; Secure',
+    'lv_lang=ckb; Path=/; Max-Age=31536000; SameSite=Lax',
+  ]);
+  // Written from the effect that already follows the language shown (mount, a switch, a sign-in link's choice).
+  const ctx = read('src/LanguageContext.tsx');
+  assert.match(ctx, /document\.documentElement\.lang = lang;\n\s*writeLangCookie\(lang\);\n\s*\}, \[dir, lang\]\);/);
+  // Nothing stored is Arabic, never the browser's locale — what the Worker assumes with no cookie.
+  assert.match(ctx, /\/\/ First visit defaults to Arabic[^\n]*\n\s*\/\/ derived from the browser locale\.\n\s*return 'ar';\n\}/);
+  assert.doesNotMatch(ctx, /navigator\.language/);
+});
+
+test('the Worker reads the cookie: none is a first visit (Arabic), a non-language or two values are unknown', () => {
+  assert.equal(homeLangFromCookie(undefined), 'ar');
+  assert.equal(homeLangFromCookie(''), 'ar');
+  assert.equal(homeLangFromCookie('other=1'), 'ar');
+  assert.equal(homeLangFromCookie('a=1; lv_lang=en; b=2'), 'en');
+  assert.equal(homeLangFromCookie('lv_lang=ckb'), 'ckb');
+  assert.equal(homeLangFromCookie('lv_lang=fr'), undefined);
+  assert.equal(homeLangFromCookie('lv_lang='), undefined);
+  assert.equal(homeLangFromCookie('lv_lang=en; lv_lang=ar'), undefined);
+  assert.equal(homeLangFromCookie('xlv_lang=en'), 'ar', 'another cookie whose name merely ends the same');
+});
+
+test('the home document per language: its own still, Vary: Cookie, and only the default reader shared', async () => {
+  await withCaches(async () => {
+    const raw = freshDb();
+    raw.prepare('INSERT INTO admin_settings (key, value) VALUES (?, ?)').run('homeBanners', JSON.stringify({
+      first_banner: [slide('ar', { lang: 'ar' }), slide('en', { lang: 'en' }), slide('ckb', { lang: 'ckb' })],
+    }));
+    const env = {
+      DB: asD1(raw), STORE_ROOT_DOMAIN: APEX, APP_ORIGIN: `https://${APEX}`, EXTRA_ALLOWED_ORIGINS: '',
+      ASSETS: { fetch: async () => new Response(SHELL, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': DOCUMENT_CACHE_CONTROL, vary: 'Accept-Encoding' } }) },
+    };
+    const call = async (path: string, headers: Record<string, string> = {}) => {
+      const res = await fetchPublished(worker, new Request(`https://${APEX}${path}`, { headers: { Host: APEX, 'CF-Connecting-IP': '9.9.9.9', ...headers } }), env as never, ctx);
+      await Promise.all(pending.splice(0));
+      return res;
+    };
+    assert.equal((await call('/api/home')).status, 200);
+    const first = (html: string) => /<link rel="preload" as="image"[^>]*href="([^"]+)"/.exec(html)?.[1] ?? null;
+
+    const ar = await call('/');
+    const arHtml = await ar.text();
+    assert.equal(first(arHtml), S('ar-s'), 'no cookie: a first visit, Arabic');
+    assert.match(ar.headers.get('Vary') ?? '', /Accept-Encoding, Cookie|Cookie/);
+    assert.match(ar.headers.get('Vary') ?? '', /\bCookie\b/);
+    assert.equal(ar.headers.get('Cache-Control'), 'public, max-age=0, s-maxage=60', 'the default reader is shared, per cookie');
+
+    const en = await call('/', { Cookie: 'lv_lang=en' });
+    assert.equal(first(await en.text()), S('en-s'));
+    assert.match(en.headers.get('Vary') ?? '', /\bCookie\b/);
+    assert.equal(en.headers.get('Cache-Control'), DOCUMENT_CACHE_CONTROL, 'another language is never in a shared cache');
+    assert.notEqual(en.headers.get('ETag'), ar.headers.get('ETag'));
+    // A cache revalidating the Arabic copy for an English reader gets the English document, not a 304.
+    const revalidated = await call('/', { Cookie: 'lv_lang=en', 'If-None-Match': ar.headers.get('ETag')! });
+    assert.equal(revalidated.status, 200);
+    assert.equal(first(await revalidated.text()), S('en-s'));
+
+    // An unreadable value: nothing language-dependent, and not shared.
+    const odd = await call('/', { Cookie: 'lv_lang=fr' });
+    assert.equal(first(await odd.text()), null);
+    assert.equal(odd.headers.get('Cache-Control'), DOCUMENT_CACHE_CONTROL);
+    // Another page's document is untouched by the cookie.
+    assert.doesNotMatch((await call('/categories', { Cookie: 'lv_lang=en' })).headers.get('Vary') ?? '', /Cookie/);
   });
 });

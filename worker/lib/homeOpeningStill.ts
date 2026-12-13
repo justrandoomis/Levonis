@@ -15,10 +15,11 @@
  *   - the screen: each cut under its own `media` (`HERO_CUT_MEDIA`, the same widths the slide reads);
  *   - the theme: under `prefers-color-scheme`, as the product page's lead already is (socialPreview.ts
  *     `THEME_MEDIA`) — what the page shows to everyone who has not picked a theme by hand;
- *   - the language: NOT AT ALL. A visitor's choice is kept in their browser (src/LanguageContext.tsx), never
- *     sent. So when the first slide's still differs by language, nothing is preloaded: a wrong file at high
- *     priority would compete with the right one. `known.lang` is where a language the request does carry
- *     would go; today nothing passes one.
+ *   - the language: from the `lv_lang` cookie the app writes with every language it shows
+ *     (src/LanguageContext.tsx `writeLangCookie`); no cookie is a first visit, which reads Arabic
+ *     (`initialLang`: never the browser's locale). A value that is not a language → unknown, and when the
+ *     first slide's still differs by language nothing is preloaded: a wrong file at high priority would compete
+ *     with the right one. The document that reads the cookie says `Vary: Cookie` (worker/index.ts).
  * No guest copy in this colo → no preload, as before.
  */
 import { activeEventFrom } from '@levonis/pricing/winterEvent';
@@ -30,6 +31,23 @@ export type HomeLang = (typeof HOME_LANGS)[number];
 type Theme = 'light' | 'dark';
 type Cut = keyof typeof HERO_CUT_MEDIA;
 type Slide = Record<string, unknown>;
+
+/** src/LanguageContext.tsx `LANG_COOKIE` (tests/homeOpeningStill.test.ts holds the two). */
+export const HOME_LANG_COOKIE = 'lv_lang';
+
+/**
+ * The language this request's page will read: the cookie's, Arabic with no cookie (a first visit), undefined
+ * for anything else (then nothing language-dependent is preloaded).
+ */
+export function homeLangFromCookie(header: string | null | undefined): HomeLang | undefined {
+  const values = String(header ?? '')
+    .split(';')
+    .map((part) => part.trim())
+    .filter((part) => part.startsWith(`${HOME_LANG_COOKIE}=`))
+    .map((part) => part.slice(HOME_LANG_COOKIE.length + 1));
+  if (!values.length) return 'ar';
+  return values.length === 1 && (HOME_LANGS as readonly string[]).includes(values[0]) ? (values[0] as HomeLang) : undefined;
+}
 
 /** The colour-scheme half of a cut's `media`. `light` and not `not all and (dark)`: that cannot be joined with `and`. */
 const THEME_QUERY: Record<Theme, string> = { dark: '(prefers-color-scheme: dark)', light: '(prefers-color-scheme: light)' };
