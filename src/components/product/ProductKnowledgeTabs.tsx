@@ -232,7 +232,7 @@ export function TabBody({
             .filter((x) => x.targets.length > 0);
           return (
             <div key={b.bucket}>
-              <h4 className="text-text-primary font-bold text-[13px] mb-2">{w(b.label, lang)}</h4>
+              <h3 className="text-text-primary font-bold text-[13px] mb-2">{w(b.label, lang)}</h3>
               <ul className="flex flex-wrap items-center gap-2">
                 {linked.map(({ item, targets }, i) => {
                   return item.target_kind === 'family' ? (
@@ -338,7 +338,9 @@ function RowsGroup({
   if (!shown.length && !hidden.length) return null;
   return (
     <div>
-      <h4 className="text-text-primary font-bold text-[13px] mb-1">{title}</h4>
+      {/* h3, not h4: every knowledge block sits under a section's h2 («وصف المنتج», the accordion's heading)
+          — an h4 there skipped a level (Lighthouse heading-order, desktop). Same type, no visual change. */}
+      <h3 className="text-text-primary font-bold text-[13px] mb-1">{title}</h3>
       {shown.length ? (
         <dl className="text-sm">
           {shown.map((r, i) => (
@@ -477,10 +479,10 @@ function PackagingBody({
       <OtherVersions rows={other} lang={lang} scopeNames={scopeNames} />
       {box.length ? (
         <div>
-          <h4 className="text-text-primary font-bold text-[13px] mb-2 flex items-center gap-2">
+          <h3 className="text-text-primary font-bold text-[13px] mb-2 flex items-center gap-2">
             <Box aria-hidden="true" className="h-4 w-4 text-text-secondary" />
             {w(KNOWLEDGE_WORDS.inTheBox, lang)}
-          </h4>
+          </h3>
           <ul className="space-y-2" data-knowledge-box>
             {box.map((item, i) => (
               <li key={i} className="flex items-center gap-3 text-sm text-text-secondary">

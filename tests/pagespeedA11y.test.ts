@@ -36,6 +36,7 @@ test('every heading outline steps one level at a time where the cards are <h3>',
   assert.match(read('src/components/catalog/CategoryRowBanners.tsx'), /<h2 id=\{id\} className="sr-only">\s*\{label\}\s*<\/h2>/);
   assert.match(read('src/components/product/Section.tsx'), /<h2>\s*<button/, 'the accordion pattern: its button inside a heading');
   assert.doesNotMatch(read('src/pages/Product.tsx'), /<h4/, 'no h4 straight under a section');
+  assert.doesNotMatch(read('src/components/product/ProductKnowledgeTabs.tsx'), /<h4/, 'nor in the knowledge blocks (desktop)');
 });
 
 test('the calculator\'s file input has a name and is not an invisible tab stop', () => {
