@@ -798,10 +798,14 @@ export default function Tools() {
             dragging ? 'border-gold bg-gold/5' : justAccepted ? 'border-emerald-500/60 bg-emerald-500/[0.04]' : ''
           }`}
         >
+          {/* Opened by the visible «اختر ملف المجسم» buttons, never reached on its own: out of the tab order (an
+              invisible stop), and named like the buttons for a reader that lands on it (Lighthouse label). */}
           <input
             ref={fileInput}
             type="file"
             accept={ACCEPT}
+            aria-label={s.pick}
+            tabIndex={-1}
             className="sr-only"
             onChange={(e) => {
               const chosen = e.target.files?.[0];

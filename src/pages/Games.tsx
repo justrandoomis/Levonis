@@ -124,7 +124,7 @@ export default function Games() {
         )}
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-[11px] text-zinc-500">{s.hubYourFarm}</p>
+            <p className="text-[11px] text-text-muted">{s.hubYourFarm}</p>
             <p className="text-white font-bold text-[16px] truncate">{farm.profile.farm_name}</p>
             <div className="flex items-center gap-2 text-[11.5px] text-zinc-400 mt-0.5">
               <span className="tabular-nums">{s.level(farm.profile.level)}</span>
@@ -155,7 +155,7 @@ export default function Games() {
                 letter-spacing, which breaks Arabic joining) apply there alone;
                 Arabic and Kurdish inherit the page. */}
             <p
-              className={`text-[10px] font-semibold text-zinc-500 ${lang === 'en' ? 'uppercase tracking-[0.08em]' : ''}`}
+              className={`text-[10px] font-semibold text-text-muted ${lang === 'en' ? 'uppercase tracking-[0.08em]' : ''}`}
               lang={lang === 'en' ? 'en' : undefined}
               dir={lang === 'en' ? 'ltr' : undefined}
             >
@@ -196,7 +196,7 @@ export default function Games() {
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block text-white font-bold text-[14px] truncate">{l.title}</span>
-                  <span className="block text-[11.5px] text-zinc-500 truncate">{l.desc}</span>
+                  <span className="block text-[11.5px] text-text-muted truncate">{l.desc}</span>
                 </span>
                 <Chevron aria-hidden="true" className="w-4 h-4 text-zinc-600 shrink-0" />
               </Link>
@@ -210,13 +210,15 @@ export default function Games() {
                 data-hub-link={l.id}
                 data-hub-link-shelved={shelved ? '1' : undefined}
                 data-hub-link-unknown={shelved ? undefined : '1'}
-                className={`${PANEL} flex items-center gap-3 px-4 py-3 min-h-[56px] opacity-60`}
+                // Quiet by its INK, not by opacity: `opacity-60` over the whole row left its name at 3:1 on the
+                // cream page (Lighthouse color-contrast); the muted text role reads 4.5:1+ in both themes.
+                className={`${PANEL} flex items-center gap-3 px-4 py-3 min-h-[56px]`}
               >
                 <span className="size-9 rounded-sm bg-surface-raised border border-border-subtle flex items-center justify-center text-text-muted shrink-0">
                   <l.icon aria-hidden="true" className="w-4.5 h-4.5" />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-zinc-300 font-bold text-[14px] truncate">{l.title}</span>
+                  <span className="block text-text-muted font-bold text-[14px] truncate">{l.title}</span>
                   {/* THE SAME THREE-WAY SPLIT THE CARD ABOVE MAKES.
                       «يفتح مع اللعبة» asserts the game is shut. That is only
                       true when the server SAID so. While the status is
@@ -226,7 +228,7 @@ export default function Games() {
                       that it had not opened, directly beneath a card offering
                       to retry the question. It also reads as a broken promise
                       to an admin who knows the game is open. */}
-                  <span className="block text-[11.5px] text-zinc-500 truncate">
+                  <span className="block text-[11.5px] text-text-muted truncate">
                     {shelved ? s.shelved.linkNote : s.shelved.linkUnknown}
                   </span>
                 </span>

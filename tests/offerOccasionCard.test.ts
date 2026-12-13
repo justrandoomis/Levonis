@@ -233,7 +233,7 @@ test('an occasion this build cannot draw is an ordinary sale: its chip, its cloc
       const html = card(sale(offer), 'ar', { layout });
       const why = `${JSON.stringify(offer)} ${layout}`;
       assert.doesNotMatch(html, /data-occasion=/, `${why}: no ribbon, no words`);
-      assert.match(photoOf(html), /bg-rose-600 text-snow absolute top-2 end-2"><bdi dir="ltr" aria-hidden="true">−17٪/, `${why}: the chip`);
+      assert.match(photoOf(html), /bg-rose-600 text-\[#fff\] absolute top-2 end-2"><bdi dir="ltr" aria-hidden="true">−17٪/, `${why}: the chip`);
       assert.match(photoOf(html), CLOCK, `${why}: the clock`);
       assert.doesNotMatch(html, /data-card-saving/, `${why}: the price line as on any sale`);
     }
@@ -254,12 +254,12 @@ test('no ribbon where the sale does not lower this card, or this viewer is locke
   // A sale with no occasion: the chip alone in its corner and the sale's clock, as before — in every language and both layouts.
   for (const lang of LANGS) {
     const plain = card(sale(), lang);
-    assert.match(photoOf(plain), new RegExp(`bg-rose-600 text-snow absolute top-2 end-2"><bdi dir="ltr" aria-hidden="true">${escape(CHIP(lang))}`), `${lang}: the chip`);
+    assert.match(photoOf(plain), new RegExp(`bg-rose-600 text-\\[#fff\\] absolute top-2 end-2"><bdi dir="ltr" aria-hidden="true">${escape(CHIP(lang))}`), `${lang}: the chip`);
     assert.match(photoOf(plain), /<span class="absolute bottom-1\.5 start-1\.5 rounded-sm bg-onyx\/80 px-1\.5 py-0\.5">/, `${lang}: the clock's pill`);
     assert.match(photoOf(plain), CLOCK, `${lang}: its words`);
     assert.doesNotMatch(plain, /data-card-saving|data-occasion=/, `${lang}: the price line is as it was`);
     const row = card(sale(), lang, { layout: 'list' });
-    assert.match(photoOf(row), /bg-rose-600 text-snow absolute top-2 end-2"><bdi/, `${lang}: the row's chip`);
+    assert.match(photoOf(row), /bg-rose-600 text-\[#fff\] absolute top-2 end-2"><bdi/, `${lang}: the row's chip`);
     assert.match(photoOf(row), CLOCK, `${lang}: the row's clock`);
   }
   const locked = card(sale({ price_source: 'ladder', locked: true }, { display_offer_before_iqd: null, display_offer_saving_percent: null }));

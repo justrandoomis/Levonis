@@ -84,7 +84,9 @@ function LanguageSwitch() {
           type="button"
           className="lv-lang__btn"
           aria-pressed={lang === code}
-          aria-label={name}
+          // The printed code first, then the language's own name: a name that leaves out the printed «AR» is one
+          // voice control cannot say (Lighthouse label-content-name-mismatch).
+          aria-label={`${short} ${name}`}
           lang={code === 'ckb' ? 'ckb' : code}
           onClick={() => setLang(code)}
         >
