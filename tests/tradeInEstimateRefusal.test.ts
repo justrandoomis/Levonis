@@ -128,12 +128,15 @@ const pathTo = (graph: Map<string, string | null>, target: string) => {
 
 test('BUNDLE: no static import path from the /trade-in route reaches the estimate contract, and none of its modules loads it lazily', () => {
   // The route module, as App.tsx loads it.
-  assert.match(read('src/App.tsx'), /const TradeIn = React\.lazy\(\(\) => import\('\.\/pages\/TradeIn'\)\);/);
+  assert.match(read('src/App.tsx'), /const TradeIn = (?:React\.lazy|prefetchable)\(\(\) => import\('\.\/pages\/TradeIn'\)\);/);
   const route = closure(ROUTE);
-  // The walk is real: it reaches the screens, their words and the shop's refusal table…
-  for (const f of ['src/components/tradeIn/parts.tsx', 'src/components/tradeIn/copy.ts', 'src/components/tradeIn/RequestTimeline.tsx', 'src/lib/refusalStrings.ts']) {
+  // The walk is real: it reaches the screens and their words…
+  for (const f of ['src/components/tradeIn/parts.tsx', 'src/components/tradeIn/copy.ts', 'src/components/tradeIn/RequestTimeline.tsx']) {
     assert.ok(route.has(f), `${f} is not in the route's graph`);
   }
+  // …and the shop's refusal table only on demand, for a signed-in visitor (PageSpeed round 2026-12-13, parts.tsx).
+  assert.equal(route.has('src/lib/refusalStrings.ts'), false, `the route's own closure carries the refusal table: ${pathTo(route, 'src/lib/refusalStrings.ts')}`);
+  assert.deepEqual(dynamicImports('src/components/tradeIn/parts.tsx'), ['../../lib/refusalStrings']);
   // …and finds the contract wherever a module imports it.
   for (const f of [INTAKE_SHEET, 'src/pages/Checkout.tsx']) assert.ok(closure(f).has(CONTRACT), `${f} should reach the contract`);
   assert.equal(route.has(CONTRACT), false, `the /trade-in route loads the contract: ${pathTo(route, CONTRACT)}`);

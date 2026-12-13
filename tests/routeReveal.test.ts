@@ -99,7 +99,7 @@ test('the app shell: fallbacks hold, the shell subscribes, the opening route is 
   for (const page of ['Product', 'Products', 'BundleDetail', 'Storefront', 'StorefrontProduct', 'CategoriesExplorer', 'CategoryPage', 'CategoryListing', 'Community']) {
     assert.match(app, new RegExp(`const ${page} = prefetchable\\(\\(\\) => import\\('\\./pages/${page}'\\)\\);`), `${page} is not a revealable route`);
   }
-  assert.match(app, /preload\(openingRouteModule\(window\.location\.pathname, host\)\);/);
+  assert.match(app, /const opening = openingRouteModule\(window\.location\.pathname, host\);\s*preload\(opening\);/);
   assert.ok(app.includes('if (/^\\/product\\/[^/]+\\/?$/.test(path)) return Product;'), 'a product document asks for the product page');
   assert.ok(app.includes('if (/^\\/p\\/[^/]+\\/?$/.test(path)) return StorefrontProduct;'), "a store's product document asks for the store's product page");
   // The product route's fallback is Product.tsx's own loading screen: the bar and the skeleton, on the page's ground.

@@ -26,7 +26,7 @@ import SafeImage from '../ui/SafeImage';
 import Spinner from '../ui/Spinner';
 import WhyPrice from './WhyPrice';
 import { useT } from './useT';
-import { ErrorLine, RadioGroup, useErrText } from './parts';
+import { ErrorLine, RadioGroup, refusalTableReady, useErrText } from './parts';
 import TargetSearchSheet from './TargetSearchSheet';
 import { dateText, labelOf, nameOf, stageTone, triText, type CheckoutAnswer, type RequestView, type TradeInStage } from './model';
 import type { CopyKey } from './copy';
@@ -76,6 +76,8 @@ export default function RequestTimeline({ id, onResume, onBack }: { id: string; 
       setReq(d.request);
       setLoadError('');
     } catch (e) {
+      // A read on mount can fail before the refusal table has arrived (parts.tsx `refusalTableReady`).
+      await refusalTableReady();
       setLoadError(errText(e, t('loadRequestError')));
     }
   }, [id, errText, t]);

@@ -77,11 +77,14 @@ test('the area is one lazy chunk of its own, never prefetched (an account surfac
   const app = code('src/App.tsx');
   assert.match(
     app,
-    /const Rewards = React\.lazy\(\(\) => import\('\.\/pages\/Rewards'\)\);\s*const RewardsArea = React\.lazy\(\(\) => import\('\.\/pages\/RewardsArea'\)\);/,
+    /const Rewards = React\.lazy\(\(\) => import\('\.\/pages\/Rewards'\)\);\s*const RewardsArea = (?:React\.lazy|prefetchable)\(\(\) => import\('\.\/pages\/RewardsArea'\)\);/,
     'declared right after the /points chunk'
   );
   assert.equal((app.match(/import\('\.\/pages\/RewardsArea'\)/g) ?? []).length, 1, 'one dynamic import');
-  assert.doesNotMatch(app, /prefetchable\(\(\) => import\('\.\/pages\/RewardsArea'\)\)/, 'not fetched on idle');
+  // `prefetchable` (PageSpeed round 2026-12-13) so a visitor who LANDS on
+  // /rewards gets it with the entry (PUBLIC_OPENING_ROUTES); nothing else asks
+  // for it ahead of a visit — no idle or intent preload names it.
+  assert.doesNotMatch(app, /preload\(RewardsArea\)/, 'not fetched on idle');
   assert.doesNotMatch(app, /RewardsArea\.prefetch|from '\.\/pages\/RewardsArea'/, 'no prefetch and no static import into the entry');
 });
 

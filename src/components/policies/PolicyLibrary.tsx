@@ -22,7 +22,7 @@ function titleOf(titles: Record<string, string>, lang: string, fallback: string)
   return titles[lang]?.trim() || titles.ar?.trim() || fallback;
 }
 
-function DocumentCard({ item, lang, summary }: { item: PolicyListItem; lang: string; summary?: string }) {
+function DocumentCard({ item, lang, summary, summaryPending }: { item: PolicyListItem; lang: string; summary?: string; summaryPending?: boolean }) {
   const s = usePolicyStrings();
   const effective = formatPolicyDate(item.effective_at, lang);
 
@@ -31,7 +31,11 @@ function DocumentCard({ item, lang, summary }: { item: PolicyListItem; lang: str
       <Link
         to={`/policies/${encodeURIComponent(item.key)}`}
         data-policy-card={item.key}
-        className="lv-surface flex h-full min-h-[44px] flex-col gap-2 rounded-[var(--radius-lg)] p-4 transition-colors hover:border-gold/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+        // `relative`: the card holds its sr-only words. Without it they were
+        // placed against the page, below the scroll area, and made the
+        // DOCUMENT taller than the screen — a desktop scrollbar appeared as
+        // the cards rendered and moved the whole page (CLS 0.056).
+        className="lv-surface relative flex h-full min-h-[44px] flex-col gap-2 rounded-[var(--radius-lg)] p-4 transition-colors hover:border-gold/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
       >
         <div className="flex items-start gap-3">
           <FileText aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-gold" />
@@ -52,7 +56,14 @@ function DocumentCard({ item, lang, summary }: { item: PolicyListItem; lang: str
         {/* The scope line arrives with the document, so the card is complete
             from the first paint and gains its summary a moment later rather
             than holding the whole index back for it. */}
-        {summary && <p className="line-clamp-2 text-[13px] leading-[1.85] text-text-secondary">{summary}</p>}
+        {/* …IN THE ROOM IT WILL TAKE (PageSpeed round 2026-12-13): while the documents are still
+            being read, the two clamped lines are held empty, so the summary fills them instead of
+            pushing every card below it down by ≈56 px (the index's layout shift on a phone). */}
+        {summary ? (
+          <p className="line-clamp-2 text-[13px] leading-[1.85] text-text-secondary">{summary}</p>
+        ) : summaryPending ? (
+          <p aria-hidden="true" data-policy-summary-pending className="min-h-[3.7em] text-[13px] leading-[1.85]" />
+        ) : null}
 
         <p dir="ltr" className="mt-auto flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] leading-[1.6] text-text-muted text-start">
           <span>v{item.version}</span>
@@ -75,10 +86,12 @@ export interface PolicyLibraryProps {
   sections: PolicySectionItem[];
   list: PolicyListItem[];
   summaries: Record<string, string>;
+  /** The documents are still being read: a card without its summary yet holds its room. */
+  summariesPending?: boolean;
   lang: string;
 }
 
-export default function PolicyLibrary({ sections, list, summaries, lang }: PolicyLibraryProps) {
+export default function PolicyLibrary({ sections, list, summaries, summariesPending = false, lang }: PolicyLibraryProps) {
   const byKey = new Map(list.map((item) => [item.key, item]));
   const placed = new Set<string>();
 
@@ -111,7 +124,7 @@ export default function PolicyLibrary({ sections, list, summaries, lang }: Polic
             </h2>
             <ul className="grid gap-3 sm:grid-cols-2">
               {group.items.map((item) => (
-                <DocumentCard key={item.key} item={item} lang={lang} summary={summaries[item.key]} />
+                <DocumentCard key={item.key} item={item} lang={lang} summary={summaries[item.key]} summaryPending={summariesPending} />
               ))}
             </ul>
           </section>

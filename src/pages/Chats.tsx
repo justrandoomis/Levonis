@@ -231,7 +231,13 @@ export default function Chats() {
 
   // ------------------------------------------------------------- list body
   let listBody: React.ReactNode;
-  if (isLoaded && !isAuthenticated) {
+  if (!isLoaded) {
+    // Nothing under the support entries until the session is known: the guest
+    // note lands between them and the list, so a skeleton drawn first would
+    // be pushed down when it does (PageSpeed: CLS 0.059 once the page started
+    // painting before the session answer). What arrives then only appears.
+    listBody = null;
+  } else if (!isAuthenticated) {
     listBody = (
       <div className="px-4">
         <EmptyState

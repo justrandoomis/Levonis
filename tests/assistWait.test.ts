@@ -91,7 +91,7 @@ test('the page: a labelled status bubble, a chat log, and a retry on a failed tu
 });
 
 test('the waiting code stays in the lazily loaded Support chunk', () => {
-  assert.match(read('src/App.tsx'), /const Support = React\.lazy\(\(\) => import\('\.\/pages\/Support'\)\)/);
+  assert.match(read('src/App.tsx'), /const Support = (?:React\.lazy|prefetchable)\(\(\) => import\('\.\/pages\/Support'\)\)/);
   for (const f of ['src/App.tsx', 'src/main.tsx']) {
     let src = '';
     try {

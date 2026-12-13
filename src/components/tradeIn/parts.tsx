@@ -4,11 +4,12 @@
  * is `lv-surface`, a button is `lv-button`, a refusal is a flat `lv-alert`. Every target is 44 px,
  * every focus ring visible; nothing here moves on its own.
  */
-import React, { useCallback, useId, useLayoutEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef } from 'react';
 import { Camera, Check, Loader2, X } from 'lucide-react';
 import { useLanguage } from '../../LanguageContext';
 import { failureText } from '../../lib/api';
-import { apiRefusal, type Lang } from '../../lib/refusalStrings';
+import type { Lang } from '../../lib/refusalStrings';
+import { useOptionalAuth } from '../../AuthContext';
 import { useT } from './useT';
 import type { PhotoView } from './model';
 
@@ -53,13 +54,45 @@ export function estimateRefusalCopy(e: unknown, lang: Lang): string | null {
  * server's sentence, then the fallback, as before.
  */
 export function tradeInRefusalText(e: unknown, lang: Lang, fallback: string): string {
-  return estimateRefusalCopy(e, lang) ?? (apiRefusal(e, lang) || failureText(e, fallback));
+  return estimateRefusalCopy(e, lang) ?? (refusalTable?.apiRefusal(e, lang) || failureText(e, fallback));
+}
+
+/**
+ * THE SHOP'S REFUSAL TABLE ARRIVES WITH A SIGNED-IN VISITOR, NOT WITH THE PAGE (PageSpeed round
+ * 2026-12-13). src/lib/refusalStrings.ts is every refusal of the shop, ≈79 KB gzipped; as a static
+ * import it sat in /trade-in's own closure, so a guest reading how a trade-in works downloaded all of
+ * it before the page could paint — for sentences only a signed-in visitor's actions can produce.
+ * `useErrText` asks for it on mount once the visitor is signed in (every screen that can refuse
+ * calls it), and the reads a screen makes ON MOUNT await it in their catch (`refusalTableReady`)
+ * before they word a failure; a refusal to a press comes long after it has arrived.
+ */
+type RefusalTable = typeof import('../../lib/refusalStrings');
+let refusalTable: RefusalTable | null = null;
+let refusalLoad: Promise<void> | null = null;
+
+/** Resolves once the refusal table is in memory (or could not be fetched: the server's sentence then stands, as for any code the table does not own). */
+export function refusalTableReady(): Promise<void> {
+  if (!refusalLoad) {
+    refusalLoad = import('../../lib/refusalStrings').then(
+      (m) => {
+        refusalTable = m;
+      },
+      () => {
+        refusalLoad = null;
+      }
+    );
+  }
+  return refusalLoad;
 }
 
 /** `tradeInRefusalText` in the reader's language, with the screens' generic fallback. */
 export function useErrText() {
   const { lang } = useLanguage();
   const { t } = useT();
+  const isAuthenticated = useOptionalAuth()?.isAuthenticated === true;
+  useEffect(() => {
+    if (isAuthenticated) void refusalTableReady();
+  }, [isAuthenticated]);
   return useCallback(
     (e: unknown, fallback?: string) => tradeInRefusalText(e, lang === 'en' ? 'en' : lang === 'ckb' ? 'ckb' : 'ar', fallback ?? t('genericError')),
     [lang, t]

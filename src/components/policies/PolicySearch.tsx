@@ -59,7 +59,8 @@ export function PolicySearchField({ query, onQuery, loading, loaded, total }: Om
   const input = useRef<HTMLInputElement>(null);
 
   return (
-    <div className="print:hidden">
+    // `relative`: the reading line below sits in the field's bottom margin (see there).
+    <div className="relative print:hidden">
       <div className="relative">
         <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted start-3.5" />
         <input
@@ -85,8 +86,12 @@ export function PolicySearchField({ query, onQuery, loading, loaded, total }: Om
           </button>
         )}
       </div>
+      {/* OUT OF THE FLOW (PageSpeed round 2026-12-13): the line shows while the documents are read and
+          goes when they are — in the flow, its arrival and departure moved the whole index down and up
+          again (layout shift). Placed where it always stood, in the room the field's wrapper keeps
+          below it (its `mb-8`). */}
       {loading && (
-        <p role="status" className="mt-2 flex items-center gap-2 text-[12px] leading-[1.7] text-text-muted">
+        <p role="status" className="absolute inset-x-0 top-full mt-2 flex items-center gap-2 text-[12px] leading-[1.7] text-text-muted">
           <Spinner size="xs" decorative delayMs={0} />
           {s.searchLoading(loaded, total)}
         </p>

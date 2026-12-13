@@ -119,5 +119,7 @@ export function prefetchable<P extends object>(load: () => Promise<{ default: Re
     if (settled) return;
     void once().then(undefined, () => {});
   };
+  /** Its code was asked for and has neither arrived nor failed. */
+  (Comp as unknown as { loading: () => boolean }).loading = () => started !== null && settled === null;
   return Comp;
 }

@@ -20,6 +20,7 @@ import { ROOT } from './fixtures/d1';
 import { asD1, freshDb, get, json, stubApp } from './fixtures/app';
 import { storefrontRoutes } from '../worker/routes/storefront';
 import { isSystemSlug } from '../worker/lib/hosts';
+import { PUBLIC_PAGE_OPENINGS } from '../worker/lib/socialPreview';
 import { validIdempotencyKey } from '../worker/lib/printCloud/db';
 import { OPERATIONS } from '../worker/lib/printCloud/openapi';
 import { ApiError } from '../src/lib/api';
@@ -551,7 +552,11 @@ test('every Print Cloud source file stays inside the house rules a test elsewher
  * breaks the moment it is reloaded or opened from a link: the Worker answers
  * `/files/<id>` with a media lookup, not with the app. That is how the file
  * library moved from `/files` to `/library`. The root `/` is the one shared
- * path, and the Worker hands it to the same document on purpose.
+ * path, and the Worker hands it to the same document on purpose — as it does
+ * the main host's public opening documents (`/auth` is one, PageSpeed round
+ * 2026-12-13): an EXACT document no Worker route answers, rewritten on the main
+ * host only and passed through untouched on every other host
+ * (tests/mainOpeningDocuments.test.ts proves the cloud host's `/auth`).
  */
 test('no cloud route sits under a path wrangler.jsonc sends to the Worker first', () => {
   const wrangler = read('wrangler.jsonc');
@@ -577,7 +582,7 @@ test('no cloud route sits under a path wrangler.jsonc sends to the Worker first'
     if (route === '*' || route === '/') continue;
     const concrete = route.replace(/:[^/]+/g, 'x').toLowerCase();
     for (const pattern of workerFirst) {
-      if (pattern === '/') continue;
+      if (pattern === '/' || Object.hasOwn(PUBLIC_PAGE_OPENINGS, pattern)) continue;
       const hit = pattern.endsWith('/*') ? concrete.startsWith(pattern.slice(0, -1)) || concrete === pattern.slice(0, -2) : concrete === pattern;
       assert.equal(hit, false, `${route} is answered by the Worker first (run_worker_first "${pattern}")`);
     }

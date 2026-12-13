@@ -23,7 +23,7 @@ import { CUSTOMER, restoreFetch, seed } from './sv2_tradein_fixture';
 import { ApiError, failureText } from '../src/lib/api';
 import { apiRefusal } from '../src/lib/refusalStrings';
 import { LanguageProvider } from '../src/LanguageContext';
-import { ESTIMATE_REFUSAL_COPY, tradeInRefusalText, useErrText } from '../src/components/tradeIn/parts';
+import { ESTIMATE_REFUSAL_COPY, refusalTableReady, tradeInRefusalText, useErrText } from '../src/components/tradeIn/parts';
 import { copyText } from '../src/components/tradeIn/copy';
 import { ESTIMATE_REFUSALS, type EstimateLang } from '../packages/contracts/src/priceEstimates';
 
@@ -112,6 +112,7 @@ test('LOG: the trade-in door’s refusal is traceable to the customer’s order,
 // =========================================================================
 
 test('TRADE-IN: PRICE_ESTIMATES_READ_FAILED from the real eligible door reads in the contract’s words, in ar, en and ckb', async () => {
+  await refusalTableReady(); // the shop's table arrives with a signed-in visitor (parts.tsx), here at once
   const { status, body } = await eligibleRefusal();
   assert.equal(status, 503);
   const e = clientError(status, body);
@@ -144,6 +145,7 @@ function screenSays(e: unknown, lang: EstimateLang, fallback?: string): string {
 }
 
 test('TRADE-IN: the screens’ useErrText says every estimate refusal their doors answer in the reader’s language', async () => {
+  await refusalTableReady();
   const { status, body } = await eligibleRefusal();
   const e = clientError(status, body);
   for (const lang of LANGS) assert.equal(screenSays(e, lang), READ_FAILED[lang], `${lang}: the eligible list's refusal`);
@@ -156,7 +158,8 @@ test('TRADE-IN: the screens’ useErrText says every estimate refusal their door
   }
 });
 
-test('TRADE-IN: every other refusal reads exactly as before — the shop’s table, then the server’s sentence, then the fallback', () => {
+test('TRADE-IN: every other refusal reads exactly as before — the shop’s table, then the server’s sentence, then the fallback', async () => {
+  await refusalTableReady();
   const before = (e: unknown, lang: EstimateLang, fallback: string) => apiRefusal(e, lang) || failureText(e, fallback);
   const cases: unknown[] = [
     new ApiError(409, 'server words', 'TRADE_IN_DRAFT_LIMIT'),

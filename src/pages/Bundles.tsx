@@ -125,6 +125,9 @@ export default function Bundles() {
 
   const [data, setData] = useState<BundlesResponse | null>(null);
   const [categories, setCategories] = useState<HomeTaxon[]>([]);
+  // While the taxonomy is on its way the facet's row keeps its place, so the
+  // grid under it does not jump down a row when it lands (PageSpeed CLS).
+  const [categoriesPending, setCategoriesPending] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
   // Monotonic request id: when the query changes mid-flight, the stale
@@ -225,7 +228,10 @@ export default function Bundles() {
       .then((r) => {
         if (!cancelled) setCategories(r.categories ?? []);
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setCategoriesPending(false);
+      });
     return () => {
       cancelled = true;
     };
@@ -325,6 +331,10 @@ export default function Bundles() {
           </button>
         </div>
 
+        {categories.length === 0 && categoriesPending && (
+          // The chip row's own height: a 36px chip and the row's 4px pb-1.
+          <div aria-hidden="true" data-category-facet-pending className="h-10" />
+        )}
         {categories.length > 0 && (
           <div className="flex gap-2 overflow-x-auto hide-scrollbar pb-1">
             <button className={`${CHIP} ${!category ? CHIP_ON : CHIP_OFF}`} onClick={() => setParam('category_id', '')}>

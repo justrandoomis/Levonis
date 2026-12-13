@@ -93,12 +93,12 @@ const Warranty = React.lazy(() => import('./pages/Warranty'));
 const WarrantyVerify = React.lazy(() => import('./pages/WarrantyVerify'));
 const Checkout = React.lazy(() => import('./pages/Checkout'));
 const StoreCheckout = React.lazy(() => import('./pages/StoreCheckout'));
-const Chats = React.lazy(() => import('./pages/Chats'));
+const Chats = prefetchable(() => import('./pages/Chats'));
 const Chat = React.lazy(() => import('./pages/Chat'));
-const Tools = React.lazy(() => import('./pages/Tools'));
+const Tools = prefetchable(() => import('./pages/Tools'));
 const Wallet = React.lazy(() => import('./pages/Wallet'));
 const Rewards = React.lazy(() => import('./pages/Rewards'));
-const RewardsArea = React.lazy(() => import('./pages/RewardsArea'));
+const RewardsArea = prefetchable(() => import('./pages/RewardsArea'));
 const Referrals = React.lazy(() => import('./pages/Referrals'));
 /**
  * THE BUNDLES SURFACE IS ITS OWN CHUNK (docs/BUNDLES_MYSTERY.md §14).
@@ -109,7 +109,7 @@ const Referrals = React.lazy(() => import('./pages/Referrals'));
  * `BundleDetail` (which the grid links to) arrives with the route rather than
  * with the storefront. `tests/bundleBudget.test.ts` pins both chunks.
  */
-const Bundles = React.lazy(() => import('./pages/Bundles'));
+const Bundles = prefetchable(() => import('./pages/Bundles'));
 // An unknown address: a lazy chunk, so the entry carries only this line.
 const NotFound = React.lazy(() => import('./pages/NotFound'));
 /**
@@ -348,7 +348,7 @@ const SavedProducts = React.lazy(() => import('./pages/SavedProducts'));
 const StockAlerts = React.lazy(() => import('./pages/StockAlerts'));
 const EditProfile = React.lazy(() => import('./pages/EditProfile'));
 const Settings = React.lazy(() => import('./pages/Settings'));
-const Subscription = React.lazy(() => import('./pages/Subscription'));
+const Subscription = prefetchable(() => import('./pages/Subscription'));
 const Welcome = React.lazy(() => import('./pages/Welcome'));
 /**
  * THE FIRST-RUN SHEETS AND THE VERIFY BANNER ARE FOR A SIGNED-IN PERSON, so
@@ -389,7 +389,7 @@ function ThemeIntroSheet() {
  * strings, so they load lazily too; FarmSkeleton is the eager, tiny fallback
  * that keeps the layout from jumping while the chunk arrives.
  */
-const Games = React.lazy(() => import('./pages/Games'));
+const Games = prefetchable(() => import('./pages/Games'));
 const Leaderboards = React.lazy(() => import('./pages/Leaderboards'));
 const PrinterFarm = React.lazy(() => import('./pages/farm/PrinterFarm'));
 const GameProfile = React.lazy(() => import('./pages/games/GameProfile'));
@@ -440,8 +440,8 @@ import ToasterGate from './components/ui/ToasterGate';
 import { StoreDockSpacer, storeDockRoute } from './components/storeDock/route';
 // The store's bottom dock (bubble + report): a chunk of its own, only on a store's address.
 const StoreDock = React.lazy(() => import('./components/storeDock/StoreDock'));
-const Policies = React.lazy(() => import('./pages/Policies'));
-const Support = React.lazy(() => import('./pages/Support'));
+const Policies = prefetchable(() => import('./pages/Policies'));
+const Support = prefetchable(() => import('./pages/Support'));
 /**
  * THE COMPARISON IS LAZY, and not optionally so.
  *
@@ -452,9 +452,9 @@ const Support = React.lazy(() => import('./pages/Support'));
  * it. Eager here would mean every first visit downloads a comparison nobody
  * asked for; `tests/bundleBudget.test.ts` measures exactly that closure.
  */
-const Compare = React.lazy(() => import('./pages/Compare'));
+const Compare = prefetchable(() => import('./pages/Compare'));
 // «مرشد الطابعات» (catalog discovery S6b): a focused full-screen flow, its own chunk.
-const PrinterFinder = React.lazy(() => import('./pages/PrinterFinder'));
+const PrinterFinder = prefetchable(() => import('./pages/PrinterFinder'));
 /**
  * CATALOG DISCOVERY (docs/ux/CATALOG_DISCOVERY.md §2): the explorer, a
  * department's page and a section's listing. Each is its own lazy chunk;
@@ -480,14 +480,14 @@ const CategoryListing = prefetchable(() => import('./pages/CategoryListing'));
  * a card the visitor has to swipe to and tap, never from the first paint, so
  * neither belongs in the bundle everyone downloads.
  */
-const UsedPrinters = React.lazy(() => import('./pages/UsedPrinters'));
-const TradeIn = React.lazy(() => import('./pages/TradeIn'));
+const UsedPrinters = prefetchable(() => import('./pages/UsedPrinters'));
+const TradeIn = prefetchable(() => import('./pages/TradeIn'));
 /**
  * «العروض» (DECISIONS row 294): every product on sale right now, by occasion — the home rail's «العروض»
  * chip («عرض الكل»), an owner's banner and, later, the support chat land here. Public, lazy like the
  * shelves around it.
  */
-const Offers = React.lazy(() => import('./pages/Offers'));
+const Offers = prefetchable(() => import('./pages/Offers'));
 const MyGifts = React.lazy(() => import('./components/reviews/MyGifts'));
 const EmailVerifyBannerLazy = React.lazy(() => import('./components/auth/EmailVerifyBanner'));
 
@@ -562,15 +562,82 @@ export function openingRouteModule(pathname: string, host: 'main' | 'store' | nu
   if (/^\/categories\/?$/.test(path)) return CategoriesExplorer;
   if (/^\/categories\/[^/]+\/?$/.test(path)) return CategoryPage;
   if (/^\/categories\/[^/]+\/[^/]+\/?$/.test(path)) return CategoryListing;
-  return null;
+  // The other public pages a visitor lands on (PageSpeed round 2026-12-13): the
+  // document names their code too (worker/lib/socialPreview.ts PUBLIC_PAGE_OPENINGS).
+  return PUBLIC_OPENING_ROUTES[path.replace(/\/+$/, '')] ?? null;
 }
+
+/**
+ * THE PUBLIC PAGES' MODULES BY PATH — the same paths as the Worker's
+ * PUBLIC_PAGE_OPENINGS (tests/mainOpeningDocuments.test.ts holds the two equal).
+ * Each is `prefetchable`, not a bare `React.lazy`: a lazy route that arrives
+ * while its fallback is on screen is revealed in React's throttled retry lane,
+ * up to 300 ms later (src/lib/routeReveal.ts); a prefetchable one renders in
+ * the shell's first pass once its module is in memory.
+ */
+/**
+ * AN OPENING PUBLIC PAGE'S FIRST FRAME IS THE PAGE — NOT THE SHELL WITHOUT IT.
+ *
+ * The full-screen layout draws `MotionCharacterFallbackHeader` (a 60-72 px
+ * strip) for any route that has no character anchor of its own, and a route
+ * still loading has none. On /rewards and /support the opening module landed
+ * ~25 ms after that layout first painted: the strip appeared, the page mounted
+ * with its own anchor, the strip unmounted and the whole page jumped up —
+ * CLS 0.077 on every visit (PageSpeed round 2026-12-13). While the OPENING
+ * page's code is on its way (asked for at module evaluation, below), the
+ * shell shows its plain blank fallback instead, so the strip and the page
+ * arrive in one frame. Only while that load is pending (a failure stops the
+ * wait at once) and never past 1.5 s (OPENING_WAIT_MAX_MS). No path check: nothing
+ * can be tapped before the first frame, so the route on screen meanwhile is
+ * the opening one (and the entry's byte budget is 145 B from its cap).
+ *
+ * The same holds in the ordinary layout: the header and the bottom bar used
+ * to paint first and the page ~50 ms later, so Lighthouse's first paint held
+ * none of the page and its simulated LCP counted every script on the way
+ * (3.5-5 s on a phone); painted with the page, LCP is the first paint where
+ * the largest text is the page's own (/support, /printer-finder: 0.6 s).
+ */
+/** The opening module's `loading` (src/lib/routeReveal.ts `prefetchable`). */
+let openingWait: (() => boolean) | null = null;
+export function openingModuleLoading(): boolean {
+  return openingWait?.() === true;
+}
+
+const PUBLIC_OPENING_ROUTES: Readonly<Record<string, unknown>> = {
+  '/offers': Offers,
+  '/bundles': Bundles,
+  '/compare': Compare,
+  '/tools': Tools,
+  '/used-printers': UsedPrinters,
+  '/trade-in': TradeIn,
+  '/policies': Policies,
+  '/printer-finder': PrinterFinder,
+  '/subscription': Subscription,
+  '/support': Support,
+  '/rewards': RewardsArea,
+  '/games': Games,
+  '/chats': Chats,
+  '/auth': Auth,
+};
 
 if (typeof window !== 'undefined') {
   try {
     const inline = readInlineJson<{ kind?: unknown }>(INLINE_RESOLVE_ID);
     const canonical = ['levonis-iq.com', 'www.levonis-iq.com'].includes(window.location.hostname);
     const host = inline?.kind === 'merchant' ? 'store' : inline?.kind === 'main' || (!inline && canonical) ? 'main' : null;
-    preload(openingRouteModule(window.location.pathname, host));
+    const opening = openingRouteModule(window.location.pathname, host);
+    preload(opening);
+    // Only the public pages of PUBLIC_OPENING_ROUTES: a product or a category
+    // page keeps its own early skeleton (its photograph is preloaded anyway).
+    if (opening && Object.values(PUBLIC_OPENING_ROUTES).includes(opening)) {
+      openingWait = (opening as { loading: () => boolean }).loading;
+      // A load that hangs must not hold the screen: after this the shell
+      // renders as before, its fallback header included.
+      setTimeout(() => {
+        openingWait = null;
+        routeReveal.settled();
+      }, 1500); // OPENING_WAIT_MAX_MS
+    }
   } catch {
     // Nothing here may break a page load.
   }
@@ -863,6 +930,8 @@ function AppContent() {
   // so /Points reaches the router while a case-sensitive test here would send
   // it to the other <Routes> block and render a different tree for the same
   // page. Comparing the way the router does keeps the two in step.
+  // The opening public page's first frame is the page (see openingModuleLoading).
+  if (openingModuleLoading()) return <RouteFallback />;
   const pathForShell = location.pathname.toLowerCase();
   // `/merchant` is the merchant workspace (W3-A): its own full-screen frame, out
   // of the customer shell. `/merchant/start` — onboarding — stays where it was.

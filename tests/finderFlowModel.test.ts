@@ -167,7 +167,7 @@ test('the page: URL replace per answer, keyboard presses do not auto-advance, fo
 
 test('the route is lazy and full-screen, with the tray gate mounted for refused adds', () => {
   const app = read('src/App.tsx');
-  assert.match(app, /const PrinterFinder = React\.lazy\(\(\) => import\('\.\/pages\/PrinterFinder'\)\);/);
+  assert.match(app, /const PrinterFinder = (?:React\.lazy|prefetchable)\(\(\) => import\('\.\/pages\/PrinterFinder'\)\);/);
   assert.match(app, /'\/printer-finder'\]\.some\(p => pathForShell === p/);
   assert.match(app, /<Route path="\/printer-finder" element=\{<><PrinterFinder \/><CompareTrayGate \/><\/>\} \/>/);
 });

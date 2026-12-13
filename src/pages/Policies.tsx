@@ -373,7 +373,7 @@ export default function Policies() {
         ) : (
           <>
             <p className="mb-4 text-[12px] leading-[1.7] text-text-muted">{s.documentCount(library.list.length)}</p>
-            <PolicyLibrary sections={library.sections} list={library.list} summaries={corpus.summaries} lang={docLang} />
+            <PolicyLibrary sections={library.sections} list={library.list} summaries={corpus.summaries} summariesPending={corpus.loading} lang={docLang} />
           </>
         )}
       </div>

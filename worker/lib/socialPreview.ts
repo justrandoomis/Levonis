@@ -796,8 +796,51 @@ export function mainOpeningFor(pathname: string, search = ''): MainOpening | nul
   // gate draws «تحت الصيانة» and the 32-file Community closure is never asked for — naming it in the
   // document cost the notice ≈0.2 s of a Slow-4G link (local lab, 2026-10-16).
   if (path === '/community') return { route: null, fetches: ['/api/community/access'] };
+  const publicPage = PUBLIC_PAGE_OPENINGS[path];
+  if (publicPage) return { route: publicPage.route, fetches: search && search !== '?' ? [] : publicPage.fetches };
   return null;
 }
+
+/**
+ * THE OTHER PUBLIC PAGES A VISITOR LANDS ON (PageSpeed round 2026-12-13). Each
+ * was answered by the asset layer, so a cold landing ran four steps one after
+ * another: the entry → `/api/storefront/resolve` (the shell draws nothing until
+ * it answers) → the page's chunk, found only when the router rendered → its
+ * code. Here each gets what /products has: the main host's resolve answer
+ * inline, its page's WHOLE chunk closure as modulepreloads (their largest paint
+ * is the page's own heading or first card, so the page's code is the critical
+ * path — the category pages' «own chunk, low priority» rule answers a page whose
+ * largest paint is a picture the first read names), and the first read only
+ * where the largest paint waits on it (the offers grid's first card, the
+ * bundles list) — a read the largest paint does not need would share the
+ * phone's link with the code it does need.
+ *
+ * Exact paths only, and a query names no read (a filtered /offers or /bundles
+ * asks for something else). Public pages only: a guarded page (/warranty,
+ * /referrals, /gifts…) draws the sign-in page for a visitor without a session,
+ * and naming its chunk would download a page a signed-out visitor never sees.
+ * The pages read nothing of the visitor before they paint, so the document
+ * stays the same bytes for everyone (the shared Cache-Control applies).
+ * src/App.tsx `openingRouteModule` asks for the same module at boot;
+ * tests/mainOpeningDocuments.test.ts holds the two lists and wrangler.jsonc
+ * `run_worker_first` together.
+ */
+export const PUBLIC_PAGE_OPENINGS: Readonly<Record<string, { route: string; fetches: string[] }>> = {
+  '/offers': { route: 'src/pages/Offers.tsx', fetches: ['/api/products?type=offers&limit=24'] },
+  '/bundles': { route: 'src/pages/Bundles.tsx', fetches: ['/api/bundles?limit=24'] },
+  '/compare': { route: 'src/pages/Compare.tsx', fetches: [] },
+  '/tools': { route: 'src/pages/Tools.tsx', fetches: [] },
+  '/used-printers': { route: 'src/pages/UsedPrinters.tsx', fetches: [] },
+  '/trade-in': { route: 'src/pages/TradeIn.tsx', fetches: [] },
+  '/policies': { route: 'src/pages/Policies.tsx', fetches: [] },
+  '/printer-finder': { route: 'src/pages/PrinterFinder.tsx', fetches: [] },
+  '/subscription': { route: 'src/pages/Subscription.tsx', fetches: [] },
+  '/support': { route: 'src/pages/Support.tsx', fetches: [] },
+  '/rewards': { route: 'src/pages/RewardsArea.tsx', fetches: [] },
+  '/games': { route: 'src/pages/Games.tsx', fetches: [] },
+  '/chats': { route: 'src/pages/Chats.tsx', fetches: [] },
+  '/auth': { route: 'src/pages/Auth.tsx', fetches: [] },
+};
 
 /**
  * THE CAP sits above the largest closure a document names whole, so it stays

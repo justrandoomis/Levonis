@@ -37,6 +37,7 @@ import {
   MANIFEST_PATH,
   mainOpeningFor,
   openingChunkPreloads,
+  PUBLIC_PAGE_OPENINGS,
   type ViteManifest,
 } from '../worker/lib/socialPreview';
 import { DOCUMENT_CACHE_CONTROL } from '../worker/lib/securityPolicy';
@@ -52,6 +53,7 @@ const MANIFEST: ViteManifest = {
   'src/pages/CategoryListing.tsx': { file: 'assets/CategoryListing-l1.js', isDynamicEntry: true, imports: ['_listing-l1.js'] },
   'src/pages/Community.tsx': { file: 'assets/Community-k1.js', isDynamicEntry: true, imports: ['_vendor-react-r1.js'] },
   'src/pages/Products.tsx': { file: 'assets/Products-x1.js', isDynamicEntry: true, imports: ['_listing-l1.js'] },
+  'src/pages/Offers.tsx': { file: 'assets/Offers-o1.js', isDynamicEntry: true, imports: ['_listing-l1.js'] },
 };
 
 const SHELL = [
@@ -120,7 +122,70 @@ test('the opening map: each document, its page module and the first read that pa
   assert.deepEqual(mainOpeningFor(`/categories/${encodeURIComponent(arabic)}`)?.fetches, [`/api/catalog/${encodeURIComponent(arabic)}`]);
   assert.deepEqual(mainOpeningFor('/categories/%E0%A4%A')?.fetches, [], 'an undecodable slug names no read');
   assert.deepEqual(mainOpeningFor('/categories/a%2Fb')?.fetches, [], 'nor one that would leave its path');
-  for (const other of ['/cart', '/categories/a/b/c', '/community/posts', '/product/x', '/auth']) assert.equal(mainOpeningFor(other), null, other);
+  for (const other of ['/cart', '/categories/a/b/c', '/community/posts', '/product/x', '/warranty', '/referrals', '/gifts', '/auth/x', '/offers/x']) assert.equal(mainOpeningFor(other), null, other);
+});
+
+// ------------------------------------------------- the other public pages
+
+test('THE OTHER PUBLIC PAGES (PageSpeed round 2026-12-13): each names its page module, and a first read only where its largest paint waits on one', () => {
+  assert.deepEqual(mainOpeningFor('/offers'), { route: 'src/pages/Offers.tsx', fetches: ['/api/products?type=offers&limit=24'] });
+  assert.deepEqual(mainOpeningFor('/bundles'), { route: 'src/pages/Bundles.tsx', fetches: ['/api/bundles?limit=24'] });
+  assert.deepEqual(mainOpeningFor('/offers/'), mainOpeningFor('/offers'));
+  assert.deepEqual(mainOpeningFor('/offers', '?occasion=eid'), { route: 'src/pages/Offers.tsx', fetches: [] }, 'a query asks for another list: no read is named');
+  assert.deepEqual(mainOpeningFor('/bundles', '?kind=printer'), { route: 'src/pages/Bundles.tsx', fetches: [] });
+  for (const [path, opening] of Object.entries(PUBLIC_PAGE_OPENINGS)) {
+    assert.ok(/^src\/pages\/[A-Za-z]+\.tsx$/.test(opening.route), path);
+    assert.equal(opening.fetches.every((f) => f.startsWith('/api/')), true, path);
+    assert.equal(mainOpeningFor(path)?.chunks, undefined, `${path}: the whole closure — the page's own code is its largest paint's critical path`);
+  }
+  // The reads, spelled as the pages ask for them.
+  assert.match(read('src/pages/Offers.tsx'), /const qs = new URLSearchParams\(\{ type: 'offers', limit: String\(PAGE\) \}\);/);
+  assert.match(read('src/pages/Offers.tsx'), /const PAGE = 24;/);
+  const bundles = read('src/pages/Bundles.tsx');
+  assert.match(bundles, /const PAGE = 24;/);
+  assert.match(bundles, /qs\.set\('limit', String\(PAGE\)\);\s*if \(offset > 0\) qs\.set\('offset', String\(offset\)\);\s*return api\.get<BundlesResponse>\(`\/api\/bundles\?\$\{qs\.toString\(\)\}`\);/);
+});
+
+test('the public pages mirror the app: the same routes, a prefetchable module each, and the boot asks for the same module', () => {
+  const app = read('src/App.tsx');
+  const table = /const PUBLIC_OPENING_ROUTES: Readonly<Record<string, unknown>> = \{([\s\S]*?)\};/.exec(app)?.[1] ?? '';
+  const inApp = Object.fromEntries([...table.matchAll(/'([^']+)': (\w+),/g)].map((m) => [m[1], m[2]]));
+  assert.deepEqual(Object.keys(inApp).sort(), Object.keys(PUBLIC_PAGE_OPENINGS).sort(), 'src/App.tsx PUBLIC_OPENING_ROUTES names the same paths');
+  for (const [path, component] of Object.entries(inApp)) {
+    const page = PUBLIC_PAGE_OPENINGS[path].route.replace(/^src\/pages\/|\.tsx$/g, '');
+    // `prefetchable`, never a bare React.lazy: the throttled reveal (src/lib/routeReveal.ts).
+    assert.match(app, new RegExp(`const ${component} = prefetchable\\(\\(\\) => import\\('\\./pages/${page}'\\)\\);`), path);
+    // Unguarded: no ProtectedRoute between the path and the page (a guarded page draws the sign-in page instead).
+    const element = new RegExp(`path="${path}"\\s*element=\\{([\\s\\S]{0,160}?)<${component} />`).exec(app);
+    assert.ok(element, `${path} renders ${component}`);
+    assert.doesNotMatch(element![1], /ProtectedRoute|AdminRoute/, `${path} renders ${component} unguarded`);
+  }
+  assert.match(app, /return PUBLIC_OPENING_ROUTES\[path\.replace\(\/\\\/\+\$\/, ''\)\] \?\? null;/);
+});
+
+test('a public page carries the resolve answer, its page closure and its first read, reads no session and stays shareable', async () => {
+  const { call, statements } = realWorker();
+  const res = await call(APEX, '/offers', { Cookie: 'levonis_session=not-a-real-session' });
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  assert.equal(inline(html)?.kind, 'main');
+  assert.deepEqual(fetches(html), ['/api/products?type=offers&limit=24']);
+  assert.ok(links(html, 'modulepreload').includes('/assets/Offers-o1.js'), links(html, 'modulepreload').join(' '));
+  assert.ok(links(html, 'modulepreload').includes('/assets/listing-l1.js'), 'its closure, not only its own chunk');
+  assert.equal(html.includes('fetchpriority="low"'), false);
+  assert.equal(statements.length, 0, 'no sessions × users JOIN for the shell');
+  assert.equal(res.headers.get('Cache-Control'), DOCUMENT_SHARED_CACHE_CONTROL);
+  // A page with no read names none, and a store host's same path passes through.
+  const tools = await (await call(APEX, '/tools')).text();
+  assert.deepEqual(fetches(tools), []);
+  assert.equal(inline(tools)?.kind, 'main');
+  const store = await call(`ali3d.${APEX}`, '/policies');
+  assert.equal(store.headers.get('ETag'), 'W/"asset"');
+  // Print Cloud signs in on its own `/auth` (src/cloud): the Worker hands it the same document, untouched.
+  const cloud = await call(`cloud.${APEX}`, '/auth');
+  assert.equal(cloud.status, 200);
+  assert.equal(cloud.headers.get('ETag'), 'W/"asset"');
+  assert.equal(inline(await cloud.text()), null);
 });
 
 test('the map mirrors the app: the same lazy pages, and the very reads those pages make first', () => {
@@ -157,7 +222,7 @@ test('every opening path runs the Worker first, in all three environments', () =
   const blocks = read('wrangler.jsonc').match(/"run_worker_first"\s*:\s*\[[^\]]*\]/g) ?? [];
   assert.equal(blocks.length, 3);
   for (const block of blocks) {
-    for (const route of ['/', '/products', '/categories', '/categories/*', '/community']) assert.ok(block.includes(`"${route}"`), `${route} missing from a run_worker_first block`);
+    for (const route of ['/', '/products', '/categories', '/categories/*', '/community', ...Object.keys(PUBLIC_PAGE_OPENINGS)]) assert.ok(block.includes(`"${route}"`), `${route} missing from a run_worker_first block`);
   }
 });
 
