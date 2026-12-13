@@ -189,7 +189,12 @@ test('summary, orders, people, staff and agreement pages answer byte-for-byte as
   }
   assert.ok(existsSync(GOLDEN), 'the golden file is committed');
   const golden = JSON.parse(readFileSync(GOLDEN, 'utf8')) as { answers: Record<string, unknown> };
-  for (const [name] of ROUTES) assert.deepEqual(answers[name], golden.answers[name], `${name} differs from the answer before F2`);
+  // Fields added after the golden was recorded, by design, and nothing else: F1 (DECISIONS row 396) adds
+  // `waiting_owner_iqd`, the part of a wallet waiting for the owner's confirmation. Every figure stays compared.
+  const ADDED = new Set(['waiting_owner_iqd']);
+  const drop = (v: unknown): unknown => Array.isArray(v) ? v.map(drop) : v && typeof v === 'object'
+    ? Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([k]) => !ADDED.has(k)).map(([k, x]) => [k, drop(x)])) : v;
+  for (const [name] of ROUTES) assert.deepEqual(drop(answers[name]), golden.answers[name], `${name} differs from the answer before F2`);
   for (const [name] of ROUTES) {
     const [cold, warm] = CEILINGS[name], got = counts[name];
     assert.ok(got.cold.waves <= cold && got.warm.waves <= warm, `${name}: ${got.cold.waves}/${got.warm.waves} D1 waves (cold/warm), the ceiling is ${cold}/${warm}`);
