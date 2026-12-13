@@ -9,9 +9,10 @@
  * another shop's customers. So the snippet's two halves live here:
  *   the queue   `window.fbq` is defined at once, as the snippet does, so the
  *               calls made before Meta's script arrives are kept and replayed;
- *   the script  fbevents.js (~100 KB) is added after the page has loaded and
- *               the browser is idle. No first paint waits on a third origin
- *               (the reason the fonts are self-hosted: docs/PERFORMANCE_LOG.md).
+ *   the script  fbevents.js (~100 KB) is added on the visitor's FIRST
+ *               INTERACTION with the page — see `META_PIXEL_LOAD_EVENTS`. No
+ *               first paint waits on a third origin (the reason the fonts are
+ *               self-hosted: docs/PERFORMANCE_LOG.md).
  * The snippet's <noscript> image is left out: without JavaScript there is no
  * shop to measure (#root is empty), and it would fire on every store host.
  *
@@ -81,6 +82,33 @@ type PixelWindow = Window & { fbq?: Fbq; _fbq?: Fbq };
 
 let started = false;
 
+/**
+ * WHAT LOADS META'S SCRIPT: the visitor's first tap, click, key, scroll or
+ * wheel turn (PageSpeed round 2026-12-13) — not "idle after load" any more.
+ *
+ * Loaded on idle, fbevents.js ran on every opening of a reported page, and
+ * Lighthouse marked Best Practices 73 on all of them for three things only
+ * that script does: facebook.com/tr sets a THIRD-PARTY COOKIE, and fbevents
+ * tries to reach Meta's own `*.run.app` endpoints, which this site's CSP
+ * refuses — a console error and a DevTools issue on every page. Widening the
+ * CSP for them is not an option (worker/lib/securityPolicy.ts admits exactly
+ * the script origin and the pixel image, on purpose). A visitor who never
+ * interacts — a bot, a bounce, a lab run — now never loads it.
+ *
+ * NOTHING IS LOST FOR META. The queue above keeps every call made before the
+ * script arrives (`init`, each `trackSingle` PageView with its event id) and
+ * fbevents replays it when it loads, exactly as the snippet's queue does for a
+ * slow network. And each PageView/ViewContent already leaves for the
+ * Conversions API at once, with the same event id (`toServer` below,
+ * worker/routes/metaEvents.ts), so a visit that ends before any interaction
+ * still reaches Meta — from the server, the copy it keeps when both arrive.
+ *
+ * Passive, capture-phase listeners on window: they never delay or block the
+ * interaction (no preventDefault is possible), they hear events a component
+ * stops from bubbling, and the first one removes them all.
+ */
+export const META_PIXEL_LOAD_EVENTS = ['pointerdown', 'keydown', 'touchstart', 'scroll', 'wheel'] as const;
+
 /** Defines the queue, configures the pixel and schedules Meta's script. Idempotent. */
 export function startMetaPixel(): void {
   if (started || typeof window === 'undefined') return;
@@ -111,12 +139,16 @@ export function startMetaPixel(): void {
     script.src = META_PIXEL_SCRIPT_URL;
     document.head.appendChild(script);
   };
-  const whenIdle = () => {
-    if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(load, { timeout: 4000 });
-    else window.setTimeout(load, 1500);
+  // The same options object for add and remove: removal matches on `capture`.
+  const listen: AddEventListenerOptions = { capture: true, passive: true };
+  let requested = false;
+  const onFirstInteraction = () => {
+    if (requested) return; // one tap is pointerdown AND touchstart: one script
+    requested = true;
+    for (const type of META_PIXEL_LOAD_EVENTS) window.removeEventListener(type, onFirstInteraction, listen);
+    load();
   };
-  if (document.readyState === 'complete') whenIdle();
-  else window.addEventListener('load', whenIdle, { once: true });
+  for (const type of META_PIXEL_LOAD_EVENTS) window.addEventListener(type, onFirstInteraction, listen);
 }
 
 /**

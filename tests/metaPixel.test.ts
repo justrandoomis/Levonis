@@ -8,7 +8,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { isMetaPixelPath, META_EVENTS_PATH, META_PIXEL_ID, META_PIXEL_SCRIPT_URL, reportMetaViewContent, startMetaPixel, trackMetaPageView } from '../src/lib/metaPixel';
+import { isMetaPixelPath, META_EVENTS_PATH, META_PIXEL_ID, META_PIXEL_LOAD_EVENTS, META_PIXEL_SCRIPT_URL, reportMetaViewContent, startMetaPixel, trackMetaPageView } from '../src/lib/metaPixel';
 
 const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 
@@ -37,13 +37,23 @@ test('private pages — and any page not listed — are never reported (Meta rec
   ]) assert.ok(!isMetaPixelPath(path), path);
 });
 
-test('the pixel starts with automatic events and history tracking off, no advanced matching, and loads Meta after the page; the server gets the same event id', async () => {
+test('the pixel starts with automatic events and history tracking off, no advanced matching, and loads Meta on the first interaction; the server gets the same event id at once', async () => {
   const appended: Array<{ src: string; async: boolean }> = [];
   const beacons: Array<{ url: string; body: Record<string, unknown> }> = [];
   let path = '/products';
+  // window's listeners, as a browser keeps them: type -> handlers, with the options each was added with.
+  const listeners = new Map<string, Array<{ fn: () => void; options: AddEventListenerOptions }>>();
+  const fire = (type: string) => { for (const l of [...(listeners.get(type) ?? [])]) l.fn(); };
   const win: Record<string, unknown> = {
-    requestIdleCallback: (fn: () => void) => fn(),
-    addEventListener: () => assert.fail('the page had already loaded'),
+    requestIdleCallback: () => assert.fail('Meta\'s script no longer waits for idle: it waits for the visitor'),
+    setTimeout: () => assert.fail('no timer either'),
+    addEventListener: (type: string, fn: () => void, options: AddEventListenerOptions) => {
+      listeners.set(type, [...(listeners.get(type) ?? []), { fn, options }]);
+    },
+    removeEventListener: (type: string, fn: () => void, options: AddEventListenerOptions) => {
+      assert.equal(options?.capture, true, 'removed with the capture flag it was added with, or it stays');
+      listeners.set(type, (listeners.get(type) ?? []).filter((l) => l.fn !== fn));
+    },
     location: { get pathname() { return path; } },
   };
   const doc = { readyState: 'complete', createElement: () => ({ src: '', async: false }), head: { appendChild: (s: { src: string; async: boolean }) => appended.push(s) } };
@@ -70,7 +80,24 @@ test('the pixel starts with automatic events and history tracking off, no advanc
     const eventId = (pageView[4] as { eventID: string }).eventID;
     assert.match(eventId, /^[A-Za-z0-9_-]{8,64}$/);
     assert.equal(win._fbq, win.fbq);
+    // NOT YET: a page that is opened and never touched loads nothing from Meta
+    // (Lighthouse BP: third-party cookie, CSP-refused run.app calls).
+    assert.deepEqual(appended, [], 'no Meta script before the visitor interacts');
+    assert.deepEqual([...listeners.keys()].sort(), [...META_PIXEL_LOAD_EVENTS].sort());
+    for (const [type, ls] of listeners) {
+      assert.equal(ls.length, 1, `${type}: one listener (startMetaPixel is idempotent)`);
+      assert.deepEqual(ls[0].options, { capture: true, passive: true }, `${type}: passive, so it never delays the interaction`);
+    }
+    // The server copy did not wait for the script: the PageView is already on its way.
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(beacons.length, 1, 'the Conversions API copy leaves at once');
+    fire('pointerdown');
+    fire('touchstart'); // the same tap: no second script
+    fire('scroll');
     assert.deepEqual(appended, [{ src: META_PIXEL_SCRIPT_URL, async: true }], 'one async script, once');
+    for (const [type, ls] of listeners) assert.equal(ls.length, 0, `${type}: every listener removed after the first`);
+    // The queue still holds the calls made before the script: fbevents replays them.
+    assert.equal(fbq.queue.length, 3, 'the queued PageView waits for fbevents, not lost');
     path = '/product/benchy';
     reportMetaViewContent('p_1');
     path = '/orders';
