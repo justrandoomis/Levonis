@@ -7,7 +7,7 @@ import { useFreshOnReturn } from '../lib/useFreshOnReturn';
 import { useRail } from '../lib/useRail';
 import SectionHeader from '../components/home/SectionHeader';
 import BundleTile, { type BundleCard } from '../components/bundles/BundleTile';
-import { BundleGridSkeleton } from '../components/ui/Skeleton';
+import { BundleGridSkeleton } from '../components/ui/CardSkeletons';
 import { EmptyState, ErrorState } from '../components/ui/AsyncStates';
 import { IconButton } from '../components/ui/Button';
 import { readPageCache, writePageCache } from '../lib/pageCache';

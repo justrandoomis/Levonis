@@ -5,7 +5,7 @@ import { PackageSearch } from 'lucide-react';
 import { useLanguage } from '../../LanguageContext';
 import { useMediaQuery } from '../../lib/useMediaQuery';
 import { ErrorState, EmptyState } from '../ui/AsyncStates';
-import { ProductGridSkeleton } from '../ui/Skeleton';
+import { ProductGridSkeleton } from '../ui/CardSkeletons';
 import Spinner from '../ui/Spinner';
 import CompareBadge from '../compare/CompareBadge';
 import PageTopBar from '../catalog/PageTopBar';

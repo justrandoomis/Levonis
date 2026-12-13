@@ -28,7 +28,7 @@ import Spinner from '../components/ui/Spinner';
 import SafeImage from '../components/ui/SafeImage';
 import BundleContents from '../components/bundles/BundleContents';
 import { apiRefusal } from '../lib/refusalStrings';
-import { CartSkeleton } from '../components/ui/Skeleton';
+import { CartSkeleton } from '../components/ui/CardSkeletons';
 import { ErrorState } from '../components/ui/AsyncStates';
 import { Sheet } from '../components/ui/Overlay';
 import {

@@ -65,7 +65,7 @@ test('the bundles pages render AsyncStates and skeletons, never a hand-rolled sp
     const src = source(page);
     assert.match(src, /from '\.\.\/components\/ui\/AsyncStates'/, `${page} does not use AsyncStates`);
     assert.match(src, /<ErrorState\b/, `${page} does not render ErrorState`);
-    assert.match(src, /from '\.\.\/components\/ui\/Skeleton'/, `${page} does not use the shared skeletons`);
+    assert.match(src, /from '\.\.\/components\/ui\/(?:Skeleton|CardSkeletons)'/, `${page} does not use the shared skeletons`);
     assert.equal(
       /animate-spin/.test(src),
       false,

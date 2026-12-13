@@ -204,6 +204,23 @@ function iconChunk(id: string, meta: ChunkMeta): string | undefined {
   return lazyUsers >= 2 ? 'vendor-icons' : undefined;
 }
 
+/**
+ * A LAZY CHUNK'S PRELOAD LIST LEAVES OUT WHAT THE ENTRY ALREADY IMPORTS.
+ *
+ * Every `import()` the entry makes carries the list of files to preload with
+ * it (`__vite__mapDeps`), and `vendor-react` and `vendor-i18n` were in 92 and
+ * 81 of those lists. Both are static imports of the entry — index.html
+ * modulepreloads them and nothing runs before they are evaluated — so Vite's
+ * preload helper found their <link> and skipped them every time: bytes in the
+ * entry (PageSpeed round 2026-12-13, its 70 KB budget) that never did
+ * anything. Only lists inside JavaScript are trimmed; the HTML's own
+ * modulepreload links are untouched.
+ */
+export const ENTRY_STATIC_VENDOR = /^assets\/vendor-(?:react|i18n)-[\w-]+\.js$/;
+export function preloadDepsOf(_filename: string, deps: string[], context: { hostType: 'html' | 'js' }): string[] {
+  return context.hostType === 'js' ? deps.filter((dep) => !ENTRY_STATIC_VENDOR.test(dep)) : deps;
+}
+
 function manualChunks(id: string, meta: ChunkMeta): string | undefined {
   if (id.includes('/src/translations.ts')) return 'vendor-i18n';
   // THE CORE'S TWO DOORS RIDE WITH THE CORE (speed audit 2026-10-16). The
@@ -286,6 +303,7 @@ export default defineConfig(() => {
       // even run (worker/index.ts `assetWithPreview`, plan §B.1 #3). It is a
       // map of file names, nothing the browser downloads.
       manifest: true,
+      modulePreload: { resolveDependencies: preloadDepsOf },
       rollupOptions: {
         output: { manualChunks },
       },

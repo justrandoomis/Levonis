@@ -5,7 +5,7 @@ import type { HomeTaxon } from '../../../lib/api';
 import { inStockResults, inStockSeeAll, interleave, startInStock, subscribeInStock } from '../../../lib/inStockShelf';
 import { useRail } from '../../../lib/useRail';
 import ProductCard from '../ProductCard';
-import { ProductCardSkeleton } from '../../ui/Skeleton';
+import { ProductCardSkeleton } from '../../ui/CardSkeletons';
 import SectionHead from './SectionHead';
 
 /**

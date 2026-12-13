@@ -22,7 +22,7 @@ import { CurrencyProvider } from '../src/CurrencyContext';
 import { LanguageProvider } from '../src/LanguageContext';
 import ProductCard from '../src/components/home/ProductCard';
 import { cardKnowledgeLine, type CardProduct } from '../src/lib/productCard';
-import { ProductCardSkeleton } from '../src/components/ui/Skeleton';
+import { ProductCardSkeleton } from '../src/components/ui/CardSkeletons';
 
 const SECTION = { ar: 'طابعات FDM', en: 'FDM Printers', ckb: 'چاپکەری FDM' };
 

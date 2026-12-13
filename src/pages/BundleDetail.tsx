@@ -11,7 +11,7 @@ import SafeImage from '../components/ui/SafeImage';
 import CardPrice from '../components/CardPrice';
 import Countdown from '../components/ui/Countdown';
 import BundleSavingLine from '../components/bundles/BundleSavingLine';
-import { BundleDetailSkeleton } from '../components/ui/Skeleton';
+import { BundleDetailSkeleton } from '../components/ui/CardSkeletons';
 import { ErrorState } from '../components/ui/AsyncStates';
 import Note from '../components/ui/Note';
 import { IconButton } from '../components/ui/Button';

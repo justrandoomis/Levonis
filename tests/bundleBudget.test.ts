@@ -1074,3 +1074,38 @@ test('the shell Toaster and the store page never load the window primitive, and 
     }
   }
 });
+
+/**
+ * THE ENTRY CARRIES NO PRELOAD ENTRY FOR WHAT IT ALREADY IMPORTS (PageSpeed
+ * round 2026-12-13, vite.config.ts `preloadDepsOf`). Each `import()` in the
+ * entry ships its list of files to preload; vendor-react and vendor-i18n sat
+ * in 92 and 81 of them although the entry imports both statically and
+ * index.html modulepreloads them — bytes the preload helper always skipped.
+ * The HTML's own links stay.
+ */
+test('the entry\'s lazy-import preload lists leave out the vendor chunks it imports statically, and index.html still modulepreloads them', () => {
+  const html = readFileSync(join(DIST, 'index.html'), 'utf8');
+  const entry = entryFromHtml(html)!;
+  const code = readFileSync(join(ASSETS, entry), 'utf8');
+  const list = /m\.f=\[([^\]]*)\]/.exec(code);
+  assert.ok(list, 'the entry carries no __vite__mapDeps list — the shape this test reads has changed');
+  assert.doesNotMatch(list![1], /vendor-(?:react|i18n)-/, 'a lazy import of the entry lists vendor-react or vendor-i18n for preloading again');
+  for (const vendor of staticImports(code).filter((f) => /^vendor-(?:react|i18n)-/.test(f))) {
+    assert.match(html, new RegExp(`rel="modulepreload"[^>]*href="/assets/${vendor.replace(/[.]/g, '\\.')}"`), `index.html no longer modulepreloads ${vendor}`);
+  }
+});
+
+/**
+ * THE CARD SKELETONS ARE NOT IN THE ENTRY (same round). src/components/ui/
+ * Skeleton.tsx is eager — App's product-detail fallback — so the card, grid,
+ * cart and bundle skeletons live in CardSkeletons.tsx, which only lazy pages
+ * import.
+ */
+test('the card, grid, cart and bundle skeletons stay out of the initial payload', () => {
+  const initial = staticClosure(entryFromHtml(readFileSync(join(DIST, 'index.html'), 'utf8'))!);
+  for (const file of initial) {
+    assert.doesNotMatch(readFileSync(join(ASSETS, file), 'utf8'), /data-product-card-skeleton/, `${file} (initial payload) carries the product card skeleton`);
+  }
+  const skeleton = readFileSync(join(ROOT, 'src/components/ui/Skeleton.tsx'), 'utf8');
+  assert.deepEqual([...skeleton.matchAll(/^export function (\w+)/gm)].map((m) => m[1]), ['Skeleton', 'SkeletonGroup', 'ProductDetailSkeleton']);
+});

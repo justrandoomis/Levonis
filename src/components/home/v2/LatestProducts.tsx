@@ -5,7 +5,7 @@ import { api, type ApiProduct } from '../../../lib/api';
 import { inSections, orderLatest, type LatestChip, type LatestChipId } from '../../../lib/homeLayout';
 import { useRail } from '../../../lib/useRail';
 import ProductCard from '../ProductCard';
-import { ProductCardSkeleton } from '../../ui/Skeleton';
+import { ProductCardSkeleton } from '../../ui/CardSkeletons';
 import SectionHead from './SectionHead';
 
 /**

@@ -7,7 +7,7 @@ import ProductCard from '../components/home/ProductCard';
 import OccasionTag from '../components/ui/OccasionTag';
 import Spinner from '../components/ui/Spinner';
 import { IconButton } from '../components/ui/Button';
-import { ProductGridSkeleton } from '../components/ui/Skeleton';
+import { ProductGridSkeleton } from '../components/ui/CardSkeletons';
 import { EmptyState, ErrorState } from '../components/ui/AsyncStates';
 import { readPageCache, writePageCache } from '../lib/pageCache';
 import { useFreshOnReturn } from '../lib/useFreshOnReturn';

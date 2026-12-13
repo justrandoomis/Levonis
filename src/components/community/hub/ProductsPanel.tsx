@@ -5,7 +5,7 @@
  */
 import { Box } from 'lucide-react';
 import { EmptyState, ErrorState } from '../../ui/AsyncStates';
-import { ProductGridSkeleton } from '../../ui/Skeleton';
+import { ProductGridSkeleton } from '../../ui/CardSkeletons';
 import LoadMore from '../../listing/LoadMore';
 import ProductTile from './ProductTile';
 import { NoResults, SearchLine } from './search';

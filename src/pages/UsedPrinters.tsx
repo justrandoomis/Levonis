@@ -50,7 +50,7 @@ import {
 } from '../lib/condition';
 import SafeImage from '../components/ui/SafeImage';
 import { ErrorState, EmptyState } from '../components/ui/AsyncStates';
-import { ProductGridSkeleton } from '../components/ui/Skeleton';
+import { ProductGridSkeleton } from '../components/ui/CardSkeletons';
 import { productMainImage } from '../lib/productImage';
 import { useTheme } from '../lib/theme';
 import { readPageCache, writePageCache } from '../lib/pageCache';
