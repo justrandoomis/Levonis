@@ -575,6 +575,29 @@ export function openingRouteModule(pathname: string, host: 'main' | 'store' | nu
  * up to 300 ms later (src/lib/routeReveal.ts); a prefetchable one renders in
  * the shell's first pass once its module is in memory.
  */
+/**
+ * A FULL-SCREEN PAGE'S FIRST FRAME IS THE PAGE, NOT THE SHELL'S STAND-IN HEADER.
+ *
+ * The full-screen layout draws `MotionCharacterFallbackHeader` (a 60-72 px
+ * strip) for any route that has no character anchor of its own, and a route
+ * still loading has none. On /rewards and /support the opening module landed
+ * ~25 ms after that layout first painted: the strip appeared, the page mounted
+ * with its own anchor, the strip unmounted and the whole page jumped up —
+ * CLS 0.077 on every visit (PageSpeed round 2026-12-13). While the OPENING
+ * page's code is on its way (asked for at module evaluation, below), the
+ * shell shows its plain blank fallback instead, so the strip and the page
+ * arrive in one frame. Only for that path, only while the load is pending
+ * (a failure stops the wait at once), and never past OPENING_WAIT_MAX_MS.
+ */
+let openingWait: { path: string; module: unknown } | null = null;
+const OPENING_WAIT_MAX_MS = 1500;
+export function openingModuleLoading(pathname: string): boolean {
+  if (!openingWait || pathname.toLowerCase() !== openingWait.path) return false;
+  const loading = (openingWait.module as { loading?: () => boolean }).loading?.() === true;
+  if (!loading) openingWait = null;
+  return loading;
+}
+
 const PUBLIC_OPENING_ROUTES: Readonly<Record<string, unknown>> = {
   '/offers': Offers,
   '/bundles': Bundles,
@@ -597,7 +620,17 @@ if (typeof window !== 'undefined') {
     const inline = readInlineJson<{ kind?: unknown }>(INLINE_RESOLVE_ID);
     const canonical = ['levonis-iq.com', 'www.levonis-iq.com'].includes(window.location.hostname);
     const host = inline?.kind === 'merchant' ? 'store' : inline?.kind === 'main' || (!inline && canonical) ? 'main' : null;
-    preload(openingRouteModule(window.location.pathname, host));
+    const opening = openingRouteModule(window.location.pathname, host);
+    preload(opening);
+    if (opening) {
+      openingWait = { path: window.location.pathname.toLowerCase(), module: opening };
+      // A load that hangs must not hold the screen: after this the shell
+      // renders as before, its fallback header included.
+      setTimeout(() => {
+        openingWait = null;
+        routeReveal.settled();
+      }, OPENING_WAIT_MAX_MS);
+    }
   } catch {
     // Nothing here may break a page load.
   }
@@ -900,6 +933,7 @@ function AppContent() {
     ((pathForShell === '/merchant' || pathForShell.startsWith('/merchant/')) && !isMerchantStart);
   const isFullScreenRoute = ['/admin', '/invest', '/admin/invest', '/auth', '/points', '/rewards', '/settings', '/addresses', '/checkout', '/store-checkout', '/games', '/leaderboards', '/support', '/chat', '/model-viewer', '/merchant', '/printer-finder'].some(p => pathForShell === p || pathForShell.startsWith(p + '/')) && !isMerchantStart;
 
+  if (isFullScreenRoute && openingModuleLoading(location.pathname)) return <RouteFallback />;
   if (isFullScreenRoute) {
     return (
       <div className="h-[100dvh] min-h-0 flex flex-col font-sans overflow-hidden lv-canvas text-text-primary">

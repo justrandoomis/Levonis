@@ -137,3 +137,41 @@ test('/bundles keeps the category row\'s place while the taxonomy is read, and o
   assert.match(page, /const CHIP =\s*'shrink-0 min-h-\[36px\]/);
   assert.match(page, /\{categories\.length > 0 && \(\s*<div className="flex gap-2 overflow-x-auto hide-scrollbar pb-1">/);
 });
+
+test('a prefetchable route says when its code is on its way — and stops saying it once it lands or fails', async () => {
+  const { prefetchable } = await import('../src/lib/routeReveal');
+  type Probe = { preload: () => void; loading: () => boolean };
+  let resolveLoad!: (m: { default: () => null }) => void;
+  const ok = prefetchable(() => new Promise<{ default: () => null }>((r) => { resolveLoad = r; })) as unknown as Probe;
+  assert.equal(ok.loading(), false, 'never asked for');
+  ok.preload();
+  assert.equal(ok.loading(), true, 'asked for');
+  resolveLoad({ default: () => null });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(ok.loading(), false, 'arrived');
+  let rejectLoad!: (e: Error) => void;
+  const bad = prefetchable(() => new Promise<{ default: () => null }>((_, j) => { rejectLoad = j; })) as unknown as Probe;
+  bad.preload();
+  assert.equal(bad.loading(), true);
+  rejectLoad(new Error('offline'));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(bad.loading(), false, 'a failed load holds nothing');
+});
+
+test('a full-screen opening page paints in one frame with its header: no stand-in strip while its code is on its way', () => {
+  const app = read('src/App.tsx');
+  assert.match(app, /if \(isFullScreenRoute && openingModuleLoading\(location\.pathname\)\) return <RouteFallback \/>;\s*if \(isFullScreenRoute\) \{/);
+  // Only the opening path, only while pending, never past the cap — and the cap re-renders the shell.
+  assert.match(app, /if \(!openingWait \|\| pathname\.toLowerCase\(\) !== openingWait\.path\) return false;/);
+  assert.match(app, /const OPENING_WAIT_MAX_MS = 1500;/);
+  assert.match(app, /setTimeout\(\(\) => \{\s*openingWait = null;\s*routeReveal\.settled\(\);\s*\}, OPENING_WAIT_MAX_MS\);/);
+  // The blank fallback holds the reveal, so a settled module re-renders the shell.
+  assert.match(app, /React\.useLayoutEffect\(\(\) => routeReveal\.hold\(\), \[\]\);/);
+});
+
+test('/games: the card\'s loading shape is the shelved notice\'s, so the links under it stay put', () => {
+  const page = read('src/pages/Games.tsx');
+  assert.match(page, /<SkeletonGroup className="space-y-2">\s*<Skeleton className="h-\[23px\] w-40" \/>\s*<Skeleton className="h-\[63px\] w-full rounded-xl sm:h-\[42px\]" \/>/);
+  // …the notice it stands for: a title and a 13px body at leading-relaxed, 8px apart.
+  assert.match(page, /<div className="space-y-2" data-hub-farm-shelved>\s*<p className="text-white font-bold text-\[15px\]">\{s\.shelved\.title\}<\/p>\s*<p className="text-\[13px\] text-zinc-400 leading-relaxed">/);
+});

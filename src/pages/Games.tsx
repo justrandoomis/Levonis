@@ -88,9 +88,13 @@ export default function Games() {
     // never dress an unanswered question up as «قريبا».
     card = <ErrorState compact error={accessError} onRetry={reloadAccess} next="/games" />;
   } else if (!isLoaded || !access) {
+    // The shape of the notice that usually answers (the game is shelved for
+    // the public): its title line and its body — three 21px lines on a phone,
+    // two from sm up — so the links under the card do not move when it lands.
     card = (
-      <SkeletonGroup>
-        <Skeleton className="h-16 w-full rounded-xl" />
+      <SkeletonGroup className="space-y-2">
+        <Skeleton className="h-[23px] w-40" />
+        <Skeleton className="h-[63px] w-full rounded-xl sm:h-[42px]" />
       </SkeletonGroup>
     );
   } else if (!mayPlay) {
