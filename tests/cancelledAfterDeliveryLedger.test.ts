@@ -151,18 +151,19 @@ test('the stage panel (delivered → out_for_delivery → cancelled): the same r
   assertReversed(w, id, ['sale', 'cogs']);
 });
 
-test('a forced courier sync (a status mapped to cancelled takes a delivered order straight to cancelled): the same reversal', async () => {
+test('a courier status mapped to cancelled no longer cancels a delivered order (D39, DECISIONS row 396): nothing is reversed', async () => {
   const w = world();
   const id = await w.delivered('cart_courier');
   w.raw.prepare("UPDATE orders SET delivery_provider='alwaseet',delivery_remote_id='AW-T1' WHERE id=?").run(id);
   const now = new Date().toISOString();
   await upsertRemoteStatuses(w.db, 'alwaseet', [{ id: '17', text: 'راجع' }], now);
   await setStatusMapping(w.db, 'alwaseet', '17', 'cancelled', now);
+  const before = w.entries(id);
   const sync = await syncOrderDelivery(w.env, new StubCourier('17'), id);
-  assert.deepEqual([sync.outcome, sync.stage], ['moved', 'cancelled'], JSON.stringify(sync));
-  assert.equal(row(w.raw, 'SELECT status FROM orders WHERE id=?', id)?.status, 'cancelled');
-  assert.equal((await w.drainAll())[0].completed, 1);
-  assertReversed(w, id, ['sale', 'cogs']);
+  assert.deepEqual([sync.outcome, sync.stage], ['unchanged', 'delivered'], JSON.stringify(sync));
+  assert.equal(row(w.raw, 'SELECT status FROM orders WHERE id=?', id)?.status, 'delivered');
+  await w.drainAll();
+  assert.deepEqual(w.entries(id), before, 'no reversal');
 });
 
 test('the customer\'s own cancel, after the team walked the delivered order back to pending: the same reversal', async () => {

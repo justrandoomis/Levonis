@@ -3477,6 +3477,8 @@ export interface ExpenseCategory {
   sort?: number;
   /** A category is deactivated, never deleted: no past expense may lose its label. */
   active: boolean;
+  /** Written by the system only (the month's promotion, commissions, claims, wages — DECISIONS row 395): never offered for a hand entry. */
+  system?: boolean;
 }
 
 export interface ExpenseEntry {

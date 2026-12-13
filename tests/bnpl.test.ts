@@ -1,7 +1,7 @@
 /** PRO-only BNPL: eligibility plus the database's concurrent credit fence. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { freshDb, asD1 } from './fixtures/app';
+import { freshDb, asD1, bnplBooksBuilt } from './fixtures/app';
 import {
   bnplCancellationStatement,
   bnplChargeStatement,
@@ -46,6 +46,7 @@ function setup() {
     raw.prepare("INSERT INTO bnpl_accounts (user_id,state,credit_limit_iqd,approved_by) VALUES (?,'approved',100000,'admin')")
       .run(user);
   }
+  bnplBooksBuilt(raw);
   return { raw, db };
 }
 

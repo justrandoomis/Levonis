@@ -17,7 +17,7 @@ export async function planAtomicAdjustment(db: D1Database, input: AdjustInput & 
   if (existing) {
     if (existing.qty !== Math.abs(input.delta))
       throw conflict('This operation was already used for a different quantity', 'IDEMPOTENCY_MISMATCH');
-    return { already: true, statements: [] as D1PreparedStatement[], valueIqd: null as number | null };
+    return { already: true, statements: [] as D1PreparedStatement[], valueIqd: null as number | null, lotIds: [] as string[] };
   }
   const product = await db
     .prepare('SELECT inventory_mode FROM products WHERE id = ?')
@@ -150,5 +150,6 @@ export async function planAtomicAdjustment(db: D1Database, input: AdjustInput & 
           .bind(lot.take, lot.id),
       );
     }
-  return { already: false, statements, valueIqd };
+  // The lots a write-off takes from (FIFO), for the write-off authority (operations.ts assertStockWriteOff, D39).
+  return { already: false, statements, valueIqd, lotIds: touched.map((t) => t.id) };
 }

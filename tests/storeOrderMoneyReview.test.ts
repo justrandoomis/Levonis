@@ -455,8 +455,12 @@ test('S6 (security probe P8 inverted): an assistant-scope admin cannot refund or
   const buyerBefore = spendable(raw, 'buyer');
 
   const aide = adminApp(asD1(raw), AIDE);
-  // A status correction moves no money: still the assistant desk's.
-  assert.equal((await patch(aide, `/api/admin/orders/${id}`, { status: 'shipped' })).status, 200);
+  // Moving a delivered order back is no longer the assistant desk's (D39, DECISIONS row 396): it needs the financial scope.
+  const back = await patch(aide, `/api/admin/orders/${id}`, { status: 'shipped' });
+  assert.equal(back.status, 403);
+  assert.equal((await json(back)).code, 'FINANCIAL_SCOPE_REQUIRED');
+  assert.equal(row<{ status: string }>(raw, 'SELECT status FROM orders WHERE id = ?', id)!.status, 'delivered');
+  assert.equal((await patch(adminApp(asD1(raw)), `/api/admin/orders/${id}`, { status: 'shipped' })).status, 200);
   // The cancel refunds a paid order and claws back a released credit.
   for (const [method, path, body] of [
     ['PATCH', `/api/admin/orders/${id}`, { status: 'cancelled' }],

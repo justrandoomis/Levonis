@@ -441,7 +441,7 @@ test('an entry\'s day keeps its year when the period spans two; an edit sends on
   // fallback only for what no request threw.
   const loc = (lang: 'ar' | 'en' | 'ckb') => (a: string, e: string, k?: string) => (lang === 'en' ? e : lang === 'ckb' ? k ?? a : a);
   for (const [code, key] of [['PERIOD_CLOSED', 'refPeriodClosed'], ['CONFLICT', 'refConflict'], ['EXPENSE_VOIDED', 'refVoided'], ['CATEGORY_UNKNOWN', 'refCategory'],
-    ['CATEGORY_EXISTS', 'refCategoryExists'], ['NOT_FOUND', 'refNotFound'], ['EXPENSE_AMOUNT_INVALID', 'refAmount'], ['RATE_LIMITED', 'refRateLimited'], ['BAD_NUMBER', 'refNumber'],
+    ['SYSTEM_CATEGORY', 'refSystemCategory'], ['CATEGORY_EXISTS', 'refCategoryExists'], ['NOT_FOUND', 'refNotFound'], ['EXPENSE_AMOUNT_INVALID', 'refAmount'], ['RATE_LIMITED', 'refRateLimited'], ['BAD_NUMBER', 'refNumber'],
     ['UNAUTHORIZED', 'refSignedOut'], ['FORBIDDEN', 'refForbidden']] as const)
     for (const [i, lang] of (['ar', 'en', 'ckb'] as const).entries()) assert.equal(refusalWords(loc(lang), lang, { code, message: 'This expense is voided — restore it before editing' }, 'fallback'), CS[key][i], `${code} ${lang}`);
   // A day the server refuses: the old ledger's own sentence for the same check, reused (never repeated in this table).
@@ -476,6 +476,7 @@ test('every coded refusal the costs pages\' writes can meet is said in the reade
     await refused('a category added twice', post(app, '/e/expense-categories', { name_ar: 'صيانة' })),
     await refused('a category that is gone', patch(app, '/e/expense-categories/gone', { active: false })),
     await refused('an unknown category', post(app, '/e/expenses', { category_id: 'gone', amount_iqd: 5000, expense_day: day })),
+    await refused('a category only the system writes', post(app, '/e/expenses', { category_id: 'exp_owner_marketing', amount_iqd: 5000, expense_day: day })),
     await refused('an amount of nothing', post(app, '/e/expenses', { category_id: 'rent', amount_iqd: 0, expense_day: day })),
     await refused('a day that is not one', post(app, '/e/expenses', { category_id: 'rent', amount_iqd: 5000, expense_day: '2026-02-30' })),
     await refused('a day two years ahead', post(app, '/e/expenses', { category_id: 'rent', amount_iqd: 5000, expense_day: twoYearsAhead(day) })),
@@ -494,7 +495,7 @@ test('every coded refusal the costs pages\' writes can meet is said in the reade
   const now = Math.floor(Date.now() / 1000);
   w.raw.exec(`INSERT INTO rate_limits(key,window_start,count) VALUES ('finance-write:u:admin',${now - (now % 3600)},120) ON CONFLICT(key) DO UPDATE SET window_start=excluded.window_start,count=120`);
   answers.push(await refused('the hour\'s finance writes spent', patch(app, '/e/expenses/rent', { title: 'Rent, again' })));
-  assert.deepEqual(answers.map((a) => a.error.code), ['CATEGORY_EXISTS', 'NOT_FOUND', 'CATEGORY_UNKNOWN', 'EXPENSE_AMOUNT_INVALID', 'EXPENSE_DAY_INVALID', 'EXPENSE_DAY_TOO_FAR',
+  assert.deepEqual(answers.map((a) => a.error.code), ['CATEGORY_EXISTS', 'NOT_FOUND', 'CATEGORY_UNKNOWN', 'SYSTEM_CATEGORY', 'EXPENSE_AMOUNT_INVALID', 'EXPENSE_DAY_INVALID', 'EXPENSE_DAY_TOO_FAR',
     'EXPENSE_VOIDED', 'NOT_FOUND', 'CONFLICT', 'PROMOTION_RATE_REQUIRED', 'BAD_NUMBER', 'UNAUTHORIZED', 'FORBIDDEN', 'COST_ACCESS_DENIED', 'PERIOD_CLOSED', 'RATE_LIMITED']);
   // Each as the page words it (GeneralExpenses' errorText): the sentence, in the reader's language — never the fallback, never
   // the server's own sentence (Arabic or English whatever the page's language).

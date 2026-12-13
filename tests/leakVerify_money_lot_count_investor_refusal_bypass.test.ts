@@ -52,6 +52,8 @@ function world(): DatabaseSync {
                                       loss_share_bps,created_by,created_at,request_json)
       VALUES ('ic_mv','inc_mv','usr_inv','Money verify contract',1000000,10000,3500,10000,'usr_owner',
               '2026-09-01T00:00:00.000Z','{}');
+    -- D39 (DECISIONS row 396): an assistant counts only when the owner allows it — this one is allowed.
+    INSERT INTO ops_permissions (user_id,capability,allowed) VALUES ('usr_asst','count',1);
   `);
   return raw;
 }

@@ -431,7 +431,8 @@ export const WORKSPACE_API = '/api/admin/finance-workspace';
 export type FinanceCheckKey =
   | 'journal_unbalanced' | 'posting_errors' | 'collections_over_due' | 'undated_delivered' | 'staff_payment_overallocated'
   | 'delivered_without_sale' | 'cancelled_after_delivery_in_journal' | 'walk_backs' | 'cash_on_cancelled'
-  | 'pending_cost_months' | 'expenses_counting_nowhere' | 'courier_money_overdue' | 'courier_transfers_unchecked';
+  | 'pending_cost_months' | 'expenses_counting_nowhere' | 'courier_money_overdue' | 'courier_transfers_unchecked'
+  | 'promotion_linked_to_order' | 'manual_system_category_expenses';
 export interface FinanceCheck { key: FinanceCheckKey; severity: 'error' | 'warning'; count: number; amount_iqd: number | null; sample: string[] }
 export interface FinanceChecksAnswer { checked_at: string; ok: boolean; checks: FinanceCheck[] }
 export const currentMonth = () => new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 7);

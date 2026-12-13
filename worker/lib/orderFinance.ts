@@ -1,3 +1,4 @@
+import { systemSourceSql } from './systemExpenses';
 import type { Env } from './types';
 import { hasUnknownRefund, isConfirmedOrderCost } from './financeLedger';
 import { baghdadDay, fence, isFenceMiss, journalPlan, operationsInstalled } from './operations';
@@ -216,6 +217,7 @@ export async function runOrderFinancialEffects(
   const goods = await orderGoods(db, orderId);
   if (!goods || goods.order.seller_type !== 'levonis') return;
   if (milestone === 'delivered' && goods.order.status !== 'delivered') return;
+  const src = await systemSourceSql(db);
   let snapshot = await db
     .prepare('SELECT rules_json FROM finance_order_snapshots WHERE order_id=?')
     .bind(orderId)
@@ -373,7 +375,7 @@ export async function runOrderFinancialEffects(
       statements.push(
         db
           .prepare(
-            'INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,note) VALUES (?,?,?,?,?,?)',
+            `INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,note${src.col}) VALUES (?,?,?,?,?,?${src.val})`,
           )
           .bind(
             expense,

@@ -392,8 +392,12 @@ export const SETTING_DEFAULTS = {
   ] as CheckoutPaymentMethod[],
   // PRO-only financing. Access also requires an individually approved account,
   // verified identity and the approved default address; no fee is invented.
+  // OFF until its books exist (INV-15, DECISIONS row 395; row 10 is still open):
+  // the admin PUT refuses `enabled: true` with BNPL_BOOKS_MISSING while
+  // BNPL_BOOKS_READY (worker/lib/bnpl.ts) is false, and migration 0264 turned
+  // the stored setting (seeded on by 0066) off.
   bnplPolicy: {
-    enabled: true,
+    enabled: false,
     due_days: 30,
     min_order_iqd: 10000,
     max_order_iqd: null,

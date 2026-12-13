@@ -102,6 +102,16 @@ export const ACTION_WORDS: Record<string, Tri> = {
   'wallet.store_hold_released': ['أطلق مبلغًا محجوزًا لمتجر', 'Released a store’s held amount', 'بڕێکی ڕاگیراوی فرۆشگایەکی ئازادکرد'],
   'wallet.reconciliation.anomalies': ['وجد فروقًا في مطابقة المحافظ', 'Found wallet reconciliation differences', 'جیاوازیی لە هاوتاکردنی جزدانەکاندا دۆزییەوە'],
   'wallet.review.closed': ['أنهى مراجعة محفظة', 'Closed a wallet review', 'پێداچوونەوەی جزدانێکی داخست'],
+  // D39 (DECISIONS row 396): who delivered, walked back, cancelled with a refund, wrote stock off or mapped the courier.
+  'finance.order_delivered': ['علّم طلبًا «تم التوصيل»', 'Marked an order delivered', 'داواکارییەکی وەک «گەیەندرا» نیشانکرد'],
+  'finance.order_walked_back': ['أعاد طلبًا مُسلَّمًا خطوة إلى الوراء', 'Moved a delivered order back', 'داواکارییەکی گەیەندراوی گەڕاندەوە دواوە'],
+  'finance.order_cancel_refund': ['ألغى طلبًا وردّ ماله', 'Cancelled an order and returned its money', 'داواکارییەکی هەڵوەشاندەوە و پارەکەی گەڕاندەوە'],
+  'finance.order_cancel_after_delivery': ['ألغى طلبًا بعد تسليمه', 'Cancelled an order after its delivery', 'داواکارییەکی دوای گەیاندن هەڵوەشاندەوە'],
+  'finance.delivery_confirmed': ['أكّد تسليمًا كان ينتظره', 'Confirmed a delivery waiting for the owner', 'گەیاندنێکی چاوەڕوانی پشتڕاستکردەوە'],
+  'stock.count_posted': ['رحّل جردًا', 'Posted a stock count', 'ژماردنێکی کۆگای تۆمارکرد'],
+  'stock.lot_counted': ['جرد دفعة مخزون محددة', 'Counted one stock batch', 'وەجبەیەکی دیاریکراوی کۆگای ژمارد'],
+  'inventory.adjusted': ['سوّى مخزون منتج', 'Adjusted a product’s stock', 'کۆگای بەرهەمێکی ڕێکخست'],
+  'delivery.status_map': ['غيّر ربط حالة شركة التوصيل', 'Changed a courier status mapping', 'بەستنەوەی دۆخێکی کۆمپانیای گەیاندنی گۆڕی'],
 };
 
 export type AasKey = keyof typeof AAS;

@@ -386,6 +386,18 @@ export function proOnSale(raw: DatabaseSync): DatabaseSync {
 }
 
 /**
+ * PAY LATER WITH ITS BOOKS BUILT — for a test of BNPL's own mechanics.
+ *
+ * Since money-fix stage F0 (DECISIONS row 395, INV-15) pay later is OFF: the code default, the stored policy after 0264,
+ * and the admin PUT refuses to switch it on while its books do not exist. A test that exercises what BNPL DOES describes
+ * the day those books exist, and says so by calling this (the stored policy written straight, as no door may yet).
+ */
+export function bnplBooksBuilt<T extends DatabaseSync>(raw: T): T {
+  raw.exec("UPDATE admin_settings SET value = json_set(value, '$.enabled', json('true')) WHERE key = 'bnplPolicy'");
+  return raw;
+}
+
+/**
  * AN R2 DOUBLE WITH MULTIPART UPLOADS (§9.4). The `put`/`get`/`head`/`delete`
  * quartet the media tests stub by hand, plus `createMultipartUpload` /
  * `resumeMultipartUpload` for the resumable-session routes: parts are kept

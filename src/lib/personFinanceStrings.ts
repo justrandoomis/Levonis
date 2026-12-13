@@ -11,7 +11,7 @@
  */
 import type { Language } from '../translations';
 
-export type HoldReasonKey = 'collection' | 'cost' | 'recalculation' | 'cancelled' | 'funding' | 'agreement' | 'hold_period';
+export type HoldReasonKey = 'collection' | 'cost' | 'recalculation' | 'cancelled' | 'funding' | 'agreement' | 'hold_period' | 'owner_confirm';
 
 export interface PersonFinanceStrings {
   peopleHint: string;
@@ -205,6 +205,7 @@ export const PERSON_FINANCE_STRINGS: Readonly<Record<Language, PersonFinanceStri
       cancelled: ar('بيع واحد أُلغي بعد التسليم', 'مبيعات أُلغيت بعد التسليم'),
       funding: () => 'تمويل الاتفاق لم يكتمل بعد',
       hold_period: ar('بيع واحد في مهلة الإرجاع (7 أيام للطابعات) قبل أن يُتاح', 'مبيعات في مهلة الإرجاع (7 أيام للطابعات) قبل أن تُتاح'),
+      owner_confirm: ar('بيع واحد سلّمته بنفسك ينتظر تأكيد المالك', 'مبيعات سلّمتها بنفسك تنتظر تأكيد المالك'),
     },
     holdGroup: {
       collection: 'مبيعات سُلِّمت للزبائن، ولم يُسجَّل استلام نقدها بعد',
@@ -214,6 +215,7 @@ export const PERSON_FINANCE_STRINGS: Readonly<Record<Language, PersonFinanceStri
       cancelled: 'مبيعات أُلغيت بعد التسليم',
       funding: 'تمويل الاتفاق لم يكتمل بعد',
       hold_period: 'مبيعات في مهلة الإرجاع قبل أن تُتاح',
+      owner_confirm: 'مبيعات سلّمها صاحبها بنفسه تنتظر تأكيد المالك',
     },
     capitalDebt: 'دين رأس مال: سُحب أكثر مما استُرد الآن',
     profitDebt: 'دين أرباح متبقٍ',
@@ -229,10 +231,12 @@ export const PERSON_FINANCE_STRINGS: Readonly<Record<Language, PersonFinanceStri
       cost: 'تُدخل تكلفة الطلب من تفاصيله.',
       cancelled: 'يُصحَّح الأجر من «السجل والتفاصيل».',
       recalculation: 'يكتمل تلقائيًا خلال دقائق.',
+      owner_confirm: 'يؤكده المالك من «المال والأرباح» ← المحاسبة ← «تسليمات تنتظر تأكيدك».',
     },
     wageHold: {
       collection: ar('أجر ينتظر استلام نقد الطلب', 'أجور تنتظر استلام نقد طلباتها'),
       hold_period: ar('أجر في مهلة الإرجاع قبل أن يُتاح', 'أجور في مهلة الإرجاع قبل أن تُتاح'),
+      owner_confirm: ar('أجر على طلب سلّمته بنفسك ينتظر تأكيد المالك', 'أجور على طلبات سلّمتها بنفسك تنتظر تأكيد المالك'),
       cost: ar('أجر نسبة من الربح ينتظر تكلفة الطلب', 'أجور نسبة من الربح تنتظر تكلفة الطلب'),
       cancelled: ar('أجر على طلب أُلغي بعد التسليم', 'أجور على طلبات أُلغيت بعد التسليم'),
       recalculation: ar('أجر يُعاد حسابه', 'أجور يُعاد حسابها'),
@@ -370,6 +374,7 @@ export const PERSON_FINANCE_STRINGS: Readonly<Record<Language, PersonFinanceStri
       cancelled: en('sale', 'cancelled after delivery'),
       funding: () => 'Agreement funding not complete yet',
       hold_period: en('sale', 'in its return window (7 days for printers) before release'),
+      owner_confirm: en('sale', 'you marked delivered yourself, waiting for the owner to confirm'),
     },
     holdGroup: {
       collection: 'Sales delivered; their cash has not been recorded as received yet',
@@ -379,6 +384,7 @@ export const PERSON_FINANCE_STRINGS: Readonly<Record<Language, PersonFinanceStri
       cancelled: 'Sales cancelled after delivery',
       funding: 'Agreement funding not complete yet',
       hold_period: 'Sales in their return window before they are released',
+      owner_confirm: 'Sales marked delivered by the person they pay, waiting for the owner to confirm',
     },
     capitalDebt: 'Capital owed back: more withdrawn than is recovered now',
     profitDebt: 'Profit owed back',
@@ -394,10 +400,12 @@ export const PERSON_FINANCE_STRINGS: Readonly<Record<Language, PersonFinanceStri
       cost: 'Enter the order cost in its details.',
       cancelled: 'Correct the wage under History and details.',
       recalculation: 'Finishes by itself within minutes.',
+      owner_confirm: 'The owner confirms it under Money and profits → Accounting → Deliveries waiting for you.',
     },
     wageHold: {
       collection: en('wage', 'waiting for the order’s cash'),
       hold_period: en('wage', 'in the return window before release'),
+      owner_confirm: en('wage', 'on an order you marked delivered yourself, waiting for the owner to confirm'),
       cost: en('profit-share wage', 'waiting for the order cost'),
       cancelled: en('wage', 'on an order cancelled after delivery'),
       recalculation: en('wage', 'being recalculated'),
@@ -535,6 +543,7 @@ export const PERSON_FINANCE_STRINGS: Readonly<Record<Language, PersonFinanceStri
       cancelled: (n) => `${n} فرۆشتن دوای گەیاندن هەڵوەشێنرایەوە`,
       funding: () => 'پارەدارکردنی ڕێککەوتنەکە هێشتا تەواو نەبووە',
       hold_period: (n) => `${n} فرۆشتن لە ماوەی گەڕاندنەوەدایە (7 ڕۆژ بۆ پرینتەر) پێش ئەوەی بەردەست بێت`,
+      owner_confirm: (n) => `${n} فرۆشتن کە خۆت گەیاندت چاوەڕێی پشتڕاستکردنەوەی خاوەنەکەیە`,
     },
     holdGroup: {
       collection: 'فرۆشتنەکان گەیەندران، وەرگرتنی پارەکەیان هێشتا تۆمار نەکراوە',
@@ -544,6 +553,7 @@ export const PERSON_FINANCE_STRINGS: Readonly<Record<Language, PersonFinanceStri
       cancelled: 'فرۆشتنەکان دوای گەیاندن هەڵوەشێنرانەوە',
       funding: 'پارەدارکردنی ڕێککەوتنەکە هێشتا تەواو نەبووە',
       hold_period: 'فرۆشتنەکان لە ماوەی گەڕاندنەوەدان پێش ئەوەی بەردەست بن',
+      owner_confirm: 'ئەو فرۆشتنانەی خاوەنی پارەکەیان خۆی گەیاندوونی چاوەڕێی پشتڕاستکردنەوەی خاوەنەکەن',
     },
     capitalDebt: 'قەرزی سەرمایە: زیاتر لەوەی ئێستا گەڕاوەتەوە ڕاکێشراوە',
     profitDebt: 'قەرزی ماوەی قازانج',
@@ -559,10 +569,12 @@ export const PERSON_FINANCE_STRINGS: Readonly<Record<Language, PersonFinanceStri
       cost: 'تێچووی داواکارییەکە لە وردەکارییەکەیدا دەنووسرێت.',
       cancelled: 'کرێکە لە «تۆمار و وردەکاری» ڕاست دەکرێتەوە.',
       recalculation: 'لە ماوەی چەند خولەکێکدا خۆی تەواو دەبێت.',
+      owner_confirm: 'خاوەنەکە لە «پارە و قازانج» ← ژمێریاری ← «گەیاندنە چاوەڕوانکراوەکان» پشتڕاستی دەکاتەوە.',
     },
     wageHold: {
       collection: (n) => `${n} کرێ چاوەڕێی وەرگرتنی پارەی داواکارییەکەیە`,
       hold_period: (n) => `${n} کرێ لە ماوەی گەڕاندنەوەدایە پێش بەردەستبوون`,
+      owner_confirm: (n) => `${n} کرێ لەسەر داواکارییەک کە خۆت گەیاندت چاوەڕێی پشتڕاستکردنەوەی خاوەنەکەیە`,
       cost: (n) => `${n} کرێی بەشی قازانج چاوەڕێی تێچووی داواکارییەکەیە`,
       cancelled: (n) => `${n} کرێ لەسەر داواکاریی هەڵوەشاوە دوای گەیاندن`,
       recalculation: (n) => `${n} کرێ دووبارە حیساب دەکرێتەوە`,

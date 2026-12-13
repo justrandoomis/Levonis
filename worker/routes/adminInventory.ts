@@ -57,7 +57,7 @@ import { PRE_SNAPSHOT_LOT_COLUMNS, batchSnapshotInstalled, legacyIncomingLotSnap
  * No mixed-shipment allocation (§31): each purchase carries its own freight
  * totals and the owner decides outside this system what belongs to each.
  */
-import { operationsInstalled, requireCapability } from '../lib/operations';
+import { assertStockWriteOff, operationsInstalled, requireCapability } from '../lib/operations';
 
 export const adminInventoryRoutes = new Hono<AppContext>();
 adminInventoryRoutes.use('*', requireAdmin);
@@ -731,6 +731,9 @@ adminInventoryRoutes.post('/adjustments', async (c) => {
     throw badRequest(`reason must be one of: ${ADJUST_REASONS.join(', ')}`, 'REASON_REQUIRED');
   }
 
+  // D39 (DECISIONS row 396): a downward adjustment writes stock off — the owner's or a financial admin's, never on
+  // a batch the poster funds. Asked before any lot is read, and again with the lots the plan takes (FIFO).
+  if (delta < 0) await assertStockWriteOff(c.env, user, []);
   const operationId = str(body.operation_id, 'operation_id', { max: 40, required: false }) || newId('adj');
   const plan = await planAtomicAdjustment(c.env.DB, {
     productId,
@@ -745,6 +748,7 @@ adminInventoryRoutes.post('/adjustments', async (c) => {
     unitCostIqd: canWriteCost(c.env, user) ? statedInt(body.unit_cost_iqd, 'unit_cost_iqd') : null,
   });
   if (plan.already) return c.json({ success: true, already: true });
+  if (delta < 0) await assertStockWriteOff(c.env, user, plan.lotIds);
   await c.env.DB.batch(plan.statements);
 
   await audit(c.env.DB, user.id, 'inventory.adjusted', productId, {

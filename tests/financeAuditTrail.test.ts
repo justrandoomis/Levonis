@@ -63,6 +63,7 @@ const TRAIL: Record<string, string[] | { none: string }> = {
   '/api/admin/finance-workspace POST /courier/remittances/:id/undo': ['finance.courier_remittance_undone'],
   '/api/admin/finance-workspace PATCH /promotions/:id': ['finance.monthly_promotion'],
   '/api/admin/finance-workspace DELETE /promotions/:id': ['finance.monthly_promotion'],
+  '/api/admin/finance-workspace POST /delivery-marks/:id/confirm': ['finance.delivery_confirmed'],
   '/api/admin/finance-people POST /rules/:id/preview': { none: 'a preview: it works out what a wage change would do and moves no money' },
   '/api/admin/finance-people POST /rules/:id/apply': ['finance.wage_change_applied'],
   '/api/admin/finance-people POST /staff': ['finance.staff_linked'],

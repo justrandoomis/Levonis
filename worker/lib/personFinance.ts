@@ -7,6 +7,7 @@ import { staffPeriodReport } from './financeParticipantReports';
 import { financeRangeArgs, inFinanceRangeSql, type FinanceRange } from './financeRange';
 import { remainingAllocationQtySql } from './inventoryAllocationQuantity';
 import { latestSettlements } from './staffSettlement';
+import { tableInstalled } from './installedOnce';
 
 /**
  * ONE PERSON, ONE PICTURE (owner request 2026-11-09: «he doesnot show his
@@ -40,8 +41,9 @@ import { latestSettlements } from './staffSettlement';
  *                 as a whole for another unresolved sale (the one whole hold left, DECISIONS row 305)
  */
 /** 'hold_period' (DECISIONS row 379): delivered and paid for, inside the hold days of its policy (printer 7 days). */
-export type HoldReason = 'collection' | 'cost' | 'recalculation' | 'cancelled' | 'funding' | 'agreement' | 'hold_period';
-const REASON_ORDER: HoldReason[] = ['cost', 'cancelled', 'recalculation', 'funding', 'collection', 'hold_period', 'agreement'];
+/** 'owner_confirm' (D39, DECISIONS row 396): a wage on an order the employee marked delivered themselves, until the owner confirms. */
+export type HoldReason = 'collection' | 'cost' | 'recalculation' | 'cancelled' | 'funding' | 'agreement' | 'hold_period' | 'owner_confirm';
+const REASON_ORDER: HoldReason[] = ['cost', 'cancelled', 'recalculation', 'funding', 'owner_confirm', 'collection', 'hold_period', 'agreement'];
 const sortReasons = (reasons: Iterable<HoldReason>) => [...new Set(reasons)].sort((a, b) => REASON_ORDER.indexOf(a) - REASON_ORDER.indexOf(b));
 /** Owner view: at most this many held sales are listed per agreement; the rest are counted. */
 const HELD_SALES_LISTED = 30;
@@ -129,7 +131,8 @@ export interface PersonFinance {
   period?: { wages_iqd: number; profit_iqd: number };
 }
 
-const tableExists = async (db: D1Database, name: string) => !!await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").bind(name).first();
+/** Remembered once true per binding (installedOnce.ts, DECISIONS row 397). */
+const tableExists = tableInstalled;
 const sum = <T>(list: T[], f: (x: T) => number) => list.reduce((n, x) => n + f(x), 0);
 const unpaid = (earned: number, paid: number, reserved: number, available: number) => Math.max(0, earned - paid - reserved - available);
 
@@ -152,21 +155,39 @@ function spread<T>(items: T[], own: (x: T) => number, total: number) {
   return items.map((x) => { const take = Math.min(Math.max(0, own(x)), left); left -= take; return take; });
 }
 
+/** What the person put in and what of a funded purchase still waits for the rest of its funding. */
+async function capitalReads(db: D1Database, userId: string) {
+  const surplus = await surplusInstalled(db);
+  const purchases = surplus && await tableExists(db, 'purchase_investor_allocations');
+  const [funds, awaitingRest] = await Promise.all([
+    db.prepare(`SELECT
+      COALESCE((SELECT SUM(e.amount_iqd) FROM investor_finance_events e JOIN investment_contracts c ON c.id=e.contract_id WHERE c.user_id=?1 AND e.kind='funding'),0) AS funded,
+      COALESCE((SELECT SUM(principal_iqd) FROM investment_contracts c WHERE c.user_id=?1 AND c.state='active'${purchases ? ' AND NOT EXISTS(SELECT 1 FROM purchase_investor_allocations a WHERE a.contract_id=c.id)' : ''}),0) AS direct_agreed,
+      ${purchases ? 'COALESCE((SELECT SUM(agreed_iqd) FROM purchase_investor_agreements WHERE user_id=?1),0)' : '0'} AS purchase_agreed`).bind(userId).first<{ funded: number; direct_agreed: number; purchase_agreed: number }>(),
+    surplus ? db.prepare(PENDING_SURPLUS_SQL).bind(userId).first<{ n: number }>().then((r) => r?.n ?? 0) : Promise.resolve(0),
+  ]);
+  return { funds, awaitingRest };
+}
+
 async function investorPart(db: D1Database, userId: string, sources: ParticipantSource[], budgets: Map<string, number>, summary: ReturnType<typeof participantSummary>, owner: boolean): Promise<PersonFinance['investor']> {
   if (!await tableExists(db, 'investment_contracts')) return null;
-  const profile = await tableExists(db, 'investment_profiles') ? await db.prepare('SELECT state,default_profit_share_bps FROM investment_profiles WHERE user_id=?').bind(userId).first<{ state: string; default_profit_share_bps: number }>() : null;
-  const contracts = (await db.prepare(`SELECT c.id,c.name,c.incoming_id,c.principal_iqd,c.profit_share_bps,c.loss_share_bps,c.created_at,
+  // The profile and the agreements are independent reads: one wave (DECISIONS row 397).
+  const [profile, contracts] = await Promise.all([
+    tableExists(db, 'investment_profiles').then((yes) => yes ? db.prepare('SELECT state,default_profit_share_bps FROM investment_profiles WHERE user_id=?').bind(userId).first<{ state: string; default_profit_share_bps: number }>() : null),
+    db.prepare(`SELECT c.id,c.name,c.incoming_id,c.principal_iqd,c.profit_share_bps,c.loss_share_bps,c.created_at,
       i.qty_ordered,i.qty_received,p.name AS product_name,p.name_ar AS product_name_ar,(SELECT pl.label FROM purchase_lines pl WHERE pl.incoming_id=i.id LIMIT 1) AS label,
       COALESCE((SELECT SUM(e.amount_iqd) FROM investor_finance_events e WHERE e.contract_id=c.id AND e.kind='funding'),0) AS funded_iqd,
       COALESCE((SELECT SUM(l.qty_remaining) FROM inventory_lots l WHERE l.incoming_id=i.id),0) AS in_stock,
       COALESCE((SELECT amount_iqd FROM investor_capital_losses x WHERE x.contract_id=c.id),0) AS loss_iqd
     FROM investment_contracts c JOIN incoming_inventory i ON i.id=c.incoming_id LEFT JOIN products p ON p.id=i.product_id
-    WHERE c.user_id=? AND c.state='active' ORDER BY c.created_at,c.id`).bind(userId).all<Contract>()).results ?? [];
+    WHERE c.user_id=? AND c.state='active' ORDER BY c.created_at,c.id`).bind(userId).all<Contract>().then((r) => r.results ?? []),
+  ]);
   const surplusRows = sources.filter((s) => s.kind === 'investor_capital' && s.id.startsWith(SURPLUS_PREFIX));
   if (!profile && !contracts.length && !surplusRows.length) return null;
 
-  // Three grouped reads for every agreement at once, never one per sale.
-  const [totals, saleRows, inOrders] = contracts.length ? await Promise.all([
+  // Three grouped reads for every agreement at once, never one per sale; the capital
+  // reads beside them (they need none of their answers; DECISIONS row 397).
+  const [[totals, saleRows, inOrders], { funds, awaitingRest }] = await Promise.all([contracts.length ? Promise.all([
     // A sale taken back after losing its delivery (DECISIONS row 308) is not a
     // sale: its zero snapshot adds nothing below, and it is not counted.
     db.prepare(`SELECT r.contract_id,COUNT(DISTINCT CASE WHEN json_extract(r.snapshot,'$.lost_delivery') IS NOT 1 THEN a.order_id END) AS sales,COUNT(DISTINCT CASE WHEN r.pending=1 THEN a.order_id END) AS sales_unknown,
@@ -201,7 +222,7 @@ async function investorPart(db: D1Database, userId: string, sources: Participant
       JOIN order_item_inventory_allocations a ON a.lot_id=l.id JOIN orders o ON o.id=a.order_id
       WHERE c.user_id=? AND c.state='active' AND a.released_at IS NULL AND o.status NOT IN ('delivered','cancelled')
         AND NOT EXISTS(SELECT 1 FROM investor_allocation_results r WHERE r.allocation_id=a.id AND r.contract_id=c.id AND json_extract(r.snapshot,'$.lost_delivery') IS NOT 1) GROUP BY c.id`).bind(userId).all<{ contract_id: string; qty: number }>().then((r) => r.results ?? []),
-  ]) : [[], [], []] as [Totals[], SaleRow[], { contract_id: string; qty: number }[]];
+  ]) : Promise.resolve([[], [], []] as [Totals[], SaleRow[], { contract_id: string; qty: number }[]]), capitalReads(db, userId)]);
   // The person's real held totals come from the ledgers, which net one
   // agreement's overpayment against another's money; each agreement's row
   // takes its share of them in order, so no row shows more than the card.
@@ -266,13 +287,7 @@ async function investorPart(db: D1Database, userId: string, sources: Participant
     listedBy.set(c.id, listed);
   }
 
-  const purchases = await surplusInstalled(db) && await tableExists(db, 'purchase_investor_allocations');
-  const funds = await db.prepare(`SELECT
-      COALESCE((SELECT SUM(e.amount_iqd) FROM investor_finance_events e JOIN investment_contracts c ON c.id=e.contract_id WHERE c.user_id=?1 AND e.kind='funding'),0) AS funded,
-      COALESCE((SELECT SUM(principal_iqd) FROM investment_contracts c WHERE c.user_id=?1 AND c.state='active'${purchases ? ' AND NOT EXISTS(SELECT 1 FROM purchase_investor_allocations a WHERE a.contract_id=c.id)' : ''}),0) AS direct_agreed,
-      ${purchases ? 'COALESCE((SELECT SUM(agreed_iqd) FROM purchase_investor_agreements WHERE user_id=?1),0)' : '0'} AS purchase_agreed`).bind(userId).first<{ funded: number; direct_agreed: number; purchase_agreed: number }>();
   const unused = sum(surplusRows, (s) => s.accrued_iqd);
-  const awaitingRest = await surplusInstalled(db) ? (await db.prepare(PENDING_SURPLUS_SQL).bind(userId).first<{ n: number }>())?.n ?? 0 : 0;
   const putIn = (funds?.funded ?? 0) + unused;
   const soldHeld = capitalHeld;
   const returned = capitalLedger.available_iqd + capitalLedger.held_iqd + capitalLedger.paid_iqd;
@@ -327,18 +342,22 @@ type StaffRow = { id: string; name: string; role: string; user_id: string | null
 
 async function workPart(db: D1Database, staffRows: StaffRow[], sources: ParticipantSource[], summary: ReturnType<typeof participantSummary>, owner: boolean): Promise<PersonFinance['work']> {
   if (!staffRows.length) return null;
-  const settled = await latestSettlements(db, staffRows.map((s) => s.id));
-  const roles = staffRows.map((s) => ({ staff_id: s.id, name: s.name, role: s.role, start_work_date: s.start_work_date, ...workStatus(s), settlement: settled.get(s.id) ?? null })).map((r) => owner ? r : { ...r, pauses: [] });
   const earned = summary.staff_iqd, paid = summary.staff_paid_iqd, reserved = summary.staff_held_iqd, available = summary.staff_available_iqd;
   const held = unpaid(earned, paid, reserved, available);
   const blocked = sources.filter((s) => s.kind === 'staff' && s.blocked && s.accrued_iqd - s.paid_iqd > 0);
-  const raw = new Map<HoldReason, { entries: number; amount: number }>();
-  if (blocked.length && held > 0) {
-    const rows = (await db.prepare(`SELECT c.id,o.status,
+  // The settlements and the held wages' reasons are independent reads: one wave (DECISIONS row 397).
+  const [settled, blockedRows] = await Promise.all([
+    latestSettlements(db, staffRows.map((s) => s.id)),
+    blocked.length && held > 0 ? db.prepare(`SELECT c.id,o.status,
         EXISTS(SELECT 1 FROM finance_wage_targets wt WHERE wt.cost_id=c.id AND wt.amount_iqd IS NULL) AS pending_cost,
         EXISTS(SELECT 1 FROM finance_staff_reconciliations j WHERE j.staff_id=c.staff_id AND j.state<>'complete') AS job,
         EXISTS(SELECT 1 FROM finance_posting_errors pe WHERE pe.order_id=c.order_id) AS posting
-      FROM finance_order_costs c JOIN orders o ON o.id=c.order_id WHERE c.id IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(blocked.map((s) => s.id))).all<{ id: string; status: string; pending_cost: number; job: number; posting: number }>()).results ?? [];
+      FROM finance_order_costs c JOIN orders o ON o.id=c.order_id WHERE c.id IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(blocked.map((s) => s.id))).all<{ id: string; status: string; pending_cost: number; job: number; posting: number }>().then((r) => r.results ?? []) : Promise.resolve(null),
+  ]);
+  const roles = staffRows.map((s) => ({ staff_id: s.id, name: s.name, role: s.role, start_work_date: s.start_work_date, ...workStatus(s), settlement: settled.get(s.id) ?? null })).map((r) => owner ? r : { ...r, pauses: [] });
+  const raw = new Map<HoldReason, { entries: number; amount: number }>();
+  if (blockedRows) {
+    const rows = blockedRows;
     for (const s of blocked) {
       const r = rows.find((x) => x.id === s.id);
       const reason: HoldReason = !r ? 'recalculation' : r.status !== 'delivered' ? 'cancelled' : r.job ? 'recalculation' : r.pending_cost || r.posting ? 'cost' : 'recalculation';
@@ -349,7 +368,7 @@ async function workPart(db: D1Database, staffRows: StaffRow[], sources: Particip
   // WALLETS (DECISIONS row 379): a wage waiting for its order's cash, or for its hold days, says so.
   for (const s of sources) {
     if (s.kind !== 'staff' || s.blocked || !s.release_wait || s.accrued_iqd - s.paid_iqd - s.held_iqd <= 0 || held <= 0) continue;
-    const reason: HoldReason = s.release_wait === 'collection' ? 'collection' : 'hold_period';
+    const reason: HoldReason = s.release_wait === 'collection' ? 'collection' : s.release_wait === 'self_marked' ? 'owner_confirm' : 'hold_period';
     const x = raw.get(reason) ?? { entries: 0, amount: 0 };
     x.entries++; x.amount += s.accrued_iqd - s.paid_iqd - s.held_iqd; raw.set(reason, x);
   }
@@ -393,14 +412,15 @@ export async function personFinance(db: D1Database, userId: string, opts: { owne
   ]);
   const summary = participantSummary(sources, advance.balance);
   const budgets = participantWithdrawableSources(sources, advance.balance);
-  const investor = await investorPart(db, userId, sources, budgets, summary, owner);
-  const work = await workPart(db, staffRows, sources, summary, owner);
+  // Both parts only read (DECISIONS row 397): side by side, not one after the other.
+  const [investor, work, wages, profit] = await Promise.all([
+    investorPart(db, userId, sources, budgets, summary, owner),
+    workPart(db, staffRows, sources, summary, owner),
+    opts.range ? opts.wages ?? staffPeriodReport(db, opts.range) : undefined,
+    opts.range ? opts.profitByUser ?? periodProfit(db, opts.range) : undefined,
+  ]);
   const person: PersonFinance = { user_id: userId, name: opts.name ?? (user?.name || user?.email || ''), investor, work, combined: combine(investor, work) };
-  if (opts.range) {
-    const wages = opts.wages ?? await staffPeriodReport(db, opts.range);
-    const profit = opts.profitByUser ?? await periodProfit(db, opts.range);
-    person.period = { wages_iqd: sum(staffRows, (s) => wages.get(s.id)?.earned_iqd ?? 0), profit_iqd: profit.get(userId) ?? 0 };
-  }
+  if (opts.range) person.period = { wages_iqd: sum(staffRows, (s) => wages!.get(s.id)?.earned_iqd ?? 0), profit_iqd: profit!.get(userId) ?? 0 };
   return person;
 }
 
@@ -415,26 +435,34 @@ async function periodProfit(db: D1Database, range: FinanceRange) {
 export async function peopleFinance(db: D1Database, range?: FinanceRange) {
   // One IN per source, OR'ed: no compound SELECT for D1 to count (tests/d1CompoundLimit.test.ts).
   const ids: string[] = ['SELECT user_id FROM finance_staff WHERE user_id IS NOT NULL'];
-  if (await tableExists(db, 'investment_contracts')) ids.push('SELECT user_id FROM investment_contracts');
-  if (await tableExists(db, 'investment_profiles')) ids.push('SELECT user_id FROM investment_profiles');
-  const users = (await db.prepare(`SELECT u.id,COALESCE(NULLIF(u.name,''),u.email) AS name FROM users u WHERE ${ids.map((sql) => `u.id IN (${sql})`).join(' OR ')} ORDER BY u.name,u.id`).all<{ id: string; name: string }>()).results ?? [];
-  const [wages, profitByUser] = range ? await Promise.all([staffPeriodReport(db, range), periodProfit(db, range)]) : [undefined, undefined];
-  const people: Array<PersonFinance & { staff_id?: string }> = [];
-  for (const u of users) people.push(await personFinance(db, u.id, { owner: true, name: u.name, range, wages, profitByUser }));
-  // A staff member with no linked account: work only. Removed ones keep their history elsewhere.
-  // An inactive record with nothing on it — no wage, no payment, no active rule — is an empty duplicate (the second
-  // «سجاد», DECISIONS row 379): it is not a person the owner pays, so it is not listed.
-  const unlinked = (await db.prepare(`SELECT s.id,s.name,s.role,s.user_id,s.active,s.start_work_date,s.archived_at,s.inactive_periods_json FROM finance_staff s
+  const [contractsTable, profilesTable] = await Promise.all([tableExists(db, 'investment_contracts'), tableExists(db, 'investment_profiles')]);
+  if (contractsTable) ids.push('SELECT user_id FROM investment_contracts');
+  if (profilesTable) ids.push('SELECT user_id FROM investment_profiles');
+  // Every read below only reads, and no person's figures depend on another's: the lists and the period are one wave,
+  // then every person is read side by side (DECISIONS row 397). The order of the list is the order of the queries.
+  const [users, unlinked, wages, profitByUser] = await Promise.all([
+    db.prepare(`SELECT u.id,COALESCE(NULLIF(u.name,''),u.email) AS name FROM users u WHERE ${ids.map((sql) => `u.id IN (${sql})`).join(' OR ')} ORDER BY u.name,u.id`).all<{ id: string; name: string }>().then((r) => r.results ?? []),
+    // A staff member with no linked account: work only. Removed ones keep their history elsewhere.
+    // An inactive record with nothing on it — no wage, no payment, no active rule — is an empty duplicate (the second
+    // «سجاد», DECISIONS row 379): it is not a person the owner pays, so it is not listed.
+    db.prepare(`SELECT s.id,s.name,s.role,s.user_id,s.active,s.start_work_date,s.archived_at,s.inactive_periods_json FROM finance_staff s
     WHERE s.user_id IS NULL AND s.archived_at IS NULL AND NOT (s.active=0 AND NOT EXISTS(SELECT 1 FROM finance_order_costs c WHERE c.staff_id=s.id)
       AND NOT EXISTS(SELECT 1 FROM finance_staff_payments p WHERE p.staff_id=s.id) AND NOT EXISTS(SELECT 1 FROM finance_cost_rules r WHERE r.staff_id=s.id AND r.active=1))
-    ORDER BY s.name,s.id`).all<StaffRow>()).results ?? [];
-  for (const s of unlinked) {
-    const [sources, advance] = await Promise.all([participantSources(db, s.id, 'staff'), participantAdvanceState(db, s.id, 'staff')]);
-    const work = await workPart(db, [s], sources, participantSummary(sources, advance.balance), true);
-    const person: PersonFinance & { staff_id: string } = { user_id: null, staff_id: s.id, name: s.name, investor: null, work, combined: combine(null, work) };
-    if (range) person.period = { wages_iqd: wages!.get(s.id)?.earned_iqd ?? 0, profit_iqd: 0 };
-    people.push(person);
-  }
+    ORDER BY s.name,s.id`).all<StaffRow>().then((r) => r.results ?? []),
+    range ? staffPeriodReport(db, range) : undefined,
+    range ? periodProfit(db, range) : undefined,
+  ]);
+  const [linkedPeople, unlinkedPeople] = await Promise.all([
+    Promise.all(users.map((u) => personFinance(db, u.id, { owner: true, name: u.name, range, wages, profitByUser }))),
+    Promise.all(unlinked.map(async (s) => {
+      const [sources, advance] = await Promise.all([participantSources(db, s.id, 'staff'), participantAdvanceState(db, s.id, 'staff')]);
+      const work = await workPart(db, [s], sources, participantSummary(sources, advance.balance), true);
+      const person: PersonFinance & { staff_id: string } = { user_id: null, staff_id: s.id, name: s.name, investor: null, work, combined: combine(null, work) };
+      if (range) person.period = { wages_iqd: wages!.get(s.id)?.earned_iqd ?? 0, profit_iqd: 0 };
+      return person;
+    })),
+  ]);
+  const people: Array<PersonFinance & { staff_id?: string }> = [...linkedPeople, ...unlinkedPeople];
   const rank = (p: PersonFinance) => p.investor && p.investor.state !== 'archived' ? 0 : p.work?.roles.some((r) => r.status !== 'archived') ? 1 : 2;
   return people.sort((a, b) => rank(a) - rank(b));
 }

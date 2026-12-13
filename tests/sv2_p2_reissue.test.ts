@@ -180,9 +180,15 @@ test('review F-3: a delivered order that completed a trade-in, stepped back one 
   const { LimitD1 } = await import('./fixtures/d1Limits');
   const { send } = await import('./fixtures/app');
   const app = stubApp(new LimitD1(raw) as unknown as D1Database, { id: 'helper', role: 'admin', email: 'helper@x.co', admin_scope: 'assistant' } as never, (a) => a.route('/api/admin', adminRoutes));
-  const back = await send(app, 'PATCH', `/api/admin/orders/${t.orderId}/stage`, { stage: 'out_for_delivery' });
+  // An assistant may not step a delivered order back at all (D39, DECISIONS row 396).
+  const refused = await send(app, 'PATCH', `/api/admin/orders/${t.orderId}/stage`, { stage: 'out_for_delivery' });
+  assert.equal(refused.status, 403, await refused.clone().text());
+  assert.equal((await json(refused)).code, 'FINANCIAL_SCOPE_REQUIRED');
+  // The owner may step it back, and even the owner's cancel is still refused by the trade-in.
+  const owner = stubApp(new LimitD1(raw) as unknown as D1Database, { id: 'boss', role: 'admin', email: 'boss@x.co' } as never, (a) => a.route('/api/admin', adminRoutes));
+  const back = await send(owner, 'PATCH', `/api/admin/orders/${t.orderId}/stage`, { stage: 'out_for_delivery' });
   assert.equal(back.status, 200, await back.clone().text());
-  const cancel = await send(app, 'PATCH', `/api/admin/orders/${t.orderId}/stage`, { stage: 'cancelled', note: 'x' });
+  const cancel = await send(owner, 'PATCH', `/api/admin/orders/${t.orderId}/stage`, { stage: 'cancelled', note: 'x' });
   assert.equal(cancel.status, 409, await cancel.clone().text());
   assert.equal((await json(cancel)).code, 'TRADE_IN_ORDER_DELIVERED');
   assert.notEqual(row<{ status: string }>(raw, 'SELECT status FROM orders WHERE id = ?', t.orderId)!.status, 'cancelled');

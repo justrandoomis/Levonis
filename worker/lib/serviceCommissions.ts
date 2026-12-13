@@ -28,6 +28,7 @@
  * participants), so participant / investor profit and their fingerprints leave these rows out
  * (participantProfit.ts, financeParticipants.ts, investorFinance.ts read `group_key<>'service_commission'`).
  */
+import { systemSourceSql } from './systemExpenses';
 import { allocateExact, baghdadDay, fence, journalPlan, periodOpen } from './operations';
 import { newId } from './crypto';
 import { auditStatements } from './audit';
@@ -156,6 +157,7 @@ export interface CommissionSyncResult { order_id: string; commissions: number; c
 export async function syncOrderCommissions(db: D1Database, orderId: string, opts: { actor?: string | null; day?: string } = {}): Promise<CommissionSyncResult> {
   const result: CommissionSyncResult = { order_id: orderId, commissions: 0, changed: 0, accrued: 0, adjusted: 0, assigned: 0 };
   if (!(await commissionsInstalled(db))) return { ...result, skipped: 'not_installed' };
+  const src = await systemSourceSql(db);
   const order = await db.prepare('SELECT id,status,due_on_delivery_iqd,gini_paid_iqd,delivered_at FROM orders WHERE id=?').bind(orderId).first<Row>();
   if (!order) return { ...result, skipped: 'no_order' };
   const tasks = (await db.prepare(`SELECT id,order_item_id,kind,status,work_status,qty,done_by FROM order_service_tasks WHERE order_id=? AND kind IN ('packaging','inspection','academy')`)
@@ -235,7 +237,7 @@ export async function syncOrderCommissions(db: D1Database, orderId: string, opts
         const snapshot = JSON.stringify({ service_commission: id, task_id: task.id, service: task.kind, fund_id: alloc.fund_id, rule_version_id: alloc.rule_version_id,
           rule: { basis: 'service_commission', share_kind: a!.share_kind, amount: a!.share_kind === 'pct' ? a!.share_value * 100 : a!.share_value }, line_ids: [task.order_item_id], qty: num(alloc.qty), pool_iqd: pool, staff_id: staffId });
         statements.push(...fence(db, `NOT EXISTS(SELECT 1 FROM service_commissions WHERE id=? AND cost_id IS NOT NULL)`, [id]),
-          db.prepare('INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,note) VALUES (?,?,?,?,?,?)')
+          db.prepare(`INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,note${src.col}) VALUES (?,?,?,?,?,?${src.val})`)
             .bind(expense, COMMISSION_CATEGORY, figure, day, title, `استحقاق عمولة / طلب ${orderId}`),
           db.prepare(`INSERT INTO finance_order_costs(id,order_id,order_item_id,rule_id,rule_version,rule_name,group_key,staff_id,category_id,center_id,milestone,base_iqd,qty,amount_iqd,cost_day,state,expense_id,snapshot)
             VALUES (?,?,?,?,?,?,?,?,?,NULL,'delivered',?,?,?,?,'approved',?,?)`)

@@ -255,7 +255,9 @@ async function expenseRows(db: D1Database, schema: SchemaFacts, sql: string, bin
   if (!schema.has0095) return [];
   try {
     const reversals = await db.prepare("SELECT 1 AS yes FROM sqlite_master WHERE type='table' AND name='finance_cost_reversals'").first();
-    if (reversals) sql = sql.replace(/FROM operating_expenses\b/, `FROM (SELECT * FROM operating_expenses UNION ALL
+    // The columns by name, never `*`: a column added to the ledger (0264's `source`) would otherwise break the UNION's count.
+    if (reversals) sql = sql.replace(/FROM operating_expenses\b/, `FROM (SELECT id,category_id,amount_iqd,expense_day,title,note,series_id,created_by,
+        created_at,updated_at,voided_at,voided_by,void_reason FROM operating_expenses UNION ALL
       SELECT r.id,c.category_id,-r.amount_iqd,r.reversal_day,'Cost reversal',r.reason,NULL,r.actor_id,
         r.reversal_day,r.reversal_day,NULL,NULL,'' FROM finance_cost_reversals r JOIN finance_order_costs c ON c.id=r.cost_id)`);
     return await rowsOf(db, sql, binds);

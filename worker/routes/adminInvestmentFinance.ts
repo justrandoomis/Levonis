@@ -9,6 +9,7 @@ import { investmentContractSummary, investorOrderSplit, refreshInvestorContract,
 import { adminInvestmentProfilesRoutes } from './adminInvestmentProfiles';
 import { reconcileFinanceOrder } from '../lib/financeReconcile';
 import { remainingAllocationQtySql } from '../lib/inventoryAllocationQuantity';
+import { ReadWave } from '../lib/readWave';
 
 export const adminInvestmentFinanceRoutes = new Hono<AppContext>();
 adminInvestmentFinanceRoutes.use('*', requireAdmin);
@@ -83,11 +84,18 @@ adminInvestmentFinanceRoutes.post('/contracts/:id/void',async c=>{
 });
 adminInvestmentFinanceRoutes.get('/contracts/:id',async c=>{
   await requireCapability(c.env,c.get('user')!,'accounting');const db=c.env.DB,id=c.req.param('id');
-  const summary=await investmentContractSummary(db,id);
-  const linked=await db.prepare('SELECT purchase_id FROM purchase_investor_allocations WHERE contract_id=?').bind(id).first<{purchase_id:string}>();
+  // The summary and the page's own reads are independent: the page's four go as ONE batch beside the summary's reads
+  // (DECISIONS row 397). The lots are read by the agreement's purchase line, as the summary's agreement names it.
+  const wave=new ReadWave(db);
+  const reads=[investmentContractSummary(db,id),
+    wave.first<{purchase_id:string}>(db.prepare('SELECT purchase_id FROM purchase_investor_allocations WHERE contract_id=?').bind(id)),
+    wave.all(db.prepare('SELECT * FROM investor_finance_events WHERE contract_id=? ORDER BY created_at,id').bind(id)),
+    wave.all(db.prepare('SELECT l.* FROM inventory_lots l WHERE l.incoming_id=(SELECT c.incoming_id FROM investment_contracts c WHERE c.id=?) ORDER BY l.received_at,l.created_at,l.id').bind(id)),
+    wave.first(db.prepare(`SELECT 1 FROM investment_contracts c WHERE c.id=? AND c.state='active' AND NOT EXISTS(SELECT 1 FROM investor_finance_events e WHERE e.contract_id=c.id) AND NOT EXISTS(SELECT 1 FROM order_item_inventory_allocations a JOIN inventory_lots l ON l.id=a.lot_id WHERE l.incoming_id=c.incoming_id AND a.released_at IS NULL)`).bind(id))] as const;
+  wave.send();
+  const [summary,linked,events,lots,canVoidRow]=await Promise.all(reads);
   if(linked)Object.assign(summary.contract,{purchase_id:linked.purchase_id});
-  const [events,lots]=await Promise.all([db.prepare('SELECT * FROM investor_finance_events WHERE contract_id=? ORDER BY created_at,id').bind(id).all(),db.prepare('SELECT * FROM inventory_lots WHERE incoming_id=? ORDER BY received_at,created_at,id').bind(summary.contract.incoming_id).all()]);
-  const canVoid=!!await db.prepare(`SELECT 1 FROM investment_contracts c WHERE c.id=? AND c.state='active' AND NOT EXISTS(SELECT 1 FROM investor_finance_events e WHERE e.contract_id=c.id) AND NOT EXISTS(SELECT 1 FROM order_item_inventory_allocations a JOIN inventory_lots l ON l.id=a.lot_id WHERE l.incoming_id=c.incoming_id AND a.released_at IS NULL)`).bind(id).first();
+  const canVoid=!!canVoidRow;
   return c.json({success:true,...summary,can_void:canVoid,events:events.results??[],lots:lots.results??[]});
 });
 adminInvestmentFinanceRoutes.get('/orders/:id',async c=>{

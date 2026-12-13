@@ -7,15 +7,18 @@ import { allocateExact, baghdadDay, fence, journalPlan, periodOpen } from './ope
 import { getOrderProfitBase, type OrderProfitBase } from './orderProfit';
 import { participantNetFingerprintSql, participantNetProfit } from './participantProfit';
 import { employmentInstalled, investorEmploymentPendingSql } from './financeEmployment';
+import { selfMarkHeldSql } from './deliveryMarks';
 import { remainingAllocationQtySql } from './inventoryAllocationQuantity';
+import { installedOnce } from './installedOnce';
 
 export type InvestmentContract = {
   id: string; incoming_id: string; user_id: string; name: string; principal_iqd: number;
   capital_share_bps: number; profit_share_bps: number; loss_share_bps: number; version: number;
 };
 type ProfitView = OrderProfitBase;
+/** Is investor finance (investment_contracts) installed? Remembered once true (installedOnce.ts, DECISIONS row 397). */
 export async function investorFinanceInstalled(db: D1Database) {
-  return !!await db.prepare("SELECT 1 FROM sqlite_master WHERE name='investment_contracts'").first();
+  return installedOnce(db, 'investor-finance', async () => !!await db.prepare("SELECT 1 FROM sqlite_master WHERE name='investment_contracts'").first());
 }
 export const signedShares = (amount: number, weights: number[]) => allocateExact(Math.abs(amount), weights).map(v => amount < 0 ? -v : v);
 const percent = (amount: number, bps: number) => Number(BigInt(amount)*BigInt(bps)/10000n);
@@ -62,6 +65,15 @@ export function investorProjectionStaleSql(contractExpr='e.contract_id'){
     WHERE ip.contract_id=${contractExpr} AND NOT ${takenBackSql('ip', 'ia.order_id')}
       AND (ip.pending=1 OR json_extract(ip.snapshot,'$.source_fingerprint') IS NOT (${fingerprintSql.replace(/\?1/g,'ia.order_id')})))`;
 }
+/**
+ * Each investor result of the orders in `?1` (a JSON array of order ids), with its agreement's staleness evaluated
+ * ONCE per agreement those orders touch instead of once per result row (G4; money-fix F2, DECISIONS row 397). The
+ * expression is `investorProjectionStaleSql`, unchanged, so every flag is the one the per-row form gave; MATERIALIZED
+ * keeps SQLite from folding the CTEs back into every row (which would make it quadratic in sales per agreement again).
+ */
+export const ordersInvestorResultsSql = `WITH touched AS MATERIALIZED (SELECT DISTINCT r.contract_id FROM investor_allocation_results r JOIN order_item_inventory_allocations a ON a.id=r.allocation_id WHERE a.order_id IN (SELECT value FROM json_each(?1))),
+      stale AS MATERIALIZED (SELECT t.contract_id,${investorProjectionStaleSql('t.contract_id')} projection_stale FROM touched t)
+      SELECT a.order_id,a.order_item_id,r.profit_iqd,r.loss_iqd,r.pending,r.snapshot,s.projection_stale FROM investor_allocation_results r JOIN order_item_inventory_allocations a ON a.id=r.allocation_id JOIN stale s ON s.contract_id=r.contract_id WHERE a.order_id IN (SELECT value FROM json_each(?1))`;
 /** Order-scoped recovery must not replay other orders sharing a contract. */
 export function investorOrderProjectionStaleSql(orderExpr:string){
   // An interrupted first posting has neither a projection nor necessarily an
@@ -222,17 +234,18 @@ export function planInvestorSources(db: D1Database, contract: InvestmentContract
  * Read and payout fences use these same two expressions, so a withdrawal is
  * checked against exactly what the page showed.
  */
-export function investorHeldPartSql(kindSql = 'e.kind', contractSql = 'e.contract_id') {
+export function investorHeldPartSql(kindSql = 'e.kind', contractSql = 'e.contract_id', marks = false) {
   return `COALESCE((SELECT SUM(CASE WHEN ${kindSql}='investor_profit' THEN hr.profit_iqd ELSE hr.capital_iqd END)
     FROM investor_allocation_results hr JOIN order_item_inventory_allocations ha ON ha.id=hr.allocation_id
-    WHERE hr.contract_id=${contractSql} AND hr.eligible=1 AND hr.pending=0 AND ${investorResultHeldSql('hr', 'ha', kindSql, contractSql)}),0)`;
+    WHERE hr.contract_id=${contractSql} AND hr.eligible=1 AND hr.pending=0 AND ${investorResultHeldSql('hr', 'ha', kindSql, contractSql, marks)}),0)`;
 }
 /** One settled allocation result whose order is being redone (the condition above). The wallets' hold
  * (financeParticipants.ts) skips these so a sale is never held twice. */
-export function investorResultHeldSql(hr: string, ha: string, kindSql: string, contractSql: string) {
+export function investorResultHeldSql(hr: string, ha: string, kindSql: string, contractSql: string, marks = false) {
   return `(json_extract(${hr}.snapshot,'$.source_fingerprint') IS NOT (${fingerprintSql.replace(/\?1/g, `${ha}.order_id`)})
       OR EXISTS(SELECT 1 FROM finance_posting_errors hpe WHERE hpe.order_id=${ha}.order_id)
-      OR ${investorEmploymentPendingSql(contractSql, kindSql, `${ha}.order_id`)})`;
+      OR ${investorEmploymentPendingSql(contractSql, kindSql, `${ha}.order_id`)}${marks ? `
+      OR ${selfMarkHeldSql(`${ha}.order_id`, `(SELECT mk.user_id FROM investment_contracts mk WHERE mk.id=${contractSql})`)}` : ''})`;
 }
 /** A loss-sharing contract's capital waits as a whole while anything in it is unresolved. */
 export function investorWholeHoldSql(kindSql = 'e.kind', contractSql = 'e.contract_id') {
@@ -372,13 +385,18 @@ export async function recognizeLateCosts(db: D1Database, orderId: string, day = 
 export async function investmentContractSummary(db: D1Database, id: string) {
   const contract = await db.prepare('SELECT c.*,u.name AS user_name FROM investment_contracts c JOIN users u ON u.id=c.user_id WHERE c.id=?').bind(id).first<InvestmentContract>();
   if (!contract) throw notFound('Investment contract not found');
-  const funded = (await db.prepare("SELECT COALESCE(SUM(amount_iqd),0) AS n FROM investor_finance_events WHERE contract_id=? AND kind='funding'").bind(id).first<{ n: number }>())?.n ?? 0;
-  const inventory = await investorInventoryCapital(db, contract);
-  const sources = (await investorParticipantSources(db, contract.user_id)).filter(s => s.contract_id === id);
+  // Every read below needs only the agreement: side by side, not one after the other (DECISIONS row 397).
   const {participantSources,participantWithdrawableSources}=await import('./financeParticipants');
-  const budgets=participantWithdrawableSources(await participantSources(db,contract.user_id));
+  const [funded, inventory, own, all, loss] = await Promise.all([
+    db.prepare("SELECT COALESCE(SUM(amount_iqd),0) AS n FROM investor_finance_events WHERE contract_id=? AND kind='funding'").bind(id).first<{ n: number }>().then((r) => r?.n ?? 0),
+    investorInventoryCapital(db, contract),
+    investorParticipantSources(db, contract.user_id),
+    participantSources(db,contract.user_id),
+    db.prepare("SELECT COALESCE(amount_iqd,0) AS n FROM investor_capital_losses WHERE contract_id=?").bind(id).first<{ n: number }>().then((r) => r?.n ?? 0),
+  ]);
+  const sources = own.filter(s => s.contract_id === id);
+  const budgets=participantWithdrawableSources(all);
   const available=(kind:string)=>budgets.get(`${kind==='investor_profit'?'invprofit':'invcapital'}:${id}`)??0;
-  const loss = (await db.prepare("SELECT COALESCE(amount_iqd,0) AS n FROM investor_capital_losses WHERE contract_id=?").bind(id).first<{ n: number }>())?.n ?? 0;
   return { contract, summary: { funded_iqd: funded, principal_iqd: contract.principal_iqd,
     inventory_capital_iqd: inventory.inventory_iqd,
     accrued_profit_iqd: sources.find(s => s.kind === 'investor_profit')?.accrued_iqd ?? 0,

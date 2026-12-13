@@ -11,6 +11,7 @@ import PromotionPage from './PromotionPage';
 import GeneralExpenses from './GeneralExpenses';
 import AccountingChecks from './AccountingChecks';
 import AccountingActivity from './AccountingActivity';
+import DeliveryMarksToConfirm from './DeliveryMarksToConfirm';
 import CourierMoney from './CourierMoney';
 import PayoutStatements from './PayoutStatements';
 import './finance-workspace.css';
@@ -282,6 +283,8 @@ export default function FinanceWorkspace({ legacy }: { legacy?: ReactNode }) {
       {page('statements', () => <PayoutStatements from={range.from} to={range.to} />)}
       {(['funds', 'fundTxns', 'fundCommissions', 'fundSettings'] as const).map((p) => <Fragment key={p}>{page(p, () => <Suspense fallback={loading}><ServiceFunds page={p} from={range.from} to={range.to} revision={revision} filter={fundFilter} onFilter={setFundFilter} onPage={setSection} openOrder={(id) => openOrderAt(id)} /></Suspense>)}</Fragment>)}
       {section === 'accounting' && <Suspense fallback={loading}>
+        {/* D39 (DECISIONS row 396): deliveries marked by the person they pay wait here for the owner's confirmation. */}
+        <DeliveryMarksToConfirm onOpenOrder={(id) => openOrderAt(id)} onChanged={refresh} />
         <AccountingChecks onOpenOrder={(id) => openOrderAt(id)} />
         <AccountingActivity from={range.from} to={range.to} onOpenOrder={(id) => openOrderAt(id)} />
         <Surface title={fw(loc, 'accounting')} subtitle={loc('الأرصدة والقيود والتسويات المعتمدة', 'Balances, journals and verified settlements', 'باڵانس و تۆمار و یەکلاکردنەوە پەسەندکراوەکان')}>

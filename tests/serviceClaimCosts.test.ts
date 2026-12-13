@@ -88,9 +88,10 @@ test('a claim cost is a general expense of its cost day, journalled 5100 / 1000,
     assert.equal(panel.costs_total_iqd, 12_500);
     assert.equal(panel.costs.length, 1);
 
-    const exp = row<{ category_id: string; amount_iqd: number; expense_day: string; voided_at: string | null }>(raw,
-      'SELECT e.category_id, e.amount_iqd, e.expense_day, e.voided_at FROM operating_expenses e JOIN service_claim_costs c ON c.expense_id = e.id WHERE c.claim_id = ?', id)!;
+    const exp = row<{ category_id: string; amount_iqd: number; expense_day: string; voided_at: string | null; source: string }>(raw,
+      'SELECT e.category_id, e.amount_iqd, e.expense_day, e.voided_at, e.source FROM operating_expenses e JOIN service_claim_costs c ON c.expense_id = e.id WHERE c.claim_id = ?', id)!;
     assert.deepEqual([exp.category_id, exp.amount_iqd, exp.expense_day, exp.voided_at], ['exp_warranty_claims', 12_500, today, null]);
+    assert.equal(exp.source, 'system', 'the claim writer stamps its row (DECISIONS row 395)');
     // No order link: it counts as general (financeExpenseKinds), and no order cost row exists.
     assert.equal(all(raw, 'SELECT 1 FROM finance_expense_links').length, 0);
     assert.equal(all(raw, 'SELECT 1 FROM finance_order_costs').length, 0);

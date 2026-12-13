@@ -30,6 +30,12 @@ import type { DeliveryDriver } from './types';
 import { stageForRemoteStatus } from './statusMap';
 import { moveOrderStage } from '../orderStageOps';
 import { STAGE_LEGACY_STATUS, type OrderStage } from '../orderStages';
+import { orderReturnMoved } from '../orderCancelOps';
+
+/** The stages (and statuses) a courier status never moves an order out of (D39, DECISIONS row 396). */
+const FINAL_STAGES: ReadonlySet<string> = new Set(['delivered', 'cancelled']);
+/** A courier «cancelled» on an order that was delivered once: left for the owner (D39). */
+export const COURIER_CANCEL_AFTER_DELIVERY = 'COURIER_CANCEL_AFTER_DELIVERY';
 
 export type SyncOutcome = 'moved' | 'unchanged' | 'unmapped' | 'error' | 'no_shipment';
 
@@ -55,10 +61,10 @@ export async function syncOrderDelivery(
   now = new Date().toISOString()
 ): Promise<SyncResult> {
   const order = await env.DB.prepare(
-    'SELECT id, stage, delivery_provider, delivery_remote_id FROM orders WHERE id = ?'
+    'SELECT id, stage, status, delivered_at, delivery_provider, delivery_remote_id FROM orders WHERE id = ?'
   )
     .bind(orderId)
-    .first<{ id: string; stage: string; delivery_provider: string; delivery_remote_id: string }>();
+    .first<{ id: string; stage: string; status: string; delivered_at: string | null; delivery_provider: string; delivery_remote_id: string }>();
   if (!order) return { orderId, outcome: 'error', error: 'Order not found' };
   if (!order.delivery_remote_id) return { orderId, outcome: 'no_shipment' };
 
@@ -109,6 +115,23 @@ export async function syncOrderDelivery(
   }
   if (mapped === order.stage) {
     return { orderId, outcome: 'unchanged', remoteStatusId: remote.statusId, stage: mapped };
+  }
+  // D39 (DECISIONS row 396): a parcel already delivered or cancelled is finished — a courier status, or a mapping the
+  // owner changed later, never moves it again (the sweep below already skips them; the one-order sync now agrees).
+  // One exception: an order already CANCELLED whose stage lagged behind (a customer's cancel leaves the stage) may
+  // have its stage follow a courier «cancelled» — the cancel happened already, so no money moves.
+  const mapsToCancel = STAGE_LEGACY_STATUS[mapped as OrderStage] === 'cancelled';
+  const alignsCancel = order.status === 'cancelled' && mapsToCancel && !FINAL_STAGES.has(order.stage);
+  if (!alignsCancel && (FINAL_STAGES.has(order.stage) || FINAL_STAGES.has(order.status))) {
+    return { orderId, outcome: 'unchanged', remoteStatusId: remote.statusId, remoteStatusText: remote.statusText, stage: order.stage };
+  }
+  // And a courier «cancelled» never cancels an order that was delivered once (walked back since): a cancel after
+  // delivery is the owner's. Not silent: the code is stored where a courier error is, and the sweep counts it.
+  // A refunded return on it says the more particular thing (row 319), so its code is kept.
+  if (!alignsCancel && mapsToCancel && String(order.delivered_at ?? '') !== '') {
+    const code = (await orderReturnMoved(env.DB, orderId)) ? 'ORDER_CANCEL_RETURNED' : COURIER_CANCEL_AFTER_DELIVERY;
+    await env.DB.prepare('UPDATE orders SET delivery_error = ? WHERE id = ?').bind(code, orderId).run();
+    return { orderId, outcome: 'error', remoteStatusId: remote.statusId, remoteStatusText: remote.statusText, stage: mapped, error: code };
   }
 
   const move = await moveOrderStage(env, {
@@ -170,6 +193,7 @@ export async function sweepDeliveryStatuses(
     `SELECT id FROM orders
       WHERE delivery_provider = ? AND delivery_remote_id != ''
         AND stage NOT IN ('delivered','cancelled')
+        AND status NOT IN ('delivered','cancelled')
       ORDER BY COALESCE(delivery_synced_at, '') ASC
       LIMIT ?`
   )

@@ -110,6 +110,13 @@ async function seeded(): Promise<Raw> {
   // expenses_counting_nowhere: linked to the cancelled order.
   raw.exec(`INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,created_by) VALUES ('exp-x','cat-x',7000,'2026-11-02','boss');
     INSERT INTO finance_expense_links(expense_id,order_id) VALUES ('exp-x','ORD-0A00000009');`);
+  // promotion_linked_to_order: the month's promotion linked to a delivered order before the link door refused it (row 395).
+  raw.exec(`INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,created_by) VALUES ('exp-p','exp_owner_marketing',6000,'2026-11-01','boss');
+    INSERT INTO finance_monthly_promotions(id,month,title,currency,amount_minor,exchange_rate,amount_iqd,enabled,expense_id,version,created_by,created_at,updated_at)
+      VALUES ('promo-1','2026-11','ترويج','IQD',6000,1,6000,1,'exp-p',1,'boss','2026-11-01T08:00:00.000Z','2026-11-01T08:00:00.000Z');
+    INSERT INTO finance_expense_links(expense_id,order_id) VALUES ('exp-p','ORD-0A0000000A');`);
+  // manual_system_category_expenses: a claim cost typed by hand, held by no claim.
+  raw.exec("INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,created_by) VALUES ('exp-m','exp_care_claims',3500,'2026-11-03','boss')");
   return raw;
 }
 
@@ -129,6 +136,8 @@ test('each check finds exactly the one thing seeded for it — its count, its mo
     expenses_counting_nowhere: [1, 7000, ['exp-x']],
     courier_money_overdue: [1, 22000, ['ORD-0A0000000B']],
     courier_transfers_unchecked: [1, 4000, ['rem-1']],
+    promotion_linked_to_order: [1, 6000, ['exp-p']],
+    manual_system_category_expenses: [1, 3500, ['exp-m']],
   };
   for (const [key, [count, amount, sample]] of Object.entries(want) as Array<[FinanceCheckKey, [number, number | null, string[]]]>) {
     const c = found.get(key)!;
@@ -189,7 +198,7 @@ test('the message names what and how many, never an amount; and links the owner�
   const report = await runFinanceChecks(asD1(raw), NOW);
   const text = foundMessage(report, env(raw));
   for (const c of report.checks) assert.ok(text.includes(`${CHECK_WORDS[c.key]}: ${c.count}`), c.key);
-  for (const amount of [41000, 27000, 22000, 18000, 12000, 9000, 7000, 4000, 1500, 1000, 500]) {
+  for (const amount of [41000, 27000, 22000, 18000, 12000, 9000, 7000, 6000, 4000, 3500, 1500, 1000, 500]) {
     assert.ok(!text.includes(String(amount)) && !text.includes(amount.toLocaleString('en-US')), `no amount (${amount}) in the group`);
   }
   assert.ok(text.startsWith('⛔'), 'a fault leads');
