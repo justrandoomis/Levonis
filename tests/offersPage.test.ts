@@ -92,7 +92,7 @@ const card = (id: string, badge?: string): ApiProduct =>
 
 test('the route: public, lazy, reported like /products, in the sitemap, the guest walk and the theme shots', () => {
   const app = read('src/App.tsx');
-  assert.match(app, /const Offers = React\.lazy\(\(\) => import\('\.\/pages\/Offers'\)\);/);
+  assert.match(app, /const Offers = (?:React\.lazy|prefetchable)\(\(\) => import\('\.\/pages\/Offers'\)\);/);
   assert.match(app, /<Route path="\/offers" element=\{<Offers \/>\} \/>/, 'open to guests: no ProtectedRoute');
   // The retired «عروض سريعة» board (not on Home V2: `flash_deals` is a retired section) points there too.
   assert.match(read('src/lib/homeSections.ts'), /'flash_deals',/);

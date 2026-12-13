@@ -161,14 +161,13 @@ test('a prefetchable route says when its code is on its way — and stops saying
 test('an opening public page paints in one frame with the shell: no header-only frame, no stand-in strip, while its code is on its way', () => {
   const app = read('src/App.tsx');
   // Before either layout (full-screen or ordinary) renders, after the store and cloud branches.
-  assert.match(app, /if \(openingModuleLoading\(location\.pathname\)\) return <RouteFallback \/>;\s*const pathForShell = location\.pathname\.toLowerCase\(\);/);
+  assert.match(app, /if \(openingModuleLoading\(\)\) return <RouteFallback \/>;\s*const pathForShell = location\.pathname\.toLowerCase\(\);/);
   assert.ok(app.indexOf('if (openingModuleLoading(') > app.indexOf("if (system === 'cloud')"), 'after the store and cloud branches');
   // Only the public pages: a product or a category page keeps its own skeleton.
-  assert.match(app, /if \(opening && Object\.values\(PUBLIC_OPENING_ROUTES\)\.includes\(opening\)\) \{\s*openingWait = \{ path: window\.location\.pathname\.toLowerCase\(\), module: opening \};/);
-  // Only the opening path, only while pending, never past the cap — and the cap re-renders the shell.
-  assert.match(app, /if \(!openingWait \|\| pathname\.toLowerCase\(\) !== openingWait\.path\) return false;/);
-  assert.match(app, /const OPENING_WAIT_MAX_MS = 1500;/);
-  assert.match(app, /setTimeout\(\(\) => \{\s*openingWait = null;\s*routeReveal\.settled\(\);\s*\}, OPENING_WAIT_MAX_MS\);/);
+  assert.match(app, /if \(opening && Object\.values\(PUBLIC_OPENING_ROUTES\)\.includes\(opening\)\) \{\s*openingWait = \(opening as \{ loading: \(\) => boolean \}\)\.loading;/);
+  // Only while the opening module is pending, never past the cap — and the cap re-renders the shell.
+  assert.match(app, /let openingWait: \(\(\) => boolean\) \| null = null;\s*export function openingModuleLoading\(\): boolean \{\s*return openingWait\?\.\(\) === true;/);
+  assert.match(app, /setTimeout\(\(\) => \{\s*openingWait = null;\s*routeReveal\.settled\(\);\s*\}, 1500\); \/\/ OPENING_WAIT_MAX_MS/);
   // The blank fallback holds the reveal, so a settled module re-renders the shell.
   assert.match(app, /React\.useLayoutEffect\(\(\) => routeReveal\.hold\(\), \[\]\);/);
 });
@@ -178,4 +177,12 @@ test('/games: the card\'s loading shape is the shelved notice\'s, so the links u
   assert.match(page, /<SkeletonGroup className="space-y-2">\s*<Skeleton className="h-\[23px\] w-40" \/>\s*<Skeleton className="h-\[63px\] w-full rounded-xl sm:h-\[42px\]" \/>/);
   // …the notice it stands for: a title and a 13px body at leading-relaxed, 8px apart.
   assert.match(page, /<div className="space-y-2" data-hub-farm-shelved>\s*<p className="text-white font-bold text-\[15px\]">\{s\.shelved\.title\}<\/p>\s*<p className="text-\[13px\] text-zinc-400 leading-relaxed">/);
+});
+
+test('/printer-finder draws the question it opens on in place; every later view still slides', () => {
+  const page = read('src/pages/PrinterFinder.tsx');
+  assert.match(page, /const openingView = useRef<string \| null>\(viewKey\);/);
+  // Cleared on the first change of view, so coming back to the opening question slides too.
+  assert.match(page, /if \(firstView\.current\) \{\s*firstView\.current = false;\s*return;\s*\}\s*openingView\.current = null;/);
+  assert.match(page, /initial=\{openingView\.current === viewKey \? false : \{ opacity: 0, x: offset \}\}/);
 });

@@ -586,8 +586,10 @@ export function openingRouteModule(pathname: string, host: 'main' | 'store' | nu
  * CLS 0.077 on every visit (PageSpeed round 2026-12-13). While the OPENING
  * page's code is on its way (asked for at module evaluation, below), the
  * shell shows its plain blank fallback instead, so the strip and the page
- * arrive in one frame. Only for that path, only while the load is pending
- * (a failure stops the wait at once), and never past OPENING_WAIT_MAX_MS.
+ * arrive in one frame. Only while that load is pending (a failure stops the
+ * wait at once) and never past 1.5 s (OPENING_WAIT_MAX_MS). No path check: nothing
+ * can be tapped before the first frame, so the route on screen meanwhile is
+ * the opening one (and the entry's byte budget is 145 B from its cap).
  *
  * The same holds in the ordinary layout: the header and the bottom bar used
  * to paint first and the page ~50 ms later, so Lighthouse's first paint held
@@ -595,13 +597,10 @@ export function openingRouteModule(pathname: string, host: 'main' | 'store' | nu
  * (3.5-5 s on a phone); painted with the page, LCP is the first paint where
  * the largest text is the page's own (/support, /printer-finder: 0.6 s).
  */
-let openingWait: { path: string; module: unknown } | null = null;
-const OPENING_WAIT_MAX_MS = 1500;
-export function openingModuleLoading(pathname: string): boolean {
-  if (!openingWait || pathname.toLowerCase() !== openingWait.path) return false;
-  const loading = (openingWait.module as { loading?: () => boolean }).loading?.() === true;
-  if (!loading) openingWait = null;
-  return loading;
+/** The opening module's `loading` (src/lib/routeReveal.ts `prefetchable`). */
+let openingWait: (() => boolean) | null = null;
+export function openingModuleLoading(): boolean {
+  return openingWait?.() === true;
 }
 
 const PUBLIC_OPENING_ROUTES: Readonly<Record<string, unknown>> = {
@@ -631,13 +630,13 @@ if (typeof window !== 'undefined') {
     // Only the public pages of PUBLIC_OPENING_ROUTES: a product or a category
     // page keeps its own early skeleton (its photograph is preloaded anyway).
     if (opening && Object.values(PUBLIC_OPENING_ROUTES).includes(opening)) {
-      openingWait = { path: window.location.pathname.toLowerCase(), module: opening };
+      openingWait = (opening as { loading: () => boolean }).loading;
       // A load that hangs must not hold the screen: after this the shell
       // renders as before, its fallback header included.
       setTimeout(() => {
         openingWait = null;
         routeReveal.settled();
-      }, OPENING_WAIT_MAX_MS);
+      }, 1500); // OPENING_WAIT_MAX_MS
     }
   } catch {
     // Nothing here may break a page load.
@@ -932,7 +931,7 @@ function AppContent() {
   // it to the other <Routes> block and render a different tree for the same
   // page. Comparing the way the router does keeps the two in step.
   // The opening public page's first frame is the page (see openingModuleLoading).
-  if (openingModuleLoading(location.pathname)) return <RouteFallback />;
+  if (openingModuleLoading()) return <RouteFallback />;
   const pathForShell = location.pathname.toLowerCase();
   // `/merchant` is the merchant workspace (W3-A): its own full-screen frame, out
   // of the customer shell. `/merchant/start` — onboarding — stays where it was.

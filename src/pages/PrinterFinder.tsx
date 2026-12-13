@@ -195,12 +195,18 @@ export default function PrinterFinder() {
   const heading = useRef<HTMLHeadingElement>(null);
   const viewKey = view.kind === 'results' ? 'results' : `step-${view.index}`;
   const firstView = useRef(true);
+  // The view the page OPENED on is drawn in place, not slid in: the slide is
+  // the move between questions, and on landing it kept the question out of
+  // the first painted frame (PageSpeed: LCP a frame after FCP = every script
+  // counted). Any later view, the opening one again included, slides.
+  const openingView = useRef<string | null>(viewKey);
   const scroller = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (firstView.current) {
       firstView.current = false;
       return;
     }
+    openingView.current = null;
     scroller.current?.scrollTo({ top: 0 });
     heading.current?.focus({ preventScroll: true });
   }, [viewKey]);
@@ -235,7 +241,7 @@ export default function PrinterFinder() {
       <div className={`mx-auto w-full flex-1 px-4 pb-6 ${view.kind === 'results' ? 'max-w-[960px] pt-2' : 'max-w-[640px] pt-2'}`}>
         <motion.div
           key={viewKey}
-          initial={{ opacity: 0, x: offset }}
+          initial={openingView.current === viewKey ? false : { opacity: 0, x: offset }}
           animate={{ opacity: 1, x: 0 }}
           transition={m.reduced ? { duration: 0.15 } : { duration: 0.18, ease: [0.2, 0, 0, 1] }}
         >
