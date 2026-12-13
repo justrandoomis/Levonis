@@ -844,7 +844,10 @@ app.get('/sitemap.xml', cachedSitemapRoute);
 // the SPA shell at 200). worker/routes/seo.ts explains both. A real
 // well-known file, if one is ever added, is registered ABOVE the catch-all.
 app.get('/llms.txt', llmsTxtRoute);
-app.all('/.well-known/*', wellKnownNotFoundRoute);
+// GET (and HEAD) only: `app.all` in this file is kept for the permanent 410s
+// (services/gateway/test/routing.test.ts reads them); any other method falls
+// to the ordinary 404 below.
+app.get('/.well-known/*', wellKnownNotFoundRoute);
 
 // The previous architecture exposed raw SQL and schema management over HTTP.
 // Those endpoints are gone; explicit 410s make the removal visible to any

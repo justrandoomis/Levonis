@@ -51,7 +51,8 @@ test('a control\'s name contains what it prints (label-content-name-mismatch)', 
 });
 
 test('small text on the sale chip and the games hub meets 4.5:1', () => {
-  assert.match(read('src/components/ui/OfferBadge.tsx'), /sale: 'bg-rose-600 text-\[#fff\]'/);
+  assert.match(read('src/components/ui/OfferBadge.tsx'), /sale: 'bg-rose-600 text-chalk'/);
+  assert.match(read('src/index.css'), /--color-chalk: #fff;/, 'chalk is pure white: snow (#f2f3f5) reads 4.07:1 on rose-600');
   const games = read('src/pages/Games.tsx');
   assert.doesNotMatch(games, /text-zinc-500/);
   assert.doesNotMatch(games, /min-h-\[56px\] opacity-60/, 'no row faded below contrast by opacity');

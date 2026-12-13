@@ -42,8 +42,8 @@ export default function OfferBadge({
 
   const tones: Record<string, string> = {
     // Pure white, not snow (#f2f3f5): on the dark theme's rose-600 (#ec003f) the 10 px figure read 4.07:1,
-    // under the 4.5:1 small text needs (Lighthouse color-contrast); white reads 4.5:1 — the same look.
-    sale: 'bg-rose-600 text-[#fff]',
+    // under the 4.5:1 small text needs (Lighthouse color-contrast); white (`chalk`, src/index.css) reads 4.5:1 — the same look.
+    sale: 'bg-rose-600 text-chalk',
     saving: 'lv-chip [--chip:var(--color-success)]',
     member: 'lv-chip [--chip:var(--color-gold)]',
   };

@@ -1645,6 +1645,9 @@ html.lv-lang-vt[data-lang-flow='to-rtl']::view-transition-new(root) { animation-
   --color-olive-deep: #3b4629;
   --color-avail: #27704a;
   --color-snow: #f2f3f5;
+  /* Pure white for a small figure on a saturated chip (the sale badge): snow
+     reads 4.07:1 on rose-600, under the 4.5:1 small text needs; this 4.5:1. */
+  --color-chalk: #fff;
   --color-onyx: #0b0c0f;
   --color-cream: #fff4cf;
   --color-gold-fill: #BAA369;
