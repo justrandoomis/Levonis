@@ -4,6 +4,7 @@ import { auditStatements } from './audit';
 import { newId } from './crypto';
 import { employmentIntervals, inactiveAt, inactiveAtSql, staffActiveAt, type EmploymentInterval } from './financeEmploymentIntervals';
 import { settledCostSql, settlementInstalled } from './staffSettledSql';
+import { tableInstalled } from './installedOnce';
 
 export interface EmploymentStaff {
   id:string; name:string; role:string; user_id:string|null; active:number;
@@ -15,7 +16,8 @@ export interface StaffReconciliation {
   rules_json:string;actor_id:string|null;affected_from?:string|null;affected_until?:string|null;reason?:string;operation_id?:string|null;
 }
 export const publicReconciliation=(job:StaffReconciliation|null)=>job?{staff_id:job.staff_id,revision:job.revision,state:job.state,cursor:job.cursor,processed_orders:job.processed_orders,adjusted_orders:job.adjusted_orders,error:job.error,updated_at:job.updated_at}:null;
-export const employmentInstalled=(db:D1Database)=>db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='finance_staff_reconciliations'").first();
+/** Is finance_staff_reconciliations there? Remembered once true (installedOnce.ts, DECISIONS row 397). */
+export const employmentInstalled=(db:D1Database)=>tableInstalled(db,'finance_staff_reconciliations');
 /** A queued retrospective wage can alter both investor profit and, for
  * loss-sharing contracts, recovered principal. Read and payout fences share
  * this predicate so a job created after the balance read also invalidates it.

@@ -180,9 +180,12 @@ export async function reconcileEffectiveWages(db:D1Database,orderId:string,opts:
   const revisedRules=new Set(allVersions.filter(v=>v.revision>1&&!v.id.startsWith('wage:baseline:')).map(v=>v.rule_id));
   const versions=allVersions.filter(v=>datedStaff.has(v.staff_id)||revisedRules.has(v.rule_id));
   if(!versions.length)return {adjusted:0,managed:new Set<string>(),netCostsChanged:false};
+  // The fingerprint is read BEFORE the base, as the other fenced writers read it (G110; DECISIONS row 397): a write
+  // landing between the two reads then fails the fence at commit instead of storing a wage worked out from the base
+  // before it.
+  const source=await profitSourceFingerprint(db,orderId);
   const base=await getOrderProfitBase(db,orderId),delivered=deliveryDay(base.order),earningDay=delivered??lostDeliveryDay(base.order);
   const managed=new Set(versions.map(v=>v.rule_id));if(!earningDay)return {adjusted:0,managed:new Set<string>(),netCostsChanged:false};
-  const source=await profitSourceFingerprint(db,orderId);
   const scopeInstalled=(await db.prepare('PRAGMA table_info(finance_wage_targets)').all<{name:string}>()).results.some(c=>c.name==='line_ids_json');
   const statements:D1PreparedStatement[]=[],day=opts.day??baghdadDay(),now=new Date().toISOString();let adjusted=0,netCostsChanged=false;
   const reservationTargets:Array<{cost_id:string;amount_iqd:number}>=[];

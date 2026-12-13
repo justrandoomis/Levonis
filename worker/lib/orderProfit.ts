@@ -8,6 +8,7 @@ import { membershipDiscountAtLine } from './orderMembership';
 import { participantNetFingerprintSql } from './participantProfit';
 import { financialCostLines } from './financeCostScope';
 import { printerPartOf } from './printerPart';
+import { installedOnce, presentTables } from './installedOnce';
 
 type Row = Record<string, unknown>;
 const n = (v: unknown) => Number(v ?? 0);
@@ -127,8 +128,9 @@ export interface ProfitAdjustment extends Row {
   order_id: string; order_item_id: string | null; field: ProfitField; version: number;
   allocations_json: string; old_value_iqd: number | null; new_value_iqd: number;
 }
+/** Is the finance workspace (finance_order_adjustments) installed? Remembered once true (installedOnce.ts, DECISIONS row 397). */
 export async function workspaceInstalled(db: D1Database) {
-  return !!await db.prepare("SELECT 1 yes FROM sqlite_master WHERE type='table' AND name='finance_order_adjustments'").first();
+  return installedOnce(db, 'workspace', async () => !!await db.prepare("SELECT 1 yes FROM sqlite_master WHERE type='table' AND name='finance_order_adjustments'").first());
 }
 const fieldKey = (field: ProfitField) => field === 'shipping_iqd' ? 'shipping_income_iqd' : field;
 export function refreshProfit(base: OrderProfitBase) {
@@ -234,13 +236,15 @@ export function planProfitAdjustment(base: OrderProfitBase, lineId: string | nul
   return { previous, delta, allocations };
 }
 
+/** The optional tables the profit basis reads; their probe is remembered once all are there (installedOnce.ts, DECISIONS row 397). */
+const PROFIT_BASE_TABLES = ['finance_order_adjustments', 'finance_cost_adjustments', 'finance_line_departments', 'lot_cost_adjustment_shares', 'finance_wage_targets', 'finance_staff_settled_costs'] as const;
+const FINGERPRINT_TABLES = ['finance_cost_adjustments', 'lot_cost_adjustment_shares', 'finance_wage_targets'] as const;
 /** Batched read-only accounting basis. Participant calculations add their
  * shared net-profit deductions without rewriting these invoice sources. */
 export async function getOrderProfitBases(db: D1Database, orderIds: string[], options: { skipAdjustments?: boolean; costOverrides?:Record<string,Row[]> } = {}): Promise<OrderProfitBase[]> {
   if (!orderIds.length) return [];
   const ids = JSON.stringify([...new Set(orderIds)]);
-  const tables = (await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('finance_order_adjustments','finance_cost_adjustments','finance_line_departments','lot_cost_adjustment_shares','finance_wage_targets','finance_staff_settled_costs')").all<{ name: string }>()).results ?? [];
-  const present = new Set(tables.map((t) => t.name));
+  const present = await presentTables(db, PROFIT_BASE_TABLES, async () => ((await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('finance_order_adjustments','finance_cost_adjustments','finance_line_departments','lot_cost_adjustment_shares','finance_wage_targets','finance_staff_settled_costs')").all<{ name: string }>()).results ?? []).map((t) => t.name));
   const adjustedCost = present.has('finance_cost_adjustments') ? 'c.amount_iqd+COALESCE((SELECT SUM(a.delta_iqd) FROM finance_cost_adjustments a WHERE a.cost_id=c.id),0)' : 'c.amount_iqd';
   const scopeJoin = present.has('finance_line_departments') ? 'LEFT JOIN finance_line_departments fd ON fd.order_item_id=i.id' : '';
   const scopes = present.has('finance_line_departments') ? "CASE WHEN fd.order_item_id IS NOT NULL THEN COALESCE(fd.main_catalog_id,'') ELSE COALESCE(p.category_id,'') END main_catalog_id,CASE WHEN fd.order_item_id IS NOT NULL THEN COALESCE(fd.sub_catalog_id,'') ELSE COALESCE(p.sub_category_id,'') END sub_catalog_id,CASE WHEN fd.order_item_id IS NOT NULL THEN fd.main_name ELSE COALESCE(mc.name_ar,'') END main_name,CASE WHEN fd.order_item_id IS NOT NULL THEN fd.sub_name ELSE COALESCE(sc.name_ar,'') END sub_name,fd.captured_at department_snapshot_at,fd.is_legacy department_snapshot_legacy" : "COALESCE(p.category_id,'') main_catalog_id,COALESCE(p.sub_category_id,'') sub_catalog_id,COALESCE(mc.name_ar,'') main_name,COALESCE(sc.name_ar,'') sub_name,NULL department_snapshot_at,1 department_snapshot_legacy";
@@ -354,8 +358,7 @@ export async function getOrderProfitBase(db: D1Database, orderId: string): Promi
 /** A source fence protects corrections from a refund, collection or FIFO
  * posting that arrives after the editor has read its current calculation. */
 export async function profitSourceFingerprint(db:D1Database,orderId:string) {
-  const present=(await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('finance_cost_adjustments','lot_cost_adjustment_shares','finance_wage_targets')").all<{name:string}>()).results??[];
-  const has=new Set(present.map((r)=>r.name));
+  const has=await presentTables(db,FINGERPRINT_TABLES,async()=>((await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('finance_cost_adjustments','lot_cost_adjustment_shares','finance_wage_targets')").all<{name:string}>()).results??[]).map((r)=>r.name));
   const legacy=`json_array(
     (SELECT json_array(status,updated_at,price_adjustment_iqd,shipping_iqd,cod_tax_iqd,due_on_delivery_iqd,gini_paid_iqd,points_discount_iqd,benefit_snapshot) FROM orders WHERE id=?1),
     (SELECT json_group_array(json_array(id,product_id,qty,line_total_iqd,component_alloc_iqd,coupon_discount_iqd,membership_discount_iqd,membership_rule_id,cost_iqd,cost_basis)) FROM (SELECT * FROM order_items WHERE order_id=?1 ORDER BY id)),
@@ -471,12 +474,49 @@ export async function monthlyPromotionShares(db: D1Database, month: string) {
     products: [...products.values()].sort((a, b) => b.promotion_iqd - a.promotion_iqd || b.sales_iqd - a.sales_iqd || a.name.localeCompare(b.name)),
     sales_iqd: sold.reduce((v, l) => v + l.value, 0), lines_count: sold.length };
 }
-export async function addOwnerPromotions(db: D1Database, bases: OrderProfitBase[]) {
-  const months = new Map<string, Awaited<ReturnType<typeof monthlyPromotionShares>>>();
+type MonthPromotion = Awaited<ReturnType<typeof monthlyPromotionShares>>;
+/** What `monthlyPromotionShares` answers for a month with no enabled promotion, as far as the report reads it: no line carries any (its total is 0, so every share is 0) and nothing is unallocated. */
+const noPromotion = (): MonthPromotion => ({ total_iqd: 0, shares: new Map<string, number>(), unallocated_iqd: 0, promotions: [] as Row[], products: [] as PromotionProductShare[], sales_iqd: 0, lines_count: 0 });
+/** The months among `months` that have an enabled promotion. */
+async function enabledPromotionMonths(db: D1Database, months: string[]): Promise<Set<string>> {
+  if (!months.length || !await workspaceInstalled(db)) return new Set();
+  const rows = (await db.prepare('SELECT DISTINCT month FROM finance_monthly_promotions WHERE enabled=1 AND month IN (SELECT value FROM json_each(?))').bind(JSON.stringify(months)).all<{ month: string }>()).results ?? [];
+  return new Set(rows.map((r) => s(r.month)));
+}
+/**
+ * THE MONTH'S PROMOTION, READ ONCE PER REQUEST (money-fix F2, DECISIONS row 397). The summary asked
+ * `monthlyPromotionShares` once for the orders' promotions and again for the period's unallocated part, one month
+ * after the other. One memo now serves both, reads every month it is asked for side by side, and does not read a
+ * month's orders at all when the month has no enabled promotion: its shares are all 0 and nothing is unallocated,
+ * exactly what the full read answers. Only `shares` and `unallocated_iqd` are read from it; the promotions page
+ * (GET /promotions) still calls `monthlyPromotionShares` for the whole answer. `known` names the months whose
+ * enabled promotions the caller already read (the summary reads its period's), so they cost no extra query.
+ */
+export class PromotionMemo {
+  private readonly months = new Map<string, Promise<MonthPromotion>>();
+  constructor(private readonly db: D1Database, private readonly known?: { from: string; to: string; enabled: Promise<Set<string>> }) {}
+  async load(months: Iterable<string>): Promise<Map<string, MonthPromotion>> {
+    const all = [...new Set(months)], wanted = all.filter((m) => !this.months.has(m));
+    if (wanted.length) {
+      const inKnown = (m: string) => !!this.known && m >= this.known.from && m <= this.known.to;
+      const [knownEnabled, askedEnabled] = await Promise.all([
+        this.known && wanted.some(inKnown) ? this.known.enabled : Promise.resolve(new Set<string>()),
+        enabledPromotionMonths(this.db, wanted.filter((m) => !inKnown(m))),
+      ]);
+      for (const m of wanted) if (!this.months.has(m)) this.months.set(m, (inKnown(m) ? knownEnabled : askedEnabled).has(m) ? monthlyPromotionShares(this.db, m) : Promise.resolve(noPromotion()));
+    }
+    const read = await Promise.all(all.map((m) => this.months.get(m)!));
+    return new Map(all.map((m, i) => [m, read[i]]));
+  }
+}
+/** The Baghdad month of each delivered order, in order. */
+export const ownerPromotionMonths = (bases: OrderProfitBase[]) =>
+  bases.filter((b) => b.order.status === 'delivered' && b.order.delivered_at).map((b) => new Date(Date.parse(s(b.order.delivered_at)) + 3 * 3600000).toISOString().slice(0, 7));
+/** Each delivered line's share of its month's promotion (as `addOwnerPromotions`), from months already read. */
+export function applyOwnerPromotions(bases: OrderProfitBase[], months: ReadonlyMap<string, MonthPromotion>) {
   for (const base of bases) {
     if (base.order.status !== 'delivered' || !base.order.delivered_at) continue;
     const month = new Date(Date.parse(s(base.order.delivered_at)) + 3 * 3600000).toISOString().slice(0, 7);
-    if (!months.has(month)) months.set(month, await monthlyPromotionShares(db, month));
     const allocation = months.get(month)!;
     for (const line of base.lines) {
       line.promotion_iqd = allocation.shares.get(line.id) ?? 0;
@@ -486,4 +526,7 @@ export async function addOwnerPromotions(db: D1Database, bases: OrderProfitBase[
     base.totals.owner_net_iqd = base.totals.profit_basis_iqd === null ? null : base.totals.profit_basis_iqd - n(base.totals.promotion_iqd);
   }
   return bases;
+}
+export async function addOwnerPromotions(db: D1Database, bases: OrderProfitBase[], memo: PromotionMemo = new PromotionMemo(db)) {
+  return applyOwnerPromotions(bases, await memo.load(ownerPromotionMonths(bases)));
 }
