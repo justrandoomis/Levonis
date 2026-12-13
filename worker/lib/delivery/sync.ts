@@ -193,6 +193,7 @@ export async function sweepDeliveryStatuses(
     `SELECT id FROM orders
       WHERE delivery_provider = ? AND delivery_remote_id != ''
         AND stage NOT IN ('delivered','cancelled')
+        AND status NOT IN ('delivered','cancelled')
       ORDER BY COALESCE(delivery_synced_at, '') ASC
       LIMIT ?`
   )

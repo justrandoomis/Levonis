@@ -243,7 +243,8 @@ test('§12/L3 a delivery undone and then cancelled closes the unit (order_cancel
   const u = unitOf(w, 'ORD-R');
   receipt(w, 'wr_r01', String(u.id), 'ORD-R', 'l1', SN);
   assert.equal((await patch(w.as('adm'), '/api/admin/orders/ORD-R/stage', { stage: 'out_for_delivery' })).status, 200);
-  assert.equal((await patch(w.as('adm'), '/api/admin/orders/ORD-R/stage', { stage: 'cancelled' })).status, 200);
+  // A cancel of an order that was delivered once is the owner's (D39, DECISIONS row 396).
+  assert.equal((await patch(w.as('boss'), '/api/admin/orders/ORD-R/stage', { stage: 'cancelled' })).status, 200);
   assert.equal(unitOf(w, 'ORD-R').warranty_closed_reason, 'order_cancelled');
   assert.equal(row(w.raw, "SELECT status FROM warranty_receipts WHERE id = 'wr_r01'")!.status, 'void');
   assert.equal(count(w.raw, "SELECT COUNT(*) AS n FROM serial_assignments WHERE order_id = 'ORD-R' AND released_at IS NULL"), 0);

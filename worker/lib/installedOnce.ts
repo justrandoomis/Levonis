@@ -33,6 +33,9 @@ export function installedOnce(db: D1Database, key: string, ask: () => Promise<bo
   return answer;
 }
 
+/** Tests only: forget every remembered «yes» of a binding (a test that renames a table away mid-life; a migration never does). */
+export function forgetInstalled(db: D1Database): void { PRESENT.delete(db as unknown as object); }
+
 /** Is table `name` on this database? Remembered once true. */
 export const tableInstalled = (db: D1Database, name: string) =>
   installedOnce(db, `table:${name}`, async () => !!(await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").bind(name).first()));

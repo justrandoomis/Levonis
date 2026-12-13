@@ -15,6 +15,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { forgetInstalled } from '../worker/lib/installedOnce';
 import { freshDb, asD1, stubApp, post, put, get, json, all, count, row } from './fixtures/app';
 import { adminProcurementRoutes } from '../worker/routes/adminProcurement';
 import { adminInvestmentFinanceRoutes } from '../worker/routes/adminInvestmentFinance';
@@ -515,14 +516,17 @@ test('missing funding tables (a database before 0168 is read as one): the page, 
 
   for (const table of ['purchase_investor_receipts', 'purchase_investor_agreements']) {
     x.raw.exec(`ALTER TABLE ${table} RENAME TO ${table}_gone`);
+    forgetInstalled(x.db); // a real database never loses a table; the probe's memory is per binding (row 397)
     const own = await participantOverview(x.db, 'investor');
     assert.equal(own.entries.some((e) => e.id.startsWith('invsurplus:')), false);
     assert.equal(own.summary.capital_surplus_iqd, 0);
     const page = await get(x.earnings('investor'), '/api/finance-earnings');
     assert.equal(page.status, 200, JSON.stringify(await json(page)));
     x.raw.exec(`ALTER TABLE ${table}_gone RENAME TO ${table}`);
+    forgetInstalled(x.db);
   }
   x.raw.exec('ALTER TABLE purchase_investor_receipts RENAME TO purchase_investor_receipts_gone');
+  forgetInstalled(x.db);
   await requestWithdrawal({ DB: x.db } as Env, 'investor', 'wd-no-tables', profit, 'earnings');
   assert.equal(count(x.raw, "SELECT amount_iqd n FROM finance_withdrawals WHERE id='wd-no-tables'"), profit);
   assert.equal((await participantSources(x.db, 'investor')).some((s) => s.id.startsWith('invsurplus:')), false);

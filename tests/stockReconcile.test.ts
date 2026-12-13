@@ -160,6 +160,12 @@ test('non-owners (assistant, full admin) hear the generic cost refusal for real 
     assert.equal(lotUnits(raw), 2);
     assert.equal(count(raw, "SELECT COUNT(*) n FROM inventory_ledger WHERE reason LIKE 'reconcile%'"), 0);
     const funded = fundedWorld(1);
+    if (user === ROLES.assistant) {
+      // Stock counts are opt-in for assistants since D39 (DECISIONS row 396): the health page itself is refused.
+      const res = await call(appFor(funded, user, MOUNTS), 'GET', `${PREFIX}/health`);
+      assert.equal(res.status, 403, JSON.stringify(res.body));
+      continue;
+    }
     const row = a1(await health(funded, user)) as Row & { needs_lot_count?: boolean };
     assert.equal(row.discrepancy, -3);
     assert.ok(!('needs_lot_count' in row), 'investor funding is not answered to a non-owner');

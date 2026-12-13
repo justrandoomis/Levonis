@@ -482,11 +482,12 @@ adminStockOperationsRoutes.post('/reorder', async (c) => {
 const RECONCILE_BATCH_MAX = 25;
 adminStockOperationsRoutes.post('/reconcile', async (c) => {
   const user = c.get('user')!;
-  await requireCapability(c.env, user, 'count');
   // OWNER ONLY, decided before anything is read: a fix books cost (an opening at
   // the cost price, a write-off at FIFO cost) and its refusals name investor-funded
-  // batches. Every other admin hears the one generic cost refusal.
+  // batches. Every other admin hears the one generic cost refusal — asked before the
+  // count capability, which is opt-in for assistants since D39 (row 396).
   if (!canViewCost(c.env, user)) throw costRefusal(c.env, user);
+  await requireCapability(c.env, user, 'count');
   const b = await c.req.json<Record<string, unknown>>().catch(() => ({}) as Record<string, unknown>),
     db = c.env.DB,
     operationId = str(b.operation_id, 'operation_id', { min: 8, max: 60 });

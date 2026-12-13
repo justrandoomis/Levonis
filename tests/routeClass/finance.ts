@@ -94,6 +94,8 @@ export default {
         'GET /missing-costs': 'cost_read',
         'POST /missing-costs/lines': 'cost_write',
         'GET /accounting-checks': 'cost_read',
+        'GET /delivery-marks': 'cost_read',
+        'POST /delivery-marks/:id/confirm': 'cost_write',
         'GET /activity': 'cost_read',
         'GET /export.xlsx': 'cost_read',
         'GET /print': 'cost_read',
