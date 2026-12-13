@@ -266,6 +266,15 @@ function manualChunks(id: string, meta: ChunkMeta): string | undefined {
 export default defineConfig(() => {
   return {
     plugins: [react(), tailwindcss(), documentComments()],
+    /**
+     * ONE LICENCE NOTICE PER FILE, AT ITS END (PageSpeed round, 2026-12-13).
+     * lucide-react ships its ISC notice at the top of every icon module, and
+     * the minifier keeps `@license` comments where it finds them: vendor-icons
+     * carried the same five lines 181 times (6 KB, Lighthouse's «minify
+     * JavaScript»). `eof` gathers them after the code with the duplicates
+     * merged, so the notices still ship with the code they cover.
+     */
+    esbuild: { legalComments: 'eof' as const },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

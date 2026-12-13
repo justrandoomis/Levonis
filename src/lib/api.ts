@@ -2214,6 +2214,10 @@ export interface HomeBanner {
   imageTablet?: string;
   /** The still behind a per-screen slide, across the whole hero (worker/lib/homeContent.ts). */
   imageBackground?: string;
+  /** The first frame of `image` / `imageTablet` / `imageMobile` when that is an MP4, as a still (worker/lib/homeContent.ts). */
+  poster?: string;
+  posterTablet?: string;
+  posterMobile?: string;
   /** Shown only to visitors reading this language; absent = every language. */
   lang?: 'ar' | 'en' | 'ckb';
   /** Shown only on this site theme (light and dark artwork of one slide). Absent = both. */

@@ -34,9 +34,23 @@ test('the hero: one animation downloads at a time, an event slide keeps its 8 s 
   assert.match(hero, /ready && !current\?\.event \? 5000 : 8000/);
   const motion = read('src/components/home/HeroSlide.tsx');
   assert.match(motion, /const winter = !!banner\.event && !banner\.imageBackground;/);
-  assert.match(motion, /<video ref=\{ref\} src=\{src\} muted loop playsInline/);
+  assert.match(motion, /<video ref=\{ref\} src=\{settled \? src : undefined\} muted loop playsInline preload=\{settled \? 'auto' : 'none'\}/);
   // Known from the first answer, so the hero never opens on another slide.
   assert.match(read('src/pages/Home.tsx'), /\?\.settings\?\.winterEvent \?\? settings\?\.winterEvent/);
+});
+
+test('the hero video: its first frame as a still is the first view, the file waits for the page (PageSpeed round)', () => {
+  const motion = read('src/components/home/HeroSlide.tsx');
+  // The still of exactly the file this screen draws.
+  assert.match(motion, /const poster = phone \? banner\.posterMobile : tablet \? banner\.posterTablet : banner\.poster;/);
+  assert.match(motion, /<SlideVideo src=\{image\} poster=\{poster\}/);
+  // No still: the file loads at once, as before. A still: nothing is fetched until the page has loaded and painted.
+  assert.match(motion, /const \[settled, setSettled\] = useState\(!poster\);/);
+  assert.match(motion, /afterCriticalPaint\(\(\) => setSettled\(true\)\)/);
+  assert.match(motion, /if \(!v \|\| !settled\) return;/);
+  // The still is an <img> under the video, sized by the server's copies and asked for first while on screen.
+  assert.match(motion, /<img src=\{poster\} srcSet=\{variantSrcSet\(poster\)\} sizes=\{HERO_STILL_SIZES\}[^>]*fetchPriority=\{active \? 'high' : 'low'\}/);
+  assert.ok(motion.indexOf('<img src={poster}') < motion.indexOf('<video ref={ref}'), 'the video comes after the still, so it covers it');
 });
 
 test('first load: an empty room of the carousel’s height, never another banner', () => {
@@ -83,4 +97,24 @@ test('the scroll ball is snow, grows all the way and stays in front of the cards
   const sizes = [...story.matchAll(/(r0|rLane) = isWide \? (\d+) : (\d+);/g)];
   const [wide, phone] = [2, 3].map((k) => sizes.map((m) => Number(m[k])));
   assert.ok(wide[0] < wide[1] && wide[1] < 92 && phone[0] < phone[1] && phone[1] < 70, 'start < end of the lane < rest');
+});
+
+test('the admin: each MP4 cut gets a still field and a «first frame» button, in all three languages (PageSpeed round)', () => {
+  const admin = read('src/components/AdminHomeSettings.tsx');
+  // One still per cut, and only where that cut is a video.
+  assert.match(admin, /\[\['image', 'poster'\], \['imageTablet', 'posterTablet'\], \['imageMobile', 'posterMobile'\]\] as const\)\.map\(\(\[video, field\]\) =>\s*\/\\\.mp4\$\/i\.test\(b\[video\] \?\? ''\)/);
+  // The frame is drawn from the file itself and stored as an ordinary public picture (so it gets ?w= copies).
+  const grab = admin.slice(admin.indexOf('async function firstFrameOf'), admin.indexOf('function FirstFrameButton'));
+  assert.match(grab, /drawImage\(video, 0, 0\)/);
+  assert.match(grab, /canvas\.toBlob\(resolve, 'image\/webp', 0\.85\)/);
+  assert.match(admin, /uploadFile\(await firstFrameOf\(video\), 'product'\)/);
+  // ar / en / ckb, and the Sorani is not the Arabic.
+  for (const [ar, en, ckb] of [
+    ['من أول لقطة في الفيديو', 'From the video’s first frame', 'لە یەکەم وێنەی ڤیدیۆکە'],
+    ['تعذّر أخذ اللقطة', 'Could not take the frame', 'نەتوانرا وێنەکە وەربگیرێت'],
+    ['أول لقطة من فيديو الهاتف', 'First frame of the phone video', 'یەکەم وێنەی ڤیدیۆی مۆبایل'],
+  ]) {
+    assert.ok(admin.includes(`loc('${ar}', '${en}', '${ckb}')`), en);
+    assert.notEqual(ar, ckb);
+  }
 });

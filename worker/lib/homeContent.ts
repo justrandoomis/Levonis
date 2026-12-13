@@ -41,6 +41,17 @@ export interface HomeBanner {
    * so the art's own background reaches every edge. Empty = a blurred copy.
    */
   imageBackground?: string;
+  /**
+   * THE FIRST FRAME OF AN MP4, AS A STILL (PageSpeed round, 2026-12-13): `poster` for `image`,
+   * `posterTablet` for `imageTablet`, `posterMobile` for `imageMobile`. The storefront draws it the
+   * moment the slide is on screen and starts the animation once the page has loaded
+   * (src/components/home/HeroSlide.tsx), so the first view waits on ~20 KB instead of ~1.8 MB and the
+   * animation still begins on the very frame the still shows. Absent = the video loads at once, as
+   * before.
+   */
+  poster?: string;
+  posterTablet?: string;
+  posterMobile?: string;
   /** Shown only to visitors reading this language (a picture with words in it). Absent = every language. */
   lang?: 'ar' | 'en' | 'ckb';
   /** Shown only on this site theme (light and dark artwork of one slide). Absent = both. */
@@ -144,6 +155,9 @@ export function normalizeBanner(raw: unknown): HomeBanner | null {
   const imageMobile = safeImage(o.imageMobile);
   const imageTablet = safeImage(o.imageTablet);
   const imageBackground = safeImage(o.imageBackground);
+  const poster = safeImage(o.poster);
+  const posterTablet = safeImage(o.posterTablet);
+  const posterMobile = safeImage(o.posterMobile);
   const lang = o.lang === 'ar' || o.lang === 'en' || o.lang === 'ckb' ? o.lang : undefined;
   const theme = o.theme === 'light' || o.theme === 'dark' ? o.theme : undefined;
   const event = o.event === 'winter' ? o.event : undefined;
@@ -153,6 +167,9 @@ export function normalizeBanner(raw: unknown): HomeBanner | null {
     ...(imageMobile ? { imageMobile } : {}),
     ...(imageTablet ? { imageTablet } : {}),
     ...(imageBackground ? { imageBackground } : {}),
+    ...(poster ? { poster } : {}),
+    ...(posterTablet ? { posterTablet } : {}),
+    ...(posterMobile ? { posterMobile } : {}),
     ...(lang ? { lang } : {}),
     ...(theme ? { theme } : {}),
     ...(event ? { event } : {}),
