@@ -152,8 +152,12 @@ export function TierCards({
   );
 
   if (plans === null && !error) {
+    // KEYED, like the cards' root below (PageSpeed round 2026-12-13): both are a `div` at the same
+    // place, so without keys React kept the placeholder's nodes and turned them into the switch and
+    // the chosen card's text — the browser saw those nodes MOVE and grow (layout shift 0.31 on a
+    // phone, the page's whole CLS). Different keys mount the cards as new nodes, which shift nothing.
     return (
-      <div role="status" aria-busy="true" className="space-y-5">
+      <div key="tier-cards-loading" role="status" aria-busy="true" className="space-y-5">
         <span className="sr-only">{t('loadingPlans')}</span>
         <div className="h-11 w-full max-w-sm rounded-full bg-surface border border-border-subtle animate-pulse motion-reduce:animate-none" aria-hidden />
         <div className="flex gap-4 overflow-hidden md:grid md:grid-cols-3">
@@ -258,7 +262,7 @@ export function TierCards({
   const badge = badgeFor(standing[selected]);
 
   return (
-    <div className="space-y-5 md:space-y-7">
+    <div key="tier-cards" className="space-y-5 md:space-y-7">
       {/* ------------------------------------------------ the switch */}
       <div
         role="radiogroup"
