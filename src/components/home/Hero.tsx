@@ -119,6 +119,9 @@ export default function Hero({ banners, loading }: { banners: HomeBanner[]; load
               active={i === index}
               load={i === index || seen.includes(banner.id) || (ready && i === (index + 1) % count)}
               onReady={setSeen}
+              // The link's name when the owner wrote no words for the slide (its words are in the art):
+              // without one a screen reader announces a nameless link (Lighthouse link-name).
+              label={loc(`إعلان ${i + 1} من ${count}`, `Banner ${i + 1} of ${count}`, `ڕیکلامی ${i + 1} لە ${count}`)}
             />
           ))}
         </Suspense>
@@ -135,7 +138,9 @@ export default function Hero({ banners, loading }: { banners: HomeBanner[]; load
             {dir === 'rtl' ? <ChevronRight className="w-5 h-5" /> : <ChevronLeft className="w-5 h-5" />}
           </button>
 
-          <div className="flex items-center gap-1.5 bg-black/60 px-3 py-2 rounded-full min-h-[44px]">
+          <div className="flex items-center bg-black/60 px-3 py-2 rounded-full min-h-[44px]">
+            {/* Each dot is a 24×24 button with the 8 px dot drawn inside it: the hit area a finger needs
+                (WCAG 2.5.8, Lighthouse target-size) — at the old 8 px a tap between two dots hit neither. */}
             {banners.map((b, i) => (
               <button
                 key={b.id}
@@ -144,15 +149,20 @@ export default function Hero({ banners, loading }: { banners: HomeBanner[]; load
                 aria-label={`${i + 1} / ${count}`}
                 aria-current={i === index}
                 data-hero-dot={i}
-                className={`rounded-full transition-all ${
-                  i === index ? 'w-6 h-2 bg-white' : 'w-2 h-2 bg-white/40 hover:bg-white/70'
-                }`}
-              />
+                className="group grid size-6 place-items-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              >
+                <span
+                  aria-hidden="true"
+                  className={`rounded-full transition-all ${
+                    i === index ? 'w-6 h-2 bg-white' : 'w-2 h-2 bg-white/40 group-hover:bg-white/70'
+                  }`}
+                />
+              </button>
             ))}
             <button
               type="button"
               onClick={() => setPlaying((p) => !p)}
-              aria-label={playing ? 'Pause' : 'Play'}
+              aria-label={playing ? loc('إيقاف مؤقت', 'Pause', 'ڕاگرتن') : loc('تشغيل', 'Play', 'لێدان')}
               className="ms-1.5 w-7 h-7 rounded-full bg-white/15 text-white flex items-center justify-center hover:bg-white/30 transition-colors"
             >
               {playing ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}

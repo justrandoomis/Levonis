@@ -109,6 +109,7 @@ export default function HeroSlide({
   active,
   load,
   onReady,
+  label,
 }: {
   banner: HomeBanner;
   lang: string;
@@ -118,6 +119,8 @@ export default function HeroSlide({
   load: boolean;
   /** Its animation has arrived (or failed): the ids that have, in one string. */
   onReady: React.Dispatch<React.SetStateAction<string>>;
+  /** The link's name when the slide carries no words of its own («إعلان 1 من 3»). */
+  label?: string;
 }) {
   const title = pickText(banner.title, lang);
   const subtitle = pickText(banner.subtitle, lang);
@@ -183,11 +186,14 @@ export default function HeroSlide({
   // An inactive slide is off-screen; keeping its link out of the tab order
   // stops a keyboard user from tabbing into something they cannot see.
   const inert = active ? undefined : -1;
+  // A slide with words is named by them; a slide whose words are in its art has nothing a screen reader can
+  // read, so it is named by its place in the carousel (Lighthouse link-name; the art's own text is not data).
+  const name = hasText || cta ? undefined : label;
 
   const className = `relative w-full h-full flex-shrink-0 overflow-hidden ${banner.event ? '' : 'bg-olive-dark'}`;
   if (banner.link && banner.link.startsWith('/')) {
     return (
-      <Link to={banner.link} data-hero-slide className={className} tabIndex={inert} aria-hidden={!active}>
+      <Link to={banner.link} data-hero-slide className={className} tabIndex={inert} aria-hidden={!active} aria-label={name}>
         {body}
       </Link>
     );
@@ -202,6 +208,7 @@ export default function HeroSlide({
         className={className}
         tabIndex={inert}
         aria-hidden={!active}
+        aria-label={name}
       >
         {body}
       </a>
