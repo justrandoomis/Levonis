@@ -19,9 +19,12 @@ import { employmentInstalled, nextEmploymentDay, staffCanAccrue, type Employment
 import { inactiveAtSql } from './financeEmploymentIntervals';
 import { settledCostSql, settlementInstalled } from './staffSettledSql';
 import { SURPLUS_PREFIX, SURPLUS_ROWS_SQL, surplusInstalled } from './investorSurplus';
-import { earningStatus, firstPolicyDay, holdPolicies, holdScope, orderReleaseFacts, releaseOf, withdrawalWallet, type EarningStatus, type PendingReason, type ReleaseWait, type Wallet } from './earningWallets';
+import { earningStatus, firstPolicyDay, holdPolicies, holdScope, orderReleaseFacts, releaseOf, withdrawalWallet, type EarningStatus, type PendingReason, type ReleaseWait, type Wallet, type HoldPolicy } from './earningWallets';
+import { tableInstalled } from './installedOnce';
 /** The kinds a withdrawal reserved, comma-separated — how a legacy (wallet-less) request reads its wallet. `w` is the withdrawal. */
 export const WITHDRAWAL_KINDS_SQL = `(SELECT group_concat(DISTINCT wk.source_kind) FROM finance_withdrawal_allocations wk WHERE wk.withdrawal_id=w.id)`;
+/** Is finance_investor_earnings there? Remembered once true (installedOnce.ts, DECISIONS row 397). */
+const investorEarningsInstalled = (db: D1Database) => tableInstalled(db, 'finance_investor_earnings');
 const walletColumn = new WeakMap<object, true>();
 /** Is migration 0249's `finance_withdrawals.wallet` there? Remembered once true. */
 export async function withdrawalWalletInstalled(db: D1Database): Promise<boolean> {
@@ -102,9 +105,10 @@ const fenceSurplusSql = `SELECT s.id,s.kind,s.amount_iqd AS amount,0 AS cover,${
 
 /** Only the participant's payable amounts. No customer, margin, cost base or other people's accounts. */
 export async function participantSources(db: D1Database, userId: string, scope: 'account' | 'staff' = 'account', opts: { today?: string } = {}): Promise<ParticipantSource[]> {
-  const installed = await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='finance_investor_earnings'").first();
-  const settled = await settlementInstalled(db);
-  const staff = await db.prepare(`SELECT c.id,'staff' AS kind,c.rule_name AS title,c.order_id,c.cost_day AS day,
+  // The probes are one wave, and the person's three source lists (with the hold policies) the next: they only read and
+  // need none of each other's answers (DECISIONS row 397). The lists are joined in the same order as before.
+  const [installed, settled, surplus] = await Promise.all([investorEarningsInstalled(db), settlementInstalled(db), scope === 'account' ? surplusInstalled(db) : Promise.resolve(false)]);
+  const [staff, investor, surplusSources, policies] = await Promise.all([db.prepare(`SELECT c.id,'staff' AS kind,c.rule_name AS title,c.order_id,c.cost_day AS day,
     COALESCE(${effectiveStaffCostSql()},0) AS amount_iqd,COALESCE(${effectiveStaffCostSql()},0) AS accrued_iqd,
     ${pendingPaymentCoverSql()} AS pending_payment_cover_iqd,${staffPaidSql()} AS paid_iqd,${heldSourceSql("'staff'", 'c.id')} AS held_iqd,c.state,c.staff_id,(NOT ${settledCostSql('c.id',settled)} AND EXISTS(SELECT 1 FROM finance_wage_targets wt WHERE wt.cost_id=c.id AND wt.amount_iqd IS NULL)) AS pending_cost,${staffReconciliationBlockedSql('c.order_id','c.id',!!installed,settled)} AS blocked,
     CASE WHEN c.state IN ('due','approved') THEN 1 ELSE 0 END AS eligible,
@@ -115,20 +119,17 @@ export async function participantSources(db: D1Database, userId: string, scope: 
     (SELECT COUNT(*) FROM finance_cost_adjustments ca WHERE ca.cost_id=c.id AND (ca.kind='manual' OR ca.recalculation_key LIKE 'audit:%')) AS adjusted,
     ${settledCostSql('c.id',settled)} AS settled
     FROM finance_order_costs c JOIN finance_staff s ON s.id=c.staff_id WHERE ${scope==='staff'?'s.id':'s.user_id'}=? AND c.state<>'reversed'
-    ORDER BY c.cost_day,c.id`).bind(userId).all<ParticipantSource>();
-  let sources = staff.results ?? [];
-  if (installed && scope === 'account') {
-    const investor = await db.prepare(`SELECT e.id,e.kind,e.title,e.order_id,e.day,${investorAmountSql} AS amount_iqd,e.accrued_iqd,
+    ORDER BY c.cost_day,c.id`).bind(userId).all<ParticipantSource>(),
+    installed && scope === 'account' ? db.prepare(`SELECT e.id,e.kind,e.title,e.order_id,e.day,${investorAmountSql} AS amount_iqd,e.accrued_iqd,
       ${paidSourceSql('e.kind', 'e.id')} AS paid_iqd,${heldSourceSql('e.kind', 'e.id')} AS held_iqd,e.state,e.version,${investorBlockedSql} AS blocked,
       CASE WHEN e.state='available' THEN 1 ELSE 0 END AS eligible,e.contract_id
-      FROM finance_investor_earnings e WHERE e.user_id=? ORDER BY e.day,e.id`).bind(userId).all<ParticipantSource>();
-    sources = [...sources, ...(investor.results ?? [])];
-  }
-  if (scope === 'account' && await surplusInstalled(db)) {
-    const surplus = await db.prepare(participantSurplusSql).bind(userId).all<ParticipantSource>();
-    sources = [...sources, ...(surplus.results ?? [])];
-  }
-  await applyReleases(db, userId, sources, scope === 'account' && !!installed, opts.today ?? baghdadDay());
+      FROM finance_investor_earnings e WHERE e.user_id=? ORDER BY e.day,e.id`).bind(userId).all<ParticipantSource>() : null,
+    surplus ? db.prepare(participantSurplusSql).bind(userId).all<ParticipantSource>() : null,
+    holdPolicies(db)]);
+  let sources = staff.results ?? [];
+  if (investor) sources = [...sources, ...(investor.results ?? [])];
+  if (surplusSources) sources = [...sources, ...(surplusSources.results ?? [])];
+  await applyReleases(db, userId, sources, scope === 'account' && !!installed, opts.today ?? baghdadDay(), policies);
   return sources.map((s) => ({ ...s, eligible: !!s.eligible&&!s.blocked, available_iqd: s.eligible&&!s.blocked ? Math.max(0, s.amount_iqd-(s.release_pending_iqd??0)-s.paid_iqd-s.held_iqd) : 0 }));
 }
 /**
@@ -137,8 +138,8 @@ export async function participantSources(db: D1Database, userId: string, scope: 
  * sale still inside the hold waits too (investors already wait for the cash). A settled wage (row 306) is agreed and
  * never held. Only orders delivered on or after the first policy are read: older ones keep the old rule.
  */
-async function applyReleases(db: D1Database, userId: string, sources: ParticipantSource[], investors: boolean, today: string) {
-  const policies = await holdPolicies(db), first = firstPolicyDay(policies);
+async function applyReleases(db: D1Database, userId: string, sources: ParticipantSource[], investors: boolean, today: string, read?: HoldPolicy[]) {
+  const policies = read ?? await holdPolicies(db), first = firstPolicyDay(policies);
   if (!first) return;
   const staff = sources.filter((s) => s.kind === 'staff' && !s.settled && s.order_id && s.amount_iqd > 0);
   const parts = investors ? (await db.prepare(`SELECT r.contract_id,a.order_id,a.order_item_id,SUM(r.profit_iqd) AS profit
@@ -337,7 +338,7 @@ export function participantWithdrawableSources(entries: ParticipantSource[], adv
   }));
 }
 async function sourceSetFence(db: D1Database, userId: string, sources: ParticipantSource[],advanceSnapshot:string,scope: 'account' | 'staff' = 'account') {
-  const investorInstalled=await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='finance_investor_earnings'").first();
+  const investorInstalled=await investorEarningsInstalled(db);
   const includeInvestors=!!investorInstalled&&scope==='account';
   const includeSurplus=scope==='account'&&await surplusInstalled(db);
   const settled=await settlementInstalled(db);

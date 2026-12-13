@@ -3,6 +3,7 @@ import { canViewCost, canWriteCost, isOwner } from './adminScope';
 import { costRefusal } from './costAccess';
 import type { Env, SessionUser } from './types';
 import { newId } from './crypto';
+import { installedOnce } from './installedOnce';
 
 export type Capability =
   | 'purchase'
@@ -38,10 +39,11 @@ export const decimal = (value: unknown, label: string, min = 0) => {
     throw badRequest(`${label}: قيمة غير صحيحة`, 'BAD_NUMBER');
   return n;
 };
+/** Is the operations ERP (purchase_orders) installed? Remembered once true (installedOnce.ts, DECISIONS row 397). */
 export async function operationsInstalled(db: D1Database) {
-  return !!(await db
+  return installedOnce(db, 'operations', async () => !!(await db
     .prepare("SELECT 1 AS yes FROM sqlite_master WHERE type='table' AND name='purchase_orders'")
-    .first());
+    .first()));
 }
 export async function requireCapability(
   env: Env,

@@ -22,6 +22,7 @@ import { continueStaffReconciliation } from '../lib/financeStaffAccrual';
 import { peopleFinance } from '../lib/personFinance';
 import { latestSettlements, planStaffSettlement, settleStaffWages, settlementInvestors } from '../lib/staffSettlement';
 import { settledCostSql, settlementInstalled } from '../lib/staffSettledSql';
+import { ReadWave } from '../lib/readWave';
 
 export const adminFinancePeopleRoutes = new Hono<AppContext>();
 adminFinancePeopleRoutes.use('*',requireAdmin);
@@ -65,34 +66,41 @@ adminFinancePeopleRoutes.get('/accounts',async(c)=>{
 adminFinancePeopleRoutes.get('/staff',async(c)=>{
   await requireCapability(c.env,c.get('user')!,'rules');
   const db=c.env.DB;
-  const [staff,catalogs,rules,jobs]=await Promise.all([
-    db.prepare('SELECT s.*,u.name AS account_name,u.email AS account_email,u.role AS account_role FROM finance_staff s LEFT JOIN users u ON u.id=s.user_id ORDER BY s.active DESC,s.name').all(),
-    db.prepare('SELECT id,parent_id,name_ar,name_en FROM catalogs WHERE active=1 ORDER BY sort').all(),
-    db.prepare('SELECT r.*,s.name AS staff_name FROM finance_cost_rules r LEFT JOIN finance_staff s ON s.id=r.staff_id ORDER BY r.active DESC,r.name').all<ScopedCostRule&Record<string,unknown>>(),
-    db.prepare('SELECT * FROM finance_staff_reconciliations').all<import('../lib/financeEmployment').StaffReconciliation>()]);
-  const reportRange=financeRange(c.req.query()),periods=await staffPeriodReport(db,reportRange);
-  const cutoffRows=(await db.prepare(`SELECT c.staff_id,COUNT(DISTINCT c.order_id) AS orders,MIN(date(o.delivered_at,'+3 hours')) AS first_day
+  // The page's four lists: one batch, one round trip (DECISIONS row 397).
+  const wave=new ReadWave(db);
+  const lists=[
+    wave.all(db.prepare('SELECT s.*,u.name AS account_name,u.email AS account_email,u.role AS account_role FROM finance_staff s LEFT JOIN users u ON u.id=s.user_id ORDER BY s.active DESC,s.name')),
+    wave.all(db.prepare('SELECT id,parent_id,name_ar,name_en FROM catalogs WHERE active=1 ORDER BY sort')),
+    wave.all<ScopedCostRule&Record<string,unknown>>(db.prepare('SELECT r.*,s.name AS staff_name FROM finance_cost_rules r LEFT JOIN finance_staff s ON s.id=r.staff_id ORDER BY r.active DESC,r.name')),
+    wave.all<import('../lib/financeEmployment').StaffReconciliation>(db.prepare('SELECT * FROM finance_staff_reconciliations'))] as const;
+  wave.send();
+  const [staff,catalogs,rules,jobs]=await Promise.all(lists);
+  // The period, the cut-off earnings and the wage histories are independent reads beside each other, and every
+  // employee's balance is read side by side (DECISIONS row 397); the answer is put together in the same order as before.
+  const reportRange=financeRange(c.req.query());
+  const [periods,cutoffRows,histories]=await Promise.all([staffPeriodReport(db,reportRange),db.prepare(`SELECT c.staff_id,COUNT(DISTINCT c.order_id) AS orders,MIN(date(o.delivered_at,'+3 hours')) AS first_day
     FROM finance_order_costs c JOIN finance_staff s ON s.id=c.staff_id JOIN orders o ON o.id=c.order_id
     WHERE c.state<>'reversed' AND c.amount_iqd>0 AND s.start_work_date IS NOT NULL AND date(o.delivered_at,'+3 hours')<=s.start_work_date
       AND c.amount_iqd+COALESCE((SELECT SUM(a.delta_iqd) FROM finance_cost_adjustments a WHERE a.cost_id=c.id),0)=0
-    GROUP BY c.staff_id`).all<{staff_id:string;orders:number;first_day:string}>()).results??[];
+    GROUP BY c.staff_id`).all<{staff_id:string;orders:number;first_day:string}>().then(r=>r.results??[]),wageVersions(db)]);
   const cutoffByStaff=new Map(cutoffRows.map(row=>[row.staff_id,{orders:row.orders,first_day:row.first_day}]));
-  const histories=await wageVersions(db);
   const currentRules=new Map<string,import('../lib/financeWageTimeline').EffectiveWageRule>();
   const balances=new Map<string,ReturnType<typeof participantSummary>>();
-  for(const employee of staff.results??[]){
-    const person=employee as unknown as import('../lib/financeEmployment').EmploymentStaff;
-    for(const rule of effectiveWageRules(histories.filter(v=>v.staff_id===person.id),person,baghdadDay()))currentRules.set(rule.id,rule);
-    const [sources,advance]=await Promise.all([participantSources(db,person.id,'staff'),participantAdvanceState(db,person.id,'staff')]);
-    const balance=participantSummary(sources,advance.balance);
-    balance.reconciliation_pending ||= (jobs.results??[]).some(job=>job.staff_id===person.id&&job.state!=='complete');
-    balances.set(person.id,balance);
-  }
+  const employees=(staff.results??[]).map(employee=>employee as unknown as import('../lib/financeEmployment').EmploymentStaff);
+  for(const person of employees)for(const rule of effectiveWageRules(histories.filter(v=>v.staff_id===person.id),person,baghdadDay()))currentRules.set(rule.id,rule);
   const rr=(rules.results??[]).map(r=>{const current=currentRules.get(String(r.id));return current?{...r,...current,version:r.version}:r;}).map((r)=>({...r,scope:readRuleScope(r)??{catalog_ids:r.target_type==='catalog'?[r.target_id]:[],product_ids:r.target_type==='product'?[r.target_id]:[],excluded_product_ids:[]}}));
   const ids=[...new Set(rr.flatMap((r)=>[...r.scope.product_ids,...r.scope.excluded_product_ids]))];
-  const products=ids.length?await db.prepare('SELECT id,name,name_ar,name_en,sku FROM products WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(ids)).all():{results:[]};
-  // The latest wage settlement of every employee, linked or not, live or removed (the «تسوية الأجور» dialog's lower bound).
-  const settled=await latestSettlements(db,(staff.results??[]).map(s=>String(s.id)));
+  const [products,settled,balanceRows]=await Promise.all([
+    ids.length?db.prepare('SELECT id,name,name_ar,name_en,sku FROM products WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(ids)).all():Promise.resolve({results:[] as Record<string,unknown>[]}),
+    // The latest wage settlement of every employee, linked or not, live or removed (the «تسوية الأجور» dialog's lower bound).
+    latestSettlements(db,(staff.results??[]).map(s=>String(s.id))),
+    Promise.all(employees.map(async person=>{
+      const [sources,advance]=await Promise.all([participantSources(db,person.id,'staff'),participantAdvanceState(db,person.id,'staff')]);
+      const balance=participantSummary(sources,advance.balance);
+      balance.reconciliation_pending ||= (jobs.results??[]).some(job=>job.staff_id===person.id&&job.state!=='complete');
+      return [person.id,balance] as const;
+    }))]);
+  for(const [id,balance] of balanceRows)balances.set(id,balance);
   return c.json({success:true,can_manage_staff:isOwner(c.env,c.get('user')!),staff:(staff.results??[]).map(s=>({...s,active:Number(staffActiveAt(s as unknown as import('../lib/financeEmployment').EmploymentStaff)),cutoff_earnings:cutoffByStaff.get(String(s.id))??null,balance:balances.get(String(s.id))??null,period:periods.get(String(s.id))??{earned_iqd:0,paid_iqd:0,adjustments_iqd:0,pending_costs:0},settlement:settled.get(String(s.id))??null})),catalogs:catalogs.results??[],rules:rr,scope_products:products.results??[],reconciliations:(jobs.results??[]).map(publicReconciliation)});
 });
 adminFinancePeopleRoutes.post('/staff',async(c)=>{

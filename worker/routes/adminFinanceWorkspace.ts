@@ -12,8 +12,8 @@ import { auditStatements } from '../lib/audit';
 import { baghdadDay, dateValue, decimal, fence, periodOpen, requireCapability, whole } from '../lib/operations';
 import { serverMessage } from '@levonis/contracts/costRefusals';
 import { planExpenseAccounting } from '../lib/expenseAccounting';
-import { addOwnerPromotions, getOrderProfitBase, getOrderProfitBases, monthlyPromotionShares, profitFields, reverseLikeAReturn, saleReversalOf, spread, workspaceInstalled, type OrderProfitBase, type ProfitField, type ProfitLine } from '../lib/orderProfit';
-import { investorFinanceInstalled, investorOrderSplit, investorProjectionStaleSql } from '../lib/investorFinance';
+import { addOwnerPromotions, applyOwnerPromotions, getOrderProfitBase, getOrderProfitBases, monthlyPromotionShares, ownerPromotionMonths, PromotionMemo, profitFields, reverseLikeAReturn, saleReversalOf, spread, workspaceInstalled, type OrderProfitBase, type ProfitField, type ProfitLine } from '../lib/orderProfit';
+import { investorFinanceInstalled, investorOrderSplit, ordersInvestorResultsSql } from '../lib/investorFinance';
 import { isPreorder, keptQty, missingCostCheck, reconcileWorkspace, writeAdjustment } from '../lib/financeOrderAdjustment';
 import { savedCostCandidate, savedUnitCosts } from '../lib/financeSavedCosts';
 import { enrichOrderProfitReview } from '../lib/orderProfitReview';
@@ -32,6 +32,7 @@ import { CLOSED_MONTHS_SQL, EXPENSE_ROW_LIMIT, EXPENSE_ROWS_SQL, isGeneralKind, 
 import { printerBreakdown, serviceClaimsSummary, serviceIncomeDays } from '../lib/printerFinance';
 import { PRINTER_PART_FROM_DAY, printerPartRuleApplies } from '../lib/printerPart';
 import { isSchemaMissing } from '../lib/membershipBenefits';
+import { ReadWave } from '../lib/readWave';
 
 type Row=Record<string,unknown>;
 const n=(v:unknown)=>Number(v??0),s=(v:unknown)=>String(v??'');
@@ -362,21 +363,32 @@ function applyReportAdjustments(bases:OrderProfitBase[],adjustments:Map<string,R
   }
   return bases;
 }
-async function addInvestors(db:D1Database,bases:OrderProfitBase[],live=false){
-  await addOwnerPromotions(db,bases);
-  if(!await investorFinanceInstalled(db)){for(const b of bases){b.totals.investor_iqd=0;for(const l of b.lines)l.investor_iqd=0;}return bases;}
+async function addInvestors(db:D1Database,bases:OrderProfitBase[],live=false,memo:PromotionMemo=new PromotionMemo(db)){
+  const installed=await investorFinanceInstalled(db);
+  if(!installed||live){await addOwnerPromotions(db,bases,memo);}
+  if(!installed){for(const b of bases){b.totals.investor_iqd=0;for(const l of b.lines)l.investor_iqd=0;}return bases;}
   if(live){for(const b of bases){const split=await investorOrderSplit(db,b.order_id);
     for(const l of b.lines){const a=split.allocations.filter((a)=>l.allocations.some((v)=>v.id===a.allocation_id));l.investor_iqd=b.order.status==='delivered'?a.reduce((v,a)=>v+a.profit_iqd-a.loss_iqd,0):0;
       l.owner_net_iqd=l.profit_basis_iqd===null||split.pending?null:l.profit_basis_iqd-n(l.promotion_iqd)-n(l.investor_iqd);}
     b.totals.investor_iqd=split.investor_profit_iqd-n(split.investor_loss_iqd);b.totals.owner_net_iqd=b.totals.profit_basis_iqd===null||split.owner_profit_iqd===null?null:split.owner_profit_iqd-n(b.totals.promotion_iqd);
     if(split.pending)b.warnings.push('investor:pending');}return bases;}
   const ids=JSON.stringify(bases.map((b)=>b.order_id));
-  const [rows,funded,errors]=await Promise.all([
-    db.prepare(`SELECT a.order_id,a.order_item_id,r.profit_iqd,r.loss_iqd,r.pending,r.snapshot,${investorProjectionStaleSql('r.contract_id')} projection_stale FROM investor_allocation_results r JOIN order_item_inventory_allocations a ON a.id=r.allocation_id WHERE a.order_id IN (SELECT value FROM json_each(?))`).bind(ids).all<Row>(),
+  // The month promotions and the investor reads need none of each other's answers: one wave (the three investor reads
+  // one batch), then the promotions are applied first, as before (DECISIONS row 397).
+  const wave=new ReadWave(db);
+  const reads=[
+    memo.load(ownerPromotionMonths(bases)),
+    // An agreement's staleness is ONE answer for the whole agreement: evaluated once per agreement these orders touch,
+    // not once per result row — the same expression, the same flags (G4; DECISIONS row 397). The per-sale display of a
+    // stale agreement is unchanged here (F10).
+    wave.all<Row>(db.prepare(ordersInvestorResultsSql).bind(ids)),
     // Funded = an ACTIVE agreement, as investorOrderSplit projects it: a voided one never gets a projection,
     // so counting it here held the sale's net as unknown for ever (audit V1, DECISIONS row 313).
-    db.prepare("SELECT DISTINCT a.order_id,a.order_item_id FROM order_item_inventory_allocations a JOIN inventory_lots l ON l.id=a.lot_id JOIN investment_contracts c ON c.incoming_id=l.incoming_id AND c.state='active' WHERE a.order_id IN (SELECT value FROM json_each(?)) AND a.released_at IS NULL").bind(ids).all<Row>(),
-    db.prepare('SELECT order_id FROM finance_posting_errors WHERE order_id IN (SELECT value FROM json_each(?))').bind(ids).all<Row>()]);
+    wave.all<Row>(db.prepare("SELECT DISTINCT a.order_id,a.order_item_id FROM order_item_inventory_allocations a JOIN inventory_lots l ON l.id=a.lot_id JOIN investment_contracts c ON c.incoming_id=l.incoming_id AND c.state='active' WHERE a.order_id IN (SELECT value FROM json_each(?)) AND a.released_at IS NULL").bind(ids)),
+    wave.all<Row>(db.prepare('SELECT order_id FROM finance_posting_errors WHERE order_id IN (SELECT value FROM json_each(?))').bind(ids))] as const;
+  wave.send();
+  const [months,rows,funded,errors]=await Promise.all(reads);
+  applyOwnerPromotions(bases,months);
   for(const b of bases){let pending=false;
     for(const l of b.lines){const rr=(rows.results??[]).filter((r)=>r.order_id===b.order_id&&r.order_item_id===l.id),isFunded=(funded.results??[]).some((r)=>r.order_id===b.order_id&&r.order_item_id===l.id);
       const stale=isFunded&&(rr.length===0||rr.some((r)=>n(r.pending)>0||n(r.projection_stale)>0||n(JSON.parse(s(r.snapshot)).version)!==b.version)||(errors.results??[]).some((r)=>r.order_id===b.order_id)||!isConfirmedOrderCost(l.cost_confidence)||l.profit_basis_iqd===null);
@@ -534,7 +546,7 @@ async function summaryInUsd(db:D1Database,bases:OrderProfitBase[],r:{from:string
     chart:{...chartCents(totals,general,unallocated,truncated),daily,expense_composition:expenseCompositionCents(totals,general,unallocated,pendingCosts,truncated)},
     totals};
 }
-async function selectOrders(db:D1Database,r:{from:string;to:string},opts:{q?:string;offset?:number;summary?:boolean;kind?:string}={}){
+async function selectOrders(db:D1Database,r:{from:string;to:string},opts:{q?:string;offset?:number;summary?:boolean;kind?:string;promotions?:PromotionMemo}={}){
   const q=opts.q??'',kind=opts.kind??'';
   // Profit lists, counts, summaries and exports share realised deliveries.
   // A stage label, prepayment or stale delivery timestamp cannot make an
@@ -542,15 +554,22 @@ async function selectOrders(db:D1Database,r:{from:string;to:string},opts:{q?:str
   // `kind` narrows the list to what made the order (0174 order_kind, D15).
   const condition="o.seller_type='levonis' AND o.status='delivered' AND date(o.delivered_at,'+3 hours') BETWEEN ? AND ? AND (?='' OR instr(lower(o.id||' '||COALESCE(u.name,'')),lower(?))>0) AND (?='' OR COALESCE(o.order_kind,'normal')=?)";
   const args=[r.from,r.to,q,q,kind,kind];
-  const [rows,total]=await Promise.all([
-    db.prepare(`SELECT o.id FROM orders o LEFT JOIN users u ON u.id=o.user_id WHERE ${condition} ORDER BY o.delivered_at DESC,o.id ${opts.summary?'':'LIMIT 100 OFFSET ?'}`).bind(...args,...(opts.summary?[]:[opts.offset??0])).all<{id:string}>(),
-    db.prepare(`SELECT COUNT(*) total FROM orders o LEFT JOIN users u ON u.id=o.user_id WHERE ${condition}`).bind(...args).first<{total:number}>()]);
+  // The ids and the count: one batch, one round trip (DECISIONS row 397).
+  const wave=new ReadWave(db);
+  const listed=[
+    wave.all<{id:string}>(db.prepare(`SELECT o.id FROM orders o LEFT JOIN users u ON u.id=o.user_id WHERE ${condition} ORDER BY o.delivered_at DESC,o.id ${opts.summary?'':'LIMIT 100 OFFSET ?'}`).bind(...args,...(opts.summary?[]:[opts.offset??0]))),
+    wave.first<{total:number}>(db.prepare(`SELECT COUNT(*) total FROM orders o LEFT JOIN users u ON u.id=o.user_id WHERE ${condition}`).bind(...args))] as const;
+  wave.send();
+  const [rows,total]=await Promise.all(listed);
   const orderIds=(rows.results??[]).map((r)=>r.id);
-  const rawBases:OrderProfitBase[]=[];
-  for(let i=0;i<orderIds.length;i+=250)rawBases.push(...await getOrderProfitBases(db,orderIds.slice(i,i+250)));
+  // The chunks are independent reads: side by side, joined in order (DECISIONS row 397).
+  const chunks:string[][]=[];for(let i=0;i<orderIds.length;i+=250)chunks.push(orderIds.slice(i,i+250));
+  const rawBases:OrderProfitBase[]=(await Promise.all(chunks.map((ids)=>getOrderProfitBases(db,ids)))).flat();
   const byId=new Map(rawBases.map((b)=>[b.order_id,b]));
   const bases=orderIds.map((id)=>byId.get(id)!).filter(Boolean);
-  await addInvestors(db,bases);applyReportAdjustments(bases,await reportAdjustments(db,bases.map((b)=>b.order_id)));
+  // The report's own deductions are read beside the investors' figures and applied after them, as before.
+  const [,adjustments]=await Promise.all([addInvestors(db,bases,false,opts.promotions),reportAdjustments(db,bases.map((b)=>b.order_id))]);
+  applyReportAdjustments(bases,adjustments);
   if(!opts.summary)await enrichOrderCostProjections(db,bases);return {bases,total:total?.total??0,truncated:false};
 }
 adminFinanceWorkspaceRoutes.get('/participant-report',async c=>{const r=range(c.req.query('from'),c.req.query('to'));return c.json({success:true,...await participantReport(c.env.DB,r)});});
@@ -560,31 +579,44 @@ adminFinanceWorkspaceRoutes.get('/participant-report',async c=>{const r=range(c.
  * the orders and their state, the products and sections, the days, «known» and «waiting», the overheads.
  */
 async function periodFigures(db:D1Database,r:{from:string;to:string}){
-  const {bases,truncated}=await selectOrders(db,r,{summary:true});
-  await fileUnderOffer(db,bases);
+  // The period's promotions are read beside the orders (DECISIONS row 397): the orders' promotion shares and the
+  // unallocated part below come from ONE memo, which knows from this read which months have an enabled promotion.
+  const promotionsRead=db.prepare("SELECT *,CASE WHEN currency='IQD' THEN amount_minor ELSE amount_minor/100.0 END amount FROM finance_monthly_promotions WHERE month BETWEEN ? AND ? ORDER BY month,id").bind(r.from.slice(0,7),r.to.slice(0,7)).all<Row>();
+  promotionsRead.catch(()=>undefined);// awaited below; never an unhandled rejection if the orders fail first
+  const memo=new PromotionMemo(db,{from:r.from.slice(0,7),to:r.to.slice(0,7),enabled:promotionsRead.then((p)=>new Set((p.results??[]).filter((x)=>n(x.enabled)===1).map((x)=>s(x.month))))});
+  const {bases,truncated}=await selectOrders(db,r,{summary:true,promotions:memo});
   // An expense linked to an order is that order's cost while the order can still be
   // delivered (it waits for it, and is counted on its delivery). Once the order ended
   // without a delivery — cancelled, returned, refunded — it is a cost of the shop like
   // rent, on its own day; before 2026-11-11 it vanished from every figure (DECISIONS row 313).
   // Since redesign step 5 (DECISIONS row 317) where each expense counts is one fragment (financeExpenseKinds.ts) that
   // GET /expenses reads too: the general expenses by day and the costs still waiting for their orders come from it.
-  const [spent,failures,promotions,postingErrors]=await Promise.all([
+  //
+  // Everything below reads independently of everything else in its wave (DECISIONS row 397): the spools' offers
+  // (fileUnderOffer, which only renames sections), the expenses, the errors, the claims (by line id and cost, which
+  // the offers do not touch) and the unallocated promotion months, then the co-pay days beside the section names.
+  const promotions=await promotionsRead;
+  const unallocatedMonths=[...new Set((promotions.results??[]).map((p)=>s(p.month)))].filter((month)=>`${month}-01`>=r.from&&`${month}-01`<=r.to);
+  const [,spent,failures,postingErrors,serviceClaims,monthShares]=await Promise.all([
+    fileUnderOffer(db,bases),
     periodExpenses(db,r),
     db.prepare('SELECT event_key id,order_id,message,last_attempt_at FROM finance_posting_errors WHERE order_id IN (SELECT value FROM json_each(?)) ORDER BY last_attempt_at DESC LIMIT 100').bind(JSON.stringify(bases.map((b)=>b.order_id))).all<Row>(),
-    db.prepare("SELECT *,CASE WHEN currency='IQD' THEN amount_minor ELSE amount_minor/100.0 END amount FROM finance_monthly_promotions WHERE month BETWEEN ? AND ? ORDER BY month,id").bind(r.from.slice(0,7),r.to.slice(0,7)).all<Row>(),
-    postingErrorOrders(db,bases)]);
+    postingErrorOrders(db,bases),
+    // Printer services phase 3 (DECISIONS row 347): the claims' money. Their costs are already general expenses of their
+    // cost day (shown as a line, never subtracted twice); the Care co-pay collected is service income (owner ruling D2),
+    // added to the period's net. null / 0 on a database without 0236.
+    // Phase 8 (DECISIONS row 364): the draw prizes delivered in the period are priced from these same lines; the co-pays by day feed the days.
+    serviceClaimsSummary(db,r,{lines:bases.flatMap((b)=>b.lines.map((l)=>({id:l.id,cogs_iqd:l.cogs_iqd})))}),
+    memo.load(unallocatedMonths)]);
   const expenseDays:Row[]=spent.days,totals=sumRows(bases.map((b)=>b.totals));totals.orders_count=bases.length;totals.general_expenses_iqd=spent.general_iqd;
   // Costs entered in the period for orders still on their way: not in this period's net, and named so they are not lost.
   totals.general_waiting_iqd=spent.waiting_iqd;
   let unallocated=0;const unallocatedDays=new Map<string,number>();
-  for(const month of new Set((promotions.results??[]).map((p)=>s(p.month))))if(`${month}-01`>=r.from&&`${month}-01`<=r.to){const amount=(await monthlyPromotionShares(db,month)).unallocated_iqd;unallocated+=amount;unallocatedDays.set(`${month}-01`,amount);}
+  for(const month of unallocatedMonths){const amount=monthShares.get(month)!.unallocated_iqd;unallocated+=amount;unallocatedDays.set(`${month}-01`,amount);}
   totals.unallocated_promotion_iqd=unallocated;
-  // Printer services phase 3 (DECISIONS row 347): the claims' money. Their costs are already general expenses of their
-  // cost day (shown as a line, never subtracted twice); the Care co-pay collected is service income (owner ruling D2),
-  // added to the period's net. null / 0 on a database without 0236.
-  // Phase 8 (DECISIONS row 364): the draw prizes delivered in the period are priced from these same lines; the co-pays by day feed the days.
-  const serviceClaims=await serviceClaimsSummary(db,r,{lines:bases.flatMap((b)=>b.lines.map((l)=>({id:l.id,cogs_iqd:l.cogs_iqd})))});
-  const serviceDays=serviceClaims?.copay_iqd?await serviceIncomeDays(db,r):new Map<string,number>();
+  const lines=bases.flatMap((b)=>b.lines);
+  const [serviceDays,categories]=await Promise.all([serviceClaims?.copay_iqd?serviceIncomeDays(db,r):Promise.resolve(new Map<string,number>()),
+    withSectionNames(db,[...grouped(lines,'main',postingErrors),...grouped(lines,'sub',postingErrors)])]);
   const serviceIncome=serviceClaims?.copay_iqd??0;totals.service_income_iqd=serviceIncome;
   totals.owner_period_net_iqd=totals.owner_net_iqd===null||truncated?null:n(totals.owner_net_iqd)-n(totals.general_expenses_iqd)-unallocated+serviceIncome;
   // F4/F5 at the period level: «الصافي بعد خصومات التقرير» — the orders after their own
@@ -595,8 +627,6 @@ async function periodFigures(db:D1Database,r:{from:string;to:string}){
   const exceptions:Row[]=[...(failures.results??[]).map((e)=>({...e,type:'posting_failed'}))];
   for(const b of bases)for(const warning of b.warnings)exceptions.push({id:`${b.order_id}:${warning}`,order_id:b.order_id,type:warning.split(':')[0],message:warning.startsWith('cost:')?'تكلفة البضاعة تحتاج تثبيت FIFO أو تحققًا ماليًا خاصًا':warning==='investor:pending'?'توزيع المستثمر ينتظر التسوية':'يوجد بند مالي يحتاج مراجعة'});
   for(const b of bases)if(n(b.totals.pending_costs)>0)exceptions.push({id:`${b.order_id}:pending_cost`,order_id:b.order_id,type:'pending_cost',message:'الأجور أو المواد تنتظر تثبيت التكلفة'});
-  const lines=bases.flatMap((b)=>b.lines);
-  const categories=await withSectionNames(db,[...grouped(lines,'main',postingErrors),...grouped(lines,'sub',postingErrors)]);
   const answer={success:true,range:r,totals,...knownAndMissing(bases,n(totals.general_expenses_iqd),unallocated,truncated,postingErrors,serviceIncome),orders:bases.map((b)=>orderRow(b,postingErrors)),kinds:byKind(bases),products:grouped(lines,'product',postingErrors),categories,
     order_level:orderLevelOf(bases),chart_data:summaryCharts(bases,r,expenseDays,unallocatedDays,totals,truncated,serviceDays),exceptions:exceptions.slice(0,200),promotions:promotions.results??[],general_expenses_iqd:totals.general_expenses_iqd,truncated,allocation_basis:'sales_value',
     printer_breakdown:printerBreakdown(bases),service_claims:serviceClaims,service_income_iqd:serviceIncome,printer_part_from_day:PRINTER_PART_FROM_DAY};

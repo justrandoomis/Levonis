@@ -41,17 +41,20 @@
  */
 import { auditStatements } from './audit';
 import { notifyStatement } from './notifications';
+import { installedOnce } from './installedOnce';
 
 export const SURPLUS_PREFIX = 'invsurplus:';
 export const SURPLUS_TABLES = ['purchase_investor_agreements', 'purchase_investor_receipts'] as const;
 
-/** Both funding tables exist (migration 0168). Older databases have no surplus. */
+/** Both funding tables exist (migration 0168). Older databases have no surplus. Remembered once true (installedOnce.ts, DECISIONS row 397). */
 export async function surplusInstalled(db: D1Database): Promise<boolean> {
-  const row = await db
-    .prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name IN (?,?)")
-    .bind(...SURPLUS_TABLES)
-    .first<{ n: number }>();
-  return (row?.n ?? 0) === SURPLUS_TABLES.length;
+  return installedOnce(db, 'surplus', async () => {
+    const row = await db
+      .prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name IN (?,?)")
+      .bind(...SURPLUS_TABLES)
+      .first<{ n: number }>();
+    return (row?.n ?? 0) === SURPLUS_TABLES.length;
+  });
 }
 
 /**
