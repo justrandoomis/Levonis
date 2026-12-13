@@ -34,9 +34,20 @@ test('the hero: one animation downloads at a time, an event slide keeps its 8 s 
   assert.match(hero, /ready && !current\?\.event \? 5000 : 8000/);
   const motion = read('src/components/home/HeroSlide.tsx');
   assert.match(motion, /const winter = !!banner\.event && !banner\.imageBackground;/);
-  assert.match(motion, /<video ref=\{ref\} src=\{src\} muted loop playsInline/);
+  assert.match(motion, /<video ref=\{ref\} src=\{settled \? src : undefined\} poster=\{poster\} muted loop playsInline preload=\{settled \? 'auto' : 'none'\}/);
   // Known from the first answer, so the hero never opens on another slide.
   assert.match(read('src/pages/Home.tsx'), /\?\.settings\?\.winterEvent \?\? settings\?\.winterEvent/);
+});
+
+test('the hero video: its first frame as a still is the first view, the file waits for the page (PageSpeed round)', () => {
+  const motion = read('src/components/home/HeroSlide.tsx');
+  // The still of exactly the file this screen draws.
+  assert.match(motion, /const poster = phone \? banner\.posterMobile : tablet \? banner\.posterTablet : banner\.poster;/);
+  assert.match(motion, /<SlideVideo src=\{image\} poster=\{poster\}/);
+  // No still: the file loads at once, as before. A still: nothing is fetched until the page has loaded and painted.
+  assert.match(motion, /const \[settled, setSettled\] = useState\(!poster\);/);
+  assert.match(motion, /afterCriticalPaint\(\(\) => setSettled\(true\)\)/);
+  assert.match(motion, /if \(!v \|\| !settled\) return;/);
 });
 
 test('first load: an empty room of the carousel’s height, never another banner', () => {

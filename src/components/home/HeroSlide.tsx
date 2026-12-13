@@ -5,10 +5,11 @@
  * DECISIONS rows 361, 386): contained in the part of the hero below the site header, whose controls end at
  * 125 px at every width, over a ground that fills the rest, so no edge of the art is ever cut off.
  */
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { pickText, type HomeBanner } from '../../lib/api';
+import { afterCriticalPaint } from '../../lib/afterCriticalPaint';
 import SafeImage from '../ui/SafeImage';
 
 /**
@@ -24,12 +25,30 @@ const WINTER_ART = {
   l: { w: 2400, h: 500, up: 360, down: 160 },
 };
 
-/** An MP4 slide: 25 frames a second in half the bytes of an animated WebP. It starts over each time it comes on screen. */
-function SlideVideo({ src, active, className, onReady }: { src: string; active: boolean; className: string; onReady: () => void }) {
+/**
+ * An MP4 slide: 25 frames a second in half the bytes of an animated WebP. It starts over each time it comes on screen.
+ *
+ * WITH ITS FIRST FRAME AS A STILL (`poster`, PageSpeed round 2026-12-13), THE STILL IS THE FIRST VIEW AND THE
+ * ANIMATION WAITS FOR THE PAGE. The file was the page's largest paint: a ~1.8 MB download stood between the
+ * customer and the banner on a phone line (LCP 3.2 s on PageSpeed, the whole of it this request), and it shared the
+ * line with the page's own pictures. The still is ~20 KB of exactly the frame the animation opens on, so the slide
+ * is drawn as soon as it is on screen; the file is asked for once the page has loaded and painted
+ * (`afterCriticalPaint`), and plays from that same frame — nothing visibly changes but the wait. Until then it is
+ * `preload="none"` with no `src`, so the browser fetches nothing. No still: the file loads at once, as before.
+ */
+function SlideVideo({ src, poster, active, className, onReady }: {
+  src: string;
+  poster?: string;
+  active: boolean;
+  className: string;
+  onReady: () => void;
+}) {
   const ref = useRef<HTMLVideoElement>(null);
+  const [settled, setSettled] = useState(!poster);
+  useEffect(() => (settled ? undefined : afterCriticalPaint(() => setSettled(true))), [settled]);
   useEffect(() => {
     const v = ref.current;
-    if (!v) return;
+    if (!v || !settled) return;
     if (!active || matchMedia('(prefers-reduced-motion: reduce)').matches) {
       v.pause();
       return;
@@ -37,8 +56,11 @@ function SlideVideo({ src, active, className, onReady }: { src: string; active: 
     v.currentTime = 0;
     // Refused (a phone saving power): its first frame stays, which is the whole message.
     v.play().catch(() => {});
-  }, [active, src]);
-  return <video ref={ref} src={src} muted loop playsInline preload="auto" aria-hidden="true" className={className} onLoadedData={onReady} onError={onReady} />;
+  }, [active, src, settled]);
+  return (
+    <video ref={ref} src={settled ? src : undefined} poster={poster} muted loop playsInline preload={settled ? 'auto' : 'none'}
+      aria-hidden="true" className={className} onLoadedData={onReady} onError={onReady} />
+  );
 }
 
 function HeroMotion({ banner, title, active, onReady }: {
@@ -53,13 +75,15 @@ function HeroMotion({ banner, title, active, onReady }: {
   const phone = innerWidth < 640 && banner.imageMobile;
   const tablet = innerWidth < 1280 && banner.imageTablet;
   const image = phone || tablet || banner.image;
+  // The still of exactly that file (worker/lib/homeContent.ts): a phone cut's still for the phone cut, and so on.
+  const poster = phone ? banner.posterMobile : tablet ? banner.posterTablet : banner.poster;
   const winter = !!banner.event && !banner.imageBackground;
   const size = phone ? 's' : tablet ? 'm' : 'l';
   const { w, h, up, down } = WINTER_ART[size];
   const art = winter ? 'relative block size-full' : 'relative size-full object-contain pt-[132px] pb-12';
   const arrived = () => onReady((ids) => (ids.includes(banner.id) ? ids : `${ids} ${banner.id}`));
   const picture = /\.mp4$/i.test(image) ? (
-    <SlideVideo src={image} active={active} className={art} onReady={arrived} />
+    <SlideVideo src={image} poster={poster} active={active} className={art} onReady={arrived} />
   ) : (
     <img src={image} alt={title} className={art} onLoad={arrived} onError={arrived} />
   );

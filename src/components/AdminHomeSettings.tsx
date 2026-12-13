@@ -36,6 +36,10 @@ interface Banner {
   imageMobile?: string;
   imageTablet?: string;
   imageBackground?: string;
+  /** The first frame of `image` / `imageTablet` / `imageMobile` when that is an MP4 (worker/lib/homeContent.ts). */
+  poster?: string;
+  posterTablet?: string;
+  posterMobile?: string;
   lang?: 'ar' | 'en' | 'ckb';
   theme?: 'light' | 'dark';
   event?: 'winter';
@@ -136,6 +140,64 @@ async function isAnimation(file: File): Promise<boolean> {
   const tag = (o: number, s: string) => s.split('').every((ch, i) => b[o + i] === ch.charCodeAt(0));
   if (tag(0, 'GIF8')) return true;
   return tag(0, 'RIFF') && tag(8, 'WEBP') && tag(12, 'VP8X') && (b[20] & 0x02) !== 0;
+}
+
+/**
+ * THE FIRST FRAME OF AN MP4, AS A STILL FILE (PageSpeed round, 2026-12-13). The storefront shows a slide's
+ * still first and starts its animation once the page has loaded (src/components/home/HeroSlide.tsx), so
+ * the still must be exactly the frame the animation opens on: it is drawn here from the file itself, in
+ * the owner's browser, and stored like any other picture. The files are our own (`/files/…`), so the
+ * canvas is never tainted.
+ */
+async function firstFrameOf(url: string): Promise<File> {
+  const video = document.createElement('video');
+  video.muted = true;
+  video.preload = 'auto';
+  video.crossOrigin = 'anonymous';
+  video.src = url;
+  await new Promise<void>((resolve, reject) => {
+    video.onloadeddata = () => resolve();
+    video.onerror = () => reject(new Error('video'));
+  });
+  const canvas = document.createElement('canvas');
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  canvas.getContext('2d')?.drawImage(video, 0, 0);
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/webp', 0.85));
+  video.removeAttribute('src');
+  video.load();
+  if (!blob) throw new Error('encode');
+  return new File([blob], 'first-frame.webp', { type: 'image/webp' });
+}
+
+/** «From the video»: fills a poster field with the first frame of the slide's MP4. */
+function FirstFrameButton({ video, onChange }: { video: string; onChange: (url: string) => void }) {
+  const { loc } = useLanguage();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  return (
+    <span className="inline-flex items-center gap-2">
+      <button
+        type="button"
+        disabled={busy}
+        className="lv-button lv-button-secondary lv-button-sm"
+        onClick={async () => {
+          setBusy(true);
+          setFailed(false);
+          try {
+            onChange((await uploadFile(await firstFrameOf(video), 'product')).url);
+          } catch {
+            setFailed(true);
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        {busy ? loc('جارٍ التحضير…', 'Preparing…', 'ئامادە دەکرێت…') : loc('من أول لقطة في الفيديو', 'From the video’s first frame', 'لە یەکەم وێنەی ڤیدیۆکە')}
+      </button>
+      {failed && <span className="text-xs text-danger">{loc('تعذّر أخذ اللقطة', 'Could not take the frame', 'نەتوانرا وێنەکە وەربگیرێت')}</span>}
+    </span>
+  );
 }
 
 /** URL input + real upload option for an image field. */
@@ -1268,6 +1330,32 @@ function BannerSettings({ titleEn, titleAr, banners, onChange, onSave, saveState
                   />
                 </div>
               ))}
+              {/* THE FIRST FRAME OF EACH MP4, AS A STILL (PageSpeed round, 2026-12-13): shown first, so the page
+                  does not wait on the whole animation (src/components/home/HeroSlide.tsx). Only for a video. */}
+              {([['image', 'poster'], ['imageTablet', 'posterTablet'], ['imageMobile', 'posterMobile']] as const).map(([video, field]) =>
+                /\.mp4$/i.test(b[video] ?? '') ? (
+                  <div key={field}>
+                    <label className="block text-xs font-bold text-text-muted uppercase mb-1">
+                      {field === 'poster'
+                        ? loc('أول لقطة من فيديو الحاسوب (يسرّع فتح الصفحة)', 'First frame of the desktop video (makes the page open faster)', 'یەکەم وێنەی ڤیدیۆی کۆمپیوتەر (پەڕەکە خێراتر دەکاتەوە)')
+                        : field === 'posterTablet'
+                          ? loc('أول لقطة من فيديو التابلت', 'First frame of the tablet video', 'یەکەم وێنەی ڤیدیۆی تابلێت')
+                          : loc('أول لقطة من فيديو الهاتف', 'First frame of the phone video', 'یەکەم وێنەی ڤیدیۆی مۆبایل')}
+                    </label>
+                    <ImageField
+                      value={b[field] ?? ''}
+                      onChange={(url) => onChange(banners.map((x, xi) => (xi === i ? { ...x, [field]: url } : x)))}
+                      dir={dir}
+                    />
+                    <div className="mt-1">
+                      <FirstFrameButton
+                        video={b[video] ?? ''}
+                        onChange={(url) => onChange(banners.map((x, xi) => (xi === i ? { ...x, [field]: url } : x)))}
+                      />
+                    </div>
+                  </div>
+                ) : null
+              )}
               <div>
                 <label className="block text-xs font-bold text-text-muted uppercase mb-1">
                   {loc('لغة الشريحة', 'Slide language', 'زمانی سلاید')}

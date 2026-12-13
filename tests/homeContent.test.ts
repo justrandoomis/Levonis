@@ -277,6 +277,14 @@ test('a per-screen banner keeps its background still, and drops a script URL the
   assert.equal('imageBackground' in (normalizeBanner({ image: '/l.webp', imageBackground: 'javascript:x' }) ?? {}), false);
 });
 
+test('an MP4 slide keeps the still of each cut’s first frame, and drops a script URL there too', () => {
+  const b = normalizeBanner({ image: '/l.mp4', imageMobile: '/s.mp4', imageTablet: '/m.mp4', poster: '/l.webp', posterTablet: '/m.webp', posterMobile: '/s.webp' });
+  assert.deepEqual([b?.poster, b?.posterTablet, b?.posterMobile], ['/l.webp', '/m.webp', '/s.webp']);
+  const bad = normalizeBanner({ image: '/l.mp4', poster: 'javascript:x', posterMobile: '' }) ?? {};
+  assert.equal('poster' in bad, false, 'a script URL is dropped, not stored');
+  assert.equal('posterMobile' in bad, false, 'an empty field leaves the banner in its old shape');
+});
+
 test('a slide may be made for one language; anything else is every language', () => {
   assert.equal(normalizeBanner({ image: '/a.webp', lang: 'ckb' })?.lang, 'ckb');
   assert.equal('lang' in (normalizeBanner({ image: '/a.webp', lang: 'fr' }) ?? {}), false);
