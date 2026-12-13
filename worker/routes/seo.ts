@@ -31,6 +31,7 @@ import type { Context } from 'hono';
 import type { AppContext } from '../lib/types';
 import { merchantPublicSql, storePublicSql } from '../lib/merchantApproval';
 import { canonicalKey, edgeServe } from '../lib/edgePolicy';
+import { PLATFORM_NAME } from '../lib/webManifest';
 
 
 /**
@@ -75,7 +76,11 @@ const DISALLOWED: readonly string[] = [
   '/settings',
   '/profile',
   '/orders',
-  '/auth',
+  // `/auth` WAS HERE until the PageSpeed round (2026-12-13). It is the public
+  // sign-in and sign-up page — a stranger reads it without a session, so it
+  // never answered 401 — and Disallowing it made Lighthouse fail «Page is
+  // blocked from indexing» (SEO 63) on it. Its API (`/api/auth/*`) is still
+  // covered by `/api/` above; every truly private screen stays listed.
 ];
 
 /**
@@ -360,4 +365,167 @@ export function cachedSitemapRoute(c: Context<AppContext>): Promise<Response> {
     },
     () => sitemapRoute(c)
   );
+}
+
+// =========================================================================
+// llms.txt — the shop in Markdown, for the AI assistants that answer
+// questions about it (PageSpeed round 2026-12-13).
+// =========================================================================
+
+/**
+ * THE THIRD FILE A ROBOT ASKS FOR, AND IT GOT THE SHELL TOO.
+ *
+ * `/llms.txt` (https://llmstxt.org) is where an AI assistant or agent looks
+ * for a short Markdown summary of a site before it reads any page. Like
+ * robots.txt before worker/routes/seo.ts existed, it fell through to the
+ * asset layer's `not_found_handling` and came back as index.html with a 200 —
+ * an assistant reading «<!doctype html>…» as the shop's own description, and
+ * Lighthouse's Agentic Browsing section failing on every page because of it.
+ *
+ * WHAT IT SAYS, AND WHERE EACH FACT COMES FROM. Nothing here is invented: the
+ * description is the document's own meta description (index.html) in
+ * English — without its «resin», which the shop no longer sells (owner,
+ * 2026-12-01, docs/CUSTOMER_REPLY_GUIDE.md §4) — the Levo Community line is the public API's own `/context`
+ * (worker/lib/publicApi/meta.ts), and the languages, currency and "orders on
+ * the website only" lines are the shop's rules in docs/CUSTOMER_REPLY_GUIDE.md.
+ * NO PRICES, NO STOCK, NO DATES: those move every day, an llms.txt is cached
+ * by whoever reads it for as long as they like, and a stale price quoted by an
+ * assistant is a customer arguing with the shop. The live numbers are one link
+ * away, in the public API, which is exactly what the last section points to.
+ *
+ * THE LINKS are the public pages a signed-out visitor can read (the sitemap's
+ * list plus the category map, the printer finder, trade-in and the policies)
+ * and the public API's two entry points. `/warranty` is not listed for the
+ * reason `PLATFORM_PATHS` gives: it is behind a sign-in.
+ *
+ * ONLY THE APEX HAS ONE. A merchant subdomain is a different shop with its own
+ * name and its own few pages (`MERCHANT_PATHS` is just `/`); the platform's
+ * summary there would describe the wrong shop, and the public API it points to
+ * answers 404 on a store's host by design (worker/routes/publicApi.ts). Writing
+ * a per-store summary would need a database read for a file almost nobody asks
+ * a store for, so a store's host — like `system` and `foreign` hosts — answers
+ * an honest 404, which Lighthouse and every llms.txt reader treat as "this site
+ * has none" rather than as a fault.
+ */
+export const LLMS_CACHE_SECONDS = ROBOTS_CACHE_SECONDS;
+
+/** The public pages llms.txt links, grouped as they are on the site. */
+const LLMS_SECTIONS: readonly { heading: string; links: readonly [path: string, label: string, note?: string][] }[] = [
+  {
+    heading: 'Shop',
+    links: [
+      ['/', 'Home', 'offers, what is in stock now and the newest products'],
+      ['/products', 'All products'],
+      ['/categories', 'Categories', 'printers, filament, spare parts and accessories'],
+      ['/categories/printers', '3D printers'],
+      ['/offers', 'Offers'],
+      ['/bundles', 'Bundles', 'products sold together'],
+      ['/used-printers', 'Used, refurbished and open-box printers', 'each item states its condition and warranty'],
+      ['/compare', 'Compare products side by side'],
+      ['/printer-finder', 'Printer finder', 'a few questions that suggest a printer'],
+      ['/tools', 'Print price calculator'],
+      ['/trade-in', 'Trade in your device'],
+    ],
+  },
+  {
+    heading: 'Community',
+    links: [['/community', 'Levo Community', 'a marketplace of independent printing shops']],
+  },
+  {
+    heading: 'Help',
+    links: [
+      ['/support', 'Support'],
+      ['/policies', 'Policies', 'ordering, payment, delivery, returns and warranty'],
+    ],
+  },
+  {
+    heading: 'For AI agents and developers',
+    links: [
+      [
+        '/api/public/v1/context',
+        'Public API: start here',
+        'read-only, no authentication, exactly what a signed-out visitor sees, with live prices',
+      ],
+      ['/api/public/v1/openapi.json', 'OpenAPI 3.1 description of the public API'],
+      ['/sitemap.xml', 'Sitemap', 'every public page and product'],
+    ],
+  },
+];
+
+/** The document itself — exported so the test reads the same text the route serves. */
+export function llmsTxtBody(origin: string): string {
+  const out: string[] = [
+    `# ${PLATFORM_NAME}`,
+    '',
+    `> ${PLATFORM_NAME} (levonis-iq.com) is a 3D printing store in Iraq: 3D printers, filament, ` +
+      'spare parts and accessories, and a print-on-demand service, with delivery inside Iraq. It also hosts ' +
+      'Levo Community, a marketplace of independent printing shops.',
+    '',
+    'The site is in Arabic first, and also in English and Central Kurdish (Sorani). Prices are in Iraqi dinars ' +
+      '(IQD) and change often, so read them from the site or the public API rather than from a copy. Orders are ' +
+      'placed on the website.',
+  ];
+  for (const section of LLMS_SECTIONS) {
+    out.push('', `## ${section.heading}`, '');
+    for (const [path, label, note] of section.links) {
+      out.push(`- [${label}](${origin}${path})${note ? `: ${note}` : ''}`);
+    }
+  }
+  return `${out.join('\n')}\n`;
+}
+
+export function llmsTxtRoute(c: Context<AppContext>): Response {
+  const host = c.get('host');
+  const origin = originOf(c);
+  if (host.kind !== 'main' || !origin) {
+    return new Response('Not found\n', {
+      status: 404,
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': `public, max-age=${LLMS_CACHE_SECONDS}`,
+      },
+    });
+  }
+  return new Response(llmsTxtBody(origin), {
+    headers: {
+      // text/plain, not text/markdown: a browser opening the link shows it
+      // instead of downloading it, and every llms.txt reader accepts both.
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Cache-Control': `public, max-age=${LLMS_CACHE_SECONDS}`,
+    },
+  });
+}
+
+/**
+ * `/.well-known/*` — AN HONEST 404 FOR EVERY WELL-KNOWN NAME THIS SITE DOES NOT
+ * SERVE (PageSpeed round 2026-12-13).
+ *
+ * The asset layer answered every one of them with index.html at 200, so a
+ * client probing `/.well-known/ard.json` (agent resource discovery), the
+ * legacy `/.well-known/ai-catalog.json`, `security.txt`,
+ * `apple-app-site-association`, `assetlinks.json` or `change-password` was
+ * handed the shop's HTML and told it was the file. Lighthouse reads the first
+ * two and fails "ARD manifest is invalid — malformed JSON" on every page.
+ *
+ * WHY A 404 AND NOT AN ARD MANIFEST. A manifest would list the agent-facing
+ * resources the site offers — and the only one is the public API, which
+ * `/llms.txt` above and `/api/public/v1/` already describe in the two formats
+ * agents actually read. Publishing a second catalogue of the same single
+ * resource in a draft format adds a document to keep in step and no reader.
+ * A 404 with no `rel="ard"` link and no `Agentmap:` line is, by the ARD
+ * rules, "this site has no manifest": not applicable, not a fault.
+ *
+ * NOTHING ELSE LIVES HERE. Before this route there was no `/.well-known` file
+ * in `public/` and no route for one (checked when it was added), so the 404
+ * takes nothing away. If one is ever needed, register its exact path ABOVE
+ * this catch-all in worker/index.ts.
+ */
+export function wellKnownNotFoundRoute(): Response {
+  return new Response('Not found\n', {
+    status: 404,
+    headers: {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Cache-Control': `public, max-age=${ROBOTS_CACHE_SECONDS}`,
+    },
+  });
 }

@@ -532,6 +532,13 @@ test('THE PAGE: the asset layer serves index.html, so the same policy is written
     // every admin screen and every built asset keep their policy from
     // dist/_headers with the Worker nowhere in the request, and assetWithPreview
     // keeps the asset's own headers (this CSP included) on these documents.
+    //
+    // REVISITED FOR /llms.txt AND /.well-known/* (PageSpeed round 2026-12-13):
+    // two plain-text answers, not documents — the shop's Markdown summary for
+    // AI assistants on the apex (404 elsewhere) and a 404 for every well-known
+    // name the site does not serve (worker/routes/seo.ts). Both were the SPA
+    // shell at 200. No HTML, no script; the Worker's securityHeaders() covers
+    // them like robots.txt. The SPA itself is still not behind the Worker.
     for (const route of routes) {
       assert.ok(
         [
@@ -544,6 +551,8 @@ test('THE PAGE: the asset layer serves index.html, so the same policy is written
           '/manifest.webmanifest',
           '/robots.txt',
           '/sitemap.xml',
+          '/llms.txt',
+          '/.well-known/*',
           '/store-icon/*',
           '/',
           '/products',

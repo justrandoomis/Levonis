@@ -74,7 +74,7 @@ import { uploadRoutes, fileRoutes } from './routes/uploads';
 import { uploadSessionRoutes, sweepExpiredUploadSessions } from './routes/uploadSessions';
 import { sweepImageVariants } from './lib/imageVariants';
 import { storeIconRoute, webManifestRoute } from './routes/manifest';
-import { robotsRoute, cachedSitemapRoute } from './routes/seo';
+import { robotsRoute, cachedSitemapRoute, llmsTxtRoute, wellKnownNotFoundRoute } from './routes/seo';
 import { miscRoutes } from './routes/misc';
 import { adminRoutes } from './routes/admin';
 import { adminOrderPriceRoutes, orderPriceRoutes } from './routes/orderPriceAdjust';
@@ -838,6 +838,12 @@ app.get('/store-icon/:name', storeIconRoute);
 // admin mount.
 app.get('/robots.txt', robotsRoute);
 app.get('/sitemap.xml', cachedSitemapRoute);
+// GET /llms.txt — the shop in Markdown for AI assistants, apex only; and an
+// honest 404 for every /.well-known name the site does not serve (both were
+// the SPA shell at 200). worker/routes/seo.ts explains both. A real
+// well-known file, if one is ever added, is registered ABOVE the catch-all.
+app.get('/llms.txt', llmsTxtRoute);
+app.all('/.well-known/*', wellKnownNotFoundRoute);
 
 // The previous architecture exposed raw SQL and schema management over HTTP.
 // Those endpoints are gone; explicit 410s make the removal visible to any

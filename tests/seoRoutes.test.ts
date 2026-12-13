@@ -28,7 +28,7 @@ import { Hono } from 'hono';
 import { APEX, asD1, ctx, freshDb } from './fixtures/app';
 import type { AppContext } from '../worker/lib/types';
 import { classifyHost } from '../worker/lib/hosts';
-import { cachedSitemapRoute, robotsAllows, robotsRoute, sitemapRoute } from '../worker/routes/seo';
+import { cachedSitemapRoute, llmsTxtRoute, robotsAllows, robotsRoute, sitemapRoute, wellKnownNotFoundRoute } from '../worker/routes/seo';
 import { DECOY_WORKER_FIRST } from '../worker/lib/deception/decoys';
 import { injectSocialPreview } from '../worker/lib/socialPreview';
 import { autoPublishFromEnv, publishSeededV2 } from './fixtures/autoPublish';
@@ -45,6 +45,8 @@ function app(db: unknown, host: string) {
   a.use('*', autoPublishFromEnv);
   a.get('/robots.txt', robotsRoute);
   a.get('/sitemap.xml', sitemapRoute);
+  a.get('/llms.txt', llmsTxtRoute);
+  a.all('/.well-known/*', wellKnownNotFoundRoute);
   return a;
 }
 
@@ -109,6 +111,9 @@ test('robots names no decoy, on the apex and on a store', async () => {
   assert.equal(robotsAllows('/api/public/v1/products', 'merchant'), false);
   assert.equal(robotsAllows('/api/products', 'main'), false, '/api/ is still disallowed as a whole');
   assert.equal(robotsAllows('/', 'foreign'), false);
+  // The public sign-in page is crawlable (PageSpeed round 2026-12-13); its API is not.
+  assert.equal(robotsAllows('/auth', 'main'), true);
+  assert.equal(robotsAllows('/api/auth/login', 'main'), false);
 });
 
 /**
@@ -219,7 +224,7 @@ test('every environment routes these two files through the Worker, or they are d
   const blocks = wrangler.match(/"run_worker_first"\s*:\s*\[[^\]]*\]/g) ?? [];
   assert.equal(blocks.length, 3, 'top-level, staging and production each declare it');
   for (const [i, block] of blocks.entries()) {
-    for (const path of ['/robots.txt', '/sitemap.xml', ...DECOY_WORKER_FIRST]) {
+    for (const path of ['/robots.txt', '/sitemap.xml', '/llms.txt', '/.well-known/*', ...DECOY_WORKER_FIRST]) {
       assert.ok(
         block.includes(`"${path}"`),
         `block ${i} does not route ${path} through the Worker — the asset layer will answer it with index.html`
@@ -368,5 +373,56 @@ test('the sitemap is answered from the colo cache per host: one database read fo
     assert.ok([...store.keys()].some((k) => k.includes(`somestore.${APEX}/sitemap.xml`)) || reads > afterFirst, 'a store host is its own entry');
   } finally {
     delete scope.caches;
+  }
+});
+
+// =========================================================================
+// llms.txt and /.well-known/* (PageSpeed round 2026-12-13)
+// =========================================================================
+
+/**
+ * Lighthouse's Agentic Browsing section fetches /llms.txt and fails it when it
+ * is HTML, has no `# ` heading, no Markdown link, or is under 50 characters —
+ * the asset layer's SPA shell failed the first rule on every page.
+ */
+test('the apex serves a real llms.txt in Markdown, not the app shell', async () => {
+  const a = app(asD1(freshDb()), APEX);
+  const { res, body } = await fetchText(a, '/llms.txt', APEX);
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type') ?? '', /^text\/plain; charset=utf-8$/);
+  assert.doesNotMatch(body, /<(!doctype|html)/i, 'an assistant must not be handed HTML here');
+  assert.match(body, /^# LEVONIS$/m, 'one H1 line with the shop name');
+  assert.match(body, /\[[^\]]+\]\(https:\/\/[^)]+\)/, 'at least one Markdown link');
+  assert.ok(body.length > 400, 'not a stub');
+  // Absolute links on the host that served it, to public pages and the public API.
+  for (const path of ['/products', '/community', '/policies', '/api/public/v1/context', '/api/public/v1/openapi.json']) {
+    assert.ok(body.includes(`](${ORIGIN}${path})`), `links ${path}`);
+  }
+  // Nothing behind a sign-in, and nothing that goes stale (no prices).
+  assert.doesNotMatch(body, /\/warranty\)|\/checkout|\/wallet|\/admin/);
+  assert.doesNotMatch(body, /\d{1,3},\d{3}|\$\d/, 'no prices: they move daily and the file is cached by its readers');
+});
+
+test('a store, system or foreign host has no llms.txt: an honest 404, never the platform\'s summary', async () => {
+  for (const host of [`ali3d.${APEX}`, 'studio.levonis-iq.test', 'levonis-staging.workers.dev']) {
+    const a = app(asD1(freshDb()), host);
+    const { res, body } = await fetchText(a, '/llms.txt', host);
+    assert.equal(res.status, 404, host);
+    assert.doesNotMatch(body, /LEVONIS|<html/i, host);
+  }
+});
+
+/**
+ * /.well-known/ard.json and the legacy ai-catalog.json were the SPA shell at
+ * 200, so Lighthouse failed «ARD manifest is invalid — malformed JSON». A 4xx
+ * with no advertised manifest is "not applicable" to it, and the truth.
+ */
+test('every /.well-known name the site does not serve is a plain 404, not the app shell', async () => {
+  const a = app(asD1(freshDb()), APEX);
+  for (const path of ['/.well-known/ard.json', '/.well-known/ai-catalog.json', '/.well-known/security.txt']) {
+    const { res, body } = await fetchText(a, path, APEX);
+    assert.equal(res.status, 404, path);
+    assert.match(res.headers.get('content-type') ?? '', /text\/plain/, path);
+    assert.doesNotMatch(body, /<html/i, path);
   }
 });

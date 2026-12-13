@@ -136,6 +136,13 @@
       // merchant subdomain names its own URLs (worker/routes/seo.ts).
       "/robots.txt",
       "/sitemap.xml",
+      // /llms.txt (the shop in Markdown for AI assistants) and /.well-known/*
+      // (an honest 404 for every well-known name the site does not serve —
+      // ard.json, ai-catalog.json, security.txt …). Unlisted, both are the SPA
+      // shell at 200, which Lighthouse's Agentic Browsing section fails on
+      // every page (worker/routes/seo.ts).
+      "/llms.txt",
+      "/.well-known/*",
       // A STORE'S OWN IDENTITY, PER HOST (merchant platform W2-D).
       //
       // "/store-icon/*": the home-screen and tab icons index.html links
@@ -340,6 +347,9 @@
           // alone left both routes as dead code in production.
           "/robots.txt",
           "/sitemap.xml",
+          // /llms.txt and /.well-known/* — see the top-level block. Not inherited.
+          "/llms.txt",
+          "/.well-known/*",
           // The per-host store icons and the store's home card — see the
           // top-level block. Repeated for the same reason as the two above.
           "/store-icon/*",
@@ -464,6 +474,9 @@
           // alone left both routes as dead code in production.
           "/robots.txt",
           "/sitemap.xml",
+          // /llms.txt and /.well-known/* — see the top-level block. Not inherited.
+          "/llms.txt",
+          "/.well-known/*",
           // The per-host store icons and the store's home card — see the
           // top-level block. Repeated for the same reason as the two above.
           "/store-icon/*",
