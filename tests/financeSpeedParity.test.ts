@@ -194,7 +194,16 @@ test('summary, orders, people, staff and agreement pages answer byte-for-byte as
   const ADDED = new Set(['waiting_owner_iqd']);
   const drop = (v: unknown): unknown => Array.isArray(v) ? v.map(drop) : v && typeof v === 'object'
     ? Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([k]) => !ADDED.has(k)).map(([k, x]) => [k, drop(x)])) : v;
-  for (const [name] of ROUTES) assert.deepEqual(drop(answers[name]), golden.answers[name], `${name} differs from the answer before F2`);
+  // A stored snapshot's source_fingerprint is SQL json text, and SQLite versions differ in whether a nested json()
+  // inside json_array() is written as an array or as a quoted string (3.53 vs 3.54, the CI's Node 22.23.5). The old
+  // and the new code agree on each version; what is compared here is the fingerprint's content, not its spelling.
+  const deep = (v: unknown): unknown => {
+    if (typeof v === 'string' && /^[[{]/.test(v)) { try { return deep(JSON.parse(v)); } catch { return v; } }
+    return Array.isArray(v) ? v.map(deep) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, deep(x)])) : v;
+  };
+  const same = (v: unknown): unknown => Array.isArray(v) ? v.map(same) : v && typeof v === 'object'
+    ? Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, k === 'snapshot' ? deep(x) : same(x)])) : v;
+  for (const [name] of ROUTES) assert.deepEqual(same(drop(answers[name])), same(golden.answers[name]), `${name} differs from the answer before F2`);
   for (const [name] of ROUTES) {
     const [cold, warm] = CEILINGS[name], got = counts[name];
     assert.ok(got.cold.waves <= cold && got.warm.waves <= warm, `${name}: ${got.cold.waves}/${got.warm.waves} D1 waves (cold/warm), the ceiling is ${cold}/${warm}`);
