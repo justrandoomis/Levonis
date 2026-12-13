@@ -43,6 +43,7 @@ import { renderWarrantyDoc, type WarrantyDocData } from '../worker/lib/warrantyD
 import { renderPurchaseReceipt, type PurchaseReceiptData } from '../worker/lib/receipts';
 import { DEFAULT_WARRANTY_CONFIG } from '../worker/lib/warrantyConfig';
 import { DECOY_WORKER_FIRST } from '../worker/lib/deception/decoys';
+import { PUBLIC_PAGE_OPENINGS } from '../worker/lib/socialPreview';
 import { META_PIXEL_SCRIPT_URL } from '../src/lib/metaPixel';
 
 /** The source list of one directive, or null when the policy does not set it. */
@@ -532,6 +533,17 @@ test('THE PAGE: the asset layer serves index.html, so the same policy is written
     // every admin screen and every built asset keep their policy from
     // dist/_headers with the Worker nowhere in the request, and assetWithPreview
     // keeps the asset's own headers (this CSP included) on these documents.
+    //
+    // REVISITED FOR THE OTHER PUBLIC PAGES (PageSpeed round 2026-12-13): fourteen
+    // EXACT documents — /offers, /bundles, /compare, /tools, /used-printers,
+    // /trade-in, /policies, /printer-finder, /subscription, /support, /rewards,
+    // /games, /chats, /auth — get the same head start (PUBLIC_PAGE_OPENINGS in
+    // worker/lib/socialPreview.ts): unlisted, a cold landing waited on resolve,
+    // then the page's chunk, one after another. Exact paths, not prefixes, so
+    // every page under them (/auth/…, /rewards/coupons…), `/cart`, every admin
+    // screen and every built asset keep their policy from dist/_headers with
+    // the Worker nowhere in the request; assetWithPreview keeps the asset's own
+    // headers (this CSP included) on the fourteen.
     for (const route of routes) {
       assert.ok(
         [
@@ -550,6 +562,7 @@ test('THE PAGE: the asset layer serves index.html, so the same policy is written
           '/categories',
           '/categories/*',
           '/community',
+          ...Object.keys(PUBLIC_PAGE_OPENINGS),
           ...DECOY_WORKER_FIRST,
         ].includes(route),
         `${route} was added to run_worker_first without revisiting this test`
