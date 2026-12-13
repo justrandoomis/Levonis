@@ -98,3 +98,23 @@ test('the scroll ball is snow, grows all the way and stays in front of the cards
   const [wide, phone] = [2, 3].map((k) => sizes.map((m) => Number(m[k])));
   assert.ok(wide[0] < wide[1] && wide[1] < 92 && phone[0] < phone[1] && phone[1] < 70, 'start < end of the lane < rest');
 });
+
+test('the admin: each MP4 cut gets a still field and a «first frame» button, in all three languages (PageSpeed round)', () => {
+  const admin = read('src/components/AdminHomeSettings.tsx');
+  // One still per cut, and only where that cut is a video.
+  assert.match(admin, /\[\['image', 'poster'\], \['imageTablet', 'posterTablet'\], \['imageMobile', 'posterMobile'\]\] as const\)\.map\(\(\[video, field\]\) =>\s*\/\\\.mp4\$\/i\.test\(b\[video\] \?\? ''\)/);
+  // The frame is drawn from the file itself and stored as an ordinary public picture (so it gets ?w= copies).
+  const grab = admin.slice(admin.indexOf('async function firstFrameOf'), admin.indexOf('function FirstFrameButton'));
+  assert.match(grab, /drawImage\(video, 0, 0\)/);
+  assert.match(grab, /canvas\.toBlob\(resolve, 'image\/webp', 0\.85\)/);
+  assert.match(admin, /uploadFile\(await firstFrameOf\(video\), 'product'\)/);
+  // ar / en / ckb, and the Sorani is not the Arabic.
+  for (const [ar, en, ckb] of [
+    ['من أول لقطة في الفيديو', 'From the video’s first frame', 'لە یەکەم وێنەی ڤیدیۆکە'],
+    ['تعذّر أخذ اللقطة', 'Could not take the frame', 'نەتوانرا وێنەکە وەربگیرێت'],
+    ['أول لقطة من فيديو الهاتف', 'First frame of the phone video', 'یەکەم وێنەی ڤیدیۆی مۆبایل'],
+  ]) {
+    assert.ok(admin.includes(`loc('${ar}', '${en}', '${ckb}')`), en);
+    assert.notEqual(ar, ckb);
+  }
+});
