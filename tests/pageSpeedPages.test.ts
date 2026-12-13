@@ -158,9 +158,13 @@ test('a prefetchable route says when its code is on its way — and stops saying
   assert.equal(bad.loading(), false, 'a failed load holds nothing');
 });
 
-test('a full-screen opening page paints in one frame with its header: no stand-in strip while its code is on its way', () => {
+test('an opening public page paints in one frame with the shell: no header-only frame, no stand-in strip, while its code is on its way', () => {
   const app = read('src/App.tsx');
-  assert.match(app, /if \(isFullScreenRoute && openingModuleLoading\(location\.pathname\)\) return <RouteFallback \/>;\s*if \(isFullScreenRoute\) \{/);
+  // Before either layout (full-screen or ordinary) renders, after the store and cloud branches.
+  assert.match(app, /if \(openingModuleLoading\(location\.pathname\)\) return <RouteFallback \/>;\s*const pathForShell = location\.pathname\.toLowerCase\(\);/);
+  assert.ok(app.indexOf('if (openingModuleLoading(') > app.indexOf("if (system === 'cloud')"), 'after the store and cloud branches');
+  // Only the public pages: a product or a category page keeps its own skeleton.
+  assert.match(app, /if \(opening && Object\.values\(PUBLIC_OPENING_ROUTES\)\.includes\(opening\)\) \{\s*openingWait = \{ path: window\.location\.pathname\.toLowerCase\(\), module: opening \};/);
   // Only the opening path, only while pending, never past the cap — and the cap re-renders the shell.
   assert.match(app, /if \(!openingWait \|\| pathname\.toLowerCase\(\) !== openingWait\.path\) return false;/);
   assert.match(app, /const OPENING_WAIT_MAX_MS = 1500;/);

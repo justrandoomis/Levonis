@@ -576,7 +576,7 @@ export function openingRouteModule(pathname: string, host: 'main' | 'store' | nu
  * the shell's first pass once its module is in memory.
  */
 /**
- * A FULL-SCREEN PAGE'S FIRST FRAME IS THE PAGE, NOT THE SHELL'S STAND-IN HEADER.
+ * AN OPENING PUBLIC PAGE'S FIRST FRAME IS THE PAGE — NOT THE SHELL WITHOUT IT.
  *
  * The full-screen layout draws `MotionCharacterFallbackHeader` (a 60-72 px
  * strip) for any route that has no character anchor of its own, and a route
@@ -588,6 +588,12 @@ export function openingRouteModule(pathname: string, host: 'main' | 'store' | nu
  * shell shows its plain blank fallback instead, so the strip and the page
  * arrive in one frame. Only for that path, only while the load is pending
  * (a failure stops the wait at once), and never past OPENING_WAIT_MAX_MS.
+ *
+ * The same holds in the ordinary layout: the header and the bottom bar used
+ * to paint first and the page ~50 ms later, so Lighthouse's first paint held
+ * none of the page and its simulated LCP counted every script on the way
+ * (3.5-5 s on a phone); painted with the page, LCP is the first paint where
+ * the largest text is the page's own (/support, /printer-finder: 0.6 s).
  */
 let openingWait: { path: string; module: unknown } | null = null;
 const OPENING_WAIT_MAX_MS = 1500;
@@ -622,7 +628,9 @@ if (typeof window !== 'undefined') {
     const host = inline?.kind === 'merchant' ? 'store' : inline?.kind === 'main' || (!inline && canonical) ? 'main' : null;
     const opening = openingRouteModule(window.location.pathname, host);
     preload(opening);
-    if (opening) {
+    // Only the public pages of PUBLIC_OPENING_ROUTES: a product or a category
+    // page keeps its own early skeleton (its photograph is preloaded anyway).
+    if (opening && Object.values(PUBLIC_OPENING_ROUTES).includes(opening)) {
       openingWait = { path: window.location.pathname.toLowerCase(), module: opening };
       // A load that hangs must not hold the screen: after this the shell
       // renders as before, its fallback header included.
@@ -923,6 +931,8 @@ function AppContent() {
   // so /Points reaches the router while a case-sensitive test here would send
   // it to the other <Routes> block and render a different tree for the same
   // page. Comparing the way the router does keeps the two in step.
+  // The opening public page's first frame is the page (see openingModuleLoading).
+  if (openingModuleLoading(location.pathname)) return <RouteFallback />;
   const pathForShell = location.pathname.toLowerCase();
   // `/merchant` is the merchant workspace (W3-A): its own full-screen frame, out
   // of the customer shell. `/merchant/start` — onboarding — stays where it was.
@@ -933,7 +943,6 @@ function AppContent() {
     ((pathForShell === '/merchant' || pathForShell.startsWith('/merchant/')) && !isMerchantStart);
   const isFullScreenRoute = ['/admin', '/invest', '/admin/invest', '/auth', '/points', '/rewards', '/settings', '/addresses', '/checkout', '/store-checkout', '/games', '/leaderboards', '/support', '/chat', '/model-viewer', '/merchant', '/printer-finder'].some(p => pathForShell === p || pathForShell.startsWith(p + '/')) && !isMerchantStart;
 
-  if (isFullScreenRoute && openingModuleLoading(location.pathname)) return <RouteFallback />;
   if (isFullScreenRoute) {
     return (
       <div className="h-[100dvh] min-h-0 flex flex-col font-sans overflow-hidden lv-canvas text-text-primary">
