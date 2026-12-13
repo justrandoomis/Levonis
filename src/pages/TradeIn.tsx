@@ -34,7 +34,7 @@ import { Button, IconButton } from '../components/ui/Button';
 import Note from '../components/ui/Note';
 import { tabId } from '../components/ui/Tabs';
 import { useT } from '../components/tradeIn/useT';
-import { useErrText } from '../components/tradeIn/parts';
+import { refusalTableReady, useErrText } from '../components/tradeIn/parts';
 import DeviceList, { type DeviceTab } from '../components/tradeIn/DeviceList';
 import ScopeSheet from '../components/tradeIn/ScopeSheet';
 import HowItWorksSheet, { TradeInSteps } from '../components/tradeIn/HowItWorksSheet';
@@ -96,6 +96,8 @@ export default function TradeIn() {
       setUnits(e.units);
       setRequests(r.requests);
     } catch (err) {
+      // A read on mount can fail before the refusal table has arrived (parts.tsx `refusalTableReady`).
+      await refusalTableReady();
       setLoadError(errText(err, t('loadError')));
     }
   }, [errText, t]);

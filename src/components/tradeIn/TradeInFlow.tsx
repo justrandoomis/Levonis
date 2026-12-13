@@ -22,7 +22,7 @@ import SafeImage from '../ui/SafeImage';
 import Spinner from '../ui/Spinner';
 import { blankInputs } from '../../../packages/pricing/src/tradeIn';
 import { useT } from './useT';
-import { ErrorLine, useErrText } from './parts';
+import { ErrorLine, refusalTableReady, useErrText } from './parts';
 import ConditionScreen, { blockerLines, missingFor, type Answered, type Inputs } from './ConditionScreen';
 import TargetSearchSheet, { firstPick, needsChoice, quoteTarget } from './TargetSearchSheet';
 import OfferScreen from './OfferScreen';
@@ -166,6 +166,8 @@ export default function TradeInFlow({
       setAnswered(seen ? Object.fromEntries(d.request.components.map((c) => [c.role, { overall: true, accessories: true, hours: true }])) : {});
       setRole(d.request.components[0]?.role ?? 'device');
     } catch (e) {
+      // A read on mount can fail before the refusal table has arrived (parts.tsx `refusalTableReady`).
+      await refusalTableReady();
       setLoadError(errText(e, t('loadRequestError')));
     }
   }, [draftId, onNotDraft, errText, t]);

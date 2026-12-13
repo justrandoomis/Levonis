@@ -1043,8 +1043,11 @@ test('the first proof is told to the person who made it — before (the server�
   // The code sign-in: the 409 keeps the code, shows the server's sentence, and the confirm re-sends it with the flag.
   const code = codeOf('src/components/auth/CodeAuth.tsx');
   assert.match(code, /\.\.\.\(acceptFirstProof \? \{ accept_owner_first_proof: true \} : \{\}\)/);
-  assert.match(code, /e\.code === OWNER_FIRST_PROOF_REQUIRED\) \{[\s\S]{0,200}?setAskFirstProof\(true\);\s*return;/);
-  assert.match(code, /refusalText\(OWNER_FIRST_PROOF_REQUIRED, lang\)/);
+  // (The sentence is fetched on that answer — the refusal table is not in the sign-in page's closure,
+  // PageSpeed round 2026-12-13 — with the server's own message standing in if the fetch fails.)
+  assert.match(code, /e\.code === OWNER_FIRST_PROOF_REQUIRED\) \{[\s\S]{0,900}?await import\('\.\.\/\.\.\/lib\/refusalStrings'\)\.then\(\(m\) => m\.refusalText, \(\) => null\);[\s\S]{0,200}?setFirstProofFallback\(e\.message\);\s*setAskFirstProof\(true\);\s*return;/);
+  assert.match(code, /firstProofText\.current\?\.\(OWNER_FIRST_PROOF_REQUIRED, lang, firstProofFallback\) \|\| firstProofFallback/);
+  assert.doesNotMatch(code, /^import \{[^}]*\} from '\.\.\/\.\.\/lib\/refusalStrings';/m, 'no static import of the table');
   assert.match(code, /onClick=\{\(\) => void verify\(true\)\}/);
   assert.match(code, /announceOwnerFirstProof\(res\);/);
   const lib = codeOf('src/lib/ownerFirstProof.ts');

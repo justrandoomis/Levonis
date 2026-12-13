@@ -11,7 +11,7 @@ import FillButton, { combineFillProgress, lengthProgress } from './FillButton';
 import { sessionNotKeptText } from './sessionStrings';
 import { humanHeaders, type HumanCheckHandle } from './HumanCheck';
 import { notKeptNext } from '../../lib/sessionCheck';
-import { refusalText } from '../../lib/refusalStrings';
+import type { refusalText as RefusalText } from '../../lib/refusalStrings';
 import { OWNER_FIRST_PROOF_REQUIRED, OWNER_FIRST_PROOF_STRINGS, announceOwnerFirstProof } from '../../lib/ownerFirstProof';
 
 /**
@@ -288,6 +288,9 @@ export default function CodeAuth({
   const [cooldown, setCooldown] = useState(0);
   /** The server asked before a first proof of the main admin's address (see the note above). */
   const [askFirstProof, setAskFirstProof] = useState(false);
+  // The owner's first-proof sentence (see the catch in `verify`): the table's lookup once fetched, else the server's message.
+  const firstProofText = useRef<typeof RefusalText | null>(null);
+  const [firstProofFallback, setFirstProofFallback] = useState('');
 
   const mounted = useRef(true);
   useEffect(() => {
@@ -446,6 +449,16 @@ export default function CodeAuth({
       if (!mounted.current) return;
       if (e instanceof ApiError && e.code === OWNER_FIRST_PROOF_REQUIRED) {
         // The code was right and is still unspent: ask, and keep it for the confirm.
+        // ITS SENTENCE IS FETCHED HERE, ON THE ONE ANSWER THAT NEEDS IT (PageSpeed round
+        // 2026-12-13). It lives in the refusal table — every refusal of the shop, ≈79 KB
+        // gzipped — which the sign-in page no longer carries in its own closure: a visitor
+        // signing in waited for all of it before the form could paint, for a question the
+        // main admin meets once in the account's life. The server's own message stands in
+        // if the table cannot be fetched.
+        const table = await import('../../lib/refusalStrings').then((m) => m.refusalText, () => null);
+        if (!mounted.current) return;
+        firstProofText.current = table;
+        setFirstProofFallback(e.message);
         setAskFirstProof(true);
         return;
       }
@@ -609,7 +622,7 @@ export default function CodeAuth({
       <div>
         <div className="lv-notice lv-notice--warn" role="alert" data-owner-first-proof="ask">
           <AlertCircle aria-hidden="true" className="w-4 h-4 mt-0.5 shrink-0" />
-          <span className="leading-relaxed">{refusalText(OWNER_FIRST_PROOF_REQUIRED, lang)}</span>
+          <span className="leading-relaxed">{firstProofText.current?.(OWNER_FIRST_PROOF_REQUIRED, lang, firstProofFallback) || firstProofFallback}</span>
         </div>
         <div className="lv-cta">
           <button

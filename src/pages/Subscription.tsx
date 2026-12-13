@@ -44,7 +44,6 @@ import { useMotion } from '../lib/motion';
 import { useBusy } from '../lib/busy';
 import { api, ApiError, newIdempotencyKey } from '../lib/api';
 import StoreCta from '../components/merchant/StoreCta';
-import KycSection from '../components/kyc/KycSection';
 import { MemberHeader } from '../components/subscription/MemberHeader';
 import { TierCards, type TierStanding } from '../components/subscription/TierCards';
 import { PlanPicker } from '../components/subscription/PlanPicker';
@@ -52,7 +51,6 @@ import { CheckoutBar } from '../components/subscription/CheckoutBar';
 import { PurchaseConfirm } from '../components/subscription/PurchaseConfirm';
 import { CompareMatrix } from '../components/subscription/CompareMatrix';
 import { MembershipLedger } from '../components/subscription/MembershipLedger';
-import { BnplPanel } from '../components/subscription/BnplPanel';
 import { WinterMembershipOverlay } from '../components/subscription/WinterMembershipOverlay';
 import { useWinterEvent } from '../hooks/useWinterEvent';
 import { eventPerk } from '../../packages/pricing/src/winterEvent';
@@ -69,6 +67,19 @@ import type {
   PurchaseResult,
   SubscribeResponse,
 } from '../components/subscription/types';
+
+/**
+ * THE MEMBER'S OWN PANELS ARRIVE WITH THE MEMBER (PageSpeed round 2026-12-13).
+ * Identity (KYC) and the BNPL line render only for a signed-in account whose
+ * membership has been read, at the END of the page (section 5 above). As static
+ * imports they were part of the page's own closure — the BNPL panel alone
+ * carries the shop's whole refusal table (src/lib/refusalStrings.ts, ≈79 KB
+ * gzipped) — so every guest weighing a card downloaded them before the cards
+ * could paint. Lazy, they are asked for when that section renders; the
+ * section's heading and ledger are already on screen, so nothing above them moves.
+ */
+const KycSection = React.lazy(() => import('../components/kyc/KycSection'));
+const BnplPanel = React.lazy(() => import('../components/subscription/BnplPanel'));
 
 /** The tier and plan the URL carries, when they are real ones. */
 function readSelection(search: string): { tier: PaidTier | null; plan: string | null } {
@@ -508,11 +519,19 @@ export default function Subscription() {
                   {mine && <MembershipLedger memberships={mine.memberships} gatedBenefits={gatedBenefits} />}
                   {/* PRO identity verification (KYC) — deliberately here in the
                       membership area, never in the public profile (final phase §9). */}
-                  {(currentTier === 'pro' || pending?.tier === 'pro') && <KycSection />}
+                  {(currentTier === 'pro' || pending?.tier === 'pro') && (
+                    <React.Suspense fallback={null}>
+                      <KycSection />
+                    </React.Suspense>
+                  )}
                   {/* Active PRO customers manage the real BNPL line here. The
                       panel also remains visible after a downgrade only when an
                       existing account or debt must still be reviewable. */}
-                  {mine && <BnplPanel activePro={mine.status.active && mine.status.tier === 'pro'} />}
+                  {mine && (
+                    <React.Suspense fallback={null}>
+                      <BnplPanel activePro={mine.status.active && mine.status.tier === 'pro'} />
+                    </React.Suspense>
+                  )}
                   <StoreCta />
                 </section>
               )}
