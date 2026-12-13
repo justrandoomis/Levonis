@@ -23,6 +23,22 @@ export type BnplReason =
   | 'BNPL_AMOUNT_TOO_HIGH'
   | 'BNPL_LIMIT_EXCEEDED';
 
+/**
+ * THE BOOKS FOR PAY-LATER DO NOT EXIST YET (money-fix stage F0, INV-15, DECISIONS row 395).
+ *
+ * A pay-later order is delivered before its money arrives, and nothing in the accounting yet tells «delivered, owed by the
+ * customer» from «delivered and collected»: no receivable account, no default or loss path, no aggregate cap (DECISIONS row
+ * 10 and row 21 are still the owner's to answer). Until that ledger is built, the switch stays off: the admin settings PUT
+ * refuses `bnplPolicy.enabled = true` with 409 BNPL_BOOKS_MISSING. Turning this to true is the ledger's own commit.
+ *
+ * Switching it off changes nothing for a pay-later order that already exists: repayment, the overdue sweep, a cancellation's
+ * adjustment and the ledger reads do not read `enabled` — only a NEW checkout's eligibility does (BNPL_DISABLED).
+ */
+export const BNPL_BOOKS_READY = false;
+
+export const BNPL_BOOKS_MISSING_MESSAGE =
+  'الدفع لاحقًا يبقى مطفأً حتى تُبنى دفاتره (الذمم والتحصيل والتعثر) / Pay later stays off until its books (receivables, collection, defaults) exist';
+
 export interface BnplEligibility {
   eligible: boolean;
   reason: BnplReason | null;

@@ -132,6 +132,7 @@ export const CS = {
   refPeriodClosed: ['الشهر مغلق محاسبيًا: لا يتغير قيد من قيوده. سجّل التصحيح في شهر مفتوح.', 'This month’s accounting is closed: none of its entries can change. Record the correction in an open month.', 'ژمێریاریی ئەم مانگە داخراوە: هیچ تۆمارێکی ناگۆڕێت. ڕاستکردنەوەکە لە مانگێکی کراوەدا تۆمار بکە.'],
   refConflict: ['تغيّر هذا منذ فُتحت الصفحة؛ حدّثها ثم أعد المحاولة.', 'This changed since the page was opened; refresh it and try again.', 'ئەمە لەو کاتەوەی پەڕەکە کرایەوە گۆڕاوە؛ نوێی بکەرەوە و دووبارە هەوڵ بدەرەوە.'],
   refVoided: ['هذا القيد ملغى: استرجعه أولًا ثم عدّله.', 'This entry is voided: restore it first, then edit it.', 'ئەم تۆمارە هەڵوەشێنراوەتەوە: سەرەتا بیگەڕێنەوە، پاشان دەستکاری بکە.'],
+  refSystemCategory: ['هذه الفئة يكتبها النظام وحده (ترويج الشهر، عمولات الخدمات، المطالبات، الأجور)؛ اختر فئة عادية، أو أدخلها من صفحتها.', 'Only the system writes this category (monthly promotion, service commissions, claims, wages); choose an ordinary category, or enter it from its own page.', 'تەنها سیستەم ئەم پۆلە دەنووسێت (بانگەشەی مانگانە، کۆمیسیۆنی خزمەتگوزاری، داواکارییەکان، کرێ)؛ پۆلێکی ئاسایی هەڵبژێرە، یان لە پەڕەکەی خۆیەوە تۆماری بکە.'],
   refCategory: ['الفئة غير موجودة؛ اختر فئة من القائمة.', 'That category does not exist; choose one from the list.', 'ئەو پۆلە بوونی نییە؛ پۆلێک لە لیستەکە هەڵبژێرە.'],
   // Every other coded refusal of these writes (the checker of step 5's review: «تعذّر الحفظ.» said nothing of why).
   refCategoryExists: ['توجد فئة بهذا الاسم؛ اخترها من القائمة، أو فعّلها من الفئات إن كانت معطّلة.', 'A category with this name already exists; choose it from the list, or activate it under the categories if it is deactivated.', 'پۆلێک بەم ناوە هەیە؛ لە لیستەکە هەڵیبژێرە، یان ئەگەر ناچالاکە لە پۆلەکاندا چالاکی بکە.'],
@@ -168,7 +169,7 @@ export function cs(loc: Loc, key: CsKey, vars: Record<string, string | number> =
  * longer an administrator (FORBIDDEN). tests/financeCostsPages.test.ts draws each from the real route.
  */
 export const REFUSALS: Readonly<Record<string, CsKey>> = { PERIOD_CLOSED: 'refPeriodClosed', CONFLICT: 'refConflict', EXPENSE_VOIDED: 'refVoided', CATEGORY_UNKNOWN: 'refCategory',
-  CATEGORY_EXISTS: 'refCategoryExists', NOT_FOUND: 'refNotFound', EXPENSE_AMOUNT_INVALID: 'refAmount', RATE_LIMITED: 'refRateLimited', BAD_NUMBER: 'refNumber',
+  SYSTEM_CATEGORY: 'refSystemCategory', CATEGORY_EXISTS: 'refCategoryExists', NOT_FOUND: 'refNotFound', EXPENSE_AMOUNT_INVALID: 'refAmount', RATE_LIMITED: 'refRateLimited', BAD_NUMBER: 'refNumber',
   UNAUTHORIZED: 'refSignedOut', FORBIDDEN: 'refForbidden' };
 /** The refusals whose sentence the old ledger's form already has (its own check of the same day, before it sends). */
 const LEDGER_REFUSALS = { EXPENSE_DAY_INVALID: 'errDayNotADay', EXPENSE_DAY_TOO_FAR: 'errDayTooFar' } as const satisfies Record<string, keyof FinanceStrings>;

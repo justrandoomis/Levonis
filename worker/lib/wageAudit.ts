@@ -21,6 +21,7 @@
  * the amount the audit read. A cut below what was already paid is clamped to the paid amount unless the owner ticks
  * «net the overpayment against future earnings» for that finding; a cut below an open withdrawal is refused.
  */
+import { systemSourceSql } from './systemExpenses';
 import { newId } from './crypto';
 import { badRequest, conflict, notFound } from './http';
 import { auditStatements } from './audit';
@@ -295,6 +296,7 @@ export async function applyWageAudit(db: D1Database, runId: string, operationId:
 async function applyOne(db: D1Database, run: AuditRun, f: AuditFinding, item: ApplyItem, actor: string, operationId: string, day: string, now: string, causeInstalled: boolean, decided: D1PreparedStatement[]) {
   const expected = f.expected_iqd!;
   const evidence = safeJson(f.evidence_json) as Record<string, unknown>;
+  const src = await systemSourceSql(db);
   // The order's sale inputs must be what the run read (a return, a cancel, a new line → run the audit again).
   if (f.sale_fingerprint != null) {
     const now2 = (await db.prepare(`SELECT ${saleFingerprintSql('?1')} AS v`).bind(f.order_id).first<{ v: string }>())?.v ?? null;
@@ -314,7 +316,7 @@ async function applyOne(db: D1Database, run: AuditRun, f: AuditFinding, item: Ap
     await db.batch([
       ...decided,
       ...saleFence,
-      ...(expense ? [db.prepare('INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,note) VALUES (?,?,?,?,?,?)').bind(expense, rule.category_id, expected, day, rule.name, `تدقيق الأجور / طلب ${f.order_id}`)] : []),
+      ...(expense ? [db.prepare(`INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,note${src.col}) VALUES (?,?,?,?,?,?${src.val})`).bind(expense, rule.category_id, expected, day, rule.name, `تدقيق الأجور / طلب ${f.order_id}`)] : []),
       db.prepare("INSERT INTO finance_order_costs(id,order_id,order_item_id,rule_id,rule_version,rule_name,group_key,staff_id,category_id,center_id,milestone,base_iqd,qty,amount_iqd,cost_day,state,expense_id,snapshot) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'due',?,?)")
         .bind(id, f.order_id, lineId, rule.id, rule.version, rule.name, rule.group_key, run.staff_id, rule.category_id, rule.center_id ?? null, rule.milestone, (evidence.base_iqd as number | null) ?? null, (evidence.qty as number) ?? 0, expected, day, expense, snapshot),
       ...(expected > 0 ? journalPlan(db, { key: `order-cost:${id}`, day, title: rule.name, source: 'order_cost', sourceId: id, actor }, [{ account: '5100', debit: expected }, { account: '2100', credit: expected }]).statements : []),

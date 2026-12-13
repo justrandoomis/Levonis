@@ -64,6 +64,7 @@ import {
  */
 
 import { planExpenseAccounting } from '../lib/expenseAccounting';
+import { isSystemExpenseCategory, SYSTEM_CATEGORY_MESSAGE } from '../lib/systemExpenses';
 import { workspaceInstalled } from '../lib/orderProfit';
 import { reconcileFinanceOrder } from '../lib/financeReconcile';
 import { periodOpen } from '../lib/operations';
@@ -149,6 +150,8 @@ const categoryPublic = (r: ExpenseCategoryRow) => ({
   name_ckb: r.name_ckb,
   sort: Number(r.sort) || 0,
   active: Number(r.active) === 1,
+  // Written by the system only (worker/lib/systemExpenses.ts, DECISIONS row 395): the entry forms leave it out.
+  system: isSystemExpenseCategory(r.id),
 });
 
 adminFinanceRoutes.get('/expense-categories', async (c) => {
@@ -389,6 +392,9 @@ adminFinanceRoutes.post('/expenses', async (c) => {
     .bind(categoryId)
     .first<{ id: string; active: number }>();
   if (!category) throw badRequest('Unknown expense category', 'CATEGORY_UNKNOWN');
+  // The month's promotion, staff commissions and wages, and the claims' costs are written by their own doors only
+  // (worker/lib/systemExpenses.ts; owner D44, DECISIONS row 395): typed here, they became ordinary shared overhead.
+  if (isSystemExpenseCategory(category.id)) throw badRequest(SYSTEM_CATEGORY_MESSAGE, 'SYSTEM_CATEGORY');
   // A DEACTIVATED CATEGORY STILL ACCEPTS A BACKDATED ROW. Deactivation says
   // "stop offering this going forward", not "this never happened" — and the
   // owner entering three months of arrears for a shop they have since closed is
@@ -482,6 +488,9 @@ adminFinanceRoutes.patch('/expenses/:id', async (c) => {
     const exists = await c.env.DB.prepare('SELECT id FROM expense_categories WHERE id = ?').bind(categoryId).first();
     if (!exists) throw badRequest('Unknown expense category', 'CATEGORY_UNKNOWN');
   }
+  // Neither moved into a system category nor edited inside one (row 395): such a row is corrected at its source. A row
+  // filed under one by hand before the guard may still be moved OUT of it.
+  if (isSystemExpenseCategory(categoryId)) throw badRequest(SYSTEM_CATEGORY_MESSAGE, 'SYSTEM_CATEGORY');
   const amount = body.amount_iqd === undefined ? Number(row.amount_iqd) : validateExpenseAmount(body.amount_iqd);
   const day = body.expense_day === undefined ? row.expense_day : validateExpenseDay(body.expense_day, today());
   const title = body.title === undefined ? row.title : str(body.title, 'title', { min: 0, max: 120 });

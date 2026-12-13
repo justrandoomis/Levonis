@@ -1,3 +1,4 @@
+import { systemSourceSql } from './systemExpenses';
 import { servicesOutOfShares } from './printerPart';
 import { investorAccountProgress } from './financeInvestorAccount';
 import { hasUnknownRefund, isConfirmedOrderCost } from './financeLedger';
@@ -529,6 +530,7 @@ export function staffBasisFingerprintSql(orderSql:string,includeLate=true) {
 export async function reconcileStaffOrderCosts(db: D1Database, orderId: string, opts: {actor?:string;day?:string}={}) {
   if(!await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='finance_cost_adjustments'").first())return {adjusted:0};
   const temporal=await reconcileEffectiveWages(db,orderId,opts);
+  const src=await systemSourceSql(db);
   const settled=await settlementInstalled(db);
   // Fixed wages can change in the same employment/rule correction. Percentage
   // wages must see those newly recorded costs before we certify the basis.
@@ -610,7 +612,7 @@ export async function reconcileStaffOrderCosts(db: D1Database, orderId: string, 
     if(cost.state==='pending_cost') {
       const expense=amount>0?newId('opex'):null;
       statements.push(...fence(db,"EXISTS(SELECT 1 FROM finance_order_costs WHERE id=? AND state='pending_cost' AND staff_id IS ? AND snapshot=?)",[cost.id,cost.staff_id,cost.snapshot]));
-      if(expense)statements.push(db.prepare('INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,note) VALUES (?,?,?,?,?,?)').bind(expense,cost.category_id,amount,day,cost.rule_name,`طلب ${orderId} / تكلفة متحققة`));
+      if(expense)statements.push(db.prepare(`INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,note${src.col}) VALUES (?,?,?,?,?,?${src.val})`).bind(expense,cost.category_id,amount,day,cost.rule_name,`طلب ${orderId} / تكلفة متحققة`));
       statements.push(db.prepare("UPDATE finance_order_costs SET amount_iqd=?,base_iqd=?,state='due',expense_id=?,cost_day=? WHERE id=? AND state='pending_cost'").bind(amount,base_iqd,expense,day,cost.id));
       if(printer_part)statements.push(printerPartMark(db,cost.id));
       if(amount>0)statements.push(...journalPlan(db,{key:`order-cost:${cost.id}`,day,title:cost.rule_name,source:'order_cost',sourceId:cost.id,actor},[{account:'5100',debit:amount},{account:liability,credit:amount}]).statements);

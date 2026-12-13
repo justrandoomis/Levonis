@@ -21,6 +21,17 @@
  */
 
 import { COURIER_OVERDUE_DAYS, COURIER_UNCHECKED_DAYS, courierDueSql, courierParcelSql } from './courierCollections';
+import { SYSTEM_EXPENSE_CATEGORIES } from './systemExpenses';
+
+/** An expense one of the system's writers made: it is held by its source row (the promotion, an order's cost, a collection,
+ *  a courier transfer's fee, a claim's cost). Migration 0264 stamps the same rows `source = 'system'`. */
+const systemWrittenSql = (e: string) => `(EXISTS (SELECT 1 FROM finance_monthly_promotions p WHERE p.expense_id = ${e}.id)
+  OR EXISTS (SELECT 1 FROM finance_order_costs c WHERE c.expense_id = ${e}.id)
+  OR EXISTS (SELECT 1 FROM finance_collections k WHERE k.expense_id = ${e}.id)
+  OR EXISTS (SELECT 1 FROM courier_remittance_fees f WHERE f.expense_id = ${e}.id)
+  OR EXISTS (SELECT 1 FROM courier_remittance_undone u WHERE u.expense_id = ${e}.id)
+  OR EXISTS (SELECT 1 FROM service_claim_costs s WHERE s.expense_id = ${e}.id))`;
+const systemCategoriesSql = SYSTEM_EXPENSE_CATEGORIES.map((id) => `'${id}'`).join(',');
 
 export type FinanceCheckKey =
   | 'journal_unbalanced'
@@ -35,7 +46,9 @@ export type FinanceCheckKey =
   | 'pending_cost_months'
   | 'expenses_counting_nowhere'
   | 'courier_money_overdue'
-  | 'courier_transfers_unchecked';
+  | 'courier_transfers_unchecked'
+  | 'promotion_linked_to_order'
+  | 'manual_system_category_expenses';
 
 export type FinanceCheckSeverity = 'error' | 'warning';
 
@@ -166,6 +179,28 @@ export const FINANCE_CHECKS: readonly FinanceCheckSpec[] = [
     sql: `SELECT r.id AS id, r.amount_iqd AS amount FROM courier_remittances r
       WHERE r.state = 'received' AND julianday('{now}') - julianday(r.created_at) > ${COURIER_UNCHECKED_DAYS}
         AND NOT EXISTS (SELECT 1 FROM courier_remittance_voids v WHERE v.remittance_id = r.id)`,
+  },
+  {
+    // The month's promotion linked to an order (G51, DECISIONS row 395): the link door has refused it since step 5 (row 317),
+    // but a link made before that counts twice — in the month's promotion and again in that order's costs, which its staff
+    // and investor shares read too. Listed for the owner's decision per row; nothing is unlinked on its own.
+    key: 'promotion_linked_to_order',
+    severity: 'error',
+    money: true,
+    needs: 'finance_monthly_promotions',
+    sql: `SELECT e.id AS id, e.amount_iqd AS amount FROM operating_expenses e JOIN finance_expense_links l ON l.expense_id = e.id
+      WHERE e.voided_at IS NULL AND l.order_id IS NOT NULL
+        AND (EXISTS (SELECT 1 FROM finance_monthly_promotions p WHERE p.expense_id = e.id) OR e.category_id = 'exp_owner_marketing')`,
+  },
+  {
+    // An expense typed by hand under a category only the system writes (G52, owner D44, DECISIONS row 395): the entry doors
+    // refuse it since this release, and one entered before reads as ordinary shared overhead, not as what its name says.
+    key: 'manual_system_category_expenses',
+    severity: 'warning',
+    money: true,
+    needs: 'service_claim_costs',
+    sql: `SELECT e.id AS id, e.amount_iqd AS amount FROM operating_expenses e
+      WHERE e.voided_at IS NULL AND e.category_id IN (${systemCategoriesSql}) AND NOT ${systemWrittenSql('e')}`,
   },
 ];
 

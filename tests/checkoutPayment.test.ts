@@ -28,6 +28,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Hono } from 'hono';
 import { ROOT, SqliteD1 } from './fixtures/d1';
+import { bnplBooksBuilt } from './fixtures/app';
 import type { AppContext } from '../worker/lib/types';
 import { HttpError } from '../worker/lib/http';
 import { orderRoutes } from '../worker/routes/orders';
@@ -561,6 +562,7 @@ test('an eligible PRO checkout finances with BNPL and freezes the 12-hour fulfil
     INSERT INTO bnpl_accounts (user_id,state,credit_limit_iqd,approved_by)
       VALUES ('pro','approved',300000,'boss');
   `);
+  bnplBooksBuilt(raw);
   cartLine(raw, 'ci_pro_bnpl', 'pro', 'p_a1', '');
   // The PRO 12-hour rule is unchanged (DECISIONS row 386): it covers the methods the owner lists. The shipped list
   // names Personal, which «توصيل VIP» replaced at checkout, so this test lists VIP the way the owner would.
@@ -633,6 +635,7 @@ test('forged BNPL payment ids are rejected for PLUS and PREMIUM even with approv
       ('plus_bnpl','approved',300000,'boss'),
       ('premium_bnpl','approved',300000,'boss');
   `);
+  bnplBooksBuilt(raw);
   cartLine(raw, 'ci_plus_bnpl', 'plus_bnpl', 'p_a1', '');
   cartLine(raw, 'ci_premium_bnpl', 'premium_bnpl', 'p_a1', '');
 

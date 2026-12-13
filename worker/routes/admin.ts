@@ -69,7 +69,7 @@ import { walletTxPublic } from '../lib/wallet';
 // The member detail reports a BNPL debt, and the sign convention for that sum
 // (charge positive, repayment negative, adjustment signed) lives in one place.
 // Re-deriving it here would give the owner a second, quietly different number.
-import { bnplOutstanding } from '../lib/bnpl';
+import { BNPL_BOOKS_MISSING_MESSAGE, BNPL_BOOKS_READY, bnplOutstanding } from '../lib/bnpl';
 import { productDocumentPublic } from './products';
 import { parseProductRow } from '../lib/productModel';
 import { applyRelations, loadRelationsViews, type ProductRelationsView } from '../lib/productOverlay';
@@ -4842,7 +4842,14 @@ adminRoutes.put('/settings/:key', async (c) => {
   const body = await c.req.json().catch(() => ({}));
   let value = body.value as unknown;
 
-  if (key === 'serialPrepGate') {
+  if (key === 'bnplPolicy') {
+    // Pay later stays off until its books exist (INV-15, DECISIONS row 395): saving it ON is refused, saving it off (or
+    // any other field of the policy) is stored as before.
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) throw badRequest('bnplPolicy must be an object');
+    if ((value as { enabled?: unknown }).enabled === true && !BNPL_BOOKS_READY) {
+      throw new HttpError(409, BNPL_BOOKS_MISSING_MESSAGE, 'BNPL_BOOKS_MISSING');
+    }
+  } else if (key === 'serialPrepGate') {
     // §19/§29 — the serial preparation gate is the owner's switch (owner
     // default: ships OFF). Switching it on without a cutover stamps `since` =
     // now, so orders already in flight are never blocked.

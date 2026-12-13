@@ -73,7 +73,7 @@ export default function CourierMoney({ onOpenOrder, onChanged }: { onOpenOrder: 
       .finally(() => { if (!controller.signal.aborted) setBusy(false); });
   }, []);
   useEffect(() => { read(); return () => live.current?.abort(); }, [read]);
-  useEffect(() => { fetchExpenseCategories().then((r) => setCategories((r.categories ?? []).filter((c) => c.active))).catch(() => setCategories([])); }, []);
+  useEffect(() => { fetchExpenseCategories().then((r) => setCategories((r.categories ?? []).filter((c) => c.active && !c.system))).catch(() => setCategories([])); }, []);
 
   const parcels = useMemo(() => data?.pending.parcels ?? [], [data]);
   const prepaid = useMemo(() => data?.prepaid?.parcels ?? [], [data]);

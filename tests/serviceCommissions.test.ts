@@ -172,6 +172,7 @@ test('§16: a paid 10,000 inspection earns its inspector 7,000 — estimated, th
   assert.equal(count(w.raw, "SELECT COUNT(*) n FROM accounting_entries WHERE event_key LIKE 'order-cost:oc_scom%'"), 1);
   // The commission is the shop's cost, not the participants': the investor / staff profit fingerprints leave it out.
   assert.equal(count(w.raw, "SELECT COUNT(*) n FROM finance_order_costs WHERE group_key='service_commission' AND category_id='exp_service_commissions' AND state='approved'"), 1);
+  assert.equal(count(w.raw, "SELECT COUNT(*) n FROM operating_expenses e JOIN finance_order_costs c ON c.expense_id=e.id WHERE c.category_id='exp_service_commissions' AND e.source='system'"), 1, 'the commission writer stamps its row (row 395)');
 });
 
 test('§16: settlement + partial payouts settle the payable only — never above it, the same operation twice is one payout', async () => {

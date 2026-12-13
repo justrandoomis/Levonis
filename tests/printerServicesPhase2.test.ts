@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
 import { ROOT, SqliteD1 } from './fixtures/d1';
+import { bnplBooksBuilt } from './fixtures/app';
 import type { AppContext, Env } from '../worker/lib/types';
 import { HttpError } from '../worker/lib/http';
 import { cartRoutes } from '../worker/routes/cart';
@@ -621,6 +622,7 @@ test('S2 BNPL: a membership is refused with Buy Now Pay Later — the quote show
     INSERT INTO kyc_cases (id,user_id,state,decided_at) VALUES ('kyc_b','buyer','verified','2026-01-01T00:00:00.000Z');
     INSERT INTO bnpl_accounts (user_id,state,credit_limit_iqd,approved_by) VALUES ('buyer','approved',50000000,'owner');
   `);
+  bnplBooksBuilt(raw);
   const a = appAs(db, 'buyer');
   assert.equal((await post(a, '/api/cart/items', { productId: 'p_a1', qty: 1, services: smart() })).status, 200);
   const plainRes = await json(await post(a, '/api/orders/quote', orderBody({ paymentMethodId: 'bnpl' })));

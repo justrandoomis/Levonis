@@ -1,3 +1,4 @@
+import { systemSourceSql } from './systemExpenses';
 import { auditStatements } from './audit';
 import { hasUnknownRefund, isConfirmedOrderCost } from './financeLedger';
 import { newId } from './crypto';
@@ -171,6 +172,7 @@ export const printerPartMark=(db:D1Database,costId:string)=>db.prepare("UPDATE f
 
 export async function reconcileEffectiveWages(db:D1Database,orderId:string,opts:{actor?:string;day?:string}={}) {
   const allVersions=await wageVersions(db);if(!allVersions.length)return {adjusted:0,managed:new Set<string>(),netCostsChanged:false};
+  const src=await systemSourceSql(db);
   const employees=(await db.prepare(`SELECT s.*,${settledThroughSql('s.id',await settlementInstalled(db))} AS settled_through FROM finance_staff s`).all<EmploymentStaff>()).results??[];
   // Undated legacy task-assignment rules retain their established writer until
   // an employment date or an explicit wage revision opts them into the timeline.
@@ -209,14 +211,14 @@ export async function reconcileEffectiveWages(db:D1Database,orderId:string,opts:
       const snapshot=JSON.stringify({rule,line_ids:target.line_ids,qty:target.qty,staff_id:staff.id,earning_day:earningDay,profit_basis:'net_excluding_store_promotion_v2',...(target.printer_part?{printer_part:true}:{})});
       if(!cost){
         const expense=amount!==null&&amount>0?newId('opex'):null;
-        if(expense)statements.push(db.prepare('INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,note) VALUES (?,?,?,?,?,?)').bind(expense,rule.category_id,amount,day,rule.name,`استحقاق تسليم ${earningDay} / طلب ${orderId}`));
+        if(expense)statements.push(db.prepare(`INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,note${src.col}) VALUES (?,?,?,?,?,?${src.val})`).bind(expense,rule.category_id,amount,day,rule.name,`استحقاق تسليم ${earningDay} / طلب ${orderId}`));
         statements.push(db.prepare('INSERT INTO finance_order_costs(id,order_id,order_item_id,rule_id,rule_version,rule_name,group_key,staff_id,category_id,center_id,milestone,base_iqd,qty,amount_iqd,cost_day,state,expense_id,snapshot) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
           .bind(id,orderId,target.line_id,rule.id,rule.version,rule.name,rule.group_key,staff.id,rule.category_id,rule.center_id,rule.milestone,target.base_iqd,target.qty,amount,day,amount===null?'pending_cost':'due',expense,snapshot));
         if(amount)statements.push(...journalPlan(db,{key:`order-cost:${id}`,day,title:rule.name,source:'order_cost',sourceId:id,actor:opts.actor},[{account:'5100',debit:amount},{account:liability,credit:amount}]).statements);
         adjusted++;
       }else if(amount!==null&&cost.state==='pending_cost'){
         const expense=amount>0?newId('opex'):null;
-        if(expense)statements.push(db.prepare('INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,note) VALUES (?,?,?,?,?,?)').bind(expense,rule.category_id,amount,day,rule.name,`استحقاق تسليم ${earningDay} / طلب ${orderId}`));
+        if(expense)statements.push(db.prepare(`INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,note${src.col}) VALUES (?,?,?,?,?,?${src.val})`).bind(expense,rule.category_id,amount,day,rule.name,`استحقاق تسليم ${earningDay} / طلب ${orderId}`));
         statements.push(db.prepare("UPDATE finance_order_costs SET amount_iqd=?,state='due',base_iqd=?,expense_id=?,cost_day=? WHERE id=? AND state='pending_cost'").bind(amount,target.base_iqd,expense,day,id));
         if(target.printer_part)statements.push(printerPartMark(db,id));
         if(amount)statements.push(...journalPlan(db,{key:`order-cost:${id}`,day,title:rule.name,source:'order_cost',sourceId:id,actor:opts.actor},[{account:'5100',debit:amount},{account:liability,credit:amount}]).statements);

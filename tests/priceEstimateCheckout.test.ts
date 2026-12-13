@@ -28,7 +28,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DatabaseSync } from 'node:sqlite';
-import { asD1, count, failingD1, json, post, row, stubApp, all, type StubUser } from './fixtures/app';
+import { asD1, bnplBooksBuilt, count, failingD1, json, post, row, stubApp, all, type StubUser } from './fixtures/app';
 import { seedCatalogue, orderBody } from './lib/bundles';
 import { publishSeededV2 } from './fixtures/autoPublish';
 import { arithmeticLeaks, leaks } from './fixtures/costlyProduct';
@@ -180,6 +180,7 @@ test('BNPL and Gini are refused for an estimated line with PRICE_ESTIMATE_PAYMEN
     INSERT INTO kyc_cases (id,user_id,state,decided_at) VALUES ('kyc_pro','u_pro','verified','2026-01-01T00:00:00.000Z');
     INSERT INTO bnpl_accounts (user_id,state,credit_limit_iqd,approved_by) VALUES ('u_pro','approved',900000,'boss');
   `);
+  bnplBooksBuilt(raw);
   cartLine(raw, 'ci_pro', 'u_pro', 'p_pre2', 'sea');
   const db = asD1(raw);
   // Without the estimate the PRO is offered BNPL here (the control) …

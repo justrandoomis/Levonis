@@ -225,7 +225,7 @@ function EntryRow({ r, range, closed, categories, needCategories, onChanged, ope
           <Field label={s.fieldDay}><input className="fw-input" dir="ltr" type="date" lang={L === 'en' ? 'en-GB' : 'ar-IQ'} value={draft.expense_day} onChange={(e) => setDraft((d) => ({ ...d, expense_day: e.target.value }))} /></Field>
           <Field label={s.fieldCategory}><select className="fw-select" value={draft.category_id} onChange={(e) => setDraft((d) => ({ ...d, category_id: e.target.value }))}>
             {!(categories ?? []).some((c) => c.id === draft.category_id) && <option value={draft.category_id}>{categoryName(lang, r.category)}</option>}
-            {(categories ?? []).filter((c) => c.active || c.id === draft.category_id).map((c) => <option key={c.id} value={c.id}>{categoryName(lang, c)}</option>)}</select></Field>
+            {(categories ?? []).filter((c) => (c.active && !c.system) || c.id === draft.category_id).map((c) => <option key={c.id} value={c.id}>{categoryName(lang, c)}</option>)}</select></Field>
           <Field label={s.fieldTitle}><input className="fw-input" value={draft.title} onChange={(e) => setDraft((d) => ({ ...d, title: e.target.value }))} /></Field>
         </div>
         {moved && <p className="fw-note" role="status" data-finance-expense-moved>{cs(loc, 'genEditMoved')}</p>}

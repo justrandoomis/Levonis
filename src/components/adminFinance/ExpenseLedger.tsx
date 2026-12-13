@@ -156,7 +156,7 @@ export default function ExpenseLedger({
         // two fields, not three. An empty selection is still a refusal the
         // form explains rather than a silent default to whatever sorts first.
         setDraft((d) =>
-          d.category_id ? d : { ...d, category_id: (cats.categories ?? []).find((c) => c.active)?.id ?? '' }
+          d.category_id ? d : { ...d, category_id: (cats.categories ?? []).find((c) => c.active && !c.system)?.id ?? '' }
         );
       })
       .catch((e: unknown) => {
@@ -333,7 +333,8 @@ export default function ExpenseLedger({
     [refresh, s.saveFailed]
   );
 
-  const activeCategories = categories.filter((c) => c.active);
+  // A category only the system writes is never offered here (DECISIONS row 395): the server refuses it (SYSTEM_CATEGORY).
+  const activeCategories = categories.filter((c) => c.active && !c.system);
 
   return (
     <section data-finance-ledger dir={dir} className="min-w-0 space-y-4">

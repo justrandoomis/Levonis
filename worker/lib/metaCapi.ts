@@ -469,7 +469,32 @@ export function metaLinesFrom(lines: readonly CheckoutLineLike[]): MetaLine[] {
     .map((l) => ({ product_id: String(l.product_id), qty: l.qty, unit_iqd: l.unit }));
 }
 
-type MetaCustomer = { id: string; email?: string | null; phone_e164?: string | null };
+type MetaCustomer = { id: string; email?: string | null; phone_e164?: string | null; role?: string | null; is_investor?: number | boolean | null };
+
+/**
+ * THE SHOP'S OWN PEOPLE BUYING ARE NOT A SALE TO REPORT (money-fix stage F0, DECISIONS row 395; the audit's
+ * gap-owner-account-orders-counted-as-sales-8). An order placed on an admin account (the owner included), an investor's
+ * account (`users.is_investor` or an investment contract) or an account an employee on the payroll is linked to
+ * (`finance_staff.user_id`, not archived) sends no Purchase to Meta: it carried the owner's own identity into the ads'
+ * results. The parked META-TRACKING stack (row 385) carries the same rule in its `metaInternalUser`; whichever lands second
+ * keeps both. A read that fails (an older database) reads as not an insider, which is what the code did before.
+ */
+export async function metaInsiderBuyer(db: D1Database | undefined, user: MetaCustomer): Promise<boolean> {
+  if (user.role === 'admin' || user.is_investor === true || Number(user.is_investor) === 1) return true;
+  if (!db) return false;
+  try {
+    const row = await db
+      .prepare(
+        `SELECT 1 AS x WHERE EXISTS (SELECT 1 FROM finance_staff WHERE user_id = ?1 AND archived_at IS NULL)
+            OR EXISTS (SELECT 1 FROM investment_contracts WHERE user_id = ?1)`
+      )
+      .bind(user.id)
+      .first<{ x: number }>();
+    return !!row;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * InitiateCheckout, from the checkout's quote. The quote is asked again on
@@ -517,6 +542,8 @@ export function queueMetaPurchase(
   // order counts only when it was placed on the main site.
   if (!opts.quickBuy && !onMetaMainSite(c)) return;
   sendMetaEventsLater(c, async () => {
+    // After the response like the send itself, so the checkout never waits on this read.
+    if (await metaInsiderBuyer(c.env?.DB, user)) return [];
     const lines = metaLinesFrom(order.lines);
     const fromBrowser = Boolean((c.req.header('User-Agent') || '').trim());
     const user_data = await metaUserData(c, user, { browser: fromBrowser });

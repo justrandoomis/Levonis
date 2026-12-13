@@ -31,6 +31,7 @@
  *                transfer stays in the list as undone, with what it held. Investor shares and wages follow on their own:
  *                their fingerprints read the collections and the order's expenses, and the minute recovery recomputes them.
  */
+import { systemSourceSql } from './systemExpenses';
 import { badRequest, conflict, notFound, unavailable } from './http';
 import { newId } from './crypto';
 import { auditStatements } from './audit';
@@ -57,6 +58,7 @@ export type CollectionPlan = { already: true } | { already: false; statements: D
 
 export async function planCollection(db: D1Database, input: CollectionInput): Promise<CollectionPlan> {
   const { id, orderId, payer, amount, fee, day } = input;
+  const src = await systemSourceSql(db);
   if (fee > amount) throw badRequest('أجرة الشركة تتجاوز المبلغ الإجمالي');
   const existing = await db
     .prepare('SELECT order_id,amount_iqd,fee_iqd FROM finance_collections WHERE id=?')
@@ -100,7 +102,7 @@ export async function planCollection(db: D1Database, input: CollectionInput): Pr
     if (!input.categoryId) throw badRequest('اختر تصنيف مصروف أجرة التوصيل');
     statements.push(
       db
-        .prepare('INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,note,created_by) VALUES (?,?,?,?,?,?,?)')
+        .prepare(`INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,note,created_by${src.col}) VALUES (?,?,?,?,?,?,?${src.val})`)
         .bind(expense, input.categoryId, fee, day, 'أجرة شركة التوصيل', orderId, input.actor),
     );
   }
@@ -335,6 +337,7 @@ const canonical = (input: RemittanceInput, categoryId: string) => JSON.stringify
  */
 export async function recordRemittance(db: D1Database, actor: string, input: RemittanceInput): Promise<{ already: boolean; id: string; parcels: number }> {
   const fees = input.fees ?? [];
+  const src = await systemSourceSql(db);
   if (!input.parcels.length)
     throw fees.length
       ? badRequest('يحتاج التحويل طردًا واحدًا على الأقل له نقد؛ أجور الطرود المدفوعة مسبقًا تُسجَّل معه', 'COURIER_FEES_ONLY')
@@ -416,7 +419,7 @@ export async function recordRemittance(db: D1Database, actor: string, input: Rem
       const expense = f.fee ? newId('opex') : null;
       if (expense)
         statements.push(
-          db.prepare('INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,note,created_by) VALUES (?,?,?,?,?,?,?)')
+          db.prepare(`INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,note,created_by${src.col}) VALUES (?,?,?,?,?,?,?${src.val})`)
             .bind(expense, category, f.fee, input.day, 'أجرة شركة التوصيل', f.orderId, actor),
           db.prepare('INSERT INTO finance_expense_links(expense_id,order_id) VALUES (?,?)').bind(expense, f.orderId),
         );

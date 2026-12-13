@@ -57,6 +57,8 @@ export const CHECK_WORDS: Record<FinanceCheckKey, string> = {
   expenses_counting_nowhere: 'مصاريف مربوطة بطلبات لا يُحتسب فيها شيء',
   courier_money_overdue: 'طرود نقدها لدى شركة التوصيل منذ أكثر من 14 يومًا',
   courier_transfers_unchecked: 'تحويلات من شركة التوصيل لم تُطابَق منذ أكثر من أسبوع',
+  promotion_linked_to_order: 'مصاريف ترويج شهري مربوطة بطلب تُحسب مرتين',
+  manual_system_category_expenses: 'مصاريف مُدخلة يدويًا في فئة يكتبها النظام وحده',
 };
 
 const baghdadHour = (now: Date) => new Date(now.getTime() + 3 * 3600_000).getUTCHours();

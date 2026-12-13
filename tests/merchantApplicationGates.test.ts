@@ -22,7 +22,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DatabaseSync } from 'node:sqlite';
-import { freshDb, dbThrough, asD1, stubApp, post, put, get, json, row, count, proOnSale, OWNER, type StubUser } from './fixtures/app';
+import { freshDb, dbThrough, asD1, stubApp, post, put, get, json, row, count, proOnSale, bnplBooksBuilt, OWNER, type StubUser } from './fixtures/app';
 import { merchantRoutes } from '../worker/routes/merchant';
 import { communityRoutes } from '../worker/routes/community';
 import { productRoutes } from '../worker/routes/products';
@@ -238,7 +238,7 @@ test('GET /api/products/:slug hides a community product of a suspended merchant 
 // ---------------------------------------------------------------------- BNPL
 
 test('BNPL reads only an IDENTITY case: a verified phone change is not a verified identity', async () => {
-  const raw = proOnSale(freshDb());
+  const raw = bnplBooksBuilt(proOnSale(freshDb()));
   raw.exec(`
     INSERT INTO users (id,email,password_hash,role) VALUES ('pro','pro@example.test','h','customer');
     INSERT INTO memberships (id,user_id,plan_id,tier,state,duration_months,starts_at,expires_at)

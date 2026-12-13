@@ -26,6 +26,7 @@
  *
  * A database without 0236 answers 503 CARE_NOT_INSTALLED on every door here (CLAUDE.md rule 2).
  */
+import { systemSourceSql } from '../lib/systemExpenses';
 import type { Context, Hono } from 'hono';
 import type { AppContext } from '../lib/types';
 import { HttpError, badRequest, notFound, str } from '../lib/http';
@@ -534,12 +535,13 @@ export function mountDeviceCareRoutes(r: Hono<AppContext>): void {
     const now = new Date().toISOString();
     const expenseId = newId('expense');
     const costId = newId('scc');
+    const src = await systemSourceSql(db);
     const title = `${claimKind === 'care' ? 'مطالبة ليفو كير' : 'مطالبة ضمان'} ${claim.id} — ${CLAIM_COST_KIND_TEXT[kind].ar}`;
     // A GENERAL expense of its cost day (owner ruling): no order link, so no order's profit — and no
     // investor's or staff member's share — ever moves.
     const statements: D1PreparedStatement[] = [
       db
-        .prepare('INSERT INTO operating_expenses (id, category_id, amount_iqd, expense_day, title, note, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .prepare(`INSERT INTO operating_expenses (id, category_id, amount_iqd, expense_day, title, note, created_by, created_at, updated_at${src.col}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?${src.val})`)
         .bind(expenseId, CLAIM_COST_CATEGORY[claimKind], amount, day, title.slice(0, 200), note, admin.id, now, now),
       ...(await planExpenseAccounting(db, { id: expenseId, actor: admin.id, title, day, amount, fresh: true })),
       db

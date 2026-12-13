@@ -1,3 +1,4 @@
+import { systemSourceSql } from '../lib/systemExpenses';
 import { participantReport } from '../lib/financeParticipantReports';
 import { hasUnknownRefund, isConfirmedOrderCost } from '../lib/financeLedger';
 import { Hono } from 'hono';
@@ -786,12 +787,12 @@ async function promotionWrite(db:D1Database,actor:string,id:string|null,b:Row,di
   if(old&&b.version!==undefined&&whole(b.version,'النسخة')!==n(old.version))throw conflict('تغير الترويج؛ حدّث الصفحة');
   const value=await promotionValues(db,disable?{...b,enabled:false}:b,old??undefined),day=`${value.month}-01`,now=new Date().toISOString();
   await periodOpen(db,day);if(old)await periodOpen(db,`${s(old.month)}-01`);
-  const promotionId=id??newId('promo'),expenseId=s(old?.expense_id)||newId('expense'),version=n(old?.version)+1;
+  const promotionId=id??newId('promo'),expenseId=s(old?.expense_id)||newId('expense'),version=n(old?.version)+1,src=await systemSourceSql(db);
   if(value.enabled&&await db.prepare('SELECT 1 FROM finance_monthly_promotions WHERE month=? AND enabled=1 AND id<>?').bind(value.month,promotionId).first())throw conflict('يوجد ترويج فعال لهذا الشهر؛ عدّل قيمته');
   const statements:D1PreparedStatement[]=[...fence(db,`NOT EXISTS(SELECT 1 FROM finance_monthly_promotions WHERE month=? AND enabled=1 AND id<>?) OR ?=0`,[value.month,promotionId,value.enabled])];
   if(old)statements.push(...fence(db,'EXISTS(SELECT 1 FROM finance_monthly_promotions WHERE id=? AND version=?)',[promotionId,n(old.version)]),db.prepare('INSERT INTO ops_guards(id,ok) VALUES (?,1)').bind(`promotion-write:${expenseId}`),
-    db.prepare('UPDATE operating_expenses SET amount_iqd=?,expense_day=?,title=?,updated_at=?,voided_at=?,voided_by=?,void_reason=? WHERE id=?').bind(value.amount_iqd,day,value.title,now,value.enabled?null:now,value.enabled?null:actor,value.enabled?'':'إيقاف الترويج الشهري',expenseId));
-  else statements.push(db.prepare('INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,created_by,created_at,updated_at,voided_at,voided_by) VALUES (?,?,?,?,?,?,?,?,?,?)').bind(expenseId,'exp_owner_marketing',value.amount_iqd,day,value.title,actor,now,now,value.enabled?null:now,value.enabled?null:actor));
+    db.prepare(`UPDATE operating_expenses SET amount_iqd=?,expense_day=?,title=?,updated_at=?,voided_at=?,voided_by=?,void_reason=?${src.col?",source='system'":''} WHERE id=?`).bind(value.amount_iqd,day,value.title,now,value.enabled?null:now,value.enabled?null:actor,value.enabled?'':'إيقاف الترويج الشهري',expenseId));
+  else statements.push(db.prepare(`INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,created_by,created_at,updated_at,voided_at,voided_by${src.col}) VALUES (?,?,?,?,?,?,?,?,?,?${src.val})`).bind(expenseId,'exp_owner_marketing',value.amount_iqd,day,value.title,actor,now,now,value.enabled?null:now,value.enabled?null:actor));
   statements.push(...await planExpenseAccounting(db,{id:expenseId,actor,title:value.title,day,amount:value.amount_iqd,fresh:!old,void:!value.enabled}));
   if(old)statements.push(db.prepare('UPDATE finance_monthly_promotions SET month=?,title=?,currency=?,amount_minor=?,exchange_rate=?,amount_iqd=?,enabled=?,version=?,updated_at=? WHERE id=?').bind(value.month,value.title,value.currency,value.amount_minor,value.exchange_rate,value.amount_iqd,value.enabled,version,now,promotionId));
   else statements.push(db.prepare('INSERT INTO finance_monthly_promotions(id,month,title,currency,amount_minor,exchange_rate,amount_iqd,enabled,expense_id,version,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)').bind(promotionId,value.month,value.title,value.currency,value.amount_minor,value.exchange_rate,value.amount_iqd,value.enabled,expenseId,version,actor,now,now));
