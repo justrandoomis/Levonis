@@ -31,6 +31,7 @@ function reasonName(loc: Loc, reason: string | null | undefined, day: string | n
   switch (reason) {
     case 'collection': return loc('بانتظار استلام نقد الطلب', 'Waiting for the order’s cash', 'چاوەڕێی پارەی داواکارییەکە');
     case 'hold': return loc('في مهلة الإرجاع', 'In the return window', 'لە ماوەی گەڕاندنەوەدایە') + until;
+    case 'self_marked': return loc('بانتظار تأكيد المالك للتسليم', 'Waiting for the owner to confirm the delivery', 'چاوەڕێی پشتڕاستکردنەوەی گەیاندن لەلایەن خاوەنەکەوە');
     case 'cost': return loc('بانتظار تثبيت التكلفة', 'Waiting for the final cost', 'چاوەڕێی تێچووی کۆتایی');
     case 'recalculation': return loc('يُعاد حسابه', 'Being recalculated', 'دووبارە حیساب دەکرێتەوە');
     case 'not_ready': return loc('لم يكتمل استحقاقه بعد', 'Not earned in full yet', 'هێشتا بە تەواوی شایستە نییە');

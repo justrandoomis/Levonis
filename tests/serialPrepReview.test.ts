@@ -24,6 +24,8 @@ const scanBody = (item: string, unit: number, code: string, opId = op()) => ({ o
 const scan = (w: W, who: Who, o: string, item: string, unit: number, code: string, opId?: string) =>
   post(w.as(who), `/api/admin/orders/${o}/serials/scan`, scanBody(item, unit, code, opId));
 const stage = (w: W, o: string, to: string, extra: Record<string, unknown> = {}) => patch(w.as('adm'), `/api/admin/orders/${o}/stage`, { stage: to, ...extra });
+/** A cancel of an order that was delivered once is the owner's (D39, DECISIONS row 396). */
+const ownerCancel = (w: W, o: string) => patch(w.as('boss'), `/api/admin/orders/${o}/stage`, { stage: 'cancelled' });
 const unitOf = (w: W, o: string) => row<R>(w.raw, 'SELECT * FROM order_item_units WHERE order_id = ? ORDER BY unit_index', o)!;
 const pointer = (w: W, serial: string) => row<R>(w.raw, 'SELECT unit_id FROM device_serials WHERE serial_norm = ?', serial)?.unit_id ?? null;
 
@@ -31,7 +33,7 @@ const pointer = (w: W, serial: string) => row<R>(w.raw, 'SELECT unit_id FROM dev
 async function deliveredUndoneCancelledReopened(w: W, o: string) {
   assert.equal((await stage(w, o, 'delivered')).status, 200);
   assert.equal((await stage(w, o, 'out_for_delivery')).status, 200);
-  assert.equal((await stage(w, o, 'cancelled')).status, 200);
+  assert.equal((await ownerCancel(w, o)).status, 200);
   assert.equal(unitOf(w, o).warranty_closed_reason, 'order_cancelled');
   assert.equal((await stage(w, o, 'confirmed')).status, 200);
   assert.equal((await stage(w, o, 'preparing')).status, 200);
@@ -116,7 +118,7 @@ test('regressions #1: a re-opened, re-scanned, re-delivered device stays its reg
   assert.equal((await stage(w, 'ORD-R', 'delivered')).status, 200);
   assert.equal((await post(w.as('u1'), '/api/devices/register', { serial: SN })).status, 200);
   assert.equal((await stage(w, 'ORD-R', 'out_for_delivery')).status, 200);
-  assert.equal((await stage(w, 'ORD-R', 'cancelled')).status, 200);
+  assert.equal((await ownerCancel(w, 'ORD-R')).status, 200);
   assert.ok(row(w.raw, 'SELECT revoked_at FROM device_registrations')!.revoked_at, 'the cancel takes the device off the account');
   assert.notEqual((await post(w.as('u2'), '/api/devices/register', { serial: SN })).status, 200, 'and nobody can claim it meanwhile');
   assert.equal((await stage(w, 'ORD-R', 'confirmed')).status, 200);
@@ -155,7 +157,7 @@ test('integrity #5: the post-delivery door serves a delivered order\'s open unit
   assert.equal((await stage(w, 'ORD-C', 'out_for_delivery')).status, 200);
   const movedBack = await json(await post(w.as('boss'), `/api/devices/admin/units/${u.id}/serial`, { serial: SN }));
   assert.equal(movedBack.code, 'ORDER_NOT_PREPARABLE', 'the preparation rules (and the courier freeze) apply, not a side door');
-  assert.equal((await stage(w, 'ORD-C', 'cancelled')).status, 200);
+  assert.equal((await ownerCancel(w, 'ORD-C')).status, 200);
   w.raw.exec(`UPDATE order_item_units SET warranty_closed_at = '2026-10-08T00:00:00.000Z', warranty_closed_reason = 'order_cancelled' WHERE id = '${u.id}'`);
   const cancelled = await json(await post(w.as('boss'), `/api/devices/admin/units/${u.id}/serial`, { serial: SN }));
   assert.equal(cancelled.code, 'ORDER_NOT_PREPARABLE');

@@ -294,6 +294,8 @@ test('every code the table translates is one the server can actually emit', () =
     'worker/lib/orderMembershipSale.ts',
     // Phase 4 (DECISIONS row 355): the kit-colour and add-on refusals of the buying path.
     'worker/lib/printerOffers.ts',
+    // D39 (DECISIONS row 396): the courier sync never cancels a parcel that was delivered once.
+    'worker/lib/delivery/sync.ts',
   ]
     .map((p) => readFileSync(join(ROOT, p), 'utf8'))
     .join('\n');

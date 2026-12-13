@@ -402,3 +402,23 @@ amount before and after each adjustment. Correcting a mistaken hiring cutoff
 and recording the real pause restores eligible prior earnings once; the
 system must not infer a person's original hiring date from a screenshot or
 silently convert every negative historical adjustment into a positive wage.
+
+## 8. Who may create, release or undo their own earnings (owner decision D39, 2026-12-13)
+
+Anyone on the desk may still mark an order «تم التوصيل», and the click is the
+delivery time. When the order pays the person who clicked (their wage, or the
+profit and capital of a lot they fund), the order is delivered all the same,
+but that person's own share of it is held until the owner confirms it under
+المال والأرباح ← المحاسبة ← «تسليمات تنتظر تأكيدك» — the two-person rule a
+refund to the approver's own account already follows. The hold changes no
+figure: every report, the journal and the accrued amounts read exactly as
+before; only what the person may withdraw waits, and the confirmation releases
+those same rows.
+
+Moving a delivered order back, or a cancel that returns wallet money or points,
+needs the financial scope; a cancel after delivery needs the owner. Writing
+stock off is the owner's or a financial admin's, never on a lot the poster
+funds; stock counts are off for assistants until the owner allows them; the
+courier status mapping is the owner's, and a courier status never moves a
+delivered or cancelled parcel. DECISIONS row 396 lists the doors and the
+finance-activity rows that name who did each act.

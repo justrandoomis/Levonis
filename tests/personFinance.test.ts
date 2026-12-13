@@ -240,7 +240,8 @@ test('the own read does not grow with the number of agreements', async () => {
   for (let i = 1; i < 6; i++) await add(i);
   const six = await measure();
   assert.equal(six, one, `${one} statements for one agreement, ${six} for six`);
-  assert.ok(six <= 25, `${six} statements`);
+  // 26: the one-time probe for order_delivery_marks (D39, DECISIONS row 396), cached per database after it is found.
+  assert.ok(six <= 26, `${six} statements`);
 });
 
 test('the owner\'s people list: every investor and employee once, owner-only, same numbers as the single read', async () => {

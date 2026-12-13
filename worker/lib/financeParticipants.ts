@@ -20,6 +20,7 @@ import { employmentInstalled, nextEmploymentDay, staffCanAccrue, type Employment
 import { inactiveAtSql } from './financeEmploymentIntervals';
 import { settledCostSql, settlementInstalled } from './staffSettledSql';
 import { SURPLUS_PREFIX, SURPLUS_ROWS_SQL, surplusInstalled } from './investorSurplus';
+import { deliveryMarksInstalled, selfMarkHeldSql } from './deliveryMarks';
 import { earningStatus, firstPolicyDay, holdPolicies, holdScope, orderReleaseFacts, releaseOf, withdrawalWallet, type EarningStatus, type PendingReason, type ReleaseWait, type Wallet } from './earningWallets';
 /** The kinds a withdrawal reserved, comma-separated — how a legacy (wallet-less) request reads its wallet. `w` is the withdrawal. */
 export const WITHDRAWAL_KINDS_SQL = `(SELECT group_concat(DISTINCT wk.source_kind) FROM finance_withdrawal_allocations wk WHERE wk.withdrawal_id=w.id)`;
@@ -44,6 +45,9 @@ export interface ParticipantSource {
    * the whole row while a work earning waits for its order's cash or its hold days; an investor's profit of sales
    * still inside the hold. Never withdrawable; never changes the net. */
   release_pending_iqd?: number; release_wait?: ReleaseWait | null; release_day?: string | null;
+  /** D39 (DECISIONS row 396; deliveryMarks.ts): the wage's order was marked delivered by this employee and the owner has
+   * not confirmed it yet — the whole row waits ('self_marked'). The amount is unchanged. */
+  self_marked?: number;
   /** Status inputs: the recorded amount before adjustments, the order's status, a resolved refund on the line, an
    * owner/audit correction, a settled wage. Stripped before a participant reads a row (participantEntries). */
   recorded_iqd?: number | null; order_status?: string | null; refunded?: number; adjusted?: number; settled?: number;
@@ -89,7 +93,7 @@ const pendingPaymentCoverSql=(cost='c.id')=>`COALESCE((SELECT MIN(${staffPaidSql
 // A sale being redone (stale projection, posting error, wage job) holds its own
 // eligible amount; only a loss-sharing contract's capital still waits as a
 // whole. The page and the payout fence read these same two expressions.
-const investorAmountSql=`MAX(0,e.amount_iqd-${investorHeldPartSql()})`;
+const investorAmountSql=(marks:boolean)=>`MAX(0,e.amount_iqd-${investorHeldPartSql('e.kind','e.contract_id',marks)})`;
 const investorBlockedSql=investorWholeHoldSql();
 const active = (state: string) => ['requested', 'approved', 'part_paid'].includes(state);
 /**
@@ -105,6 +109,7 @@ const fenceSurplusSql = `SELECT s.id,s.kind,s.amount_iqd AS amount,0 AS cover,${
 export async function participantSources(db: D1Database, userId: string, scope: 'account' | 'staff' = 'account', opts: { today?: string } = {}): Promise<ParticipantSource[]> {
   const installed = await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='finance_investor_earnings'").first();
   const settled = await settlementInstalled(db);
+  const marks = await deliveryMarksInstalled(db);
   const staff = await db.prepare(`SELECT c.id,'staff' AS kind,c.rule_name AS title,c.order_id,c.cost_day AS day,
     COALESCE(${effectiveStaffCostSql()},0) AS amount_iqd,COALESCE(${effectiveStaffCostSql()},0) AS accrued_iqd,
     ${pendingPaymentCoverSql()} AS pending_payment_cover_iqd,${staffPaidSql()} AS paid_iqd,${heldSourceSql("'staff'", 'c.id')} AS held_iqd,c.state,c.staff_id,(NOT ${settledCostSql('c.id',settled)} AND EXISTS(SELECT 1 FROM finance_wage_targets wt WHERE wt.cost_id=c.id AND wt.amount_iqd IS NULL)) AS pending_cost,${staffReconciliationBlockedSql('c.order_id','c.id',!!installed,settled)} AS blocked,
@@ -114,12 +119,12 @@ export async function participantSources(db: D1Database, userId: string, scope: 
     c.order_item_id,c.group_key,c.amount_iqd AS recorded_iqd,(SELECT o.status FROM orders o WHERE o.id=c.order_id) AS order_status,
     EXISTS(SELECT 1 FROM return_cases rr WHERE rr.order_id=c.order_id AND (c.order_item_id IS NULL OR rr.order_item_id=c.order_item_id) AND rr.state='resolved' AND rr.resolution='refund') AS refunded,
     (SELECT COUNT(*) FROM finance_cost_adjustments ca WHERE ca.cost_id=c.id AND (ca.kind='manual' OR ca.recalculation_key LIKE 'audit:%')) AS adjusted,
-    ${settledCostSql('c.id',settled)} AS settled
+    ${settledCostSql('c.id',settled)} AS settled,${marks?selfMarkHeldSql('c.order_id','s.user_id'):'0'} AS self_marked
     FROM finance_order_costs c JOIN finance_staff s ON s.id=c.staff_id WHERE ${scope==='staff'?'s.id':'s.user_id'}=? AND c.state<>'reversed'
     ORDER BY c.cost_day,c.id`).bind(userId).all<ParticipantSource>();
   let sources = staff.results ?? [];
   if (installed && scope === 'account') {
-    const investor = await db.prepare(`SELECT e.id,e.kind,e.title,e.order_id,e.day,${investorAmountSql} AS amount_iqd,e.accrued_iqd,
+    const investor = await db.prepare(`SELECT e.id,e.kind,e.title,e.order_id,e.day,${investorAmountSql(marks)} AS amount_iqd,e.accrued_iqd,
       ${paidSourceSql('e.kind', 'e.id')} AS paid_iqd,${heldSourceSql('e.kind', 'e.id')} AS held_iqd,e.state,e.version,${investorBlockedSql} AS blocked,
       CASE WHEN e.state='available' THEN 1 ELSE 0 END AS eligible,e.contract_id
       FROM finance_investor_earnings e WHERE e.user_id=? ORDER BY e.day,e.id`).bind(userId).all<ParticipantSource>();
@@ -129,7 +134,11 @@ export async function participantSources(db: D1Database, userId: string, scope: 
     const surplus = await db.prepare(participantSurplusSql).bind(userId).all<ParticipantSource>();
     sources = [...sources, ...(surplus.results ?? [])];
   }
-  await applyReleases(db, userId, sources, scope === 'account' && !!installed, opts.today ?? baghdadDay());
+  await applyReleases(db, userId, sources, scope === 'account' && !!installed, opts.today ?? baghdadDay(), marks);
+  // D39 (DECISIONS row 396): a wage on an order its own employee marked delivered waits whole for the owner's
+  // confirmation — whatever the hold policy or the cash says (a prepaid order too). The investor side is held in SQL
+  // (investorResultHeldSql), so the amounts and the payout fence agree.
+  for (const s of sources) if (s.kind === 'staff' && s.self_marked && s.amount_iqd > 0) Object.assign(s, { release_pending_iqd: s.amount_iqd, release_wait: 'self_marked' as const, release_day: null });
   return sources.map((s) => ({ ...s, eligible: !!s.eligible&&!s.blocked, available_iqd: s.eligible&&!s.blocked ? Math.max(0, s.amount_iqd-(s.release_pending_iqd??0)-s.paid_iqd-s.held_iqd) : 0 }));
 }
 /**
@@ -138,14 +147,14 @@ export async function participantSources(db: D1Database, userId: string, scope: 
  * sale still inside the hold waits too (investors already wait for the cash). A settled wage (row 306) is agreed and
  * never held. Only orders delivered on or after the first policy are read: older ones keep the old rule.
  */
-async function applyReleases(db: D1Database, userId: string, sources: ParticipantSource[], investors: boolean, today: string) {
+async function applyReleases(db: D1Database, userId: string, sources: ParticipantSource[], investors: boolean, today: string, marks = false) {
   const policies = await holdPolicies(db), first = firstPolicyDay(policies);
   if (!first) return;
   const staff = sources.filter((s) => s.kind === 'staff' && !s.settled && s.order_id && s.amount_iqd > 0);
   const parts = investors ? (await db.prepare(`SELECT r.contract_id,a.order_id,a.order_item_id,SUM(r.profit_iqd) AS profit
       FROM investor_allocation_results r JOIN order_item_inventory_allocations a ON a.id=r.allocation_id JOIN investment_contracts k ON k.id=r.contract_id JOIN orders o ON o.id=a.order_id
       WHERE k.user_id=? AND r.eligible=1 AND r.pending=0 AND r.profit_iqd>0 AND o.status='delivered' AND date(o.delivered_at,'+3 hours')>=?
-        AND NOT ${investorResultHeldSql('r','a',"'investor_profit'",'r.contract_id')}
+        AND NOT ${investorResultHeldSql('r','a',"'investor_profit'",'r.contract_id',marks)}
       GROUP BY r.contract_id,a.order_id,a.order_item_id`).bind(userId, first).all<{ contract_id: string; order_id: string; order_item_id: string; profit: number }>()).results ?? [] : [];
   if (!staff.length && !parts.length) return;
   const facts = await orderReleaseFacts(db, [...staff.map((s) => s.order_id!), ...parts.map((p) => p.order_id)], first);
@@ -205,7 +214,7 @@ export function participantSummary(entries: ParticipantSource[],advanceBalance=0
     const rows=entries.filter(s=>s.kind===kind);
     const waiting=(wait:ReleaseWait)=>rows.reduce((v,s)=>v+(s.release_wait===wait?Math.max(0,Math.min(s.release_pending_iqd??0,s.accrued_iqd-s.paid_iqd-s.held_iqd)):0),0);
     return {earned_iqd:rows.reduce((v,s)=>v+s.accrued_iqd,0),net_iqd:l.net_iqd,available_iqd:l.available_iqd,held_iqd:l.held_iqd,withdrawn_iqd:l.paid_iqd,debt_iqd:l.debt_iqd,
-      pending_iqd:Math.max(0,l.net_iqd-l.available_iqd-l.held_iqd),waiting_collection_iqd:waiting('collection'),waiting_hold_iqd:waiting('hold'),
+      pending_iqd:Math.max(0,l.net_iqd-l.available_iqd-l.held_iqd),waiting_collection_iqd:waiting('collection'),waiting_hold_iqd:waiting('hold'),waiting_owner_iqd:waiting('self_marked'),
       next_release_day:rows.filter(s=>s.release_wait==='hold'&&s.release_day).map(s=>s.release_day!).sort()[0]??null};
   };
   const earningsAvailable=staff.available_iqd+profit.available_iqd;
@@ -293,14 +302,14 @@ export async function participantOverview(db: D1Database, userId: string, opts: 
  * the owner's ruling.)
  */
 export function participantEntries(entries: ParticipantSource[], fold = true, advanceBalance = 0) {
-  type Internal = 'eligible' | 'version' | 'staff_id' | 'blocked' | 'basis' | 'recorded_iqd' | 'order_status' | 'refunded' | 'adjusted' | 'settled' | 'order_item_id' | 'group_key' | 'contract_id' | 'release_pending_iqd' | 'release_wait';
+  type Internal = 'eligible' | 'version' | 'staff_id' | 'blocked' | 'basis' | 'recorded_iqd' | 'order_status' | 'refunded' | 'adjusted' | 'settled' | 'order_item_id' | 'group_key' | 'contract_id' | 'release_pending_iqd' | 'release_wait' | 'self_marked';
   /** WALLETS (DECISIONS row 379): every row carries its status, its pending reason and the expected release day. */
   type Out = Omit<ParticipantSource, Internal> & { status: EarningStatus; status_reason: PendingReason | null; tags: EarningStatus[] };
   const out: Out[] = [];
   const folded = new Map<string, Out>();
   const budgets = participantWithdrawableSources(entries, advanceBalance);
   for (const source of entries) {
-    const { eligible: _e, version: _v, staff_id: _s, blocked, basis, recorded_iqd: _r, order_status: _o, refunded: _f, adjusted: _a, settled: _t, order_item_id: _i, group_key: _g, contract_id: _c, release_pending_iqd: _p, release_wait: _w, ...e } = source;
+    const { eligible: _e, version: _v, staff_id: _s, blocked, basis, recorded_iqd: _r, order_status: _o, refunded: _f, adjusted: _a, settled: _t, order_item_id: _i, group_key: _g, contract_id: _c, release_pending_iqd: _p, release_wait: _w, self_marked: _m, ...e } = source;
     const available = budgets.get(e.id) ?? 0;
     const st = earningStatus({ ...source, available_iqd: available });
     const row: Out = { ...e, available_iqd: available, state: blocked ? 'pending_reconciliation' : e.state, status: st.status, status_reason: st.reason, release_day: st.release_day, tags: st.tags };
@@ -342,11 +351,13 @@ async function sourceSetFence(db: D1Database, userId: string, sources: Participa
   const includeInvestors=!!investorInstalled&&scope==='account';
   const includeSurplus=scope==='account'&&await surplusInstalled(db);
   const settled=await settlementInstalled(db);
-  const staffSql=`SELECT c.id AS id,'staff' AS kind,COALESCE(${effectiveStaffCostSql()},0) AS amount,${pendingPaymentCoverSql()} AS cover,${staffPaidSql()} AS paid,${heldSourceSql("'staff'",'c.id')} AS held,c.state,${staffReconciliationBlockedSql('c.order_id','c.id',!!investorInstalled,settled)} AS blocked,
+  const marks=await deliveryMarksInstalled(db);
+  // A wage held for the owner's confirmation (D39) is fenced like a blocked one: a mark landing after the read refuses.
+  const staffSql=`SELECT c.id AS id,'staff' AS kind,COALESCE(${effectiveStaffCostSql()},0) AS amount,${pendingPaymentCoverSql()} AS cover,${staffPaidSql()} AS paid,${heldSourceSql("'staff'",'c.id')} AS held,c.state,(${staffReconciliationBlockedSql('c.order_id','c.id',!!investorInstalled,settled)}${marks?` OR ${selfMarkHeldSql('c.order_id','s.user_id')}`:''}) AS blocked,
     (SELECT COUNT(*) FROM finance_cost_adjustments ca WHERE ca.cost_id=c.id) AS version
     FROM finance_order_costs c JOIN finance_staff s ON s.id=c.staff_id WHERE ${scope==='staff'?'s.id':'s.user_id'}=? AND c.state<>'reversed'`;
-  const investorSql=`SELECT e.id,e.kind,${investorAmountSql} AS amount,0 AS cover,${paidSourceSql('e.kind','e.id')} AS paid,${heldSourceSql('e.kind','e.id')} AS held,e.state,${investorBlockedSql} AS blocked,e.version FROM finance_investor_earnings e WHERE e.user_id=?`;
-  const expected=JSON.stringify([...sources].sort((a,b)=>a.kind===b.kind?(a.id<b.id?-1:a.id>b.id?1:0):(a.kind<b.kind?-1:1)).map((s)=>[s.id,s.kind,s.amount_iqd,s.paid_iqd,s.held_iqd,s.state,s.version,s.blocked?1:0,s.pending_payment_cover_iqd??0]));
+  const investorSql=`SELECT e.id,e.kind,${investorAmountSql(marks)} AS amount,0 AS cover,${paidSourceSql('e.kind','e.id')} AS paid,${heldSourceSql('e.kind','e.id')} AS held,e.state,${investorBlockedSql} AS blocked,e.version FROM finance_investor_earnings e WHERE e.user_id=?`;
+  const expected=JSON.stringify([...sources].sort((a,b)=>a.kind===b.kind?(a.id<b.id?-1:a.id>b.id?1:0):(a.kind<b.kind?-1:1)).map((s)=>[s.id,s.kind,s.amount_iqd,s.paid_iqd,s.held_iqd,s.state,s.version,s.blocked||s.self_marked?1:0,s.pending_payment_cover_iqd??0]));
   // One snapshot fence covers both changed rows and newly added sources. A
   // large staff history does not turn one payout into thousands of queries.
   // At most three compound terms (wages, investor earnings, funding surplus);
