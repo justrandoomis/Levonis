@@ -26,18 +26,23 @@ export default function Section({
   const [open, setOpen] = useState(defaultOpen);
   return (
     <div className="lv-surface overflow-hidden" data-section={id}>
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        aria-expanded={open}
-        className="w-full p-4 min-h-[44px] flex justify-between items-center text-text-primary font-bold gap-3 hover:bg-white/5 transition-colors"
-      >
-        <span className="flex items-center gap-2 text-start">
-          {icon}
-          <span>{title}</span>
-        </span>
-        <ChevronDown aria-hidden="true" className={`w-5 h-5 text-text-secondary shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} />
-      </button>
+      {/* The disclosure's button inside a heading (the WAI accordion pattern): the page's outline reads
+          h1 → h2 «الأبعاد والوزن» → h3 of its groups, where it used to jump from the h1 to an h4 (Lighthouse
+          heading-order). Preflight gives a heading no size or margin of its own, so nothing moves. */}
+      <h2>
+        <button
+          type="button"
+          onClick={() => setOpen((o) => !o)}
+          aria-expanded={open}
+          className="w-full p-4 min-h-[44px] flex justify-between items-center text-text-primary font-bold gap-3 hover:bg-white/5 transition-colors"
+        >
+          <span className="flex items-center gap-2 text-start">
+            {icon}
+            <span>{title}</span>
+          </span>
+          <ChevronDown aria-hidden="true" className={`w-5 h-5 text-text-secondary shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} />
+        </button>
+      </h2>
       {open ? <div className="px-4 pb-4">{children}</div> : null}
     </div>
   );

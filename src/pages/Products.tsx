@@ -299,6 +299,9 @@ export default function Products() {
                 <Spinner size="md" className="bg-surface-raised rounded-full p-2 shadow-lg" />
               </div>
             )}
+          {/* The cards' names are <h3> (ProductCard, shared with the home shelves under their <h2>): this unseen
+              <h2> keeps the outline h1 → h2 → h3 for a screen reader's heading list (Lighthouse heading-order). */}
+          <h2 className="sr-only">{loc('قائمة المنتجات', 'Product list', 'لیستی بەرهەمەکان')}</h2>
           <div
             aria-busy={loading}
             className={`grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3 lg:grid-cols-4 xl:grid-cols-5 transition-opacity ${loading ? 'opacity-50 pointer-events-none' : ''}`}

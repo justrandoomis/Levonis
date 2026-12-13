@@ -5686,10 +5686,10 @@ export default function Product() {
                           <div key={grp.title} className="min-w-0">
                             {/* One kind alone skips the redundant sub-heading. */}
                             {setupSteps.length > 0 && usageSteps.length > 0 ? (
-                              <h4 className="flex items-center gap-1.5 text-[13px] font-bold text-text-primary mb-2">
+                              <h3 className="flex items-center gap-1.5 text-[13px] font-bold text-text-primary mb-2">
                                 {grp.icon}
                                 {grp.title}
-                              </h4>
+                              </h3>
                             ) : null}
                             <ol className="space-y-2.5">
                               {grp.steps.map((st, i) => (
@@ -5782,7 +5782,7 @@ export default function Product() {
                   >
                     {dimensionGroups.map((group) => (
                       <div key={group.id} className="rounded-lg bg-surface-raised p-3">
-                        <h4 className="mb-1 text-[12px] font-bold text-text-secondary">{group.title}</h4>
+                        <h3 className="mb-1 text-[12px] font-bold text-text-secondary">{group.title}</h3>
                         <dl className="text-[12px]">
                           {group.rows.map((row) => {
                             const value = physicalDimensions[row.key];
@@ -5813,9 +5813,9 @@ export default function Product() {
                       {specGroups.map((g, gi) => (
                         <div key={g.id || gi}>
                           {pick(lang as Lang, g.title_ar, g.title_en, g.title_ckb) ? (
-                            <h4 className="text-text-primary font-bold text-[13px] mb-2">
+                            <h3 className="text-text-primary font-bold text-[13px] mb-2">
                               {pick(lang as Lang, g.title_ar, g.title_en, g.title_ckb)}
-                            </h4>
+                            </h3>
                           ) : null}
                           <dl className="text-sm">
                             {(g.rows ?? []).map((r, ri) => (

@@ -177,7 +177,10 @@ test('rendered: «الكل» and a chip per occasion in its own design with its 
   assert.match(html, /data-offers-page/);
   assert.match(html, /<h1[^>]*>العروض<\/h1>/);
   assert.match(html, /<a[^>]*aria-current="page"[^>]*href="\/offers"|<a[^>]*href="\/offers"[^>]*aria-current="page"/, '«الكل» is the chosen chip');
-  assert.match(html, /href="\/offers\?occasion=black_friday"[^>]*aria-label="بلاك فرايدي \(1\)"|aria-label="بلاك فرايدي \(1\)"[^>]*href="\/offers\?occasion=black_friday"/);
+  // Named by its own printed words and count (no aria-label that differs from them: label-content-name-mismatch).
+  const chip = html.match(/<a[^>]*href="\/offers\?occasion=black_friday"[^>]*>[\s\S]*?<\/a>/)?.[0] ?? '';
+  assert.doesNotMatch(chip, /aria-label=/);
+  assert.match(chip, /بلاك فرايدي[\s\S]*<span class="sr-only">\(<\/span>1<span class="sr-only">\)<\/span>/);
   assert.match(html, /data-offers-occasion="black_friday"[\s\S]*?data-occasion="black_friday" data-occasion-size="picker"/, 'the chip is drawn in its occasion’s design');
   assert.match(html, /data-offers-occasion="ramadan"/);
   assert.match(html, /data-offers-count[^>]*>3 منتجات عليها تخفيض</);
@@ -187,7 +190,7 @@ test('rendered: «الكل» and a chip per occasion in its own design with its 
   // English and Sorani: the same page in their words.
   const en = page('/offers', 'en');
   assert.match(en, /<h1[^>]*>Deals<\/h1>/);
-  assert.match(en, /aria-label="Black Friday \(1\)"/);
+  assert.match(en, /Black Friday<\/span><\/span><bdi[^>]*><span class="sr-only">\(<\/span>1</);
   assert.match(en, /3 products on sale/);
   assert.match(page('/offers', 'ckb'), /<h1[^>]*>ئۆفەرەکان<\/h1>/);
 });

@@ -101,7 +101,7 @@ const CHIP_OFF = 'border-border-subtle bg-surface-raised shadow-xs text-text-sec
 const chipMark = (on: boolean) => (on ? <Check aria-hidden className="w-3.5 h-3.5 shrink-0" /> : null);
 
 export default function Offers() {
-  const { lang, dir } = useLanguage();
+  const { lang, dir, loc } = useLanguage();
   const l = lang === 'en' || lang === 'ckb' ? lang : 'ar';
   const s = STRINGS[l];
   // A deep link (the chat's, a banner's) has no earlier entry of the shop's: back goes home, never out of it.
@@ -234,7 +234,6 @@ export default function Offers() {
                   to={to(o.key)}
                   replace
                   aria-current={on ? 'page' : undefined}
-                  aria-label={`${nameOf(o.key, o.badge_text)} (${o.count})`}
                   className={`${CHIP} ${on ? CHIP_ON : CHIP_OFF}`}
                   data-offers-occasion={o.key}
                 >
@@ -244,8 +243,13 @@ export default function Offers() {
                   ) : (
                     <OccasionTag badge={o.key} name={o.badge_text} lang={l} size="picker" />
                   )}
-                  <bdi dir="ltr" className="tabular-nums text-text-muted" aria-hidden>
+                  {/* The chip's own words are its name — no aria-label: one that differs from what is printed
+                      («Black Friday (1)» over the printed «Black Friday1») is a name voice control cannot say (Lighthouse
+                      label-content-name-mismatch). The count is read with it, in brackets. */}
+                  <bdi dir="ltr" className="tabular-nums text-text-muted">
+                    <span className="sr-only">(</span>
                     {o.count}
+                    <span className="sr-only">)</span>
                   </bdi>
                 </Link>
               );
@@ -275,6 +279,9 @@ export default function Offers() {
                 {s.count(total)}
               </p>
             ) : null}
+            {/* The cards' names are <h3> (ProductCard, shared with the home shelves under their <h2>): this unseen
+                <h2> keeps the outline h1 → h2 → h3 for a screen reader's heading list (Lighthouse heading-order). */}
+            <h2 className="sr-only">{loc('قائمة المنتجات', 'Product list', 'لیستی بەرهەمەکان')}</h2>
             <div
               aria-busy={loading}
               className={`grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3 lg:grid-cols-4 xl:grid-cols-5 transition-opacity ${loading ? 'opacity-50 pointer-events-none' : ''}`}

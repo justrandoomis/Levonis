@@ -173,12 +173,18 @@ export default function CategoryRowBanners({
   const id = React.useId();
   if (rows.length === 0) return null;
   return (
-    <section data-category-rows="" aria-label={heading ? undefined : label} aria-labelledby={heading ? id : undefined} className={className}>
+    <section data-category-rows="" aria-labelledby={id} className={className}>
+      {/* Each row's name is an <h3>: with no visible heading the stack still gets its <h2> — unseen, its label —
+          so a page's outline reads h1 → h2 → h3 (Lighthouse heading-order on /categories). */}
       {heading ? (
         <h2 id={id} className="mb-2.5 text-[17px] font-bold leading-7 text-text-primary lg:mb-4 lg:text-[22px] lg:leading-8">
           {heading}
         </h2>
-      ) : null}
+      ) : (
+        <h2 id={id} className="sr-only">
+          {label}
+        </h2>
+      )}
       <ul className="flex flex-col gap-2.5 lg:gap-4">
         {rows.map((r, i) => (
           <li key={r.node.id}>
