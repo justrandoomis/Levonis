@@ -82,6 +82,8 @@ test('the pixel starts with automatic events and history tracking off, no advanc
     // (Lighthouse BP: third-party cookie, CSP-refused run.app calls).
     assert.deepEqual(appended, [], 'no Meta script before the visitor interacts');
     assert.deepEqual([...listeners.keys()].sort(), [...META_PIXEL_LOAD_EVENTS].sort());
+    // Not `scroll`: a capture listener hears every element's scroll, and the home page's rails scroll themselves.
+    assert.ok(!listeners.has('scroll'), 'an element scrolling itself is not a visitor');
     for (const [type, ls] of listeners) {
       assert.equal(ls.length, 1, `${type}: one listener (startMetaPixel is idempotent)`);
       assert.deepEqual(ls[0].options, { capture: true, passive: true }, `${type}: passive, so it never delays the interaction`);
@@ -91,7 +93,7 @@ test('the pixel starts with automatic events and history tracking off, no advanc
     assert.equal(beacons.length, 1, 'the Conversions API copy leaves at once');
     fire('pointerdown');
     fire('touchstart'); // the same tap: no second script
-    fire('scroll');
+    fire('wheel');
     assert.deepEqual(appended.map(scriptOf), [{ src: META_PIXEL_SCRIPT_URL, async: true }], 'one async script, once');
     for (const [type, ls] of listeners) assert.equal(ls.length, 0, `${type}: every listener removed after the first`);
     // The script ran, still on /products: the held PageView is sent, with the server copy's id.
@@ -168,7 +170,7 @@ test('a PageView held for the script is dropped if the browser has left its page
     // An interaction on a page that is not reported loads nothing (rule 3).
     m.reportMetaPage('/products');
     path = '/orders/ORD-9';
-    fire('scroll');
+    fire('keydown');
     assert.equal(appended.length, 0, 'no script from a private page');
 
     // Back on /products: the tap that starts the script is the one that leaves for a private page.

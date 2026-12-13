@@ -87,8 +87,15 @@ const currentPath = (): string => (typeof window === 'undefined' ? '' : window.l
 let started = false;
 
 /**
- * WHAT LOADS META'S SCRIPT: the visitor's first tap, click, key, scroll or
- * wheel turn (PageSpeed round 2026-12-13) — not "idle after load" any more.
+ * WHAT LOADS META'S SCRIPT: the visitor's first tap, click, key or wheel turn
+ * (PageSpeed round 2026-12-13) — not "idle after load" any more.
+ *
+ * NOT `scroll`. A capture listener on window hears the scroll of EVERY
+ * element, and the home page's own rails and marquee scroll themselves
+ * dozens of times a second with nobody touching anything — measured: the
+ * script loaded on an untouched home page. And a person's scroll always
+ * starts with one of the four: a finger (touchstart), a wheel or trackpad
+ * (wheel), a key (keydown), a scrollbar drag (pointerdown).
  *
  * Loaded on idle, fbevents.js ran on every opening of a reported page, and
  * Lighthouse marked Best Practices 73 on all of them for three things only
@@ -127,7 +134,7 @@ let started = false;
  * interaction (no preventDefault is possible), they hear events a component
  * stops from bubbling, and the first one removes them all.
  */
-export const META_PIXEL_LOAD_EVENTS = ['pointerdown', 'keydown', 'touchstart', 'scroll', 'wheel'] as const;
+export const META_PIXEL_LOAD_EVENTS = ['pointerdown', 'keydown', 'touchstart', 'wheel'] as const;
 
 /** fbevents.js has run (its `load` fired): a PageView may go straight to it. */
 let scriptReady = false;
