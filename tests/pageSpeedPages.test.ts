@@ -192,3 +192,10 @@ test('a policy card holds its screen-reader words: they never lengthen the docum
   assert.match(library, /className="lv-surface relative flex h-full min-h-\[44px\] flex-col gap-2/);
   assert.match(library, /<span className="sr-only">\{s\.effective\}: <\/span>/);
 });
+
+test('/chats draws nothing under its support entries until the session is known, so the guest note never pushes a skeleton', () => {
+  const page = read('src/pages/Chats.tsx');
+  assert.match(page, /if \(!isLoaded\) \{[\s\S]{0,400}?listBody = null;\s*\} else if \(!isAuthenticated\) \{/);
+  // The note sits between the entries and the list.
+  assert.ok(page.indexOf('{s.signInFirst}') < page.indexOf('{listBody}'));
+});
