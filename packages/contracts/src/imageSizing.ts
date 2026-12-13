@@ -108,3 +108,21 @@ export function variantSrcSet(src: string, options: VariantSrcSetOptions = {}): 
  */
 export const STORE_HERO_SIZES = '(max-width: 639px) 150vw, 100vw';
 export const STORE_GALLERY_SIZES = '(min-width: 672px) 672px, 100vw';
+
+/**
+ * The home hero's still (src/components/home/HeroSlide.tsx, the first frame of an MP4 slide) and its document
+ * preload (worker/lib/homeOpeningStill.ts) — one string, or the preload is a second download instead of a head
+ * start. How wide the slide's art is drawn: the hero's height less the header and the controls, at the art's own
+ * ratio, never wider than the screen. The three ranges are the three cuts a slide carries (`HERO_CUT_MEDIA`).
+ */
+export const HERO_STILL_SIZES = '(max-width: 639px) min(100vw, 448px), (max-width: 1279px) min(100vw, 840px), min(100vw, 1344px)';
+
+/**
+ * Which cut a hero slide draws, as the document can say it: HeroSlide.tsx reads `innerWidth < 640` (the phone
+ * cut) and `innerWidth < 1280` (the tablet cut), and a media query's width IS `innerWidth`.
+ */
+export const HERO_CUT_MEDIA = {
+  phone: '(max-width: 639px)',
+  tablet: '(min-width: 640px) and (max-width: 1279px)',
+  wide: '(min-width: 1280px)',
+} as const;

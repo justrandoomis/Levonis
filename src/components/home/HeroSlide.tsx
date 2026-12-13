@@ -10,7 +10,7 @@ import { Link } from 'react-router-dom';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { pickText, type HomeBanner } from '../../lib/api';
 import { afterCriticalPaint } from '../../lib/afterCriticalPaint';
-import { variantSrcSet } from '../../../packages/contracts/src/imageSizing';
+import { HERO_STILL_SIZES, variantSrcSet } from '../../../packages/contracts/src/imageSizing';
 import SafeImage from '../ui/SafeImage';
 
 /**
@@ -25,12 +25,6 @@ const WINTER_ART = {
   m: { w: 1500, h: 500, up: 360, down: 160 },
   l: { w: 2400, h: 500, up: 360, down: 160 },
 };
-
-/**
- * How wide a slide's art is drawn (the winter box below: the hero's height less the header and the controls, at the
- * art's own ratio, never wider than the screen), so a still is asked for at the width it is shown at.
- */
-const HERO_STILL_SIZES = '(max-width: 639px) min(100vw, 448px), (max-width: 1279px) min(100vw, 840px), min(100vw, 1344px)';
 
 /**
  * An MP4 slide: 25 frames a second in half the bytes of an animated WebP. It starts over each time it comes on screen.
