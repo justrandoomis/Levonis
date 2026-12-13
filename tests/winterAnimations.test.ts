@@ -34,7 +34,7 @@ test('the hero: one animation downloads at a time, an event slide keeps its 8 s 
   assert.match(hero, /ready && !current\?\.event \? 5000 : 8000/);
   const motion = read('src/components/home/HeroSlide.tsx');
   assert.match(motion, /const winter = !!banner\.event && !banner\.imageBackground;/);
-  assert.match(motion, /<video ref=\{ref\} src=\{settled \? src : undefined\} poster=\{poster\} muted loop playsInline preload=\{settled \? 'auto' : 'none'\}/);
+  assert.match(motion, /<video ref=\{ref\} src=\{settled \? src : undefined\} muted loop playsInline preload=\{settled \? 'auto' : 'none'\}/);
   // Known from the first answer, so the hero never opens on another slide.
   assert.match(read('src/pages/Home.tsx'), /\?\.settings\?\.winterEvent \?\? settings\?\.winterEvent/);
 });
@@ -48,6 +48,9 @@ test('the hero video: its first frame as a still is the first view, the file wai
   assert.match(motion, /const \[settled, setSettled\] = useState\(!poster\);/);
   assert.match(motion, /afterCriticalPaint\(\(\) => setSettled\(true\)\)/);
   assert.match(motion, /if \(!v \|\| !settled\) return;/);
+  // The still is an <img> under the video, sized by the server's copies and asked for first while on screen.
+  assert.match(motion, /<img src=\{poster\} srcSet=\{variantSrcSet\(poster\)\} sizes=\{HERO_STILL_SIZES\}[^>]*fetchPriority=\{active \? 'high' : 'low'\}/);
+  assert.ok(motion.indexOf('<img src={poster}') < motion.indexOf('<video ref={ref}'), 'the video comes after the still, so it covers it');
 });
 
 test('first load: an empty room of the carousel’s height, never another banner', () => {

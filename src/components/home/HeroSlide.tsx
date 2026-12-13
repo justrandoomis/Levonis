@@ -10,6 +10,7 @@ import { Link } from 'react-router-dom';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { pickText, type HomeBanner } from '../../lib/api';
 import { afterCriticalPaint } from '../../lib/afterCriticalPaint';
+import { variantSrcSet } from '../../../packages/contracts/src/imageSizing';
 import SafeImage from '../ui/SafeImage';
 
 /**
@@ -26,6 +27,12 @@ const WINTER_ART = {
 };
 
 /**
+ * How wide a slide's art is drawn (the winter box below: the hero's height less the header and the controls, at the
+ * art's own ratio, never wider than the screen), so a still is asked for at the width it is shown at.
+ */
+const HERO_STILL_SIZES = '(max-width: 639px) min(100vw, 448px), (max-width: 1279px) min(100vw, 840px), min(100vw, 1344px)';
+
+/**
  * An MP4 slide: 25 frames a second in half the bytes of an animated WebP. It starts over each time it comes on screen.
  *
  * WITH ITS FIRST FRAME AS A STILL (`poster`, PageSpeed round 2026-12-13), THE STILL IS THE FIRST VIEW AND THE
@@ -35,12 +42,17 @@ const WINTER_ART = {
  * is drawn as soon as it is on screen; the file is asked for once the page has loaded and painted
  * (`afterCriticalPaint`), and plays from that same frame — nothing visibly changes but the wait. Until then it is
  * `preload="none"` with no `src`, so the browser fetches nothing. No still: the file loads at once, as before.
+ *
+ * The still is an <img> UNDER the video, not its `poster`: an <img> can be asked for at the size it is drawn
+ * (`srcset`, the server's copies) and first (`fetchpriority`), which a poster cannot. The video covers it with the
+ * very same frame once it has one; until then a video with no frame paints nothing, so the still shows through.
  */
-function SlideVideo({ src, poster, active, className, onReady }: {
+function SlideVideo({ src, poster, active, className, stillClassName, onReady }: {
   src: string;
   poster?: string;
   active: boolean;
   className: string;
+  stillClassName: string;
   onReady: () => void;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
@@ -58,8 +70,14 @@ function SlideVideo({ src, poster, active, className, onReady }: {
     v.play().catch(() => {});
   }, [active, src, settled]);
   return (
-    <video ref={ref} src={settled ? src : undefined} poster={poster} muted loop playsInline preload={settled ? 'auto' : 'none'}
-      aria-hidden="true" className={className} onLoadedData={onReady} onError={onReady} />
+    <>
+      {poster && (
+        <img src={poster} srcSet={variantSrcSet(poster)} sizes={HERO_STILL_SIZES} alt="" aria-hidden="true"
+          fetchPriority={active ? 'high' : 'low'} className={stillClassName} />
+      )}
+      <video ref={ref} src={settled ? src : undefined} muted loop playsInline preload={settled ? 'auto' : 'none'}
+        aria-hidden="true" className={className} onLoadedData={onReady} onError={onReady} />
+    </>
   );
 }
 
@@ -81,9 +99,11 @@ function HeroMotion({ banner, title, active, onReady }: {
   const size = phone ? 's' : tablet ? 'm' : 'l';
   const { w, h, up, down } = WINTER_ART[size];
   const art = winter ? 'relative block size-full' : 'relative size-full object-contain pt-[132px] pb-12';
+  // The still in the very box the video fills, under it.
+  const still = winter ? 'absolute inset-0 block size-full object-contain' : 'absolute inset-0 size-full object-contain pt-[132px] pb-12';
   const arrived = () => onReady((ids) => (ids.includes(banner.id) ? ids : `${ids} ${banner.id}`));
   const picture = /\.mp4$/i.test(image) ? (
-    <SlideVideo src={image} poster={poster} active={active} className={art} onReady={arrived} />
+    <SlideVideo src={image} poster={poster} active={active} className={art} stillClassName={still} onReady={arrived} />
   ) : (
     <img src={image} alt={title} className={art} onLoad={arrived} onError={arrived} />
   );
