@@ -8,7 +8,9 @@
  * is every merchant subdomain's too, where the platform's pixel must not watch
  * another shop's customers. So the snippet's two halves live here:
  *   the queue   `window.fbq` is defined at once, as the snippet does, so the
- *               calls made before Meta's script arrives are kept and replayed;
+ *               calls made before Meta's script arrives are kept and replayed
+ *               (the browser's PageViews wait apart, each with its own page —
+ *               see `META_PIXEL_LOAD_EVENTS`);
  *   the script  fbevents.js (~100 KB) is added on the visitor's FIRST
  *               INTERACTION with the page — see `META_PIXEL_LOAD_EVENTS`. No
  *               first paint waits on a third origin (the reason the fonts are
@@ -80,6 +82,8 @@ type Fbq = ((...args: unknown[]) => void) & {
 
 type PixelWindow = Window & { fbq?: Fbq; _fbq?: Fbq };
 
+const currentPath = (): string => (typeof window === 'undefined' ? '' : window.location.pathname);
+
 let started = false;
 
 /**
@@ -95,19 +99,56 @@ let started = false;
  * the script origin and the pixel image, on purpose). A visitor who never
  * interacts — a bot, a bounce, a lab run — now never loads it.
  *
- * NOTHING IS LOST FOR META. The queue above keeps every call made before the
- * script arrives (`init`, each `trackSingle` PageView with its event id) and
- * fbevents replays it when it loads, exactly as the snippet's queue does for a
- * slow network. And each PageView/ViewContent already leaves for the
- * Conversions API at once, with the same event id (`toServer` below,
+ * NOTHING IS LOST FOR META. Each PageView/ViewContent leaves for the
+ * Conversions API at once, with its event id (`toServer` below,
  * worker/routes/metaEvents.ts), so a visit that ends before any interaction
  * still reaches Meta — from the server, the copy it keeps when both arrive.
+ * The browser's own PageViews wait in `held` (below) for the script.
+ *
+ * …BUT THE FIRST INTERACTION IS OFTEN THE TAP THAT LEAVES THE PAGE (security
+ * review, 2026-12-13). The pointerdown on a link starts the download; the
+ * click then moves the SPA to the next route, which may be a page this file
+ * never reports — /orders/<id>, /trade-in?request=…, /wallet. fbevents reads
+ * the page address (`dl`) from `location` WHEN IT SENDS, not when the call was
+ * queued, so replaying a queued PageView there would hand Meta the private
+ * URL. Three rules close it:
+ *   1. a browser PageView is NOT put in fbq's queue (which fbevents replays
+ *      blindly on load); it waits in `held` with the path it belongs to, and
+ *      only `set`/`init` — which send no event — are queued for fbevents;
+ *   2. when the script has loaded, a held PageView is sent ONLY if the browser
+ *      is still on its own page (and that page is reported); every other one
+ *      is dropped — its server copy already went;
+ *   3. an interaction on a page that is not reported does not load the script
+ *      at all; the listeners stay for the next one.
+ * After that every PageView goes straight to fbevents, from the page that
+ * reports it (`reportMetaPage` checks the address first), as before.
  *
  * Passive, capture-phase listeners on window: they never delay or block the
  * interaction (no preventDefault is possible), they hear events a component
  * stops from bubbling, and the first one removes them all.
  */
 export const META_PIXEL_LOAD_EVENTS = ['pointerdown', 'keydown', 'touchstart', 'scroll', 'wheel'] as const;
+
+/** fbevents.js has run (its `load` fired): a PageView may go straight to it. */
+let scriptReady = false;
+/** It failed to load (blocked, offline): the browser copy is skipped; the server copy stands. */
+let scriptFailed = false;
+/** Browser PageViews waiting for the script, each with the path it belongs to (rule 1). Bounded. */
+let held: { path: string; id: string }[] = [];
+const MAX_HELD = 20;
+
+function sendBrowserPageView(fbq: Fbq, id: string): void {
+  fbq('trackSingle', META_PIXEL_ID, 'PageView', {}, { eventID: id });
+}
+
+/** Rule 2: on load, only what belongs to the page the browser is on now. */
+function flushHeld(): void {
+  const fbq = (window as PixelWindow).fbq;
+  const here = currentPath();
+  const mine = isMetaPixelPath(here) ? held.filter((e) => e.path === here) : [];
+  held = [];
+  if (fbq) for (const e of mine) sendBrowserPageView(fbq, e.id);
+}
 
 /** Defines the queue, configures the pixel and schedules Meta's script. Idempotent. */
 export function startMetaPixel(): void {
@@ -137,6 +178,14 @@ export function startMetaPixel(): void {
     const script = document.createElement('script');
     script.async = true;
     script.src = META_PIXEL_SCRIPT_URL;
+    script.onload = () => {
+      scriptReady = true;
+      flushHeld();
+    };
+    script.onerror = () => {
+      scriptFailed = true;
+      held = [];
+    };
     document.head.appendChild(script);
   };
   // The same options object for add and remove: removal matches on `capture`.
@@ -144,6 +193,7 @@ export function startMetaPixel(): void {
   let requested = false;
   const onFirstInteraction = () => {
     if (requested) return; // one tap is pointerdown AND touchstart: one script
+    if (!isMetaPixelPath(currentPath())) return; // rule 3: not from a page that is not reported
     requested = true;
     for (const type of META_PIXEL_LOAD_EVENTS) window.removeEventListener(type, onFirstInteraction, listen);
     load();
@@ -182,8 +232,6 @@ function toServer(event: { event: 'PageView' | 'ViewContent'; id: string; path: 
   }
 }
 
-const currentPath = (): string => (typeof window === 'undefined' ? '' : window.location.pathname);
-
 /**
  * `trackSingle`, NOT `track`: with `disablePushState` set, fbevents accepts
  * ONE `track('PageView')` per document load and silently drops the rest — so
@@ -195,8 +243,13 @@ export function trackMetaPageView(): void {
   const fbq = (window as PixelWindow).fbq;
   if (!fbq) return;
   const id = newEventId();
-  fbq('trackSingle', META_PIXEL_ID, 'PageView', {}, { eventID: id });
-  toServer({ event: 'PageView', id, path: currentPath() });
+  const path = currentPath();
+  if (scriptReady) sendBrowserPageView(fbq, id);
+  else if (!scriptFailed) {
+    held.push({ path, id });
+    if (held.length > MAX_HELD) held.shift();
+  }
+  toServer({ event: 'PageView', id, path });
 }
 
 /**

@@ -57,6 +57,7 @@ test('the pixel starts with automatic events and history tracking off, no advanc
     location: { get pathname() { return path; } },
   };
   const doc = { readyState: 'complete', createElement: () => ({ src: '', async: false }), head: { appendChild: (s: { src: string; async: boolean }) => appended.push(s) } };
+  const scriptOf = (s: object) => ({ src: (s as { src: string }).src, async: (s as { async: boolean }).async });
   const g = globalThis as Record<string, unknown>;
   const saved = { window: g.window, document: g.document, navigator: Object.getOwnPropertyDescriptor(globalThis, 'navigator') };
   g.window = win;
@@ -72,13 +73,10 @@ test('the pixel starts with automatic events and history tracking off, no advanc
     trackMetaPageView();
     const fbq = win.fbq as { queue: unknown[][]; disablePushState?: boolean };
     assert.equal(fbq.disablePushState, true, 'fbevents must not send its own PageView on every history change');
-    const [set, init, pageView] = fbq.queue;
+    const [set, init] = fbq.queue;
     assert.deepEqual(set, ['set', 'autoConfig', false, META_PIXEL_ID], 'autoConfig off BEFORE init');
     assert.deepEqual(init, ['init', META_PIXEL_ID], 'init with the id alone: the browser sends no advanced matching');
-    assert.equal(fbq.queue.length, 3, 'PageView is the browser pixel\'s only event');
-    assert.deepEqual(pageView.slice(0, 4), ['trackSingle', META_PIXEL_ID, 'PageView', {}], 'by trackSingle (track is deduplicated per load)');
-    const eventId = (pageView[4] as { eventID: string }).eventID;
-    assert.match(eventId, /^[A-Za-z0-9_-]{8,64}$/);
+    assert.equal(fbq.queue.length, 2, 'the PageView is held apart with its page, not in the queue fbevents replays blindly');
     assert.equal(win._fbq, win.fbq);
     // NOT YET: a page that is opened and never touched loads nothing from Meta
     // (Lighthouse BP: third-party cookie, CSP-refused run.app calls).
@@ -94,10 +92,15 @@ test('the pixel starts with automatic events and history tracking off, no advanc
     fire('pointerdown');
     fire('touchstart'); // the same tap: no second script
     fire('scroll');
-    assert.deepEqual(appended, [{ src: META_PIXEL_SCRIPT_URL, async: true }], 'one async script, once');
+    assert.deepEqual(appended.map(scriptOf), [{ src: META_PIXEL_SCRIPT_URL, async: true }], 'one async script, once');
     for (const [type, ls] of listeners) assert.equal(ls.length, 0, `${type}: every listener removed after the first`);
-    // The queue still holds the calls made before the script: fbevents replays them.
-    assert.equal(fbq.queue.length, 3, 'the queued PageView waits for fbevents, not lost');
+    // The script ran, still on /products: the held PageView is sent, with the server copy's id.
+    (appended[0] as unknown as { onload: () => void }).onload();
+    assert.equal(fbq.queue.length, 3, 'the held PageView reached fbevents once it loaded');
+    const pageView = fbq.queue[2];
+    assert.deepEqual(pageView.slice(0, 4), ['trackSingle', META_PIXEL_ID, 'PageView', {}], 'by trackSingle (track is deduplicated per load)');
+    const eventId = (pageView[4] as { eventID: string }).eventID;
+    assert.match(eventId, /^[A-Za-z0-9_-]{8,64}$/);
     path = '/product/benchy';
     reportMetaViewContent('p_1');
     path = '/orders';
@@ -135,4 +138,58 @@ test('main site only: nothing is decided before the server names the host, and a
 test('the shared document carries no Meta snippet: nothing inline, nothing that fires on a store host', () => {
   const html = read('index.html');
   for (const s of ['fbq', 'fbevents', 'facebook.com/tr']) assert.ok(!html.includes(s), s);
+});
+
+/**
+ * THE RACE THE SECURITY REVIEW FOUND (2026-12-13). The first interaction is
+ * often the tap that navigates: the script starts on a reported page and runs
+ * on the next one. fbevents reads the page address when it SENDS, so a PageView
+ * replayed there would carry the new page's URL — maybe a private one. A fresh
+ * copy of the module (its own `started`), the same fake browser.
+ */
+test('a PageView held for the script is dropped if the browser has left its page — Meta never receives a private address', async () => {
+  const m = (await import(new URL('../src/lib/metaPixel.ts?race', import.meta.url).href)) as typeof import('../src/lib/metaPixel');
+  const appended: Array<{ src: string; onload?: () => void }> = [];
+  const listeners = new Map<string, Array<() => void>>();
+  const fire = (type: string) => { for (const fn of [...(listeners.get(type) ?? [])]) fn(); };
+  let path = '/products';
+  const win: Record<string, unknown> = {
+    addEventListener: (type: string, fn: () => void) => listeners.set(type, [...(listeners.get(type) ?? []), fn]),
+    removeEventListener: (type: string, fn: () => void) => listeners.set(type, (listeners.get(type) ?? []).filter((f) => f !== fn)),
+    location: { get pathname() { return path; } },
+  };
+  const g = globalThis as Record<string, unknown>;
+  const saved = { window: g.window, document: g.document, navigator: Object.getOwnPropertyDescriptor(globalThis, 'navigator') };
+  g.window = win;
+  g.document = { readyState: 'complete', createElement: () => ({ src: '' }), head: { appendChild: (s: { src: string }) => appended.push(s) } };
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { sendBeacon: () => true } });
+  const pageViews = () => (win.fbq as { queue: unknown[][] }).queue.filter((c) => c[0] === 'trackSingle');
+  try {
+    // An interaction on a page that is not reported loads nothing (rule 3).
+    m.reportMetaPage('/products');
+    path = '/orders/ORD-9';
+    fire('scroll');
+    assert.equal(appended.length, 0, 'no script from a private page');
+
+    // Back on /products: the tap that starts the script is the one that leaves for a private page.
+    path = '/products';
+    fire('pointerdown');
+    assert.equal(appended.length, 1);
+    path = '/trade-in';
+    appended[0].onload!(); // fbevents ran after the route changed
+    assert.equal(pageViews().length, 0, 'the /products PageView is dropped, not replayed under /trade-in');
+
+    // Later reported pages still work, straight to fbevents.
+    path = '/product/benchy';
+    m.reportMetaPage('/product/benchy');
+    assert.equal(pageViews().length, 1, 'after a dropped hold, the next reported page is sent');
+    // And a private page reports nothing, as ever.
+    path = '/wallet';
+    m.reportMetaPage('/wallet');
+    assert.equal(pageViews().length, 1);
+  } finally {
+    g.window = saved.window;
+    g.document = saved.document;
+    if (saved.navigator) Object.defineProperty(globalThis, 'navigator', saved.navigator);
+  }
 });
