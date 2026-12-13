@@ -53,6 +53,12 @@ import { OWNER, ROLES, appFor, call, leaks, seededCopy, type MountSpec, type Rou
 const PREFIX = '/api/admin/stock-operations';
 const MOUNTS: readonly MountSpec[] = [[PREFIX, adminStockOperationsRoutes as Router]];
 const ASSISTANT = ROLES.assistant!;
+/**
+ * The counter. Since D39 (DECISIONS row 396) a count that writes stock off is the owner's or a financial admin's,
+ * and an assistant counts only when the owner allows it — so the non-owner who CAN post these counts is a
+ * financial-scope admin (`full`), who still sees no private cost. The assistant's own answer is the last test.
+ */
+const COUNTER = ROLES.full!;
 
 type World = 'priced' | 'unpriced' | 'investorPriced' | 'investorUnpriced';
 
@@ -93,7 +99,7 @@ function world(kind: World): DatabaseSync {
  * A lot count by `who` (the assistant unless named): `counted` units on a shelf
  * that said one — 2 finds a unit (delta +1), 0 loses one (delta −1).
  */
-async function lotCount(raw: DatabaseSync, counted = 2, who = ASSISTANT) {
+async function lotCount(raw: DatabaseSync, counted = 2, who = COUNTER) {
   const res = await call(appFor(raw, who, MOUNTS), 'POST', `${PREFIX}/lot-counts`, {
     operation_id: 'audit-lot-count-0001',
     lot_id: 'lot_audit',
@@ -104,7 +110,7 @@ async function lotCount(raw: DatabaseSync, counted = 2, who = ASSISTANT) {
 
 /** The assistant's count session: one unit fewer than the shelf says, then posted. */
 async function countSession(raw: DatabaseSync) {
-  const app = appFor(raw, ASSISTANT, MOUNTS);
+  const app = appFor(raw, COUNTER, MOUNTS);
   const stock = count(raw, "SELECT stock n FROM products WHERE id='p_a1'");
   const open = await call(app, 'POST', `${PREFIX}/counts`, {
     operation_id: 'audit-count-0001',
@@ -223,4 +229,22 @@ test('count post: the assistant\'s answer does not reveal whether the consumed F
     'LEAK: POST /counts/:id/post tells an assistant how many consumed lots have no recorded private cost ' +
       `(priced → ${JSON.stringify(priced.body)}, unpriced → ${JSON.stringify(unpriced.body)})`,
   );
+});
+
+test('D39: an assistant hears one refusal for a count that writes stock off, whatever the lot costs or whoever funds it', async () => {
+  const worlds = [world('priced'), world('unpriced'), world('investorPriced')];
+  const answers = [];
+  for (const raw of worlds) {
+    // Allowed to count (the owner's opt-in) — still not allowed to write stock off.
+    raw.exec(`INSERT INTO ops_permissions (user_id, capability, allowed) VALUES ('${ASSISTANT.id}', 'count', 1)`);
+    const r = await lotCount(raw, 0, ASSISTANT);
+    assert.equal(r.status, 403, JSON.stringify(r.body));
+    assert.equal((r.body as { code?: string }).code, 'FINANCIAL_SCOPE_REQUIRED', JSON.stringify(r.body));
+    assert.equal(count(raw, 'SELECT COUNT(*) n FROM lot_count_events'), 0, 'a refused count writes nothing');
+    assert.equal(count(raw, "SELECT qty_remaining n FROM inventory_lots WHERE id='lot_audit'"), 1);
+    assert.deepEqual(leaks(r.body), []);
+    answers.push(r);
+  }
+  assert.deepEqual(answers[1], answers[0]);
+  assert.deepEqual(answers[2], answers[0]);
 });

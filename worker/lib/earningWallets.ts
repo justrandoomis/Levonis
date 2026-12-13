@@ -31,7 +31,8 @@ export interface ReleaseFacts {
   collected_day: string | null;
   scope: HoldScope;
 }
-export type ReleaseWait = 'collection' | 'hold';
+/** 'self_marked' (D39, DECISIONS row 396): the employee marked the order delivered themselves; the owner confirms. */
+export type ReleaseWait = 'collection' | 'hold' | 'self_marked';
 export interface Release { released: boolean; wait: ReleaseWait | null; release_day: string | null; hold_days: number; policy_id: string | null }
 
 const tableKnown = new WeakMap<object, true>();
@@ -119,7 +120,7 @@ export function holdScope(facts: OrderFacts, lineId: string | null, service: boo
 // ───────────────────────────────────────── statuses
 
 export type EarningStatus = 'pending' | 'available' | 'withdrawn' | 'held' | 'cancelled' | 'refunded' | 'adjusted';
-export type PendingReason = 'cost' | 'recalculation' | 'collection' | 'hold' | 'not_ready';
+export type PendingReason = 'cost' | 'recalculation' | 'collection' | 'hold' | 'self_marked' | 'not_ready';
 export const EARNING_STATUSES: EarningStatus[] = ['pending', 'available', 'withdrawn', 'held', 'cancelled', 'refunded', 'adjusted'];
 export interface StatusInput {
   kind: string; amount_iqd: number; accrued_iqd: number; paid_iqd: number; held_iqd: number; available_iqd: number;

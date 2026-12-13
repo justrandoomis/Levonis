@@ -6,10 +6,10 @@ import { requireAdmin, badRequest, conflict, notFound, str } from '../lib/http';
 import { projectForAdmin, canViewCost, canWriteCost } from '../lib/adminScope';
 import { serverMessage } from '../../packages/contracts/src/costRefusals';
 import { newId } from '../lib/crypto';
-import { audit } from '../lib/audit';
+import { audit, auditStatements } from '../lib/audit';
 import { planAtomicAdjustment } from '../lib/inventoryAdjustment';
 import { requireSelection, selectionStock } from '../lib/inventorySelection';
-import { baghdadDay, fence, isFenceMiss, journalPlan, requireCapability, whole } from '../lib/operations';
+import { assertStockWriteOff, baghdadDay, fence, isFenceMiss, journalPlan, requireCapability, whole } from '../lib/operations';
 import { fundedWriteOffRows, planReconcile } from '../lib/stockReconcile';
 import { costRefusal } from '../lib/costAccess';
 import { changedExactlyOne, isLostRace } from '../lib/gifts/fence';
@@ -299,6 +299,10 @@ adminStockOperationsRoutes.post('/counts/:id/post', async (c) => {
         note: string;
       }>()
     ).results ?? [];
+  // D39 (DECISIONS row 396): a count that finds fewer units writes stock off — the owner's or a financial admin's,
+  // never on a batch the poster funds. Asked before any lot is read, and again with the lots the plan takes.
+  if (lines.some((l) => l.counted_qty < l.expected_qty)) await assertStockWriteOff(c.env, user, []);
+  const writtenOff: string[] = [];
   const statements = [...fence(db, "EXISTS(SELECT 1 FROM stock_counts WHERE id=? AND status='draft')", [id])];
   let unknown = 0;
   for (const l of lines) {
@@ -316,6 +320,7 @@ adminStockOperationsRoutes.post('/counts/:id/post', async (c) => {
       actorUserId: user.id,
       unitCostIqd: l.unit_cost_iqd,
     });
+    if (delta < 0) writtenOff.push(...plan.lotIds);
     statements.push(...plan.statements);
     if (plan.valueIqd === null) unknown++;
     else if (plan.valueIqd > 0)
@@ -342,6 +347,7 @@ adminStockOperationsRoutes.post('/counts/:id/post', async (c) => {
         ).statements,
       );
   }
+  if (writtenOff.length) await assertStockWriteOff(c.env, user, writtenOff);
   statements.push(
     db
       .prepare("UPDATE stock_counts SET status='posted',posted_at=? WHERE id=?")
@@ -841,6 +847,9 @@ adminStockOperationsRoutes.post('/lot-counts',async c=>{
   // decided before any cost or funding is read; a count that finds fewer
   // units posts as before.
   if(delta>0&&!canViewCost(c.env,user))throw badRequest(serverMessage('LOT_COUNT_UP_OWNER_ONLY'),'LOT_COUNT_UP_OWNER_ONLY');
+  // A COUNT THAT FINDS FEWER UNITS WRITES THEM OFF (D39, DECISIONS row 396): the owner's or a financial admin's, and
+  // never on a batch the poster funds.
+  if(delta<0)await assertStockWriteOff(c.env,user,[lotId]);
   const statements=[...fence(db,`EXISTS(SELECT 1 FROM inventory_lots WHERE id=? AND qty_remaining=?) AND EXISTS(SELECT 1 FROM ${target.table} WHERE id=? AND stock=? AND ${lot.scope==='base'?'stock_reserved':'reserved'}=0) AND COALESCE((SELECT MAX(version) FROM inventory_lot_cost_versions WHERE lot_id=?),0)=?`,[lotId,lot.qty_remaining,rowId,s.stock,lotId,lot.cost_version]),db.prepare('INSERT INTO lot_count_events(id,lot_id,expected_qty,counted_qty,delta,actor_id,created_at) VALUES (?,?,?,?,?,?,?)').bind(id,lotId,lot.qty_remaining,counted,delta,user.id,new Date().toISOString())];
   const contracts=lot.incoming_id?(await db.prepare("SELECT * FROM investment_contracts WHERE incoming_id=? AND state='active'").bind(lot.incoming_id).all<InvestmentContract>()).results??[]:[];
   if(delta){
@@ -857,6 +866,8 @@ adminStockOperationsRoutes.post('/lot-counts',async c=>{
     }
   }
   statements.push(...contracts.flatMap(c=>planInvestorSources(db,c,baghdadDay())));
+  // /lot-counts writes audit_log like every other stock post (D39 rule 7; the finance activity reads it).
+  statements.push(...(await auditStatements(db,user.id,'stock.lot_counted',id,{lot_id:lotId,expected_qty:lot.qty_remaining,counted_qty:counted,delta})).statements);
   try{await db.batch(statements);}catch(e){if(/ops_guards|CHECK constraint|UNIQUE/i.test(String(e)))throw conflict('تغيرت الدفعة أثناء الجرد؛ حدّث الصفحة');throw e;}
   // Whether the lot has a recorded cost is the owner's to know (DECISIONS row
   // 219): every other counter hears the same answer for a priced lot and an

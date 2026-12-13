@@ -157,13 +157,11 @@ const DOORS: Record<string, (w: World, id: string) => Promise<string>> = {
     await w.refused(await patch(w.a.admin, `/api/admin/orders/${id}/stage`, { stage: 'cancelled' }), ORDER_CANCEL_RETURNED, 'stage panel');
     return 'shipped';
   },
-  /** A courier status the owner mapped to «cancelled» takes a delivered order straight there (forced): not this one. */
+  /** A courier status the owner mapped to «cancelled» never moves a delivered order (D39, DECISIONS row 396): it is finished. */
   async 'a forced courier sync'(w, id) {
     await w.courier(id);
     const sync = await syncOrderDelivery(w.env, new StubCourier('17'), id);
-    assert.deepEqual([sync.outcome, sync.error], ['error', ORDER_CANCEL_RETURNED], JSON.stringify(sync));
-    // The trace the sync keeps for a courier failure: the order's own sync error, which its stage panel words.
-    assert.equal(row(w.raw, 'SELECT delivery_error FROM orders WHERE id=?', id)?.delivery_error, ORDER_CANCEL_RETURNED);
+    assert.deepEqual([sync.outcome, sync.error], ['unchanged', undefined], JSON.stringify(sync));
     return 'delivered';
   },
   /** The team walks it back to pending; the customer's own cancel. */

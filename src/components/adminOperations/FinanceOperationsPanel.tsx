@@ -1603,8 +1603,8 @@ function Permissions({ config, onChanged }: { config: Config; onChanged: () => P
       <Card title={loc('صلاحيات العمليات للمديرين', 'Operational permissions for administrators')}>
         <p className={`mb-3 text-xs ${T.text3}`}>
           {loc(
-            'المالك يحدد الصلاحيات. صلاحية مالية لا تُمنح لمساعد الإدارة عبر هذا القسم.',
-            'The owner sets permissions. This panel cannot grant financial access to assistants.',
+            'المالك يحدد الصلاحيات. صلاحية مالية لا تُمنح لمساعد الإدارة عبر هذا القسم. الجرد موقوف لمساعد الإدارة حتى تسمح له به هنا.',
+            'The owner sets permissions. This panel cannot grant financial access to assistants. Stock counts stay off for an assistant until you allow them here.',
           )}
         </p>
         <div className="grid gap-3 sm:grid-cols-3">

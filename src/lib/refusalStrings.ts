@@ -2223,6 +2223,18 @@ export const REFUSAL_STRINGS: Record<string, RefusalStrings> = {
     en: 'Returned, not cancelled: a return on this order was already refunded, so it is not cancelled and nothing is refunded twice. Send back what is left through a return, or contact support.',
     ckb: 'گەڕێندرایەوە، هەڵناوەشێندرێتەوە: پێشتر پارەی گەڕاندنەوەیەکی ئەم داواکارییە دراوەتەوە، بۆیە هەڵناوەشێندرێتەوە و هیچ پارەیەک دوو جار نادرێتەوە. ئەوەی ماوەتەوە بە داواکاریی گەڕاندنەوە بگەڕێنەرەوە، یان پەیوەندی بە پشتگیری بکە.',
   },
+  // D39 (DECISIONS row 396): a courier «cancelled» never cancels an order that was delivered once (its sync error).
+  COURIER_CANCEL_AFTER_DELIVERY: {
+    ar: 'تقول شركة التوصيل إن الطلب ملغى، لكنه سُلِّم من قبل؛ إلغاء طلب بعد تسليمه للمالك وحده، فلم يتغيّر شيء.',
+    en: 'The courier says this order is cancelled, but it was delivered before; cancelling an order after delivery is the owner’s alone, so nothing changed.',
+    ckb: 'کۆمپانیای گەیاندن دەڵێت داواکارییەکە هەڵوەشاوەتەوە، بەڵام پێشتر گەیەندراوە؛ هەڵوەشاندنەوەی داواکاری دوای گەیاندن تەنها بۆ خاوەنەکەیە، بۆیە هیچ نەگۆڕا.',
+  },
+  // D39: nobody writes off units of a batch they funded themselves (the owner or another financial admin does).
+  STOCK_WRITE_OFF_OWN_FUNDED: {
+    ar: 'هذه الدفعة مموَّلة منك؛ لا تُخصم وحداتها بجرد أو تسوية منك. يسجّلها المالك أو مسؤول مالي آخر.',
+    en: 'You fund this batch, so you cannot write its units off with a count or an adjustment. The owner or another financial admin records it.',
+    ckb: 'ئەم وەجبەیە بە پارەی تۆ کڕاوە؛ ناتوانیت پارچەکانی بە ژماردن یان ڕێکخستن کەم بکەیتەوە. خاوەنەکە یان بەرپرسێکی دارایی تر تۆماری دەکات.',
+  },
   RETURN_ORDER_CANCELLED: {
     ar: 'أُلغي، لا يُرجع: أُلغي هذا الطلب ورُدّ ماله وقطعه عند الإلغاء، فلا يُردّ مرتجعه مرة ثانية. ارفض المرتجع مع ذكر السبب.',
     en: 'Cancelled, not returned: this order was cancelled and its money and units were given back then, so its return is not refunded again. Decline the return with a reason.',

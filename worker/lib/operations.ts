@@ -1,5 +1,5 @@
 import { HttpError, badRequest, conflict, forbidden, unavailable } from './http';
-import { canViewCost, canWriteCost, isOwner } from './adminScope';
+import { canMoveMoney, canViewCost, canWriteCost, isOwner } from './adminScope';
 import { costRefusal } from './costAccess';
 import type { Env, SessionUser } from './types';
 import { newId } from './crypto';
@@ -74,13 +74,40 @@ export async function requireCapability(
     return;
   }
   if (isOwner(env, user)) return;
-  // Operations (receive, count, transfer): unchanged — a missing row allows.
+  // Operations (receive, count, transfer): a missing row allows — except a stock count for an assistant, which is
+  // OFF until the owner allows it (owner decision D39, 2026-12-13; DECISIONS row 396): a count writes stock off.
   const permission = await env.DB.prepare(
     'SELECT allowed FROM ops_permissions WHERE user_id=? AND capability=?',
   )
     .bind(user.id, capability)
     .first<{ allowed: number }>();
   if (permission?.allowed === 0) throw refusal();
+  if (capability === 'count' && permission?.allowed !== 1 && !canMoveMoney(env, user)) throw refusal();
+}
+
+/**
+ * WRITING STOCK OFF («الجرد النازل», D39; DECISIONS row 396): a count or an adjustment that finds FEWER units is the
+ * owner's or a financial admin's — and nobody writes off units of a batch they fund themselves (an investor-funded
+ * lot whose agreement is theirs). `lotIds` are the lots the write-off takes from (FIFO, or the one lot counted).
+ * Asked before anything is written; an assistant hears the same refusal whatever the lots are.
+ */
+export async function assertStockWriteOff(env: Env, user: SessionUser, lotIds: readonly string[]) {
+  if (!canMoveMoney(env, user)) {
+    throw new HttpError(403, 'خصم المخزون (الجرد النازل) للمالك أو المسؤول المالي فقط / Writing stock off needs the owner or a financial admin', 'FINANCIAL_SCOPE_REQUIRED');
+  }
+  const ids = [...new Set(lotIds.filter(Boolean))];
+  if (!ids.length) return;
+  let own: unknown = null;
+  try {
+    own = await env.DB.prepare(`SELECT 1 FROM inventory_lots l JOIN investment_contracts k ON k.incoming_id=l.incoming_id
+      WHERE l.id IN (SELECT value FROM json_each(?)) AND k.user_id=? LIMIT 1`).bind(JSON.stringify(ids), user.id).first();
+  } catch (e) {
+    // A database without investment agreements funds no lot.
+    if (!/no such table/i.test(e instanceof Error ? e.message : String(e))) throw e;
+  }
+  if (own) {
+    throw new HttpError(403, 'هذه الدفعة مموَّلة منك؛ لا تُخصم وحداتها بجرد أو تسوية منك. يسجّلها المالك أو مسؤول مالي آخر. / You fund this batch, so you cannot write its units off. The owner or another financial admin records it.', 'STOCK_WRITE_OFF_OWN_FUNDED');
+  }
 }
 
 /**

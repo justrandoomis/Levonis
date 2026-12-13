@@ -40,8 +40,9 @@ import { latestSettlements } from './staffSettlement';
  *                 as a whole for another unresolved sale (the one whole hold left, DECISIONS row 305)
  */
 /** 'hold_period' (DECISIONS row 379): delivered and paid for, inside the hold days of its policy (printer 7 days). */
-export type HoldReason = 'collection' | 'cost' | 'recalculation' | 'cancelled' | 'funding' | 'agreement' | 'hold_period';
-const REASON_ORDER: HoldReason[] = ['cost', 'cancelled', 'recalculation', 'funding', 'collection', 'hold_period', 'agreement'];
+/** 'owner_confirm' (D39, DECISIONS row 396): a wage on an order the employee marked delivered themselves, until the owner confirms. */
+export type HoldReason = 'collection' | 'cost' | 'recalculation' | 'cancelled' | 'funding' | 'agreement' | 'hold_period' | 'owner_confirm';
+const REASON_ORDER: HoldReason[] = ['cost', 'cancelled', 'recalculation', 'funding', 'owner_confirm', 'collection', 'hold_period', 'agreement'];
 const sortReasons = (reasons: Iterable<HoldReason>) => [...new Set(reasons)].sort((a, b) => REASON_ORDER.indexOf(a) - REASON_ORDER.indexOf(b));
 /** Owner view: at most this many held sales are listed per agreement; the rest are counted. */
 const HELD_SALES_LISTED = 30;
@@ -349,7 +350,7 @@ async function workPart(db: D1Database, staffRows: StaffRow[], sources: Particip
   // WALLETS (DECISIONS row 379): a wage waiting for its order's cash, or for its hold days, says so.
   for (const s of sources) {
     if (s.kind !== 'staff' || s.blocked || !s.release_wait || s.accrued_iqd - s.paid_iqd - s.held_iqd <= 0 || held <= 0) continue;
-    const reason: HoldReason = s.release_wait === 'collection' ? 'collection' : 'hold_period';
+    const reason: HoldReason = s.release_wait === 'collection' ? 'collection' : s.release_wait === 'self_marked' ? 'owner_confirm' : 'hold_period';
     const x = raw.get(reason) ?? { entries: 0, amount: 0 };
     x.entries++; x.amount += s.accrued_iqd - s.paid_iqd - s.held_iqd; raw.set(reason, x);
   }

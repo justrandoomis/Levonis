@@ -156,6 +156,7 @@ import { canHandleDisputes, canReviewKyc } from '../lib/staffCapabilities';
 import { searchIndexStatus } from '../lib/search/store';
 import { INSPECTION_NOT_DONE_MESSAGE, isInspectionGateAbort, openInspectionBlocksDispatch, orderServiceTasksView, orderServicesView } from '../lib/printerServices';
 import { orderBreakdown } from '../lib/orderBreakdown';
+import { auditDeliveryMark, auditOrderMove, deliveryMarkStatements, orderMoveAuthority } from '../lib/deliveryMarks';
 import { boardServiceFacts, boardServiceCounts, BOARD_SERVICE_FILTERS, boardServiceClause, drawPrizeItemIds, isPhysicalLine, receiptServiceNotes, ENDED_ORDER_STATUSES } from '../lib/orderServiceBoard';
 
 export const adminRoutes = new Hono<AppContext>();
@@ -3547,6 +3548,9 @@ adminRoutes.get('/delivery/statuses', async (c) => {
 /** The owner's alwaseet_status_id -> internal stage mapping, one row at a time. */
 adminRoutes.put('/delivery/statuses/:remoteId', async (c) => {
   const adminUser = c.get('user')!;
+  // D39 (DECISIONS row 396): the owner's alone. A mapping decides which parcels the courier sync moves into
+  // «تم التوصيل» or «ملغى» — wages, investor shares and wallet refunds follow — so nobody else edits it.
+  const authority = assertMoneyAuthority(c, { act: 'courier_status_map' });
   const remoteId = c.req.param('remoteId');
   const body = await c.req.json().catch(() => ({}));
   const stage = str(body.stage, 'stage', { max: 40, required: false });
@@ -3554,7 +3558,7 @@ adminRoutes.put('/delivery/statuses/:remoteId', async (c) => {
   // means yet" — and an unmapped status leaves orders alone.
   if (stage && !(stage in STAGE_SOURCE)) throw badRequest(`Unknown stage "${stage}"`);
   await setStatusMapping(c.env.DB, ALWASEET, remoteId, stage, new Date().toISOString());
-  await audit(c.env.DB, adminUser.id, 'delivery.status_map', remoteId, { stage });
+  await audit(c.env.DB, adminUser.id, 'delivery.status_map', remoteId, { stage, authority: authority.audit });
   return c.json({ success: true, statuses: await listStatusMap(c.env.DB, ALWASEET) });
 });
 
@@ -3903,6 +3907,10 @@ adminRoutes.patch('/orders/:id/stage', async (c) => {
   const to = str(body.stage, 'stage', { max: 40 }) as OrderStage;
   if (!(to in STAGE_SOURCE)) throw badRequest(`Unknown stage "${to}"`);
   const note = str(body.note, 'note', { max: 500, required: false });
+  // D39 (DECISIONS row 396): a walk-back of a delivered order, or a cancel that returns wallet money or points, is
+  // the financial scope's; a cancel after delivery is the owner's — asked before anything is written.
+  const current = await c.env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(id).first<Record<string, unknown>>();
+  const moveAuthority = current ? orderMoveAuthority(c, current, STAGE_LEGACY_STATUS[to]) : null;
   await refuseUnscannedGini(c, id, STAGE_LEGACY_STATUS[to]);
   // §19 THE SERIAL GATE (0178; ships OFF): a forward move into a hand-over
   // stage needs every serial-required unit linked. The pre-read gives the
@@ -3912,10 +3920,15 @@ adminRoutes.patch('/orders/:id/stage', async (c) => {
     c.env,
     serialActor(c.env, adminUser),
     id,
-    String((await c.env.DB.prepare('SELECT status FROM orders WHERE id = ?').bind(id).first<{ status: string }>())?.status ?? ''),
+    String(current?.status ?? ''),
     to,
     str(body.serials_override_reason, 'serials_override_reason', { max: 500, required: false })
   );
+  // D39: who marked it delivered rides the flip (right after it: a lost race writes no mark). The click is the time.
+  const nowIso = new Date().toISOString();
+  const mark = to === 'delivered' && current && String(current.status) !== 'delivered'
+    ? await deliveryMarkStatements(c.env, { orderId: id, actor: adminUser, at: nowIso })
+    : null;
 
   // A COMMUNITY-STORE ORDER is cancelled by its own operation and is never
   // re-opened (see `adminStoreOrderMove` below); every other stage move of it
@@ -3937,7 +3950,8 @@ adminRoutes.patch('/orders/:id/stage', async (c) => {
     // The customer's message about this move leaves right after the response
     // rather than at the next outbox cron (worker/lib/orderNotify.ts).
     defer: (work) => c.executionCtx.waitUntil(work),
-    guardStatements: serialGate.statements,
+    guardStatements: [...(mark?.statements ?? []), ...serialGate.statements],
+    now: nowIso,
   });
   if (!res.moved) {
     if (res.reason === 'NOT_FOUND') throw notFound('Order not found');
@@ -3992,6 +4006,9 @@ adminRoutes.patch('/orders/:id/stage', async (c) => {
     legacy: `${res.legacy_from} -> ${res.legacy_to}`,
     next_stage: res.next_stage, next_stage_at: res.next_stage_at,
   });
+  // D39 rule 7: the finance activity names who delivered, walked back or cancelled with a refund.
+  const marked = mark?.statements.length ? await auditDeliveryMark(c.env.DB, adminUser.id, id, mark.id, 'stage') : null;
+  if (moveAuthority && current) await auditOrderMove(c.env.DB, adminUser.id, current, res.legacy_to, moveAuthority);
   return c.json({
     success: true,
     stage: to,
@@ -3999,6 +4016,7 @@ adminRoutes.patch('/orders/:id/stage', async (c) => {
     next_stage: res.next_stage,
     next_stage_at: res.next_stage_at,
     ...(notes.length ? { notes } : {}),
+    ...(marked?.self_benefit === 1 ? { held_for_owner: true } : {}),
   });
 });
 
@@ -4069,6 +4087,9 @@ adminRoutes.patch('/orders/:id', async (c) => {
   if (!ORDER_TRANSITIONS[from]?.includes(next)) {
     throw badRequest(`Cannot move an order from "${from}" to "${next}"`);
   }
+  // D39 (DECISIONS row 396): a walk-back of a delivered order, or a cancel that returns wallet money or points, is
+  // the financial scope's; a cancel after delivery is the owner's.
+  const moveAuthority = orderMoveAuthority(c, order, next);
   // «الفحص قبل الشحن» (0234; owner ruling): this dropdown may not hand a printer
   // to the courier (a direct order's «shipped») or mark it delivered while its
   // inspection is open — refused BEFORE orders.status is written, like the stage
@@ -4137,6 +4158,9 @@ adminRoutes.patch('/orders/:id', async (c) => {
       : `UPDATE orders SET status = ?, admin_note = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
           WHERE id = ? AND status = ?`
   ).bind(next, adminNote, id, from);
+
+  // D39: who marked it delivered rides the flip, right after it (a lost race writes no mark). The click is the time.
+  const mark = next === 'delivered' ? await deliveryMarkStatements(c.env, { orderId: id, actor: adminUser, at: new Date().toISOString() }) : null;
 
   let stockNote: string | null = null;
   let flipped: number;
@@ -4219,9 +4243,9 @@ adminRoutes.patch('/orders/:id', async (c) => {
       // A cancelled order that held estimated lines stays cancelled (0218, T9).
       throw estimateAbortRefusal(e, id) ?? e;
     }
-  } else if (serialGate.statements.length) {
+  } else if (serialGate.statements.length || mark?.statements.length) {
     try {
-      flipped = (await c.env.DB.batch([flipStmt, ...serialGate.statements]))[0]?.meta.changes ?? 0;
+      flipped = (await c.env.DB.batch([flipStmt, ...(mark?.statements ?? []), ...serialGate.statements]))[0]?.meta.changes ?? 0;
     } catch (e) {
       if (isLostRace(e)) throw serialsRequiredError(await serialGateState(c.env, id));
       if (isInspectionGateAbort(e)) throw inspectionNotDoneRefusal();
@@ -4371,6 +4395,9 @@ adminRoutes.patch('/orders/:id', async (c) => {
     stock: stockNote,
     reversal: reversalNote,
   });
+  // D39 rule 7: the finance activity names who delivered, walked back or cancelled with a refund.
+  const marked = mark?.statements.length ? await auditDeliveryMark(c.env.DB, adminUser.id, id, mark.id, 'status') : null;
+  if (moveAuthority) await auditOrderMove(c.env.DB, adminUser.id, order, next, moveAuthority);
 
   // AFTER the audit and after the flip has committed, never before: a
   // notification for a transition that did not happen is worse than none.
@@ -4388,6 +4415,7 @@ adminRoutes.patch('/orders/:id', async (c) => {
     ...(reversalNote ? { reversal_note: reversalNote } : {}),
     ...(deviceUnits ? { device_units: deviceUnits } : {}),
     ...(deviceUnitsWarning ? { device_units_warning: deviceUnitsWarning } : {}),
+    ...(marked?.self_benefit === 1 ? { held_for_owner: true } : {}),
   });
 });
 

@@ -32,6 +32,7 @@ import { CLOSED_MONTHS_SQL, EXPENSE_ROW_LIMIT, EXPENSE_ROWS_SQL, isGeneralKind, 
 import { printerBreakdown, serviceClaimsSummary, serviceIncomeDays } from '../lib/printerFinance';
 import { PRINTER_PART_FROM_DAY, printerPartRuleApplies } from '../lib/printerPart';
 import { isSchemaMissing } from '../lib/membershipBenefits';
+import { confirmDeliveryMark, pendingDeliveryMarks } from '../lib/deliveryMarks';
 
 type Row=Record<string,unknown>;
 const n=(v:unknown)=>Number(v??0),s=(v:unknown)=>String(v??'');
@@ -939,11 +940,17 @@ export const ACTIVITY_WALLET_ACTIONS=['wallet.manual_adjust','wallet.manual_cred
   'wallet.deposit.approved','wallet.deposit.rejected','wallet.withdrawal.approved_for_processing','wallet.withdrawal.processing','wallet.withdrawal.paid',
   'wallet.withdrawal.rejected','wallet.withdrawal.failed','wallet.withdrawal.cancelled','wallet.withdrawal.reconciliation_flagged',
   'wallet.withdrawal.reconciliation_cleared','wallet.withdrawal_fee.changed','wallet.store_hold_released','wallet.reconciliation.anomalies','wallet.review.closed'] as const;
+/**
+ * D39 (DECISIONS row 396): the stock and courier acts that create or undo money — a count session posted, a lot
+ * counted, a stock adjustment (a write-off when it finds fewer units), a courier status mapping. Deliveries,
+ * walk-backs, cancels with a refund and the owner's confirmations are `finance.*` rows of their own.
+ */
+export const ACTIVITY_STOCK_ACTIONS=['stock.count_posted','stock.lot_counted','inventory.adjusted','delivery.status_map'] as const;
 export const ACTIVITY_SQL=`SELECT a.id,a.actor_id,u.name AS actor_name,a.action,a.target,a.detail,a.created_at
   FROM audit_log a LEFT JOIN users u ON u.id=a.actor_id
   WHERE a.created_at>=?1 AND a.created_at<?2
     AND (a.action LIKE 'finance.%' OR a.action LIKE 'investment.%' OR a.action LIKE 'accounting.%'
-      OR a.action IN ('operations.permission_changed','stock.lot_cost_adjusted',${ACTIVITY_WALLET_ACTIONS.map((x)=>`'${x}'`).join(',')}))
+      OR a.action IN ('operations.permission_changed','stock.lot_cost_adjusted',${[...ACTIVITY_WALLET_ACTIONS,...ACTIVITY_STOCK_ACTIONS].map((x)=>`'${x}'`).join(',')}))
     AND (?3=1 OR a.actor_id IS NOT NULL)
     AND (?4='' OR instr(a.target,?4)>0 OR instr(a.detail,?4)>0 OR instr(COALESCE(u.name,''),?4)>0)
     AND (?5=0 OR a.id<?5)
@@ -958,6 +965,18 @@ adminFinanceWorkspaceRoutes.get('/activity',async(c)=>{
   const page=rows.slice(0,ACTIVITY_PAGE).map((row)=>{let detail:unknown={};try{detail=JSON.parse(s(row.detail)||'{}');}catch{detail={};}
     return {id:n(row.id),actor_id:row.actor_id??null,actor_name:row.actor_name??null,action:s(row.action),target:s(row.target),detail,at:s(row.created_at)};});
   return c.json({success:true,range:r,rows:page,next:rows.length>ACTIVITY_PAGE?page[page.length-1].id:null});
+});
+/**
+ * DELIVERIES WAITING FOR THE OWNER (owner decision D39, 2026-12-13; DECISIONS row 396; worker/lib/deliveryMarks.ts):
+ * the orders whose wage, investor profit or capital goes to the person who marked them delivered. What is held on each
+ * for that person; «تأكيد» releases exactly those rows, at the amounts they already carry. The confirmation is the
+ * owner's alone (the router's door is cost read; the act asks the owner again).
+ */
+adminFinanceWorkspaceRoutes.get('/delivery-marks',async(c)=>c.json({success:true,marks:await pendingDeliveryMarks(c.env.DB)}));
+adminFinanceWorkspaceRoutes.post('/delivery-marks/:id/confirm',async(c)=>{
+  const id=(c.req.param('id')??'').slice(0,80);
+  const res=await confirmDeliveryMark(c.env,c.get('user')!,id);
+  return c.json({success:true,...res});
 });
 /**
  * REPORTS → ORDERS AS A WORKBOOK AND AS A PRINTED PAGE (the owner's brief, 2026-11-12, part 1; DECISIONS row 329;

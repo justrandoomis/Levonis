@@ -86,7 +86,22 @@ export type MoneyAct =
    * assistant's; the admin's own account only by the owner, with a reason.
    */
   | 'membership_grant'
-  | 'membership_refund';
+  | 'membership_refund'
+  /**
+   * Owner decision D39 (2026-12-13; DECISIONS row 396; worker/lib/deliveryMarks.ts). Moving a delivered order back:
+   * a financial admin's. An assistant may still mark «تم التوصيل»; a mark that pays the clicker is held for the owner.
+   */
+  | 'order_walk_back_delivered'
+  /** A cancel that returns wallet money or points to the customer: a financial admin's. */
+  | 'order_cancel_refund'
+  /** A cancel of an order that was delivered once (walked back, then cancelled): the owner's. */
+  | 'order_cancel_delivered'
+  /** Releasing the wage / investor share held on an order its own beneficiary marked delivered: the owner's. */
+  | 'delivery_mark_confirm'
+  /** Writing stock off («الجرد النازل»: a count or an adjustment that finds fewer units): a financial admin's. */
+  | 'stock_write_off'
+  /** The courier status → stage mapping: the owner's. */
+  | 'courier_status_map';
 
 /** The acts only the owner performs, whatever the amount (decision 3). */
 export const OWNER_ONLY_ACTS: ReadonlySet<MoneyAct> = new Set<MoneyAct>([
@@ -108,6 +123,10 @@ export const OWNER_ONLY_ACTS: ReadonlySet<MoneyAct> = new Set<MoneyAct>([
   'care_draw',
   // A return for a printer sold without a warranty: a legal right or goodwill, with a written reason (row 365).
   'return_owner_exception',
+  // D39 (DECISIONS row 396): a cancel after delivery, the confirmation of a self-marked delivery, the courier mapping.
+  'order_cancel_delivered',
+  'delivery_mark_confirm',
+  'courier_status_map',
 ]);
 
 /** The shortest reason the owner may record for going above a ceiling. */

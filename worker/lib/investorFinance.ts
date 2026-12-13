@@ -7,6 +7,7 @@ import { allocateExact, baghdadDay, fence, journalPlan, periodOpen } from './ope
 import { getOrderProfitBase, type OrderProfitBase } from './orderProfit';
 import { participantNetFingerprintSql, participantNetProfit } from './participantProfit';
 import { employmentInstalled, investorEmploymentPendingSql } from './financeEmployment';
+import { selfMarkHeldSql } from './deliveryMarks';
 import { remainingAllocationQtySql } from './inventoryAllocationQuantity';
 
 export type InvestmentContract = {
@@ -222,17 +223,18 @@ export function planInvestorSources(db: D1Database, contract: InvestmentContract
  * Read and payout fences use these same two expressions, so a withdrawal is
  * checked against exactly what the page showed.
  */
-export function investorHeldPartSql(kindSql = 'e.kind', contractSql = 'e.contract_id') {
+export function investorHeldPartSql(kindSql = 'e.kind', contractSql = 'e.contract_id', marks = false) {
   return `COALESCE((SELECT SUM(CASE WHEN ${kindSql}='investor_profit' THEN hr.profit_iqd ELSE hr.capital_iqd END)
     FROM investor_allocation_results hr JOIN order_item_inventory_allocations ha ON ha.id=hr.allocation_id
-    WHERE hr.contract_id=${contractSql} AND hr.eligible=1 AND hr.pending=0 AND ${investorResultHeldSql('hr', 'ha', kindSql, contractSql)}),0)`;
+    WHERE hr.contract_id=${contractSql} AND hr.eligible=1 AND hr.pending=0 AND ${investorResultHeldSql('hr', 'ha', kindSql, contractSql, marks)}),0)`;
 }
 /** One settled allocation result whose order is being redone (the condition above). The wallets' hold
  * (financeParticipants.ts) skips these so a sale is never held twice. */
-export function investorResultHeldSql(hr: string, ha: string, kindSql: string, contractSql: string) {
+export function investorResultHeldSql(hr: string, ha: string, kindSql: string, contractSql: string, marks = false) {
   return `(json_extract(${hr}.snapshot,'$.source_fingerprint') IS NOT (${fingerprintSql.replace(/\?1/g, `${ha}.order_id`)})
       OR EXISTS(SELECT 1 FROM finance_posting_errors hpe WHERE hpe.order_id=${ha}.order_id)
-      OR ${investorEmploymentPendingSql(contractSql, kindSql, `${ha}.order_id`)})`;
+      OR ${investorEmploymentPendingSql(contractSql, kindSql, `${ha}.order_id`)}${marks ? `
+      OR ${selfMarkHeldSql(`${ha}.order_id`, `(SELECT mk.user_id FROM investment_contracts mk WHERE mk.id=${contractSql})`)}` : ''})`;
 }
 /** A loss-sharing contract's capital waits as a whole while anything in it is unresolved. */
 export function investorWholeHoldSql(kindSql = 'e.kind', contractSql = 'e.contract_id') {
