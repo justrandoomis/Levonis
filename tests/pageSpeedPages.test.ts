@@ -186,3 +186,9 @@ test('/printer-finder draws the question it opens on in place; every later view 
   assert.match(page, /if \(firstView\.current\) \{\s*firstView\.current = false;\s*return;\s*\}\s*openingView\.current = null;/);
   assert.match(page, /initial=\{openingView\.current === viewKey \? false : \{ opacity: 0, x: offset \}\}/);
 });
+
+test('a policy card holds its screen-reader words: they never lengthen the document past the scroll area', () => {
+  const library = read('src/components/policies/PolicyLibrary.tsx');
+  assert.match(library, /className="lv-surface relative flex h-full min-h-\[44px\] flex-col gap-2/);
+  assert.match(library, /<span className="sr-only">\{s\.effective\}: <\/span>/);
+});

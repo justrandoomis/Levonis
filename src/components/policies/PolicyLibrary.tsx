@@ -31,7 +31,11 @@ function DocumentCard({ item, lang, summary, summaryPending }: { item: PolicyLis
       <Link
         to={`/policies/${encodeURIComponent(item.key)}`}
         data-policy-card={item.key}
-        className="lv-surface flex h-full min-h-[44px] flex-col gap-2 rounded-[var(--radius-lg)] p-4 transition-colors hover:border-gold/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+        // `relative`: the card holds its sr-only words. Without it they were
+        // placed against the page, below the scroll area, and made the
+        // DOCUMENT taller than the screen — a desktop scrollbar appeared as
+        // the cards rendered and moved the whole page (CLS 0.056).
+        className="lv-surface relative flex h-full min-h-[44px] flex-col gap-2 rounded-[var(--radius-lg)] p-4 transition-colors hover:border-gold/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
       >
         <div className="flex items-start gap-3">
           <FileText aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-gold" />
