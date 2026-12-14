@@ -175,23 +175,30 @@ adminChatRoutes.get('/', async (c) => {
   const q = str(c.req.query('q'), 'q', { max: 100, required: false }).trim();
   const limit = int(c.req.query('limit'), 'limit', { min: 1, max: 100, def: 100 });
   const offset = int(c.req.query('offset'), 'offset', { min: 0, max: 100_000, def: 0 });
-  const where: string[] = filter === 'unread' ? ['unread > 0'] : [];
   const params: unknown[] = [];
-  if (q) {
-    const text = likePattern(q);
-    const digits = q.replace(/\D/g, '');
-    const phone = digits.length >= 4 ? likePattern(digits.startsWith('0') ? `964${digits.slice(1)}` : digits) : '';
-    const cols = ['order_id', 'customer_name', 'customer_username', 'customer_email'];
-    where.push(
-      `(${sqlLikeClause(cols)}${phone ? ` OR ${sqlLikeClause(['customer_phone'])}` : ''}
-        OR EXISTS (SELECT 1 FROM chat_messages sm WHERE sm.chat_id = threads.id AND ${sqlLikeClause(['sm.body'])}))`
-    );
-    params.push(...cols.map(() => text), ...(phone ? [phone] : []), text);
-  }
+  const phoneOf = (digits: string) => (digits.length >= 4 ? likePattern(digits.startsWith('0') ? `964${digits.slice(1)}` : digits) : '');
+  const text = q ? likePattern(q) : '';
+  const phone = q ? phoneOf(q.replace(/\D/g, '')) : '';
+  const cols = ['order_id', 'customer_name', 'customer_username', 'customer_email'];
+  if (q) params.push(...cols.map(() => text), ...(phone ? [phone] : []), text);
+  /**
+   * A LINE ITS WRITER TOOK BACK is gone for the desk too: its text finds
+   * nothing, and it does not move the waiting timer (`live`).
+   */
+  const whereOf = (live: (alias: string) => string): string => {
+    const where: string[] = filter === 'unread' ? ['unread > 0'] : [];
+    if (q) {
+      where.push(
+        `(${sqlLikeClause(cols)}${phone ? ` OR ${sqlLikeClause(['customer_phone'])}` : ''}
+          OR EXISTS (SELECT 1 FROM chat_messages sm WHERE sm.chat_id = threads.id AND ${live('sm')} AND ${sqlLikeClause(['sm.body'])}))`
+      );
+    }
+    return where.length ? `WHERE ${where.join(' AND ')}` : '';
+  };
   const { results } = await withUnsend((unsend) => c.env.DB.prepare(
     `SELECT threads.*,
-            (SELECT MAX(cm.created_at) FROM chat_messages cm WHERE cm.chat_id = threads.id AND cm.sender_id = threads.customer_id) AS last_customer_at
-       FROM (${orderThreadsSql(unsend)}) AS threads ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+            (SELECT MAX(cm.created_at) FROM chat_messages cm WHERE cm.chat_id = threads.id AND cm.sender_id = threads.customer_id AND ${unsend.live('cm')}) AS last_customer_at
+       FROM (${orderThreadsSql(unsend)}) AS threads ${whereOf(unsend.live)}
       ORDER BY CASE WHEN unread > 0 THEN 0 ELSE 1 END, last_at DESC
       LIMIT ? OFFSET ?`
   ).bind(...params, limit + 1, offset).all<Record<string, unknown>>());

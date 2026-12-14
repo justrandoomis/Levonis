@@ -3834,6 +3834,11 @@ supportRoutes.get('/admin/tickets', async (c) => {
     where.push('t.user_id = ?');
     params.push(userId);
   }
+  const source = str(c.req.query('source'), 'source', { max: 12, required: false });
+  if (source === 'assistant' || source === 'manual') {
+    where.push('t.source = ?');
+    params.push(source);
+  }
   if (q) {
     const text = likePattern(q);
     const digits = q.replace(/\D/g, '');
@@ -3861,11 +3866,24 @@ supportRoutes.get('/admin/tickets', async (c) => {
   )
     .bind(...params, limit + 1, offset)
     .all<TicketRow>();
+  // The view tabs' numbers, on the first page only (one indexed read).
+  const counts =
+    offset === 0
+      ? await c.env.DB.prepare(
+          `SELECT COALESCE(SUM(CASE WHEN state IN ('open','waiting_staff') THEN 1 ELSE 0 END), 0) AS waiting,
+                  COALESCE(SUM(CASE WHEN state <> 'resolved' AND assigned_staff = ? THEN 1 ELSE 0 END), 0) AS mine,
+                  COALESCE(SUM(CASE WHEN state <> 'resolved' THEN 1 ELSE 0 END), 0) AS open
+             FROM support_tickets`
+        )
+          .bind(admin.id)
+          .first<{ waiting: number; mine: number; open: number }>()
+      : null;
   c.header('Cache-Control', 'private, no-store');
   return c.json({
     success: true,
     tickets: results.slice(0, limit).map((t) => ticketPublic(t, { admin: true })),
     has_more: results.length > limit,
+    ...(counts ? { counts: { waiting: Number(counts.waiting) || 0, mine: Number(counts.mine) || 0, open: Number(counts.open) || 0 } } : {}),
   });
 });
 

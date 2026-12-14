@@ -97,6 +97,9 @@ test('LIST — «Waiting» is the ball on the desk, longest-waiting customer lin
   assert.deepEqual(row.last_line, { body: 'Still clogged, serial QX77', kind: 'text', is_staff: false });
   assert.equal(row.assigned_name, null);
   assert.equal(res.has_more, false);
+  assert.deepEqual(res.counts, { waiting: 3, mine: 0, open: 4 });
+  assert.deepEqual(await ids(await get(w.app(BOSS), '/api/support/admin/tickets?state=all&source=manual')), []);
+  assert.equal((await ids(await get(w.app(BOSS), '/api/support/admin/tickets?state=all&source=assistant'))).length, 5);
 });
 
 test('LIST — search by name, phone (07… as typed), order id, ticket id and any line of the thread', async () => {
@@ -205,6 +208,26 @@ test('MESSAGES — search by phone and by a line, pages, and when the customer l
   const page = await json(await get(boss, '/api/admin/chats?limit=1'));
   assert.equal(page.chats.length, 1);
   assert.equal(page.has_more, true);
+});
+
+test('MESSAGES — a line the customer took back is gone for the desk: its text finds nothing and it does not move the waiting timer', async () => {
+  const w = world();
+  const sara = w.app(SARA);
+  const chatId = (await json(await post(sara, '/api/chats/open', { orderId: 'ORD-A' }))).chatId as string;
+  assert.equal((await post(sara, `/api/chats/${chatId}/messages`, { kind: 'text', body: 'hello there' })).status, 200);
+  await new Promise((r) => setTimeout(r, 5));
+  const sent = await json(await post(sara, `/api/chats/${chatId}/messages`, { kind: 'text', body: 'my secret address 12 Karrada' }));
+  const mid = (sent.message?.id ?? sent.id) as string;
+  assert.ok(mid, JSON.stringify(sent));
+  const del = await sara.request(`/api/chats/${chatId}/messages/${mid}`, { method: 'DELETE', headers: { 'CF-Connecting-IP': '1.2.3.4' } }, undefined, undefined);
+  assert.equal(del.status, 200, await del.clone().text());
+  const boss = w.app(BOSS);
+  const found = (await json(await get(boss, `/api/admin/chats?q=${encodeURIComponent('Karrada')}`))).chats as unknown[];
+  assert.deepEqual(found, [], 'the unsent text is not searchable');
+  assert.equal(((await json(await get(boss, '/api/admin/chats?q=hello'))).chats as unknown[]).length, 1, 'a live line still is');
+  const row = ((await json(await get(boss, '/api/admin/chats'))).chats as Array<{ last_customer_at: string }>)[0];
+  const first = (w.raw.prepare("SELECT created_at FROM chat_messages WHERE chat_id = ? AND body = 'hello there'").get(chatId) as { created_at: string }).created_at;
+  assert.equal(row.last_customer_at, first, 'the timer runs from the last line the customer kept');
 });
 
 // ------------------------------------------------------------- «مسودة Claude»
