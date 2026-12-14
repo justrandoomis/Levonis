@@ -247,3 +247,18 @@ test('the home document per language: its own still, Vary: Cookie, and only the 
     assert.doesNotMatch((await call('/categories', { Cookie: 'lv_lang=en' })).headers.get('Vary') ?? '', /Cookie/);
   });
 });
+
+test('a slide waiting its turn keeps its still and downloads no animation; the photo fade runs on the compositor only', () => {
+  const hero = read('src/components/home/HeroSlide.tsx');
+  // The file is asked for only once the slide is shown (and the page has painted).
+  assert.match(hero, /useEffect\(\(\) => \(settled \|\| !active \? undefined : afterCriticalPaint\(\(\) => setSettled\(true\)\)\), \[settled, active\]\);/);
+  assert.match(hero, /src=\{settled \? src : undefined\}/);
+  assert.match(hero, /preload=\{settled \? 'auto' : 'none'\}/);
+  // PageSpeed «non-composited animations»: no filter is animated on a card photo.
+  const media = read('src/components/motion/media.css');
+  const photo = media.match(/\.u258 \.u258-photo \{[^}]*\}/)?.[0] ?? '';
+  const waiting = media.match(/\.u258 \.u258-photo\.is-lq \{[^}]*\}/)?.[0] ?? '';
+  assert.ok(photo && waiting);
+  assert.doesNotMatch(photo + waiting, /filter/);
+  assert.match(waiting, /opacity: 0/);
+});

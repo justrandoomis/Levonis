@@ -36,6 +36,8 @@ const WINTER_ART = {
  * is drawn as soon as it is on screen; the file is asked for once the page has loaded and painted
  * (`afterCriticalPaint`), and plays from that same frame — nothing visibly changes but the wait. Until then it is
  * `preload="none"` with no `src`, so the browser fetches nothing. No still: the file loads at once, as before.
+ * A slide that is not on screen yet (the next one, drawn ahead so its still is ready) waits for its turn too:
+ * only the slide being shown downloads its file, so a visitor who watches one slide pays for one.
  *
  * The still is an <img> UNDER the video, not its `poster`: an <img> can be asked for at the size it is drawn
  * (`srcset`, the server's copies) and first (`fetchpriority`), which a poster cannot. The video covers it with the
@@ -51,7 +53,8 @@ function SlideVideo({ src, poster, active, className, stillClassName, onReady }:
 }) {
   const ref = useRef<HTMLVideoElement>(null);
   const [settled, setSettled] = useState(!poster);
-  useEffect(() => (settled ? undefined : afterCriticalPaint(() => setSettled(true))), [settled]);
+  // A slide waiting its turn keeps its still and fetches nothing: the file is asked for when the slide is shown.
+  useEffect(() => (settled || !active ? undefined : afterCriticalPaint(() => setSettled(true))), [settled, active]);
   useEffect(() => {
     const v = ref.current;
     if (!v || !settled) return;

@@ -1,8 +1,10 @@
 /* Lucian UX/UI Prompts #258, #349 · MIT License (c) 2026 Seokwoooo */
 .u258 { --ux-surface-2: var(--color-surface-selected); --ux-accent: var(--color-accent); }
 .u258 .u258-preview { position: absolute; inset: 0; width: 100%; height: 100%; filter: blur(12px) saturate(.75); transform: scale(1.15); pointer-events: none; }
-.u258 .u258-photo { transition: filter .8s ease, transform 1s cubic-bezier(.2,.8,.2,1), opacity .3s; }
-.u258 .u258-photo.is-lq { filter: blur(12px) saturate(.75); transform: scale(1.15); opacity: 0; }
+/* The photo arrives with opacity and transform only (both run on the compositor); the blur stays on the still
+   preview under it, which never animates (PageSpeed «non-composited animations», 2026-12-14). */
+.u258 .u258-photo { transition: transform 1s cubic-bezier(.2,.8,.2,1), opacity .5s ease; }
+.u258 .u258-photo.is-lq { transform: scale(1.15); opacity: 0; }
 .u258 .u258-progress { position: absolute; inset-inline: 10px; bottom: 9px; height: 3px; border-radius: 2px; background: var(--ux-surface-2); overflow: hidden; pointer-events: none; }
 .u258 .u258-progress::after { content: ''; display: block; width: 40%; height: 100%; background: var(--ux-accent); animation: u258-load 1.4s linear infinite; }
 @keyframes u258-load { from { transform: translateX(-110%); } to { transform: translateX(350%); } }
@@ -14,7 +16,7 @@
 @keyframes u349-pixel { from { opacity: 1; } to { opacity: 0; } }
 .product-photo-overlay [data-overlay-scrim] { background: rgb(0 0 0 / .95); }
 @media (prefers-reduced-motion: reduce) {
-  .u258 .u258-photo, .u258 .u258-photo.is-lq { transition: none; filter: none; transform: none; }
+  .u258 .u258-photo, .u258 .u258-photo.is-lq { transition: none; transform: none; }
   .u258 .u258-progress::after, .u349 .u349-cells i { animation: none; }
   .u349 .u349-cells { display: none; }
 }
