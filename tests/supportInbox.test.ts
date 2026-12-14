@@ -105,6 +105,13 @@ test('LIST — «Waiting» is the ball on the desk, longest-waiting customer lin
   assert.equal((await ids(await get(w.app(BOSS), '/api/support/admin/tickets?state=all&source=assistant'))).length, 5);
 });
 
+test('LIST — «Closed» reads the last changed first (sort=recent)', async () => {
+  const w = world();
+  w.raw.exec(`INSERT INTO support_tickets (id,user_id,subject,state,priority,created_at,updated_at) VALUES ('t_done2','other','Fan noise','resolved',1,'2026-10-01T00:00:00.000Z','2026-12-12T00:00:00.000Z')`);
+  w.raw.exec(`UPDATE support_tickets SET updated_at = '2026-11-02T00:00:00.000Z' WHERE id = 't_done'`);
+  assert.deepEqual(await ids(await get(w.app(BOSS), '/api/support/admin/tickets?state=resolved&sort=recent')), ['t_done2', 't_done'], 'PRO does not jump the closed list');
+});
+
 test('LIST — search by name, phone (07… as typed), order id, ticket id and any line of the thread', async () => {
   const w = world();
   const q = async (term: string) => (await ids(await get(w.app(BOSS), `/api/support/admin/tickets?state=all&q=${encodeURIComponent(term)}`))).sort();

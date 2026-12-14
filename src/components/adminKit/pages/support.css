@@ -155,3 +155,6 @@
 .adm-sup-keylist dt, .adm-sup-keylist dd { margin: 0; padding-block: 9px; border-block-end: 1px solid var(--adm-line); }
 .adm-sup-keylist dt { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; justify-content: flex-end; }
 .adm-sup-keylist dd { color: var(--color-text-secondary); }
+
+/* «اختر تذكرة»: centred in the empty second pane (the kit's pane is a flex column). */
+.adm-sup-split > .adm-pane-empty { display: grid; place-items: center; padding: 24px; text-align: center; }
