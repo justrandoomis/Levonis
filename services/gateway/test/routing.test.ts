@@ -70,6 +70,7 @@ const EXPECTED_OWNER: Record<string, string> = {
   '/api/admin/finance-workspace': 'ANALYTICS',
   '/api/admin/finance-people': 'LEDGER',
   '/api/admin/finance-corrections': 'LEDGER',
+  '/api/admin/notes': 'SUPPORT',
   '/api/admin/service-funds': 'ANALYTICS',
   '/api/admin/investment-finance': 'LEDGER',
   '/api/finance-earnings': 'LEDGER',

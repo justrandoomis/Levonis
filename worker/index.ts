@@ -175,6 +175,7 @@ import { communityFavoriteRoutes } from './routes/communityFavorites';
 import { adminCommunityRoutes } from './routes/adminCommunity';
 import { adminMerchantApplicationRoutes } from './routes/adminMerchantApplications';
 import { adminChatRoutes } from './routes/adminChats';
+import { adminStaffNotesRoutes } from './routes/adminStaffNotes';
 import { adminWalletAdjustRoutes } from './routes/adminWalletAdjust';
 import { bundlesRoutes } from './routes/bundles';
 // The bundles PANEL is its own router (docs/BUNDLES_MYSTERY.md §11): a bundle
@@ -659,6 +660,9 @@ app.route('/api/admin/print-cloud', adminPrintCloudRoutes);
 // waiting counts. Under /api/admin/* so the apex-only guard covers it, with its
 // own requireAdmin inside.
 app.route('/api/admin/chats', adminChatRoutes);
+// «ملاحظات الفريق» (0270; DECISIONS row 403): staff-only notes on a customer, ticket, chat, trade-in, price
+// report or review. Any admin, assistants included; author-only edits for 24 h, author-or-owner soft delete.
+app.route('/api/admin/notes', adminStaffNotesRoutes);
 // «تعديل الرصيد والنقاط» and «فحص فروقات التقريب»: a member's wallet by hand.
 // Financial scope, rate limit, idempotency and audit inside the router.
 app.route('/api/admin/wallet-adjust', adminWalletAdjustRoutes);

@@ -307,6 +307,7 @@ Longest prefix, then host class. `→ CORE` rows are the strangler default and f
 | `/api/kyc/*` | main | CORE → KYC (4) | |
 | `/api/policies/*` | all under root | CORE → POLICIES (4) | |
 | `/api/support/*` | main | CORE → SUPPORT (4); `/api/support/admin/restrictions*` → RISK (4) | |
+| `/api/admin/notes/*` | **main only** | CORE → SUPPORT (4) | Staff notes on a customer, ticket, chat, trade-in, price report or review (0270; DECISIONS row 403). `requires: admin` (assistants included); the author edits within 24 h, the author or the owner deletes (soft). |
 | `/api/invest/*`, `/api/admin/invest/*` | main | CORE → INVEST (4) | `requires: investor` |
 | `/api/farm/*`, `/api/admin/farm/*` | main | CORE → FARM (4) | |
 | `/api/admin/settings*` | main | CORE → CONFIG (4) | |
