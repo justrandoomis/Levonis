@@ -98,14 +98,13 @@ function ChatThread({ open, wide, onRead }: { open: ChatRow; wide: boolean; onRe
         </div>
       </ThreadPane>
       <ContextPane title={cs.customer}>
-        <CustomerContext userId={open.customer.id} name={nameOf(open)}>
+        <CustomerContext userId={open.customer.id} name={nameOf(open)} after={<StaffNotes subjectType="chat" subjectId={open.id} compact />}>
           <KeyValueList
             items={[
               { label: cs.ctxChat, value: orderLink },
               { label: cs.ctxOrderStatus, value: statusLabel(lang, open.order_status) },
             ]}
           />
-          <StaffNotes subjectType="chat" subjectId={open.id} compact />
         </CustomerContext>
       </ContextPane>
     </>

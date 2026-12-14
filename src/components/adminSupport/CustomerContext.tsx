@@ -12,7 +12,8 @@
  *   GET /api/support/admin/customers/:id/recent   latest shop orders (no money), other tickets
  *
  * The desk passes what belongs to its own thread (`children`: the ticket's
- * details and «من المساعد», or the order thread's) and it is drawn first.
+ * details and «من المساعد», or the order thread's) and it is drawn first;
+ * `after` (the staff notes) is drawn last, so the contact and orders stay in view.
  */
 import { useEffect, useState } from 'react';
 import type React from 'react';
@@ -102,12 +103,15 @@ export default function CustomerContext({
   userId,
   name,
   children,
+  after,
   currentTicketId,
 }: {
   userId: string;
   /** The name the row already showed, until the detail arrives. */
   name: string;
   children?: React.ReactNode;
+  /** Drawn under everything else: the staff notes (row 403). */
+  after?: React.ReactNode;
   currentTicketId?: string;
 }) {
   const { lang } = useLanguage();
@@ -241,6 +245,7 @@ export default function CustomerContext({
           </ul>
         )}
       </Section>
+      {after}
     </div>
   );
 }

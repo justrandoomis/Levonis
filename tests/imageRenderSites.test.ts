@@ -39,6 +39,8 @@ const ALLOWED_RAW: Record<string, Record<string, string>> = {
   'src/components/home/WinterStory.tsx': { src: 'the winter story’s three static product photos (public/winter/u1.webp, a1.webp, a1combo.webp, ~20 KB each, lazy): not stored media, so no variants exist' },
   // Admin redesign (DECISIONS row 403): the kit's person chip shows a staff or customer profile photo at 24–40 px, lazy; profile photos are not catalogue media and have no variants.
   'src/components/adminKit/display.tsx': { src: 'the admin kit Avatar: a profile photo at 24–40 px, lazy (no stored-media variants exist for it)' },
+  // Admin redesign (row 403): the review lightbox shows the customer's photo whole, for moderation.
+  'src/components/adminReviews/MediaLightbox.tsx': { 'item.url': 'the review photo viewer: the original, for moderation' },
   'src/components/AdminKyc.tsx': { '`/api/kyc/admin/cases/${shownCase.id}/evidence/${i}`': 'private KYC evidence through its own authorised route' },
   'src/components/merchantApplication/AdminMerchantApplications.tsx': {
     'reviewApi.photoUrl(shown.id)': 'the private merchant-review photo through its own audited reviewer route (no variants exist for it)',

@@ -395,6 +395,12 @@ export default {
         'GET /admin/members/:userId': 'op',
         'POST /admin/members/:userId/restrictions': 'op',
         'PATCH /admin/restrictions/:id': 'op',
+        // Admin redesign (row 403): the inbox's staff list, the customer's latest orders and tickets (ids,
+        // states and dates — no money), and the Claude draft that only fills the reply box.
+        'GET /admin/staff': 'op',
+        'GET /admin/customers/:userId/recent': 'op',
+        'GET /admin/draft-status': 'op',
+        'POST /admin/tickets/:id/draft': 'op',
       },
     },
     {

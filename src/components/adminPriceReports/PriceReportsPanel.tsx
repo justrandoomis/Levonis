@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import VariantImg from '../ui/VariantImg';
 import { Link2, RefreshCw, X } from 'lucide-react';
 import { useLanguage } from '../../LanguageContext';
 import { api, ApiError } from '../../lib/api';
@@ -287,7 +288,7 @@ export default function PriceReportsPanel() {
 
   // ------------------------------------------------------------ columns
   const thumb = (src: string | null | undefined) =>
-    src ? <img className="adm-pr-thumb" src={src} alt="" width={36} height={36} loading="lazy" decoding="async" /> : <span className="adm-pr-thumb" aria-hidden="true" />;
+    src ? <VariantImg className="adm-pr-thumb" sizes="36px" src={src} alt="" width={36} height={36} loading="lazy" decoding="async" /> : <span className="adm-pr-thumb" aria-hidden="true" />;
 
   const compact = !!open && !grouped;
   const columns: DataColumn<AdminPriceReport>[] = [

@@ -1,4 +1,5 @@
 import { listing } from '../lib/listing';
+import { likePattern } from '../lib/sqlLike';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { isPrinterProduct, printerProductIds } from '../lib/printerIdentity';
@@ -1311,8 +1312,8 @@ const LIST_PAGE_SIZE = 25;
 const LIST_STATUSES = ['all', 'published', 'pending', 'rejected'] as const;
 const LIST_SORTS = ['new', 'old', 'low', 'high'] as const;
 
-/** A LIKE pattern that matches what was typed, `%` and `_` included. */
-const likeOf = (text: string) => `%${text.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+/** A LIKE pattern that matches what was typed, `%` and `_` included (ESCAPE '\'), within D1's 50-byte limit. */
+const likeOf = (text: string) => likePattern(text);
 
 /**
  * GET /api/reviews/admin/list — EVERY review, not only those with a reward row
@@ -1355,8 +1356,8 @@ reviewRoutes.get('/admin/list', async (c) => {
   if (codeTailText.length >= 4) {
     try {
       const { results } = await c.env.DB.prepare(
-        `SELECT review_id FROM review_rewards WHERE redeem_code LIKE ? LIMIT 50`
-      ).bind(`%${codeTailText}`).all<{ review_id: string }>();
+        `SELECT review_id FROM review_rewards WHERE redeem_code LIKE ? ESCAPE '\\' LIMIT 50`
+      ).bind(likePattern(codeTailText, 'suffix')).all<{ review_id: string }>();
       codeHits = (results ?? []).map((r) => String(r.review_id));
     } catch (e) {
       if (!isSchemaMissing(e)) throw e;

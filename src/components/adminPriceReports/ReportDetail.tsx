@@ -2,6 +2,7 @@
  * «شكاوى الأسعار» — one report's detail (inside the kit's DetailPane) and the reject / bulk sheet.
  * The requests and the decisions live in ./PriceReportsPanel.tsx; this file only shows and asks.
  */
+import VariantImg from '../ui/VariantImg';
 import React, { useEffect, useId, useState } from 'react';
 import { ExternalLink, PencilLine } from 'lucide-react';
 import { api } from '../../lib/api';
@@ -116,7 +117,7 @@ export function ReportDetail({ report, ctx }: { report: AdminPriceReport; ctx: D
   return (
     <div className="adm-stack" data-price-report={report.id}>
       <div className="adm-pr-hero">
-        {p.image ? <img className="adm-pr-hero-img" src={p.image} alt="" width={56} height={56} decoding="async" /> : <span className="adm-pr-hero-img" aria-hidden="true" />}
+        {p.image ? <VariantImg className="adm-pr-hero-img" sizes="56px" src={p.image} alt="" width={56} height={56} decoding="async" /> : <span className="adm-pr-hero-img" aria-hidden="true" />}
         <div className="adm-grow adm-pr-tight">
           <div className="adm-row" data-wrap>
             <StatusPill tone={STATE_TONE[report.state]}>{stateLabel(report.state)}</StatusPill>

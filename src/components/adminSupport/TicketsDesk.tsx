@@ -411,9 +411,13 @@ function TicketThread({
       </ThreadPane>
       {shown?.user_id && (
         <ContextPane title={cs.customer}>
-          <CustomerContext userId={shown.user_id} name={whoOf(shown)} currentTicketId={shown.id}>
+          <CustomerContext
+            userId={shown.user_id}
+            name={whoOf(shown)}
+            currentTicketId={shown.id}
+            after={<StaffNotes subjectType="ticket" subjectId={shown.id} compact />}
+          >
             <KeyValueList items={ticketFacts} />
-            <StaffNotes subjectType="ticket" subjectId={shown.id} compact />
           </CustomerContext>
         </ContextPane>
       )}

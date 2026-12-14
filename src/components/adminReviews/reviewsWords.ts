@@ -40,7 +40,7 @@ export const RW = {
   allProducts: ['كل المنتجات', 'All products', 'هەموو بەرهەمەکان'],
   source: ['المصدر', 'Source', 'سەرچاوە'],
   fromCustomers: ['من الزبائن', 'From customers', 'لە کڕیارانەوە'],
-  automatic: ['تلقائية (ليفونيس)', 'Automatic (Levonis)', 'خۆکار (لێڤۆنیس)'],
+  automatic: ['تلقائية (Levonis)', 'Automatic (Levonis)', 'خۆکار (Levonis)'],
   withMedia: ['بصور أو فيديو', 'With photos or video', 'بە وێنە یان ڤیدیۆ'],
   more: ['تصفية أخرى', 'More filters', 'پاڵاوتنی تر'],
   search: [

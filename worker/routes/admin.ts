@@ -43,6 +43,7 @@ import {
 } from '../lib/siteMedia';
 import { capStoredWebp, convertToWebp, isConvertibleToWebp } from '../lib/imageConvert';
 import { putMediaObject } from '../lib/mediaStorage';
+import { isStamped } from '../lib/emailStamp';
 import { scheduleVariantWarm } from '../lib/imageVariants';
 import { rasterDimensions, validRasterDimensions } from '../lib/imageMetadata';
 import { sniff } from './uploads';
@@ -820,7 +821,7 @@ adminRoutes.get('/users', async (c) => {
     return {
       ...u,
       is_owner: u.role === 'admin' && isOwner(c.env, u),
-      email_verified: !!u.email_verified_at,
+      email_verified: isStamped(u.email_verified_at),
       membership: m
         ? { tier: m.tier, state: m.state === 'active' && m.expires_at && m.expires_at < nowIso ? 'expired' : m.state, expires_at: m.expires_at }
         : null,

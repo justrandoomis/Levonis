@@ -382,12 +382,12 @@ test('SCREEN — one gold resolve with undo, the customer beside the thread, ord
   const tickets = src('src/components/adminSupport/TicketsDesk.tsx');
   assert.match(tickets, /className=\{resolved \? '' : 'adm-primary'\}/);
   assert.match(tickets, /toast\.success\(done, undo \? \{ action: \{ label: cs\.undo/);
-  assert.match(tickets, /\{\/\* STAFF_NOTES subjectType="ticket" subjectId=\{shown\.id\} \*\/\}/);
+  assert.match(tickets, /after=\{<StaffNotes subjectType="ticket" subjectId=\{shown\.id\} compact \/>\}/);
   assert.match(tickets, /useDeskExtrasFor\('ticket', id\)/);
   assert.match(tickets, /p\.set\('state', 'waiting'\)/);
   assert.match(tickets, /p\.set\('assigned', 'me'\)/);
   const messages = src('src/components/adminSupport/MessagesDesk.tsx');
-  assert.match(messages, /\{\/\* STAFF_NOTES subjectType="chat" subjectId=\{open\.id\} \*\/\}/);
+  assert.match(messages, /after=\{<StaffNotes subjectType="chat" subjectId=\{open\.id\} compact \/>\}/);
   assert.match(messages, /useExtras=\{useExtras\}/);
   const extras = src('src/components/adminSupport/useDeskExtras.tsx');
   assert.match(extras, /o\.onChange\(now \?/);

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import VariantImg from './ui/VariantImg';
 import { Boxes, Check, AlertTriangle, ExternalLink, Gift, Image as ImageIcon, Instagram, Lock, Play, RefreshCw, Star } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { useAuth } from '../AuthContext';
@@ -184,7 +185,7 @@ export default function AdminReviews({ onOpenGifts }: { onOpenGifts?: (view: 'le
   const [prompt, promptDialog] = usePrompt();
   const { user } = useAuth();
   // Hints, never the gate: the server refuses regardless (read only as `=== true`).
-  const canMoveMoney = user?.can_move_money === true;
+  const mayMoveMoney = user?.can_move_money === true;
   const isOwner = user?.is_owner === true;
   const fig = (n: number) => formatFigure(n, lang);
   // A phone reads the breakdown; the star chips under it filter (five 44 px bars would fill the screen).
@@ -595,7 +596,7 @@ export default function AdminReviews({ onOpenGifts }: { onOpenGifts?: (view: 'le
     const undecided = row.reward_state === 'submitted' || row.reward_state === 'revision_needed';
     const own = ownReview(row);
     const ownBlocked = own && !isOwner;
-    const mayPay = canMoveMoney && !ownBlocked;
+    const mayPay = mayMoveMoney && !ownBlocked;
     const draft = scoreDraft[row.review_id] ?? initialDraft(row.quality?.score);
     const rubric = rubricDraft[row.review_id] ?? '';
     const owner = ownerDraft[row.review_id] ?? '';
@@ -730,7 +731,7 @@ export default function AdminReviews({ onOpenGifts }: { onOpenGifts?: (view: 'le
 
   const approveFooter = (row: QueueRow | null) => {
     if (!row || !(row.reward_state === 'submitted' || row.reward_state === 'revision_needed')) return null;
-    if (!canMoveMoney || (ownReview(row) && !isOwner)) return null;
+    if (!mayMoveMoney || (ownReview(row) && !isOwner)) return null;
     if (row.kind === 'points' && pointsConfigured === null) return null;
     const blockers = approveBlockers(row);
     const busy = busyId === row.review_id;
@@ -777,7 +778,7 @@ export default function AdminReviews({ onOpenGifts }: { onOpenGifts?: (view: 'le
               {mediaOf.map((m, i) => (
                 <li key={m.url}>
                   <button type="button" className="adm-rv-thumb" onClick={() => setLightbox(i)} aria-label={w(m.kind === 'video' ? 'videoOf' : 'photoOf', { i: i + 1, n: mediaOf.length })}>
-                    {m.kind === 'video' ? <span className="adm-rv-play"><Play aria-hidden="true" /></span> : <img src={m.url} alt="" loading="lazy" decoding="async" />}
+                    {m.kind === 'video' ? <span className="adm-rv-play"><Play aria-hidden="true" /></span> : <VariantImg sizes="96px" src={m.url} alt="" loading="lazy" decoding="async" />}
                   </button>
                 </li>
               ))}

@@ -78,6 +78,8 @@ export default {
         'GET /summary': 'op',
         'GET /live': 'op',
         'GET /': 'op',
+        // Admin redesign (row 403): a Claude draft for the order thread; it only fills the reply box.
+        'POST /:id/draft': { cls: 'op', noBody: 'reads only the thread id from the path; the draft is built from the thread itself and only fills the reply box' },
       },
     },
   ],

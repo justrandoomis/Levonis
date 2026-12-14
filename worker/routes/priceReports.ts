@@ -57,7 +57,8 @@ import { pricingV2Installed } from '../lib/engineInstalled';
 import { listing, refuseIfOnlyCatalog } from '../lib/listing';
 import { Hono } from 'hono';
 import type { AppContext } from '../lib/types';
-import { badRequest, conflict, int, notFound, oneOf, requireAdmin, requireAuth, str } from '../lib/http';
+import { badRequest, conflict, int, notFound, oneOf, pickFrom, requireAdmin, requireAuth, str } from '../lib/http';
+import { likePattern } from '../lib/sqlLike';
 import { rateLimit } from '../lib/ratelimit';
 import { newId } from '../lib/crypto';
 import { audit } from '../lib/audit';
@@ -349,8 +350,8 @@ const ORDER_BY: Record<(typeof REPORT_SORTS)[number], string> = {
   gap_iqd: '(r.our_price_iqd - r.price_iqd) DESC, r.created_at DESC',
 };
 
-/** `LIKE` text with its own wildcards taken literally (ESCAPE '\'). */
-const likeText = (q: string) => `%${q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+/** `LIKE` text with its own wildcards taken literally (ESCAPE '\'), capped to D1's 50-byte pattern limit. */
+const likeText = (q: string) => likePattern(q);
 
 /**
  * The product's units on hand, at the level its `inventory_mode` makes authoritative
@@ -397,6 +398,7 @@ adminPriceReportRoutes.get('/', async (c) => {
   const limit = int(c.req.query('limit'), 'limit', { min: 1, max: 200, def: 100 });
   const q = str(c.req.query('q'), 'q', { max: 80, required: false }).trim();
   const sortKey = c.req.query('sort') ? oneOf(c.req.query('sort'), 'sort', REPORT_SORTS) : 'new';
+  const orderBy = pickFrom(ORDER_BY, sortKey, ORDER_BY.new);
   const minGap = int(c.req.query('min_gap'), 'min_gap', { min: 0, max: 100, def: 0 });
   const sinceDays = int(c.req.query('since'), 'since', { min: 0, max: 3650, def: 0 });
   const reportId = str(c.req.query('id'), 'id', { max: 60, required: false });
@@ -463,7 +465,7 @@ adminPriceReportRoutes.get('/', async (c) => {
          ${joins}
          LEFT JOIN users rv ON rv.id = NULLIF(r.reviewed_by, '')
          ${filter}
-        ORDER BY ${ORDER_BY[sortKey]}
+        ORDER BY ${orderBy}
         LIMIT ?`
     )
       .bind(...binds, limit)
