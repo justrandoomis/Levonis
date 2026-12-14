@@ -8,7 +8,7 @@ import { STRINGS } from '../adminMemberships/strings';
 import OrderChatPanel from '../adminOrders/OrderChatPanel';
 import { Button } from '../ui/Button';
 import { Skeleton } from '../ui/Skeleton';
-import { Avatar, KeyValueList, SearchInput, StatusPill, StatusTabs } from '../adminKit';
+import { Avatar, KeyValueList, SearchInput, StaffNotes, StatusPill, StatusTabs } from '../adminKit';
 import { consoleStrings, previewLabel } from './strings';
 import { refreshSupportCounts } from './supportCounts';
 import { useDeskOrder } from './deskList';
@@ -105,7 +105,7 @@ function ChatThread({ open, wide, onRead }: { open: ChatRow; wide: boolean; onRe
               { label: cs.ctxOrderStatus, value: statusLabel(lang, open.order_status) },
             ]}
           />
-          {/* STAFF_NOTES subjectType="chat" subjectId={open.id} */}
+          <StaffNotes subjectType="chat" subjectId={open.id} compact />
         </CustomerContext>
       </ContextPane>
     </>

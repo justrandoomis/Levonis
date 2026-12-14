@@ -9,7 +9,7 @@ import { formatSignedMoney } from '../../lib/money';
 import type { Language } from '../../translations';
 import { Button } from '../ui/Button';
 import { Sheet } from '../ui/Overlay';
-import { FilterChips, KeyValueList, Section, Stat, StatusPill, Timeline, type PillTone, type TimelineEvent } from '../adminKit';
+import { FilterChips, KeyValueList, Section, StaffNotes, Stat, StatusPill, Timeline, type PillTone, type TimelineEvent } from '../adminKit';
 import {
   REJECT_REASONS,
   ageText,
@@ -271,8 +271,8 @@ export function ReportDetail({ report, ctx }: { report: AdminPriceReport; ctx: D
 
       <Section title={w('history')} as="h3">
         <Timeline label={w('history')} events={events} />
-        {/* STAFF_NOTES subjectType="price_report" subjectId={report.id} */}
       </Section>
+      <StaffNotes subjectType="price_report" subjectId={report.id} />
     </div>
   );
 }

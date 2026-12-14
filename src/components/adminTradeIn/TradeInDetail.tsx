@@ -30,7 +30,7 @@ import VariantImg from '../ui/VariantImg';
 import { IconButton } from '../ui/Button';
 import { UI_LAYERS } from '../ui/overlayLayers';
 import { layerAbove, pushLayer } from '../ui/overlayStack';
-import { DetailPane, KeyValueList, Panel, StatusPill, Timeline, useBackClose, type KeyValue, type TimelineEvent } from '../adminKit';
+import { DetailPane, KeyValueList, Panel, StaffNotes, StatusPill, Timeline, useBackClose, type KeyValue, type TimelineEvent } from '../adminKit';
 import { dateText, labelOf, nameOf, triText } from '../tradeIn/model';
 import { useA } from './useA';
 import { chipTone, flagsOf } from './TradeInQueue';
@@ -238,7 +238,7 @@ export default function TradeInDetail({
             {photos.length ? <PhotoGallery photos={photos} /> : null}
             {r.ai_assessments?.length ? <AiAssessmentPanel list={r.ai_assessments} /> : null}
             {requestSection(r, data?.customer ?? null)}
-            {/* STAFF_NOTES subjectType="trade_in" subjectId={r.id} */}
+            <StaffNotes subjectType="trade_in" subjectId={r.id} />
             <Panel title={a('history')} as="h3">
               <Timeline
                 label={a('history')}

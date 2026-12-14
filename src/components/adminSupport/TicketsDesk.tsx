@@ -12,7 +12,7 @@ import SupportThread from '../support/SupportThread';
 import { Button, IconButton } from '../ui/Button';
 import { Menu, type MenuEntry } from '../ui/Menu';
 import { Skeleton } from '../ui/Skeleton';
-import { Avatar, KeyValueList, SearchInput, SortSelect, StatusPill, StatusTabs, type KeyValue } from '../adminKit';
+import { Avatar, KeyValueList, SearchInput, SortSelect, StaffNotes, StatusPill, StatusTabs, type KeyValue } from '../adminKit';
 import { consoleStrings } from './strings';
 import { refreshSupportCounts } from './supportCounts';
 import { useDeskOrder, waitingFirst } from './deskList';
@@ -413,7 +413,7 @@ function TicketThread({
         <ContextPane title={cs.customer}>
           <CustomerContext userId={shown.user_id} name={whoOf(shown)} currentTicketId={shown.id}>
             <KeyValueList items={ticketFacts} />
-            {/* STAFF_NOTES subjectType="ticket" subjectId={shown.id} */}
+            <StaffNotes subjectType="ticket" subjectId={shown.id} compact />
           </CustomerContext>
         </ContextPane>
       )}

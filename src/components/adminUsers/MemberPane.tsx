@@ -38,7 +38,7 @@ import { useWallet } from '../../WalletContext';
 import { useAuth } from '../../AuthContext';
 import { Button, IconButton } from '../ui/Button';
 import { toast } from '../ui/Toast';
-import { DetailPane, KeyValueList, Section, Stat, StatusPill, StatusTabs, Timeline, EmptyState, type TimelineEvent } from '../adminKit';
+import { DetailPane, KeyValueList, Section, StaffNotes, Stat, StatusPill, StatusTabs, Timeline, EmptyState, type TimelineEvent } from '../adminKit';
 import { useUsersStrings } from './strings';
 import { useMemberWords, type MemberWords } from './words';
 import { WalletAdjustPanel } from './WalletAdjustPanel';
@@ -393,7 +393,7 @@ function ProfileTab({ view, w }: { view: MemberDetailResponse; w: MemberWords })
         />
       </Section>
 
-      {/* STAFF_NOTES subjectType="user" subjectId={m.identity.id} */}
+      <StaffNotes subjectType="user" subjectId={m.identity.id} />
 
       <Section title={s.secChannels} as="h3">
         {m.channels.length === 0 ? (

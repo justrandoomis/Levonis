@@ -21,6 +21,7 @@ import {
   SearchInput,
   SortSelect,
   SplitView,
+  StaffNotes,
   StatusPill,
   StatusTabs,
   Toolbar,
@@ -902,7 +903,7 @@ export default function AdminReviews({ onOpenGifts }: { onOpenGifts?: (view: 'le
           </p>
         )}
 
-        {/* STAFF_NOTES subjectType="review" subjectId={r.review_id} */}
+        <StaffNotes subjectType="review" subjectId={r.review_id} />
       </div>
     );
   };
