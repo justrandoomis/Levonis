@@ -5,6 +5,7 @@ import { Settings, Package, Boxes, Warehouse, LayoutList, Users, Wallet, Bell, L
 import AdminShell from '../components/adminShell/AdminShell';
 import { supportTotal, useSupportCounts } from '../components/adminSupport/supportCounts';
 import { useServicesBadge } from '../components/adminTradeIn/servicesBadge';
+import { usePriceReportsBadge } from '../components/adminPriceReports/reportsBadge';
 import { useAuth } from '../AuthContext';
 // The shared toast stack (src/components/ui/Toast.tsx), mounted once for the admin console.
 import { Toaster } from '../components/ui/Toast';
@@ -218,7 +219,7 @@ type AdminTab =
  * `?tab=offers` is «فتح في العروض الخاصة» on the product form's «تخفيض السعر»
  * card (docs/ux/PRODUCT-DISCOUNT.md §6.4).
  */
-const DEEP_LINK_TABS: readonly AdminTab[] = ['reviews', 'gifts', 'orders', 'wallet_requests', 'trade_in', 'price_protection', 'print_cloud', 'finance', 'inventory', 'earnings', 'pricing', 'products', 'offers', 'security', 'delivery_pricing', 'rewards'];
+const DEEP_LINK_TABS: readonly AdminTab[] = ['reviews', 'gifts', 'orders', 'wallet_requests', 'trade_in', 'price_protection', 'price_reports', 'print_cloud', 'finance', 'inventory', 'earnings', 'pricing', 'products', 'offers', 'security', 'delivery_pricing', 'rewards'];
 
 function initialAdminTab(): AdminTab {
   try {
@@ -329,6 +330,8 @@ export default function Admin() {
   const supportWaiting = supportTotal(useSupportCounts());
   /** What waits on the services desks (trade-in, price protection), for their badges. */
   const servicesWaiting = useServicesBadge();
+  /** New price reports nobody has looked at (GET /api/admin/price-reports/badge: a count only). */
+  const priceReportsWaiting = usePriceReportsBadge();
 
   // Every label and section name carries its Sorani (DECISIONS row 183; GAP-MAP conflict 3):
   // `ckb` is required here, so a new group cannot fall back to the Arabic.
@@ -407,7 +410,7 @@ export default function Admin() {
        sidebar entry is a feature that, to the person looking for it, is not
        there. Its Sorani is real Sorani, like every label here (DECISIONS row
        183: a ckb slot never carries the Arabic; GAP-MAP conflict 3). */
-    { id: 'price_reports', icon: Tag, label: loc('شكاوى الأسعار', 'Price reports', 'سکاڵاکانی نرخ'), ...section('administration', 'الإدارة', 'Administration', 'بەڕێوەبەرایەتی') },
+    { id: 'price_reports', icon: Tag, label: loc('شكاوى الأسعار', 'Price reports', 'سکاڵاکانی نرخ'), badge: priceReportsWaiting, ...section('administration', 'الإدارة', 'Administration', 'بەڕێوەبەرایەتی') },
     { id: 'delivery', icon: Truck, label: loc('التوصيل المحلي', 'Local delivery', 'گەیاندنی ناوخۆیی'), ...section('administration', 'الإدارة', 'Administration', 'بەڕێوەبەرایەتی') },
     { id: 'community', icon: Store, label: loc('مجتمع ليفو', 'Levo Community', 'کۆمەڵگەی لیڤۆ'), ...section('administration', 'الإدارة', 'Administration', 'بەڕێوەبەرایەتی') },
     { id: 'printer_farm', icon: Factory, label: loc('مزرعة الطابعات', 'Printer Farm', 'کێڵگەی چاپکەر'), ...section('administration', 'الإدارة', 'Administration', 'بەڕێوەبەرایەتی') },
