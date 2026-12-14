@@ -253,6 +253,8 @@ export default {
         'POST /uploads': 'open',
         'GET /media/*': 'open',
         'GET /admin/queue': 'op',
+        // Every review, staff-safe (admin redesign 2026-12-14): no evidence, no cost, no gift value.
+        'GET /admin/list': 'op',
         'POST /admin/:id/moderate': 'op',
         // Declining or asking for changes is any admin's; APPROVING pays and is
         // judged in the handler once the action is read (moneyAuthority review_reward).
