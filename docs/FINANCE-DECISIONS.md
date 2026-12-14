@@ -3,7 +3,7 @@
 # The owner's accounting rules
 
 Four questions decide every number in «المال والأرباح». The owner answered all
-four on 2026-09-19 and amended the second on 2026-11-11, and the answers are
+four on 2026-09-19 and amended the second on 2026-11-11 and 2026-12-14, and the answers are
 recorded here because a rule that lives only in a chat message is a rule the
 next reader will re-litigate — and because two of these choices are the kind
 that look like implementation details until a figure moves and nobody can say
@@ -44,35 +44,60 @@ is the other half of the picture, shown beside it rather than mixed into it.
 > figure today, neither «المال والأرباح» nor the old report. This paragraph
 > waits for the owner's decision.
 
-## 2. A refund is deducted from its SALE's period (amended 2026-11-11)
+## 2. A refund is deducted from its SALE's period — until that month is closed (amended 2026-11-11; amended 2026-12-14, owner)
 
-A January sale returned in March reduces January, not March. «المال والأرباح»
-counts every refund against the period in which its sale was delivered: the
-order's row, its product's and section's rows, the Days table and «من المبيعات
-إلى حصتك» carry the sale net of its return, and the wages and the investors'
-share the sale carries are the sale's own. Each refunded amount is shown on its
-line in the order's sheet. The accounting journal does not change:
-`postStoredRefund` (`worker/lib/orderFinance.ts`) records each refund
-(`refund:<case>`) on its own day, `finance_refund_facts.refunded_day`.
+**While the sale's month is open**, a January sale returned in March reduces
+January, not March. «المال والأرباح» counts every refund against the period in
+which its sale was delivered: the order's row, its product's and section's rows,
+the Days table and «من المبيعات إلى حصتك» carry the sale net of its return, and
+the wages and the investors' share the sale carries are the sale's own. Each
+refunded amount is shown on its line in the order's sheet.
 
-**Why (the owner's ruling of 2026-11-11, replacing the rule of 2026-09-19).** A
-refund belongs to the sale it undoes. A period shown with a sale and without its
-return overstates that period for good, and a later month that carries old
-sales' returns looks weaker than its own trading. The participants' shares (§7)
-already read each order whole; the owner's reports now agree with them.
+**Once the sale's month is CLOSED, it never changes (owner, 2026-12-14; DECISIONS
+row 402).** Closing a month stores its figures (`finance_month_snapshots`, kind
+'closed': the headline, each order's own figures, and the dated lines of older
+closed months that landed in it). A later refund of one of its sales, a cancel
+after its delivery, or any later change of it, does not restate the closed
+month: it shows as ONE DATED LINE in the open month of the event —
+«استرجاع لبيع من شهر مغلق» — worth exactly what that sale's figures moved since
+they were stored. The owner's period reports read a closed month's headline from
+the stored figures and add these lines to the open month's headline; the detail
+tables (orders, products, sections, days) still show each order as it is today.
+`worker/lib/closedBooks.ts` applies it.
 
-**What this costs.** A past period's figures change when a refund for one of its
-sales arrives later. So a closed month is reconciled against the journal, which
-keeps each refund on its own day, not against an earlier screenshot or file of
-the same period; a file exported before the refund keeps the figures of the day
-it was exported.
+- **Behind the owner's switch.** «تجميد الأشهر المغلقة» (المال والأرباح ←
+  المحاسبة ← «الأشهر المغلقة والأرقام المخزّنة») is OFF by default: switched
+  off, every figure is exactly the rule above for open months, closed months
+  included, as before 2026-12-14. The owner turns it on.
+- **Months closed before 2026-12-14** get their stored figures at the first
+  close-snapshot run after that deploy (the close itself, the quarter-hour jobs,
+  or the owner's «خزّن أرقام الأشهر المغلقة الآن»), as of that run's day — never
+  back-dated.
+- **Staff and investors follow their own rules** (§7; settled stays settled): the
+  freeze changes no wage and no investor result, and nothing they may withdraw.
+- **The journal does not change.** `postStoredRefund`
+  (`worker/lib/orderFinance.ts`) records each refund (`refund:<case>`) on its own
+  day, `finance_refund_facts.refunded_day`, and no entry is ever posted into a
+  closed month (`accounting_periods`, migration 0162).
+
+**Why (the owner's rulings of 2026-11-11 and 2026-12-14).** A refund belongs to
+the sale it undoes, so while the month is open its period carries it: a period
+shown with a sale and without its return overstates that period. But a closed
+month is a month the owner has reconciled and may have reported; a figure the
+owner closed must read the same next year, so what happens after the close is
+dated when it happens. Until 2026-12-14 the rule read: «a past period's figures
+change when a refund for one of its sales arrives later … a closed month is
+reconciled against the journal, not against an earlier screenshot» — that is
+still how an open month behaves, and how every month behaves with the switch off.
 
 **A delivered order that is cancelled later** is reversed like a full return
 (owner, 2026-11-11): the reports, which count delivered orders only, leave it
 out of its delivery period, and the journal reverses its sale and its goods'
 cost on the day of the cancellation (DECISIONS row 318). An order a refunded
 return has already given part of back is not cancelled: the rest of it is
-returned too (DECISIONS row 319).
+returned too (DECISIONS row 319). With the switch on and the sale's month
+closed, the cancelled sale stays in its closed month as stored, and the reversal
+is the dated line in the open month.
 
 ## 3. Orders sold before the cost snapshot are ESTIMATED, and say so
 
@@ -422,3 +447,18 @@ funds; stock counts are off for assistants until the owner allows them; the
 courier status mapping is the owner's, and a courier status never moves a
 delivered or cancelled parcel. DECISIONS row 396 lists the doors and the
 finance-activity rows that name who did each act.
+
+## 9. Nothing changes until the owner approves it (money-fix stage F5, 2026-12-14)
+
+A correction of the books is never an edit: it is a new dated row on the
+corrections desk (`finance_corrections`, migration 0269) with its kind, the
+finding it answers, the order or person, the amount, the debit and credit
+accounts, the open month it counts in and the reason. A financial admin or the
+owner proposes; only the proven owner approves, in «بانتظار موافقتك», and the
+approval posts the journal pair on the approval day in the same batch — both or
+neither. No correction is approved into a closed month (MONTH_CLOSED), and no
+correction row, approval batch or stored month is ever changed or deleted. Each
+approval batch records its time, a restore point of the database. Before the
+first figure-moving stage the owner saves the baseline: each month's headline as
+the screens show it that day, and each person's balances, stored once. DECISIONS
+row 402.

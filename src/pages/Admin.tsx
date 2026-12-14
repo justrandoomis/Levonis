@@ -145,6 +145,8 @@ const AdminSecurity = React.lazy(() => import('../components/adminSecurity/Admin
  * would be the one entry that behaves differently.
  */
 const StudioLauncher = React.lazy(() => import('../components/creativeStudio/StudioLauncher'));
+// F5 (DECISIONS row 402): a financial admin's «اقتراح تصحيح»; the owner proposes and decides inside the finance workspace.
+const CorrectionsDeskPage = React.lazy(() => import('../components/financeWorkspace/FinanceWorkspace').then((m) => ({ default: m.CorrectionsDeskPage })));
 
 /**
  * What a tab shows while its chunk arrives. Deliberately the panel's own empty
@@ -201,7 +203,8 @@ type AdminTab =
   | 'community'
   | 'printer_farm'
   | 'security'
-  | 'creative_studio';
+  | 'creative_studio'
+  | 'corrections';
 
 
 /**
@@ -300,6 +303,11 @@ export default function Admin() {
    * so the entry is hidden from them; the server decides regardless.
    */
   const canUseStudio = user?.isAdmin === true && user?.admin_scope !== 'assistant';
+  /**
+   * «اقتراح تصحيح» (F5, DECISIONS row 402): a financial admin (not an assistant) who cannot open the finance workspace
+   * proposes corrections here; the owner proposes and approves inside «المال والأرباح». The server decides regardless.
+   */
+  const canProposeCorrections = user?.isAdmin === true && user?.admin_scope !== 'assistant' && !canSeeFinance && !ownerMustVerify;
 
   /** People waiting in the support console, for the sidebar badge. */
   const supportWaiting = supportTotal(useSupportCounts());
@@ -316,6 +324,9 @@ export default function Admin() {
       ? [{ id: 'finance', icon: TrendingUp, label: loc('الأرباح والتكاليف', 'Profit & costs', 'قازانج و تێچوون'), ...section('operations', 'التشغيل', 'Operations', 'بەڕێوەبردن') }]
       : []),
     { id: 'earnings', icon: Wallet, label: loc('أرباحي', 'My earnings', 'قازانجەکانم'), ...section('operations', 'التشغيل', 'Operations', 'بەڕێوەبردن') },
+    ...(canProposeCorrections
+      ? [{ id: 'corrections', icon: ClipboardList, label: loc('اقتراح تصحيح', 'Propose a correction', 'پێشنیاری ڕاستکردنەوە'), ...section('operations', 'التشغيل', 'Operations', 'بەڕێوەبردن') }]
+      : []),
     // «إدارة المخزون». Under Operations rather than Catalog on purpose: the
     // catalogue is what the shop SELLS, this is what it HOLDS, and the person
     // receiving a shipment is doing operations work. Deliberately NOT gated on
@@ -433,6 +444,8 @@ export default function Admin() {
         {activeTab === 'finance' && ownerMustVerify && <OwnerCostVerifyCard />}
 
         {activeTab === 'earnings' && <MyEarnings />}
+
+        {activeTab === 'corrections' && canProposeCorrections && <CorrectionsDeskPage />}
 
         {activeTab === 'inventory' && (
           <AdminInventory />

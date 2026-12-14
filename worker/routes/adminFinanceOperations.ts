@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { closeSnapshotRun } from './adminFinanceWorkspace';
 import type { AppContext } from '../lib/types';
 import { requireAdmin, badRequest, conflict, forbidden, notFound, str } from '../lib/http';
 import { isOwner } from '../lib/adminScope';
@@ -791,7 +792,10 @@ adminFinanceOperationsRoutes.post('/periods/close', async (c) => {
     ).bind(month, new Date().toISOString(), user.id),
   ]);
   await audit(c.env.DB, user.id, 'accounting.period_closed', month, {});
-  return c.json({ success: true });
+  // F5 (DECISIONS row 402): closing a month stores its figures (worker/lib/closedBooks.ts). A run that fails here is
+  // retried by the quarter-hour jobs; the close itself has already happened.
+  const stored = await closeSnapshotRun(c.env.DB, user.id);
+  return c.json({ success: true, stored: stored.written });
 });
 adminFinanceOperationsRoutes.put('/permissions', async (c) => {
   const user = c.get('user')!;

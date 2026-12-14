@@ -105,6 +105,7 @@ import { adminPricingRoutes } from './routes/adminPricing';
 import { adminStockOperationsRoutes } from './routes/adminStockOperations';
 import { adminFinanceOperationsRoutes } from './routes/adminFinanceOperations';
 import { adminFinanceWorkspaceRoutes } from './routes/adminFinanceWorkspace';
+import { adminFinanceCorrectionsRoutes } from './routes/adminFinanceCorrections';
 import { adminServiceFundsRoutes } from './routes/adminServiceFunds';
 import { adminFinancePeopleRoutes } from './routes/adminFinancePeople';
 import { adminInvestmentFinanceRoutes } from './routes/adminInvestmentFinance';
@@ -621,6 +622,8 @@ app.route('/api/admin/pricing', adminPricingRoutes);
 app.route('/api/admin/stock-operations', adminStockOperationsRoutes);
 app.route('/api/admin/finance-operations', adminFinanceOperationsRoutes);
 app.route('/api/admin/finance-workspace', adminFinanceWorkspaceRoutes);
+// «اقتراح تصحيح» (F5, DECISIONS row 402): a financial admin proposes; the owner decides inside finance-workspace.
+app.route('/api/admin/finance-corrections', adminFinanceCorrectionsRoutes);
 // «صناديق الخدمات» (DECISIONS row 372): the service funds sub-ledger — owner-only, the cost door.
 app.route('/api/admin/service-funds', adminServiceFundsRoutes);
 app.route('/api/admin/finance-people', adminFinancePeopleRoutes);

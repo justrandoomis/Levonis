@@ -17,6 +17,7 @@ import { adminFinanceOperationsRoutes } from '../../worker/routes/adminFinanceOp
 import { adminFinancePeopleRoutes } from '../../worker/routes/adminFinancePeople';
 import { adminFinanceReportRoutes } from '../../worker/routes/adminFinanceReport';
 import { adminFinanceWorkspaceRoutes } from '../../worker/routes/adminFinanceWorkspace';
+import { adminFinanceCorrectionsRoutes } from '../../worker/routes/adminFinanceCorrections';
 import { adminInvestmentFinanceRoutes } from '../../worker/routes/adminInvestmentFinance';
 import { adminServiceFundsRoutes } from '../../worker/routes/adminServiceFunds';
 
@@ -96,6 +97,16 @@ export default {
         'GET /accounting-checks': 'cost_read',
         'GET /delivery-marks': 'cost_read',
         'POST /delivery-marks/:id/confirm': 'cost_write',
+        // F5 (DECISIONS row 402): «بانتظار موافقتك», the owner's decisions on the corrections desk, the stored months.
+        'GET /inbox': 'cost_read',
+        'GET /corrections': 'cost_read',
+        'POST /corrections/approve': 'cost_write',
+        'POST /corrections/:id/decline': 'cost_write',
+        'GET /books': 'cost_read',
+        'PUT /books/freeze': { cls: 'cost_write', body: { on: false } },
+        'POST /books/close-snapshots': 'cost_write',
+        'POST /books/baseline': 'cost_write',
+        'GET /books/bridge': 'cost_read',
         'GET /activity': 'cost_read',
         'GET /export.xlsx': 'cost_read',
         'GET /print': 'cost_read',
@@ -119,6 +130,18 @@ export default {
         // Costs → General expenses (redesign step 5, DECISIONS row 317): every entry of the period with where it counts.
         'GET /expenses': 'cost_read',
         'GET /export.csv': 'cost_read',
+      },
+    },
+    {
+      // F5 (DECISIONS row 402): a financial admin proposes a correction; an assistant is refused at the guard. The
+      // proposer reads only their own rows and the accounts' names: no profit or cost figure.
+      prefix: '/api/admin/finance-corrections',
+      name: 'adminFinanceCorrectionsRoutes',
+      router: adminFinanceCorrectionsRoutes,
+      routes: {
+        'GET /options': 'money',
+        'GET /mine': 'money',
+        'POST /': { cls: 'money', body: { kind: 'other', amount_iqd: 1000, debit_account: '1000', credit_account: '3000', reason: 'route sweep correction' } },
       },
     },
     {

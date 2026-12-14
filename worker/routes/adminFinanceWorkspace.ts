@@ -9,7 +9,7 @@ import { canViewCost, isOwner } from '../lib/adminScope';
 import { requireCostRead } from '../lib/costAccess';
 import { limitByMethod, limitInstead } from '../lib/ratelimit';
 import { newId } from '../lib/crypto';
-import { auditStatements } from '../lib/audit';
+import { audit, auditStatements } from '../lib/audit';
 import { baghdadDay, dateValue, decimal, fence, periodOpen, requireCapability, whole } from '../lib/operations';
 import { serverMessage } from '@levonis/contracts/costRefusals';
 import { planExpenseAccounting } from '../lib/expenseAccounting';
@@ -35,6 +35,10 @@ import { PRINTER_PART_FROM_DAY, printerPartRuleApplies } from '../lib/printerPar
 import { isSchemaMissing } from '../lib/membershipBenefits';
 import { confirmDeliveryMark, pendingDeliveryMarks } from '../lib/deliveryMarks';
 import { ReadWave } from '../lib/readWave';
+import { closedSnapshots, freezeState, freezeView, frozenHeadline, HEADLINE_FIELDS, listSnapshots, monthRange, nextMonth, pick, runCloseSnapshots, setFreeze, writeBaseline, type BookLine, type ComputeMonth } from '../lib/closedBooks';
+import { approveCorrections, declineCorrection, listCorrections, ownerInbox, profitEffect } from '../lib/correctionsDesk';
+import { moneyAuthority } from '../lib/moneyAuthority';
+import { peopleFinance } from '../lib/personFinance';
 
 type Row=Record<string,unknown>;
 const n=(v:unknown)=>Number(v??0),s=(v:unknown)=>String(v??'');
@@ -574,13 +578,24 @@ async function selectOrders(db:D1Database,r:{from:string;to:string},opts:{q?:str
   applyReportAdjustments(bases,adjustments);
   if(!opts.summary)await enrichOrderCostProjections(db,bases);return {bases,total:total?.total??0,truncated:false};
 }
+/** These orders as the period reads them today, delivered ones only (closedBooks.ts diffs them against their stored figures). */
+async function liveBases(db:D1Database,ids:string[]):Promise<OrderProfitBase[]>{
+  if(!ids.length)return [];
+  const chunks:string[][]=[];for(let i=0;i<ids.length;i+=250)chunks.push(ids.slice(i,i+250));
+  const bases=(await Promise.all(chunks.map((c)=>getOrderProfitBases(db,c)))).flat().filter((b)=>s(b.order.status)==='delivered');
+  const [,adjustments]=await Promise.all([addInvestors(db,bases,false),reportAdjustments(db,bases.map((b)=>b.order_id))]);
+  applyReportAdjustments(bases,adjustments);
+  return bases;
+}
 adminFinanceWorkspaceRoutes.get('/participant-report',async c=>{const r=range(c.req.query('from'),c.req.query('to'));return c.json({success:true,...await participantReport(c.env.DB,r)});});
 /**
  * THE PERIOD, READ ONCE (redesign step 4, DECISIONS row 316): /summary and every view of /export.csv but the line file
  * are built here, so a file never disagrees with the screen it was exported from. One set of queries, one set of rules:
  * the orders and their state, the products and sections, the days, «known» and «waiting», the overheads.
  */
-async function periodFigures(db:D1Database,r:{from:string;to:string}){
+async function periodFigures(db:D1Database,r:{from:string;to:string},opts:{freeze?:boolean}={}){
+  // F5 (DECISIONS row 402): the owner's freeze switch, read in ONE query beside the period's first reads (no round trip of its own).
+  const freezeRead=opts.freeze===undefined?freezeState(db).then((f)=>f.on,()=>false):Promise.resolve(opts.freeze);
   // The period's promotions are read beside the orders (DECISIONS row 397): the orders' promotion shares and the
   // unallocated part below come from ONE memo, which knows from this read which months have an enabled promotion.
   const promotionsRead=db.prepare("SELECT *,CASE WHEN currency='IQD' THEN amount_minor ELSE amount_minor/100.0 END amount FROM finance_monthly_promotions WHERE month BETWEEN ? AND ? ORDER BY month,id").bind(r.from.slice(0,7),r.to.slice(0,7)).all<Row>();
@@ -626,13 +641,25 @@ async function periodFigures(db:D1Database,r:{from:string;to:string}){
   // order and product already counts it), minus the period's overheads (DECISIONS row 313).
   totals.owner_period_net_after_report_adjustments_iqd=totals.owner_period_net_iqd===null||totals.net_after_report_adjustments_iqd===null?null:n(totals.net_after_report_adjustments_iqd)-n(totals.general_expenses_iqd)-unallocated+serviceIncome;
   if(truncated)totals.owner_net_iqd=null;
+  // A CLOSED MONTH NEVER CHANGES (owner decision (b), 2026-12-14; FINANCE-DECISIONS §2; worker/lib/closedBooks.ts). With the
+  // switch on, a closed month's orders count at their stored figures and a later change of one lands as a dated line in
+  // the open month of its event; the detail tables below still show each order as it is today. Off: nothing here runs.
+  let closedBooks:Row|undefined,bookLines:BookLine[]=[];
+  if(await freezeRead){
+    const view=await freezeView(db,r,bases,await closedSnapshots(db),(ids)=>liveBases(db,ids),baghdadDay());
+    bookLines=view.lines;
+    const live=pick(totals,HEADLINE_FIELDS);
+    if(view.frozenMonths.length||view.lines.length)Object.assign(totals,frozenHeadline(view,totals,truncated));
+    closedBooks={on:true,frozen_months:view.frozenMonths,lines:view.lines,live_headline:live};
+  }
   const exceptions:Row[]=[...(failures.results??[]).map((e)=>({...e,type:'posting_failed'}))];
   for(const b of bases)for(const warning of b.warnings)exceptions.push({id:`${b.order_id}:${warning}`,order_id:b.order_id,type:warning.split(':')[0],message:warning.startsWith('cost:')?'تكلفة البضاعة تحتاج تثبيت FIFO أو تحققًا ماليًا خاصًا':warning==='investor:pending'?'توزيع المستثمر ينتظر التسوية':'يوجد بند مالي يحتاج مراجعة'});
   for(const b of bases)if(n(b.totals.pending_costs)>0)exceptions.push({id:`${b.order_id}:pending_cost`,order_id:b.order_id,type:'pending_cost',message:'الأجور أو المواد تنتظر تثبيت التكلفة'});
   const answer={success:true,range:r,totals,...knownAndMissing(bases,n(totals.general_expenses_iqd),unallocated,truncated,postingErrors,serviceIncome),orders:bases.map((b)=>orderRow(b,postingErrors)),kinds:byKind(bases),products:grouped(lines,'product',postingErrors),categories,
     order_level:orderLevelOf(bases),chart_data:summaryCharts(bases,r,expenseDays,unallocatedDays,totals,truncated,serviceDays),exceptions:exceptions.slice(0,200),promotions:promotions.results??[],general_expenses_iqd:totals.general_expenses_iqd,truncated,allocation_basis:'sales_value',
-    printer_breakdown:printerBreakdown(bases),service_claims:serviceClaims,service_income_iqd:serviceIncome,printer_part_from_day:PRINTER_PART_FROM_DAY};
-  return {answer,bases,truncated,expenseDays,unallocatedDays,totals};
+    printer_breakdown:printerBreakdown(bases),service_claims:serviceClaims,service_income_iqd:serviceIncome,printer_part_from_day:PRINTER_PART_FROM_DAY,
+    ...(closedBooks?{closed_books:closedBooks}:{})};
+  return {answer,bases,truncated,expenseDays,unallocatedDays,totals,bookLines};
 }
 adminFinanceWorkspaceRoutes.get('/summary',async(c)=>{
   const db=c.env.DB,r=range(c.req.query('from'),c.req.query('to')),display=displayOf(c.req.query('display'));
@@ -1008,6 +1035,110 @@ adminFinanceWorkspaceRoutes.post('/delivery-marks/:id/confirm',async(c)=>{
   const id=(c.req.param('id')??'').slice(0,80);
   const res=await confirmDeliveryMark(c.env,c.get('user')!,id);
   return c.json({success:true,...res});
+});
+/**
+ * «بانتظار موافقتك» AND THE STORED MONTHS (money-fix stage F5, owner decisions 2026-12-14; DECISIONS row 402;
+ * worker/lib/correctionsDesk.ts, worker/lib/closedBooks.ts). Behind this router's owner door; each act asks the owner
+ * again (moneyAuthority 'correction_decide' / 'books_freeze', owner-only). Proposing is a financial admin's too, at
+ * /api/admin/finance-corrections (adminFinanceCorrections.ts), which this door would refuse them.
+ */
+adminFinanceWorkspaceRoutes.get('/inbox',async(c)=>c.json({success:true,...await ownerInbox(c.env.DB)}));
+adminFinanceWorkspaceRoutes.get('/corrections',async(c)=>c.json({success:true,corrections:await listCorrections(c.env.DB,{state:c.req.query('state')??''})}));
+adminFinanceWorkspaceRoutes.post('/corrections/approve',async(c)=>{
+  const b=await c.req.json<Row>().catch(()=>({} as Row));
+  return c.json({success:true,...await approveCorrections(c.env,c.get('user')!,b.ids,b.note)});
+});
+adminFinanceWorkspaceRoutes.post('/corrections/:id/decline',async(c)=>{
+  const b=await c.req.json<Row>().catch(()=>({} as Row));
+  return c.json({success:true,...await declineCorrection(c.env,c.get('user')!,(c.req.param('id')??'').slice(0,80),b.note)});
+});
+/** A month's figures as the period report reads them with closed months frozen: what a close stores (closedBooks.ts). */
+export function monthComputer(db:D1Database):ComputeMonth{
+  return async(month)=>{
+    const {totals,bases,bookLines}=await periodFigures(db,monthRange(month),{freeze:true});
+    return {totals,bases,lines:bookLines.filter((l)=>l.day.slice(0,7)===month),dayOf:deliveredDay};
+  };
+}
+/** The close-snapshot run (the close itself and the quarter-hour jobs call it): never throws into its caller. */
+export async function closeSnapshotRun(db:D1Database,actor:string,max=12){
+  try{return await runCloseSnapshots(db,actor,monthComputer(db),max);}
+  catch(e){console.error('close snapshot run failed',e instanceof Error?e.message:String(e));return {written:[] as string[],waiting:-1};}
+}
+const MONTH_RE=/^\d{4}-(0[1-9]|1[0-2])$/;
+function monthsBetween(from:string,to:string,max=12){
+  if(!MONTH_RE.test(from)||!MONTH_RE.test(to)||from>to)throw badRequest('اختر شهرين صحيحين / Choose two valid months','MONTH_RANGE_INVALID');
+  const out:string[]=[];for(let m=from;m<=to;m=nextMonth(m)){out.push(m);if(out.length>max)throw badRequest(`اختر ${max} شهرًا على الأكثر / Choose at most ${max} months`,'MONTH_RANGE_INVALID');}
+  return out;
+}
+adminFinanceWorkspaceRoutes.get('/books',async(c)=>{
+  const db=c.env.DB;
+  const [freeze,snapshots,periods]=await Promise.all([freezeState(db),listSnapshots(db),db.prepare('SELECT month,closed_at FROM accounting_periods ORDER BY month DESC LIMIT 24').all<Row>().then((r)=>r.results??[])]);
+  return c.json({success:true,freeze,snapshots,closed_months:periods});
+});
+adminFinanceWorkspaceRoutes.put('/books/freeze',async(c)=>{
+  const user=c.get('user')!,grant=moneyAuthority(c.env,user,{act:'books_freeze'});
+  const b=await c.req.json<Row>().catch(()=>({} as Row));
+  if(typeof b.on!=='boolean')throw badRequest('on: true أو false','FREEZE_INVALID');
+  if(!(await c.env.DB.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='finance_month_snapshots'").first()))throw unavailable('تحديث الأشهر المخزّنة لم يطبق بعد','BOOKS_NOT_CONFIGURED');
+  // Turning it on stores every closed month that has no figures yet first, so the first frozen read has them.
+  const run=b.on?await closeSnapshotRun(c.env.DB,user.id):null;
+  return c.json({success:true,freeze:await setFreeze(c.env.DB,user.id,b.on,grant.audit as unknown as Row),run});
+});
+adminFinanceWorkspaceRoutes.post('/books/close-snapshots',async(c)=>{
+  const user=c.get('user')!;moneyAuthority(c.env,user,{act:'books_freeze'});
+  const run=await closeSnapshotRun(c.env.DB,user.id);
+  if(run.written.length)await audit(c.env.DB,user.id,'finance.month_snapshots_stored','closed',{months:run.written});
+  return c.json({success:true,...run});
+});
+/**
+ * THE BASELINE (spec F5): every month from the first sale to this one, as the owner's screens show it now, stored once and
+ * never changed; this month's row also holds each person's balances. Owner-only rows: never exported into the repository.
+ */
+adminFinanceWorkspaceRoutes.post('/books/baseline',async(c)=>{
+  const user=c.get('user')!;moneyAuthority(c.env,user,{act:'books_freeze'});
+  const db=c.env.DB;
+  if(!(await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='finance_month_snapshots'").first()))throw unavailable('تحديث الأشهر المخزّنة لم يطبق بعد','BOOKS_NOT_CONFIGURED');
+  const first=await db.prepare("SELECT MIN(date(delivered_at,'+3 hours')) AS day FROM orders WHERE seller_type='levonis' AND status='delivered' AND delivered_at IS NOT NULL").first<{day:string|null}>();
+  const thisMonth=baghdadDay().slice(0,7);
+  const months=first?.day?monthsBetween(first.day.slice(0,7)<thisMonth?first.day.slice(0,7):thisMonth,thisMonth,60):[thisMonth];
+  const res=await writeBaseline(db,user.id,months,async(month)=>(await periodFigures(db,monthRange(month))).totals,
+    async()=>(await peopleFinance(db)).map((p)=>({user_id:p.user_id,staff_id:(p as {staff_id?:string}).staff_id??null,name:p.name,combined:p.combined})),thisMonth);
+  if(res.written.length)await audit(db,user.id,'finance.baseline_saved','baseline',{months:res.written});
+  return c.json({success:true,...res});
+});
+/**
+ * THE MONTH BRIDGE (spec F5): per month, the journal against the workspace — sales, goods cost, wages, investors, expenses,
+ * corrections — and whether they agree. A difference is not a fault by itself (the journal books a refund on its own day,
+ * the workspace on its sale's month while that month is open): it is what the owner reads before closing a month.
+ */
+adminFinanceWorkspaceRoutes.get('/books/bridge',async(c)=>{
+  const db=c.env.DB,today=baghdadDay().slice(0,7);
+  const months=monthsBetween(c.req.query('from')||today,c.req.query('to')||today,12);
+  const journal=(await db.prepare(`SELECT substr(e.entry_day,1,7) AS month,l.account_code AS account,e.source_type AS source,a.kind AS kind,
+      SUM(l.debit_iqd) AS debit,SUM(l.credit_iqd) AS credit FROM accounting_entries e JOIN accounting_lines l ON l.entry_id=e.id
+      JOIN accounting_accounts a ON a.code=l.account_code WHERE e.state='posted' AND e.entry_day BETWEEN ? AND ? GROUP BY 1,2,3,4`)
+    .bind(`${months[0]}-01`,monthRange(months[months.length-1]).to).all<Row>()).results??[];
+  const corrections=(await db.prepare(`SELECT c.effective_month AS month,c.amount_iqd,d.kind AS debit_kind,k.kind AS credit_kind FROM finance_corrections c
+      JOIN accounting_accounts d ON d.code=c.debit_account JOIN accounting_accounts k ON k.code=c.credit_account
+      WHERE c.state='approved' AND c.effective_month BETWEEN ? AND ?`).bind(months[0],months[months.length-1]).all<Row>().catch(()=>({results:[] as Row[]}))).results??[];
+  const rows=[];
+  for(const month of months){
+    const js=journal.filter((j)=>s(j.month)===month),dr=(j:Row)=>n(j.debit)-n(j.credit);
+    const sum=(f:(j:Row)=>boolean,v:(j:Row)=>number)=>js.filter(f).reduce((t,j)=>t+v(j),0);
+    const notCorrection=(j:Row)=>s(j.source)!=='correction';
+    const j={sale:sum((j)=>s(j.account)==='4000'&&notCorrection(j),(j)=>-dr(j)),cogs:sum((j)=>s(j.account)==='5000'&&notCorrection(j),dr),
+      wages:sum((j)=>s(j.account)==='5100'&&s(j.source)==='order_cost',dr),investors:sum((j)=>s(j.account)==='3200'&&notCorrection(j),dr),
+      expenses:sum((j)=>s(j.kind)==='expense'&&s(j.account)!=='5000'&&!(s(j.account)==='5100'&&s(j.source)==='order_cost')&&notCorrection(j),dr),
+      corrections:sum((j)=>s(j.source)==='correction',(j)=>s(j.kind)==='income'?-dr(j):s(j.kind)==='expense'?-dr(j):0)};
+    const t=(await periodFigures(db,monthRange(month))).totals;
+    const nul=(v:unknown)=>v===null||v===undefined?null:n(v);
+    const w={sale:nul(t.retained_revenue_iqd),cogs:nul(t.cogs_iqd),wages:nul(t.wages_iqd),investors:nul(t.investor_iqd),expenses:nul(t.general_expenses_iqd),
+      corrections:corrections.filter((x)=>s(x.month)===month).reduce((v,x)=>v+profitEffect(s(x.debit_kind),s(x.credit_kind),n(x.amount_iqd)),0)};
+    const keys=['sale','cogs','wages','investors','expenses','corrections'] as const;
+    const diff=Object.fromEntries(keys.map((k)=>[k,w[k]===null?null:j[k]-(w[k] as number)])) as Record<typeof keys[number],number|null>;
+    rows.push({month,journal:j,workspace:w,difference:diff,parity:keys.every((k)=>diff[k]===0)});
+  }
+  return c.json({success:true,months:rows});
 });
 /**
  * REPORTS → ORDERS AS A WORKBOOK AND AS A PRINTED PAGE (the owner's brief, 2026-11-12, part 1; DECISIONS row 329;

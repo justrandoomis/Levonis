@@ -12,6 +12,9 @@ import GeneralExpenses from './GeneralExpenses';
 import AccountingChecks from './AccountingChecks';
 import AccountingActivity from './AccountingActivity';
 import DeliveryMarksToConfirm from './DeliveryMarksToConfirm';
+import ClosedMonthLines from './ClosedMonthLines';
+// F5: the financial admins' «اقتراح تصحيح» tab loads through this module, so it shares the workspace's one stylesheet.
+export { default as CorrectionsDeskPage } from './CorrectionsDeskPage';
 import CourierMoney from './CourierMoney';
 import PayoutStatements from './PayoutStatements';
 import './finance-workspace.css';
@@ -32,6 +35,9 @@ const WithdrawalPanel = lazy(() => import('../financePeople/WithdrawalPanel'));
 const FinanceOperationsPanel = lazy(() => import('../adminOperations/FinanceOperationsPanel'));
 const MissingCostsSheet = lazy(() => import('./MissingCostsSheet'));
 const ParticipantCharts = lazy(() => import('./ParticipantCharts'));
+// F5 (DECISIONS row 402): the owner's inbox and the stored months, loaded with the accounting page.
+const OwnerInbox = lazy(() => import('./OwnerInbox'));
+const ClosedBooksPanel = lazy(() => import('./ClosedBooksPanel'));
 // «صناديق الخدمات» (DECISIONS row 372): loaded only when the owner opens the tab.
 const ServiceFunds = lazy(() => import('./ServiceFunds'));
 
@@ -265,6 +271,8 @@ export default function FinanceWorkspace({ legacy }: { legacy?: ReactNode }) {
       {/* The comparison only beside this period's own figures: never old figures against the new period's comparison. */}
       {page('overview', () => figures((d) => <Overview data={d} prev={shown.current ? comparison.data : null} compareFrom={compared?.from} compareTo={compared?.to} revision={revision} openOrder={(id, step) => openOrderAt(id, step)}
         onNavigate={toPage} onCollections={() => setCollections('')} onMissing={() => setSection('missing')} onFigure={shown.current ? openOn(screen) : undefined} />))}
+      {/* F5 (DECISIONS row 402): with the freeze on, the dated lines closed months left in this period. */}
+      {section === 'overview' && data?.closed_books && <ClosedMonthLines data={data} onOpenOrder={(id) => openOrderAt(id)} />}
       {page('orders', () => figures((d) => <OrdersReport data={d} scope={scope} onClearScope={() => setScope(null)} openOrder={openOrderAt} onMissing={() => setSection('missing')} onCollections={setCollections} />))}
       {page('products', () => figures((d) => <GroupsReport data={d} level="product" onOpenOrders={openOrders} onMissing={() => setSection('missing')} />))}
       {page('sections', () => figures((d) => <GroupsReport data={d} level={level} onLevel={setLevel} onOpenOrders={openOrders} onMissing={() => setSection('missing')} />))}
@@ -283,9 +291,12 @@ export default function FinanceWorkspace({ legacy }: { legacy?: ReactNode }) {
       {page('statements', () => <PayoutStatements from={range.from} to={range.to} />)}
       {(['funds', 'fundTxns', 'fundCommissions', 'fundSettings'] as const).map((p) => <Fragment key={p}>{page(p, () => <Suspense fallback={loading}><ServiceFunds page={p} from={range.from} to={range.to} revision={revision} filter={fundFilter} onFilter={setFundFilter} onPage={setSection} openOrder={(id) => openOrderAt(id)} /></Suspense>)}</Fragment>)}
       {section === 'accounting' && <Suspense fallback={loading}>
+        {/* F5 (DECISIONS row 402): «بانتظار موافقتك» — everything that waits for the owner. */}
+        <OwnerInbox onChanged={refresh} onSettlements={() => setSection('settlements')} />
         {/* D39 (DECISIONS row 396): deliveries marked by the person they pay wait here for the owner's confirmation. */}
         <DeliveryMarksToConfirm onOpenOrder={(id) => openOrderAt(id)} onChanged={refresh} />
         <AccountingChecks onOpenOrder={(id) => openOrderAt(id)} />
+        <ClosedBooksPanel onChanged={refresh} />
         <AccountingActivity from={range.from} to={range.to} onOpenOrder={(id) => openOrderAt(id)} />
         <Surface title={fw(loc, 'accounting')} subtitle={loc('الأرصدة والقيود والتسويات المعتمدة', 'Balances, journals and verified settlements', 'باڵانس و تۆمار و یەکلاکردنەوە پەسەندکراوەکان')}>
           <Row label={loc('دفتر القيود وميزان المراجعة', 'Journal and trial balance', 'دەفتەری تۆمارەکان و هاوسەنگیی پێداچوونەوە')} value={null} onClick={() => setAdvanced(true)} />

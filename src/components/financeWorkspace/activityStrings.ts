@@ -108,6 +108,13 @@ export const ACTION_WORDS: Record<string, Tri> = {
   'finance.order_cancel_refund': ['ألغى طلبًا وردّ ماله', 'Cancelled an order and returned its money', 'داواکارییەکی هەڵوەشاندەوە و پارەکەی گەڕاندەوە'],
   'finance.order_cancel_after_delivery': ['ألغى طلبًا بعد تسليمه', 'Cancelled an order after its delivery', 'داواکارییەکی دوای گەیاندن هەڵوەشاندەوە'],
   'finance.delivery_confirmed': ['أكّد تسليمًا كان ينتظره', 'Confirmed a delivery waiting for the owner', 'گەیاندنێکی چاوەڕوانی پشتڕاستکردەوە'],
+  // F5 (DECISIONS row 402): the corrections desk and the stored months.
+  'finance.correction_proposed': ['اقترح تصحيحًا للحسابات', 'Proposed a correction of the books', 'ڕاستکردنەوەیەکی هەژمارەکانی پێشنیارکرد'],
+  'finance.corrections_approved': ['وافق على دفعة تصحيحات', 'Approved a batch of corrections', 'کۆمەڵێک ڕاستکردنەوەی پەسەندکرد'],
+  'finance.correction_declined': ['رفض تصحيحًا مقترحًا', 'Declined a proposed correction', 'ڕاستکردنەوەیەکی پێشنیارکراوی ڕەتکردەوە'],
+  'finance.freeze_closed_months': ['غيّر تجميد الأشهر المغلقة', 'Changed the freeze of closed months', 'بەستنی مانگە داخراوەکانی گۆڕی'],
+  'finance.month_snapshots_stored': ['خزّن أرقام أشهر مغلقة', 'Stored the figures of closed months', 'ژمارەکانی مانگە داخراوەکانی پاشەکەوتکرد'],
+  'finance.baseline_saved': ['حفظ الأرقام الأساسية للأشهر', 'Saved the months’ baseline figures', 'ژمارە بنەڕەتییەکانی مانگەکانی پاشەکەوتکرد'],
   'stock.count_posted': ['رحّل جردًا', 'Posted a stock count', 'ژماردنێکی کۆگای تۆمارکرد'],
   'stock.lot_counted': ['جرد دفعة مخزون محددة', 'Counted one stock batch', 'وەجبەیەکی دیاریکراوی کۆگای ژمارد'],
   'inventory.adjusted': ['سوّى مخزون منتج', 'Adjusted a product’s stock', 'کۆگای بەرهەمێکی ڕێکخست'],

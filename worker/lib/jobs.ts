@@ -45,6 +45,7 @@ import { queueUnattachedAssistMedia } from './assist/attachments';
 import { convertLegacyProducts } from './catalog/legacy';
 import { checkSchemaDrift, type DriftAlarmReport } from './schemaDriftAlarm';
 import { dailyFinanceChecks, type FinanceChecksAlarmReport } from './financeChecksAlert';
+import { closeSnapshotRun } from '../routes/adminFinanceWorkspace';
 import { securityWatch, type SecurityWatchReport } from './securityWatch';
 import {
   backfillSearchIndex,
@@ -232,6 +233,11 @@ export interface DurableJobsReport {
    * the step threw, as above.
    */
   finance_checks: FinanceChecksAlarmReport | null;
+  /**
+   * F5 (DECISIONS row 402): the close-snapshot run — a closed month without stored figures gets them, one month a tick,
+   * oldest first. `null` only if the step threw.
+   */
+  close_snapshots: { written: string[]; waiting: number } | null;
   /** The owner's security watch (securityWatch.ts; security round 2026-12-02). `null` only if the step threw. */
   security_watch: SecurityWatchReport | null;
   errors: string[];
@@ -346,6 +352,7 @@ export async function runDurableJobs(env: Env, opts: DurableJobsOptions = {}): P
     media_cleanup: { attempted: 0, deleted: 0, still_referenced: 0, dead_lettered: 0, retrying: 0, refusals: [] },
     schema_drift: null,
     finance_checks: null,
+    close_snapshots: null,
     security_watch: null,
     errors: [],
   };
@@ -809,6 +816,14 @@ export async function runDurableJobs(env: Env, opts: DurableJobsOptions = {}): P
    */
   await step('finance_checks', async () => {
     report.finance_checks = await dailyFinanceChecks(env);
+  });
+
+  /*
+   * THE CLOSE-SNAPSHOT RUN (F5, DECISIONS row 402): a month closed before the deploy, or whose close-time run failed, is
+   * stored here — one month a tick, so a tick never spends more than one month's period read. Nothing to store: one read.
+   */
+  await step('close_snapshots', async () => {
+    report.close_snapshots = await closeSnapshotRun(env.DB, 'system', 1);
   });
 
   /*
