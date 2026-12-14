@@ -64,6 +64,14 @@ const TRAIL: Record<string, string[] | { none: string }> = {
   '/api/admin/finance-workspace PATCH /promotions/:id': ['finance.monthly_promotion'],
   '/api/admin/finance-workspace DELETE /promotions/:id': ['finance.monthly_promotion'],
   '/api/admin/finance-workspace POST /delivery-marks/:id/confirm': ['finance.delivery_confirmed'],
+  // F5 (DECISIONS row 402): the owner's decisions on the corrections desk and the stored months. A store or baseline
+  // run that writes no month writes no row.
+  '/api/admin/finance-corrections POST /': ['finance.correction_proposed'],
+  '/api/admin/finance-workspace POST /corrections/approve': ['finance.corrections_approved'],
+  '/api/admin/finance-workspace POST /corrections/:id/decline': ['finance.correction_declined'],
+  '/api/admin/finance-workspace PUT /books/freeze': ['finance.freeze_closed_months'],
+  '/api/admin/finance-workspace POST /books/close-snapshots': ['finance.month_snapshots_stored'],
+  '/api/admin/finance-workspace POST /books/baseline': ['finance.baseline_saved'],
   '/api/admin/finance-people POST /rules/:id/preview': { none: 'a preview: it works out what a wage change would do and moves no money' },
   '/api/admin/finance-people POST /rules/:id/apply': ['finance.wage_change_applied'],
   '/api/admin/finance-people POST /staff': ['finance.staff_linked'],

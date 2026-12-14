@@ -276,6 +276,8 @@ export const TABLE_OWNER_ENTRIES: ReadonlyArray<readonly [string, Owner]> = [
     'order_delivery_marks',
     // 0268 (DECISIONS row 401): the nightly recompute's runs and the differences each found — read-only checks of the books.
     'finance_recompute_runs', 'finance_recompute_diffs',
+    // 0269 (DECISIONS row 402): the corrections desk, its approval batches and the stored months (baseline, closed).
+    'finance_corrections', 'finance_correction_batches', 'finance_month_snapshots', 'finance_closed_month_lines',
     // Investor defaults are separate from immutable funded-purchase agreements.
     'investment_profiles', 'investment_profile_history', 'investment_legacy_links',
     'purchase_investor_agreements', 'purchase_investor_allocations', 'purchase_investor_receipts', 'purchase_investor_lot_capital',

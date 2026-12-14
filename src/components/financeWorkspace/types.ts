@@ -223,6 +223,24 @@ export interface FinanceSummary {
   service_claims?: ServiceClaimsSummary | null;
   /** Co-pays collected in the period (account 4300) — already inside owner_period_net. */
   service_income_iqd?: number | null;
+  /** F5 (DECISIONS row 402): present only while the owner's freeze switch is on (worker/lib/closedBooks.ts). */
+  closed_books?: ClosedBooksBlock;
+}
+
+/** One dated line of a closed month's sale, written once, counting in the open month of its day (a later refund, a cancel after delivery, any other change). */
+export interface ClosedBookLine {
+  event_key: string; day: string; order_id: string; sale_month: string; kind: 'refund' | 'cancel' | 'change';
+  /** The figures it moved (order figure names, e.g. wages_iqd). */
+  figures: string[];
+  delta: Record<string, number | null>;
+}
+export interface ClosedBooksBlock {
+  on: true;
+  /** The closed months whose orders this period counts at their stored figures. */
+  frozen_months: string[];
+  lines: ClosedBookLine[];
+  /** The headline as it would read with the switch off. */
+  live_headline: Record<string, number | null>;
 }
 
 export interface PrinterBreakdown {

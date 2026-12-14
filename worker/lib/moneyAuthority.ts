@@ -101,7 +101,16 @@ export type MoneyAct =
   /** Writing stock off («الجرد النازل»: a count or an adjustment that finds fewer units): a financial admin's. */
   | 'stock_write_off'
   /** The courier status → stage mapping: the owner's. */
-  | 'courier_status_map';
+  | 'courier_status_map'
+  /**
+   * Money-fix stage F5 (owner, 2026-12-14; DECISIONS row 402; worker/lib/correctionsDesk.ts). Proposing a correction of
+   * the books: a financial admin's (the owner's too). An assistant is refused.
+   */
+  | 'correction_propose'
+  /** Approving or declining a proposed correction (its journal pair posts with the approval): the proven owner's alone. */
+  | 'correction_decide'
+  /** The stored months: the freeze switch, the baseline and the close snapshots: the owner's. */
+  | 'books_freeze';
 
 /** The acts only the owner performs, whatever the amount (decision 3). */
 export const OWNER_ONLY_ACTS: ReadonlySet<MoneyAct> = new Set<MoneyAct>([
@@ -127,6 +136,9 @@ export const OWNER_ONLY_ACTS: ReadonlySet<MoneyAct> = new Set<MoneyAct>([
   'order_cancel_delivered',
   'delivery_mark_confirm',
   'courier_status_map',
+  // F5 (DECISIONS row 402): a correction is proposed by a financial admin and decided by the owner alone.
+  'correction_decide',
+  'books_freeze',
 ]);
 
 /** The shortest reason the owner may record for going above a ceiling. */
