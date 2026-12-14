@@ -236,19 +236,6 @@ html[data-adm][data-theme='dark'] {
 .adm-more-head { display: flex; align-items: center; gap: 8px; padding: 0 12px 8px; }
 .adm-more-head h2 { flex: 1; margin: 0; font-size: 16px; font-weight: 700; color: var(--color-text-primary); }
 
-/* account menu */
-.adm-menu {
-  position: absolute; inset-block-start: calc(100% + 6px); inset-inline-end: 0; z-index: var(--z-popover);
-  inline-size: 240px; padding: 4px; border-radius: 8px;
-  background: var(--color-surface-raised); border: 1px solid var(--adm-line); box-shadow: var(--clay-3);
-}
-.adm-menu-who { padding: 8px 10px; border-block-end: 1px solid var(--adm-line); margin-block-end: 4px; }
-.adm-menu-who b { display: block; font-size: 13px; color: var(--color-text-primary); }
-.adm-menu-who span { display: block; font-size: 12px; color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; }
-.adm-menu-item { display: flex; align-items: center; gap: 10px; inline-size: 100%; min-block-size: 40px; padding-inline: 10px; border-radius: 6px; font-size: 13px; color: var(--color-text-secondary); text-align: start; }
-.adm-menu-item:hover { background: var(--adm-hover); color: var(--color-text-primary); }
-.adm-menu-item svg { inline-size: 16px; block-size: 16px; }
-.adm-menu-item[data-danger] { color: var(--color-danger); }
 
 /* ----------------------------------------------------------------- kit */
 .adm-kbd {

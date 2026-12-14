@@ -42,6 +42,7 @@ import { useMediaQuery } from '../../lib/useMediaQuery';
 import { useCommunityAccess } from '../../pages/community/access';
 import LangThemeButton from '../LangThemeSheet';
 import { CommandPalette, isPaletteShortcut, type CommandGroup } from '../ui/CommandPalette';
+import { Menu, type MenuEntry } from '../ui/Menu';
 import { Avatar, Kbd } from '../adminKit/display';
 import { useBackClose } from '../adminKit/useBackClose';
 import { countText, PHONE_TABS, readCollapsed, sidebarSections, W, writeCollapsed, type SidebarItem } from './nav';
@@ -49,6 +50,7 @@ import { countText, PHONE_TABS, readCollapsed, sidebarSections, W, writeCollapse
 export type { SidebarItem } from './nav';
 
 const MoreSheet = React.lazy(() => import('./MoreSheet'));
+
 
 interface AdminShellProps {
   /** The brand's second word, beside the mark («ADMIN»). */
@@ -77,10 +79,13 @@ export default function AdminShell({ title = 'ADMIN', sidebarItems, activeTab, o
   const [moreOpen, setMoreOpen] = useState(false);
   const [moreMounted, setMoreMounted] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+
   const [accountOpen, setAccountOpen] = useState(false);
+  // ui/Menu keeps its own open state; the phone's back button closes it by
+  // mounting it again.
+  const [accountKey, setAccountKey] = useState(0);
   const [myStoreId, setMyStoreId] = useState<string | null>(null);
   const slotRef = useRef<HTMLDivElement>(null);
-  const accountRef = useRef<HTMLDivElement>(null);
   const say = (w: readonly [string, string, string]) => loc(w[0], w[1], w[2]);
 
   // Every way to another tab asks the open screen first when it holds unsaved
@@ -142,27 +147,13 @@ export default function AdminShell({ title = 'ADMIN', sidebarItems, activeTab, o
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // ---- the account menu closes on a press outside it and on Escape
-  useEffect(() => {
-    if (!accountOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (accountRef.current && !accountRef.current.contains(e.target as Node)) setAccountOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setAccountOpen(false);
-    };
-    document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [accountOpen]);
-
   // ---- the phone's back button closes what is open first
   useBackClose(moreOpen, () => setMoreOpen(false));
   useBackClose(paletteOpen, () => setPaletteOpen(false));
-  useBackClose(accountOpen && isPhone, () => setAccountOpen(false));
+  useBackClose(accountOpen && isPhone, () => {
+    setAccountOpen(false);
+    setAccountKey((k) => k + 1);
+  });
 
   // A wider screen has no «More»: a sheet left open across 768 px closes.
   useEffect(() => {
@@ -228,6 +219,16 @@ export default function AdminShell({ title = 'ADMIN', sidebarItems, activeTab, o
   const rail = !isDesktop || collapsed;
   const CollapseIcon = collapsed ? (dir === 'rtl' ? ChevronsLeft : ChevronsRight) : dir === 'rtl' ? ChevronsRight : ChevronsLeft;
   const userName = user?.name || user?.username || user?.email || say(W.account);
+  const accountItems: MenuEntry[] = [
+    // Who is signed in: shown, never pressed.
+    { id: 'who', label: userName, hint: user?.email && user.email !== userName ? user.email : undefined, disabled: true },
+    { id: 'sep-who', separator: true },
+    { id: 'store', label: myStoreId ? say(W.viewPage) : say(W.setupPage), icon: <Store aria-hidden="true" />, onSelect: goToMyStore },
+    ...(settingsTabId ? [{ id: 'settings', label: say(W.settings), icon: <SettingsIcon aria-hidden="true" />, onSelect: () => onTabChange(settingsTabId) }] : []),
+    { id: 'home', label: say(W.home), icon: <User aria-hidden="true" />, onSelect: () => go('/') },
+    { id: 'sep-out', separator: true },
+    { id: 'logout', label: say(W.logout), icon: <LogOut aria-hidden="true" />, destructive: true, onSelect: () => void handleLogout() },
+  ];
   const phoneTabs = PHONE_TABS.map((id) => sidebarItems.find((i) => i.id === id)).filter((i): i is SidebarItem => !!i);
   const onMore = !phoneTabs.some((t) => t.id === activeTab);
 
@@ -333,41 +334,18 @@ export default function AdminShell({ title = 'ADMIN', sidebarItems, activeTab, o
               </button>
             )}
             {!isPhone && <LangThemeButton variant="dash" />}
-            <div ref={accountRef} style={{ position: 'relative' }}>
-              <button
-                type="button"
-                className="adm-icon-btn adm-avatar-btn"
-                onClick={() => setAccountOpen((v) => !v)}
-                aria-label={say(W.account)}
-                aria-expanded={accountOpen}
-                aria-haspopup="menu"
-                data-action="account"
-              >
-                <Avatar name={userName} size={30} />
-              </button>
-              {accountOpen && (
-                <div className="adm-menu" role="menu" aria-label={say(W.account)}>
-                  <div className="adm-menu-who" role="presentation">
-                    <b>{userName}</b>
-                    {user?.email && <span dir="ltr">{user.email}</span>}
-                  </div>
-                  <button type="button" role="menuitem" className="adm-menu-item" onClick={() => { setAccountOpen(false); goToMyStore(); }}>
-                    <Store aria-hidden="true" /> {myStoreId ? say(W.viewPage) : say(W.setupPage)}
-                  </button>
-                  {settingsTabId && (
-                    <button type="button" role="menuitem" className="adm-menu-item" onClick={() => { setAccountOpen(false); onTabChange(settingsTabId); }}>
-                      <SettingsIcon aria-hidden="true" /> {say(W.settings)}
-                    </button>
-                  )}
-                  <button type="button" role="menuitem" className="adm-menu-item" onClick={() => { setAccountOpen(false); go('/'); }}>
-                    <User aria-hidden="true" /> {say(W.home)}
-                  </button>
-                  <button type="button" role="menuitem" className="adm-menu-item" data-danger onClick={() => { setAccountOpen(false); void handleLogout(); }}>
-                    <LogOut aria-hidden="true" /> {say(W.logout)}
-                  </button>
-                </div>
+            <Menu
+              key={accountKey}
+              label={say(W.account)}
+              items={accountItems}
+              align="end"
+              onOpenChange={setAccountOpen}
+              trigger={(props) => (
+                <button {...props} type="button" className="adm-icon-btn adm-avatar-btn" aria-label={say(W.account)} data-action="account">
+                  <Avatar name={userName} size={30} />
+                </button>
               )}
-            </div>
+            />
           </div>
         </header>
 

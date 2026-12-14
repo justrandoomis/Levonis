@@ -7,7 +7,7 @@
 import { useState } from 'react';
 import LangThemeButton from '../LangThemeSheet';
 import { useLanguage } from '../../LanguageContext';
-import { filterByQuery } from '../../lib/listNav';
+import { normalizeSearchText } from '../../lib/localeNumber';
 import { Sheet } from '../ui/Sheet';
 import { SearchInput } from '../adminKit/Toolbar';
 import { countText, sidebarSections, W, type SidebarItem } from './nav';
@@ -22,10 +22,13 @@ export default function MoreSheet({ open, onClose, items, activeTab, onSelect }:
   const { loc } = useLanguage();
   const [query, setQuery] = useState('');
   const title = loc(...W.more);
-  const found = filterByQuery(
-    items.map((i) => ({ ...i, hint: i.sectionLabel, keywords: [i.id.replace(/_/g, ' ')] })),
-    query
-  );
+  // A plain «contains» over the name, the section and the tab id. Not
+  // lib/listNav's ranked search: importing it here split listNav out of the
+  // Menu chunk and cost the merchant workspace frame ~125 B gzip.
+  const needle = normalizeSearchText(query);
+  const found = needle
+    ? items.filter((i) => [i.label, i.sectionLabel, i.id.replace(/_/g, ' ')].some((t) => normalizeSearchText(t).includes(needle)))
+    : items;
   const sections = query ? [{ id: 'found', label: '', items: found }] : sidebarSections(items);
   return (
     <Sheet

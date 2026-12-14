@@ -115,6 +115,28 @@ const CSS_BUDGET = 60 * KB;
  * Still owner-only and lazy, never on a storefront (the test below).
  */
 const OPERATIONS_CSS_BUDGET = 10.5 * KB;
+/**
+ * THE ADMIN CONSOLE SHEET (admin redesign 2026-12-14, notes for DECISIONS row
+ * 402). The flat admin look — its token overrides on `html[data-adm]`, the
+ * shell (sidebar, rail, top bar, phone tab bar, «المزيد» sheet) and the admin
+ * kit (src/components/adminKit) — is ONE stylesheet, src/components/adminKit/
+ * admin.css, imported by the admin shell only, so it is emitted with the lazy
+ * `Admin` route chunk and never reaches a customer or a merchant. The public
+ * gate above had 74 B left, so the admin console could not be built there; it
+ * is gated here on its own, and the test below proves no public page downloads
+ * it. The shell and kit use plain `adm-*` classes, never new utilities, so the
+ * public sheet does not grow (it fell 48 B when DashboardLayout went).
+ * Measured at the foundation: 5,000 B gzip (24,182 B minified). The budget
+ * leaves room for the five page sheets imported from adminKit/pages/ (support,
+ * users, trade-in, price reports, reviews): about 2 KB each at most.
+ */
+const ADMIN_CSS_BUDGET = 16 * KB;
+const ADMIN_SHEET = { file: /^Admin-[\w-]+\.css$/, root: /^html\[data-adm\]\{/ } as const;
+function adminCssFile(): string {
+  const files = readdirSync(ASSETS).filter((f) => f.endsWith('.css') && ADMIN_SHEET.file.test(f) && ADMIN_SHEET.root.test(readFileSync(join(ASSETS, f), 'utf8')));
+  assert.equal(files.length, 1, 'the admin console must have exactly one stylesheet of its own, starting with its html[data-adm] tokens');
+  return files[0];
+}
 
 const gz = (path: string) => gzipSync(readFileSync(path), { level: 9 }).length;
 const kb = (n: number) => `${(n / KB).toFixed(1)} KB`;
@@ -907,11 +929,14 @@ test('the stylesheets stay under their budget', async () => {
   // the test below proves they cannot enter a customer's static CSS closure.
   // A new/renamed/merged stylesheet stays in the original gate; this is not a
   // blanket exclusion for admin files or an increase to the public budget.
+  // The one named admin console sheet (ADMIN_SHEET, its own gate) is the
+  // other exception, proved lazy and admin-only by the test after the next.
   const css = readdirSync(ASSETS).filter((f) => f.endsWith('.css'));
   assert.ok(css.length > 0, 'no stylesheet was emitted at all');
   const each = css.map((f) => ({ f, bytes: gz(join(ASSETS, f)) })).sort((a, b) => b.bytes - a.bytes);
   const operations = operationsCssFiles();
-  const baseline = each.filter((x) => !operations.has(x.f));
+  const admin = adminCssFile();
+  const baseline = each.filter((x) => !operations.has(x.f) && x.f !== admin);
   const feature = each.filter((x) => operations.has(x.f));
   // Every community sheet a build does not carry yet ships with the first page that imports it: count it now.
   const pending = await pendingCommunityCss(css.map((f) => readFileSync(join(ASSETS, f), 'utf8')));
@@ -923,6 +948,31 @@ test('the stylesheets stay under their budget', async () => {
   assert.ok(total <= CSS_BUDGET, `the stylesheets total ${kb(total)} gzip, over ${kb(CSS_BUDGET)}${pending.length ? `, ${pending.map((x) => x.f).join(', ')} included (no page imports it yet; it ships with the first that does)` : ''}`);
   console.log(`bundle: private operations css ${kb(operationsTotal)} gzip over ${operations.size} file(s), limit ${kb(OPERATIONS_CSS_BUDGET)} — ${feature.map((x) => `${x.f} ${kb(x.bytes)}`).join(', ')}`);
   assert.ok(operationsTotal <= OPERATIONS_CSS_BUDGET, `the private operations stylesheets total ${kb(operationsTotal)} gzip, over ${kb(OPERATIONS_CSS_BUDGET)}`);
+  const adminBytes = gz(join(ASSETS, admin));
+  console.log(`bundle: admin console css ${adminBytes} B gzip (${admin}), limit ${kb(ADMIN_CSS_BUDGET)}`);
+  assert.ok(adminBytes <= ADMIN_CSS_BUDGET, `the admin console stylesheet is ${kb(adminBytes)} gzip, over ${kb(ADMIN_CSS_BUDGET)}`);
+});
+
+test('the admin console stylesheet belongs to the lazy Admin route and stays outside every public static closure', () => {
+  type ManifestEntry = { file: string; imports?: string[]; css?: string[]; isDynamicEntry?: boolean };
+  const manifest = JSON.parse(readFileSync(join(DIST, '.vite', 'manifest.json'), 'utf8')) as Record<string, ManifestEntry>;
+  const byFile = new Map(Object.values(manifest).map((entry) => [entry.file.replace(/^assets\//, ''), entry]));
+  const cssFor = (closure: Set<string>) => new Set([...closure].flatMap((file) => (byFile.get(file)?.css ?? []).map((f) => f.replace(/^assets\//, ''))));
+  const files = readdirSync(ASSETS).filter((f) => f.endsWith('.js'));
+  const chunk = (name: string) => files.find((f) => f.startsWith(`${name}-`));
+  const sheet = adminCssFile();
+  const admin = chunk('Admin');
+  assert.ok(admin, 'the admin page has no lazy chunk of its own');
+  assert.equal(byFile.get(admin!)?.isDynamicEntry, true, 'the admin page is not a dynamic entry');
+  assert.ok(cssFor(staticClosure(admin!)).has(sheet), `${sheet} is not downloaded with the admin page`);
+  const initial = entryFromHtml(readFileSync(join(DIST, 'index.html'), 'utf8'))!;
+  const publicNames = ['Storefront', 'StorefrontProduct', 'Product', 'Products', 'Cart', 'Checkout', 'StoreCheckout', 'Auth', 'Addresses', 'Profile', 'Orders', 'OrderDetail', 'Settings', 'Subscription', 'Community', 'SavedProducts', 'Policies', 'Support', 'MerchantDashboardPage'];
+  for (const [name, file] of [['initial', initial], ...publicNames.map((name) => [name, chunk(name)])]) {
+    assert.ok(file, `${name} has no built chunk`);
+    const closure = staticClosure(file!);
+    assert.equal(closure.has(admin!), false, `the admin page is a static dependency of ${name}`);
+    assert.equal(cssFor(closure).has(sheet), false, `${sheet} is downloaded with ${name}`);
+  }
 });
 
 test('the three operations stylesheets stay outside every public static closure', () => {
