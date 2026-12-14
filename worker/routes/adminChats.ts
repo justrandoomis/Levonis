@@ -34,12 +34,14 @@
 
 import { Hono } from 'hono';
 import type { AppContext, Env } from '../lib/types';
-import { requireAdmin, str } from '../lib/http';
+import { int, notFound, requireAdmin, str } from '../lib/http';
 import { announceAfterResponse } from '../lib/adminTopicRouting';
 import { chatAttachmentKind, withUnsend } from '../lib/chatMessages';
 import { openLiveSocket } from '../lib/chatPublish';
 import { startsTurn, type SpokeBefore } from '../lib/chatTurn';
 import { canHandleDisputes } from '../lib/staffCapabilities';
+import { likePattern, sqlLikeClause } from '../lib/sqlLike';
+import { DRAFT_LINES_MAX, draftAnswer, draftStaffReply } from '../lib/assist/ai/staffDraft';
 
 export const adminChatRoutes = new Hono<AppContext>();
 adminChatRoutes.use('*', requireAdmin);
@@ -69,6 +71,7 @@ const orderThreadsSql = ({ live, unsent }: UnsendSql) => `
          u.name AS customer_name,
          u.username AS customer_username,
          u.email AS customer_email,
+         u.phone_e164 AS customer_phone,
          CASE WHEN ${unsent('lm')} THEN '' ELSE lm.body END AS last_body,
          ${unsent('lm')} AS last_deleted,
          lm.kind AS last_kind,
@@ -163,16 +166,40 @@ adminChatRoutes.get('/summary', async (c) => {
  */
 adminChatRoutes.get('/', async (c) => {
   const filter = str(c.req.query('filter'), 'filter', { max: 10, required: false });
-  const where = filter === 'unread' ? 'WHERE unread > 0' : '';
+  /**
+   * THE INBOX'S QUESTIONS (admin redesign, 2026-12-14), optional so the old
+   * console's request reads as before: `q` (customer name, username, email,
+   * phone, order id, or any line of the thread) and pages (`limit`, `offset`,
+   * `has_more`) so no thread is out of reach.
+   */
+  const q = str(c.req.query('q'), 'q', { max: 100, required: false }).trim();
+  const limit = int(c.req.query('limit'), 'limit', { min: 1, max: 100, def: 100 });
+  const offset = int(c.req.query('offset'), 'offset', { min: 0, max: 100_000, def: 0 });
+  const where: string[] = filter === 'unread' ? ['unread > 0'] : [];
+  const params: unknown[] = [];
+  if (q) {
+    const text = likePattern(q);
+    const digits = q.replace(/\D/g, '');
+    const phone = digits.length >= 4 ? likePattern(digits.startsWith('0') ? `964${digits.slice(1)}` : digits) : '';
+    const cols = ['order_id', 'customer_name', 'customer_username', 'customer_email'];
+    where.push(
+      `(${sqlLikeClause(cols)}${phone ? ` OR ${sqlLikeClause(['customer_phone'])}` : ''}
+        OR EXISTS (SELECT 1 FROM chat_messages sm WHERE sm.chat_id = threads.id AND ${sqlLikeClause(['sm.body'])}))`
+    );
+    params.push(...cols.map(() => text), ...(phone ? [phone] : []), text);
+  }
   const { results } = await withUnsend((unsend) => c.env.DB.prepare(
-    `SELECT * FROM (${orderThreadsSql(unsend)}) ${where}
+    `SELECT threads.*,
+            (SELECT MAX(cm.created_at) FROM chat_messages cm WHERE cm.chat_id = threads.id AND cm.sender_id = threads.customer_id) AS last_customer_at
+       FROM (${orderThreadsSql(unsend)}) AS threads ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
       ORDER BY CASE WHEN unread > 0 THEN 0 ELSE 1 END, last_at DESC
-      LIMIT 100`
-  ).all<Record<string, unknown>>());
+      LIMIT ? OFFSET ?`
+  ).bind(...params, limit + 1, offset).all<Record<string, unknown>>());
   c.header('Cache-Control', 'private, no-store');
   return c.json({
     success: true,
-    chats: results.map((r) => ({
+    has_more: results.length > limit,
+    chats: results.slice(0, limit).map((r) => ({
       id: r.id,
       order_id: r.order_id,
       order_status: r.order_status,
@@ -198,8 +225,42 @@ adminChatRoutes.get('/', async (c) => {
       },
       message_count: Number(r.message_count) || 0,
       unread: Number(r.unread) || 0,
+      // When the customer last wrote: the inbox's waiting timer.
+      last_customer_at: (r.last_customer_at as string | null) ?? null,
     })),
   });
+});
+
+/**
+ * «مسودة Claude» on an order thread (admin redesign, 2026-12-14): the same
+ * staff-only draft as a ticket's (worker/lib/assist/ai/staffDraft.ts), for the
+ * shop's own order threads only — a seller's thread is not the desk's to
+ * answer. Lines their writer took back are not shown to the model.
+ */
+adminChatRoutes.post('/:id/draft', async (c) => {
+  const admin = c.get('user')!;
+  const thread = await c.env.DB.prepare(
+    'SELECT ch.id, o.user_id AS customer_id FROM chats ch JOIN orders o ON o.id = ch.order_id WHERE ch.id = ? AND o.merchant_id IS NULL'
+  )
+    .bind(c.req.param('id'))
+    .first<{ id: string; customer_id: string }>();
+  if (!thread) throw notFound('Chat not found');
+  const { results } = await withUnsend(({ live }) =>
+    c.env.DB.prepare(
+      `SELECT body, sender_id FROM (
+         SELECT m.body, m.sender_id, m.created_at, m.rowid AS r FROM chat_messages m
+          WHERE m.chat_id = ? AND ${live('m')} ORDER BY m.created_at DESC, m.rowid DESC LIMIT ${DRAFT_LINES_MAX}
+       ) ORDER BY created_at ASC, r ASC`
+    )
+      .bind(thread.id)
+      .all<{ body: string | null; sender_id: string }>()
+  );
+  const out = await draftStaffReply(
+    c.env,
+    admin.id,
+    (results ?? []).map((m) => ({ from: m.sender_id === thread.customer_id ? ('customer' as const) : ('staff' as const), text: String(m.body ?? '') }))
+  );
+  return draftAnswer(c, out);
 });
 
 /**
