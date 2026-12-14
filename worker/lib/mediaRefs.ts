@@ -479,6 +479,12 @@ export const MEDIA_REFERENCE_SOURCES: readonly MediaRefSource[] = [
 export const NON_MEDIA_COLUMNS: Readonly<Record<string, string>> = {
   'accounting_entries.event_key': 'journal de-duplication token',
   'finance_posting_errors.event_key': 'financial event retry token',
+  // 0269 (DECISIONS row 402): the stored months and the dated lines of closed-month sales — whole-dinar figures, order
+  // ids and refund case ids only; no picture, no file key.
+  'finance_month_snapshots.figures_json': 'a month\'s stored money figures (headline and per-order numbers), no media fields',
+  'finance_closed_month_lines.event_key': 'idempotency key <order>#<n> of a dated closed-month line',
+  'finance_closed_month_lines.delta_json': 'the money figures a later change moved, numbers only',
+  'finance_closed_month_lines.cases_json': 'refund case ids behind the line, ids only',
   'finance_cost_rules.group_key': 'work-group label, rendered only as text',
   'finance_cost_rules.scope_json': 'validated catalog and product ids, including exclusions; no media fields',
   'finance_staff.inactive_periods_json': 'employment pause and archive date intervals; no media references',
