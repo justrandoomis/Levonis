@@ -1,3 +1,54 @@
 /* Page styles for the admin «price-reports» screen. Imported by ../admin.css, so they ship in the
    admin-only lazy sheet (never the public one). Only `adm-` classes, scoped under a
    page root class (e.g. `.adm-price-reports`), and only what the kit cannot express. */
+.adm-pr-waiting { font-weight: 700; color: var(--color-text-primary); margin-inline-end: 6px; }
+.adm-pr-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.adm-pr-filters > .adm-chips { flex-wrap: wrap; }
+.adm-pr-on { max-inline-size: 260px; }
+.adm-pr-on svg { inline-size: 14px; block-size: 14px; flex-shrink: 0; }
+.adm-pr-prod { display: inline-flex; align-items: center; gap: 10px; min-inline-size: 0; }
+.adm-pr-thumb { inline-size: 36px; block-size: 36px; flex-shrink: 0; border-radius: 6px; border: 1px solid var(--adm-line); background: var(--color-surface-raised); object-fit: cover; }
+.adm-pr-ico { inline-size: 14px; block-size: 14px; flex-shrink: 0; }
+.adm-pr-gap { display: inline-flex; flex-direction: column; align-items: flex-end; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--color-text-secondary); }
+.adm-pr-gap small { font-size: 11.5px; font-weight: 500; color: var(--color-text-muted); }
+.adm-pr-gap[data-tone='danger'] { color: var(--color-danger); }
+.adm-pr-gap[data-tone='success'] { color: var(--color-success); }
+.adm-dv-card .adm-pr-gap, .adm-kv .adm-pr-gap, .adm-pr-others .adm-pr-gap { flex-direction: row; gap: 6px; align-items: baseline; }
+.adm-pr-then { display: inline-flex; flex-direction: column; align-items: flex-end; }
+.adm-pr-then s { font-size: 11.5px; color: var(--color-text-muted); }
+.adm-dv-card .adm-pr-then { flex-direction: row; gap: 6px; align-items: baseline; }
+.adm-pr-seller { display: inline-flex; align-items: center; gap: 4px; min-inline-size: 0; max-inline-size: 100%; }
+.adm-pr-hero { display: flex; gap: 12px; align-items: flex-start; }
+.adm-pr-hero-img { inline-size: 56px; block-size: 56px; flex-shrink: 0; border-radius: 8px; border: 1px solid var(--adm-line); background: var(--color-surface-raised); object-fit: cover; }
+.adm-pr-tight { display: flex; flex-direction: column; gap: 6px; min-inline-size: 0; }
+.adm-pr-hero .lv-button { gap: 6px; text-decoration: none; }
+.adm-pr-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-block-end: 10px; }
+.adm-pr-stats .adm-stat-v { font-size: 15px; overflow-wrap: anywhere; }
+.adm-pr-callout { margin: 10px 0 0; padding: 8px 10px; border: 1px solid color-mix(in oklab, var(--color-info) 40%, transparent); border-inline-start-width: 3px; border-radius: 6px; background: color-mix(in oklab, var(--color-info) 8%, transparent); color: var(--color-text-primary); font-size: 12.5px; line-height: 1.6; }
+.adm-pr-warn { color: var(--color-warning); font-weight: 600; }
+.adm-pr-link { display: inline-flex; align-items: center; gap: 6px; color: var(--color-info); font-weight: 600; overflow-wrap: anywhere; min-block-size: 32px; }
+.adm-pr-link:hover { text-decoration: underline; }
+.adm-pr-pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.adm-pr-inline.lv-button { align-self: flex-start; padding-inline: 8px; }
+.adm-pr-textarea { min-block-size: 76px; resize: vertical; font-size: 13px; line-height: 1.6; padding-block: 8px; }
+.adm-pr-others { list-style: none; margin: 0; padding: 0; border: 1px solid var(--adm-line); border-radius: 8px; }
+.adm-pr-others li + li { border-block-start: 1px solid var(--adm-line); }
+.adm-pr-others button { display: flex; align-items: center; gap: 10px; inline-size: 100%; min-block-size: 44px; padding: 6px 10px; border: 0; background: none; color: var(--color-text-secondary); font: inherit; font-size: 13px; text-align: start; cursor: pointer; }
+.adm-pr-others button:hover { background: var(--adm-hover); }
+.adm-pr-sheet { display: flex; flex-direction: column; gap: 10px; padding: 8px 20px 20px; }
+.adm-pr-sheet h2 { margin: 0; font-size: 15px; font-weight: 700; color: var(--color-text-primary); }
+.adm-pr-sheet p { margin: 0; line-height: 1.6; }
+.adm-pr-sheet .adm-chips { flex-wrap: wrap; }
+.adm-pr-sheet-actions { display: flex; gap: 8px; padding-block-start: 4px; }
+.adm-pr-sheet-actions > .lv-button { flex: 1 1 0; }
+.adm-pr-err { margin: 0; color: var(--color-danger); font-size: 12.5px; }
+@media (max-width: 767px) {
+  .adm-pr-stats { gap: 6px; }
+  .adm-pr-stats .adm-stat { padding: 8px; }
+  .adm-pr-stats .adm-stat-v { font-size: 13px; }
+  /* One row that scrolls sideways, not three rows of chips above the list. */
+  .adm-pr-filters { flex-wrap: nowrap; gap: 8px; overflow-x: auto; scrollbar-width: none; margin-inline: -12px; padding-inline: 12px; }
+  .adm-pr-filters > * { flex-shrink: 0; }
+  .adm-pr-link { min-block-size: 44px; }
+  .adm-pr-filters > .adm-chips { flex-wrap: nowrap; }
+}

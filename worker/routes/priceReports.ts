@@ -133,6 +133,29 @@ function externalUrl(raw: unknown): string {
   return value;
 }
 
+/**
+ * «السعر الآن» — the lowest price the product's V2 results sell at; NULL while it needs pricing (the clean
+ * start: its stored ladder is an archive, never shown). `product` is the SQL naming the product id (a column
+ * or `?`). ONE expression for the list's «now» and the report's frozen «then», so the two can only differ
+ * when the price really moved.
+ */
+function priceNowSql(product: string): string {
+  return `(SELECT MIN(fr.final_price_iqd) FROM pricing_v2_sku_results fr
+          JOIN product_pricing_state fs ON fs.product_id = fr.product_id AND fs.mode = 'engine' AND fs.pricing_method IS NOT NULL
+         WHERE fr.product_id = ${product})`;
+}
+
+/**
+ * «فتح في لوحة الإدارة» — the report itself (src/components/adminPriceReports reads `report`). From
+ * `env.APP_ORIGIN` only and only over https (orderTelegramConfirm.ts's rule): a link built from a request's
+ * Host header is not one to paste into a staff group.
+ */
+export function reportAdminLink(env: { APP_ORIGIN?: string }, id: string): string {
+  const origin = String(env.APP_ORIGIN ?? '').trim().replace(/\/+$/, '');
+  if (!origin.startsWith('https://') || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) return '';
+  return `\n${origin}/admin?tab=price_reports&report=${encodeURIComponent(id)}`;
+}
+
 // ------------------------------------------------------------- the report
 
 /**
@@ -177,7 +200,19 @@ priceReportRoutes.post('/', async (c) => {
     throw notFound('Product not found');
   }
 
-  const ourPrice = Number(product.price_iqd) || 0;
+  /**
+   * «سعرنا وقت البلاغ» IS THE SAME FIGURE AS «سعرنا الآن» (admin redesign 2026-12-14).
+   *
+   * The list compares this frozen price with `priceNowSql` below. V2 publishing never writes
+   * `products.price_iqd` (worker/lib/pricingEngine/v2/write.ts), so for an engine-priced product that
+   * column is an archived ladder: freezing it made the gap wrong and printed «تغيّر سعرنا» on a report
+   * whose price never moved. The snapshot is therefore read from the very same expression; only a
+   * product the engine does not price (or a database before 0189) falls back to the row's own price.
+   */
+  const v2Now = (await pricingV2Installed(c.env.DB))
+    ? await c.env.DB.prepare(`SELECT ${priceNowSql('?')} AS now`).bind(productId).first<{ now: number | null }>()
+    : null;
+  const ourPrice = v2Now?.now != null ? Number(v2Now.now) : Number(product.price_iqd) || 0;
 
   /**
    * ONE OPEN REPORT PER PERSON PER PRODUCT.
@@ -233,7 +268,8 @@ priceReportRoutes.post('/', async (c) => {
       `\nProduct: ${productId}` +
       `\nSeen at: ${priceIqd.toLocaleString()} IQD` +
       `\nOurs: ${ourPrice.toLocaleString()} IQD` +
-      (url ? '\nA link was provided' : '')
+      (url ? '\nA link was provided' : '') +
+      reportAdminLink(c.env, id)
   );
 
   return c.json({
@@ -275,10 +311,16 @@ interface AdminReportRow {
   product_name: string | null;
   product_name_ar: string | null;
   product_slug: string | null;
+  product_status: string | null;
+  product_image: string | null;
+  product_stock: number | null;
   product_price_now: number | null;
   reporter_id: string;
   reporter_name: string | null;
   reporter_username: string | null;
+  reporter_reports: number | null;
+  reviewer_name: string | null;
+  reviewer_username: string | null;
 }
 
 /**
@@ -297,41 +339,107 @@ function gapOf(ourPrice: number, theirPrice: number): { iqd: number; percent: nu
   return { iqd, percent: ourPrice > 0 ? Math.round((iqd / ourPrice) * 1000) / 10 : null };
 }
 
+/** The list's orders (admin redesign 2026-12-14): newest, oldest, widest gap in per cent, in dinars. */
+const REPORT_SORTS = ['new', 'old', 'gap_pct', 'gap_iqd'] as const;
+const ORDER_BY: Record<(typeof REPORT_SORTS)[number], string> = {
+  new: 'r.created_at DESC, r.id DESC',
+  old: 'r.created_at ASC, r.id ASC',
+  // A zero frozen price has no per cent (gapOf): it sorts last, never first.
+  gap_pct: 'CASE WHEN r.our_price_iqd > 0 THEN (r.our_price_iqd - r.price_iqd) * 1.0 / r.our_price_iqd END DESC, r.created_at DESC',
+  gap_iqd: '(r.our_price_iqd - r.price_iqd) DESC, r.created_at DESC',
+};
+
+/** `LIKE` text with its own wildcards taken literally (ESCAPE '\'). */
+const likeText = (q: string) => `%${q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+
 /**
- * GET /api/admin/price-reports?state=&product=&limit=
+ * The product's units on hand, at the level its `inventory_mode` makes authoritative
+ * (worker/lib/importStock.ts TRACKED_STOCK_SQL's levels): NULL when any row a sale can reach is
+ * untracked — «غير متتبَّع», never a number that is only part of the truth. A count only, never a cost.
+ */
+const STOCK_SQL = `CASE p.inventory_mode
+  WHEN 'BASE' THEN p.stock
+  WHEN 'VARIANT_COMBINATION' THEN (SELECT CASE WHEN COUNT(*) = 0 OR SUM(stock IS NULL) > 0 THEN NULL ELSE SUM(stock) END
+      FROM product_variants WHERE product_id = p.id AND active = 1)
+  WHEN 'COLOR' THEN (SELECT CASE WHEN COUNT(*) = 0 OR SUM(stock IS NULL) > 0 THEN NULL ELSE SUM(stock) END
+      FROM product_colors WHERE product_id = p.id AND active = 1)
+  WHEN 'OPTION' THEN (SELECT MAX(t) FROM (SELECT CASE WHEN SUM(v.stock IS NULL) > 0 THEN NULL ELSE SUM(v.stock) END AS t
+      FROM product_option_groups g JOIN product_option_values v ON v.group_id = g.id AND v.active = 1
+      WHERE g.product_id = p.id AND g.active = 1 GROUP BY g.id))
+  ELSE p.stock END`;
+
+/**
+ * GET /api/admin/price-reports?state=&product=&limit=&q=&sort=&min_gap=&since=&id=
  *
  * The row carries everything the decision needs, so the owner never has to
  * open a product to act on a line: what it is, what WE charged when the report
  * was filed, what we charge now, what they charge, the gap both ways, who sold
- * it, the link, who said so and when.
+ * it, the link, who said so and when — and who decided, by name.
  *
  * `product_price_now` sits beside the frozen `our_price_iqd` deliberately. The
  * two being different is the most useful thing on the screen — it means the
  * price already moved since the report, and the gap on the row is history.
+ *
+ * The admin redesign (2026-12-14) adds, all optional and backward compatible:
+ *   `q`        the report id (the Telegram message carries it), product, seller or reporter;
+ *   `sort`     new · old · gap_pct · gap_iqd (on the server, so it holds past 200 rows);
+ *   `min_gap`  our price above theirs by at least this many per cent;
+ *   `since`    filed in the last N days;
+ *   `id`       one report (the deep link `?tab=price_reports&report=<id>`);
+ *   `counts`   per state under the same filters (the status tabs), and per row the product's
+ *              picture, status and units on hand, the reporter's report count and the reviewer's name.
+ * No cost and no margin, ever: every admin — assistants too — reaches this route
+ * (tests/routeClass/catalogue.ts 'op').
  */
 adminPriceReportRoutes.get('/', async (c) => {
   const state = c.req.query('state');
   const productId = str(c.req.query('product'), 'product', { max: 60, required: false });
   const limit = int(c.req.query('limit'), 'limit', { min: 1, max: 200, def: 100 });
+  const q = str(c.req.query('q'), 'q', { max: 80, required: false }).trim();
+  const sortKey = c.req.query('sort') ? oneOf(c.req.query('sort'), 'sort', REPORT_SORTS) : 'new';
+  const minGap = int(c.req.query('min_gap'), 'min_gap', { min: 0, max: 100, def: 0 });
+  const sinceDays = int(c.req.query('since'), 'since', { min: 0, max: 3650, def: 0 });
+  const reportId = str(c.req.query('id'), 'id', { max: 60, required: false });
 
+  // Everything but the state: the status tabs count under the same search and filters.
   const where: string[] = [];
   const binds: unknown[] = [];
-  if (state && state !== 'all') {
-    where.push('r.state = ?');
-    binds.push(oneOf(state, 'state', REPORT_STATES));
+  if (reportId) {
+    where.push('r.id = ?');
+    binds.push(reportId);
   }
   if (productId) {
     where.push('r.product_id = ?');
     binds.push(productId);
   }
+  if (q) {
+    where.push(
+      `(r.id LIKE ? ESCAPE '\\' OR r.product_id LIKE ? ESCAPE '\\' OR p.name LIKE ? ESCAPE '\\' OR p.name_ar LIKE ? ESCAPE '\\'
+        OR r.seller_name LIKE ? ESCAPE '\\' OR u.name LIKE ? ESCAPE '\\' OR u.username LIKE ? ESCAPE '\\')`
+    );
+    binds.push(...Array.from({ length: 7 }, () => likeText(q)));
+  }
+  if (minGap > 0) {
+    where.push('r.our_price_iqd > 0 AND (r.our_price_iqd - r.price_iqd) * 100.0 / r.our_price_iqd >= ?');
+    binds.push(minGap);
+  }
+  if (sinceDays > 0) {
+    where.push('r.created_at >= ?');
+    binds.push(new Date(Date.now() - sinceDays * 86_400_000).toISOString());
+  }
+  const rest = [...where];
+  const restBinds = [...binds];
+  if (state && state !== 'all') {
+    where.push('r.state = ?');
+    binds.push(oneOf(state, 'state', REPORT_STATES));
+  }
   const filter = where.length ? `WHERE ${where.join(' AND ')}` : '';
-  // «السعر الآن» is the lowest price the product's V2 results sell at — NULL while it needs pricing (the
-  // clean start: its stored ladder is an archive, never shown); NULL on a database before 0189.
-  const priceNowSql = (await pricingV2Installed(c.env.DB))
-    ? `(SELECT MIN(fr.final_price_iqd) FROM pricing_v2_sku_results fr
-          JOIN product_pricing_state fs ON fs.product_id = fr.product_id AND fs.mode = 'engine' AND fs.pricing_method IS NOT NULL
-         WHERE fr.product_id = r.product_id)`
-    : 'NULL';
+  const restFilter = rest.length ? `WHERE ${rest.join(' AND ')}` : '';
+  // «السعر الآن»: NULL on a database before 0189.
+  const nowSql = (await pricingV2Installed(c.env.DB)) ? priceNowSql('r.product_id') : 'NULL';
+  const joins = `FROM price_reports r
+       LEFT JOIN products p ON p.id = r.product_id
+       LEFT JOIN users u ON u.id = r.user_id`;
 
   /**
    * LEFT JOINs, not JOINs. Both foreign keys cascade, so a missing product or
@@ -340,25 +448,42 @@ adminPriceReportRoutes.get('/', async (c) => {
    * The row still carries its own frozen figures, which is the whole point of
    * freezing them.
    */
-  const { results } = await c.env.DB.prepare(
-    `SELECT r.id, r.product_id, r.price_iqd, r.our_price_iqd, r.seller_name, r.url, r.note,
-            r.state, r.admin_note, r.reviewed_by, r.reviewed_at, r.created_at,
-            p.name AS product_name, p.name_ar AS product_name_ar, p.slug AS product_slug,
-            ${priceNowSql} AS product_price_now,
-            r.user_id AS reporter_id, u.name AS reporter_name, u.username AS reporter_username
-       FROM price_reports r
-       LEFT JOIN products p ON p.id = r.product_id
-       LEFT JOIN users u ON u.id = r.user_id
-       ${filter}
-      ORDER BY r.created_at DESC
-      LIMIT ?`
-  )
-    .bind(...binds, limit)
-    .all<AdminReportRow>();
+  const [{ results }, counted] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT r.id, r.product_id, r.price_iqd, r.our_price_iqd, r.seller_name, r.url, r.note,
+              r.state, r.admin_note, r.reviewed_by, r.reviewed_at, r.created_at,
+              p.name AS product_name, p.name_ar AS product_name_ar, p.slug AS product_slug, p.status AS product_status,
+              (SELECT i.url FROM product_images i WHERE i.product_id = r.product_id AND i.quarantined = 0
+                ORDER BY i.is_primary DESC, i.sort_order, i.id LIMIT 1) AS product_image,
+              ${STOCK_SQL} AS product_stock,
+              ${nowSql} AS product_price_now,
+              r.user_id AS reporter_id, u.name AS reporter_name, u.username AS reporter_username,
+              (SELECT COUNT(*) FROM price_reports o WHERE o.user_id = r.user_id) AS reporter_reports,
+              rv.name AS reviewer_name, rv.username AS reviewer_username
+         ${joins}
+         LEFT JOIN users rv ON rv.id = NULLIF(r.reviewed_by, '')
+         ${filter}
+        ORDER BY ${ORDER_BY[sortKey]}
+        LIMIT ?`
+    )
+      .bind(...binds, limit)
+      .all<AdminReportRow>(),
+    c.env.DB.prepare(`SELECT r.state AS state, COUNT(*) AS n ${joins} ${restFilter} GROUP BY r.state`)
+      .bind(...restBinds)
+      .all<{ state: string; n: number }>(),
+  ]);
+
+  const counts: Record<ReportState | 'all', number> = { new: 0, reviewed: 0, actioned: 0, rejected: 0, all: 0 };
+  for (const r of counted.results ?? []) {
+    const n = Number(r.n) || 0;
+    if ((REPORT_STATES as readonly string[]).includes(r.state)) counts[r.state as ReportState] += n;
+    counts.all += n;
+  }
 
   return c.json({
     success: true,
     states: REPORT_STATES,
+    counts,
     reports: (results ?? []).map((r) => {
       const gap = gapOf(Number(r.our_price_iqd) || 0, Number(r.price_iqd) || 0);
       return {
@@ -369,6 +494,9 @@ adminPriceReportRoutes.get('/', async (c) => {
           name_ar: r.product_name_ar || r.product_name || '',
           name_en: r.product_name || r.product_name_ar || '',
           price_now_iqd: r.product_price_now === null ? null : Number(r.product_price_now),
+          status: r.product_status,
+          image: r.product_image || null,
+          stock: r.product_stock === null || r.product_stock === undefined ? null : Number(r.product_stock),
         },
         our_price_iqd: Number(r.our_price_iqd) || 0,
         their_price_iqd: Number(r.price_iqd) || 0,
@@ -381,16 +509,28 @@ adminPriceReportRoutes.get('/', async (c) => {
         state: r.state,
         admin_note: r.admin_note,
         reviewed_by: r.reviewed_by || null,
+        reviewed_by_name: r.reviewed_by ? r.reviewer_name || r.reviewer_username || null : null,
         reviewed_at: r.reviewed_at || null,
         reported_by: {
           id: r.reporter_id,
           name: r.reporter_name || '',
           username: r.reporter_username || '',
+          reports: Number(r.reporter_reports) || 0,
         },
         created_at: r.created_at,
       };
     }),
   });
+});
+
+/**
+ * GET /api/admin/price-reports/badge — the sidebar's count of reports nobody has looked at yet
+ * (any admin; the services badge's shape, worker/routes/myServices.ts). A count only.
+ */
+adminPriceReportRoutes.get('/badge', async (c) => {
+  const row = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM price_reports WHERE state = 'new'").first<{ n: number }>();
+  c.header('Cache-Control', 'private, no-store');
+  return c.json({ success: true, new: Number(row?.n) || 0 });
 });
 
 /**
@@ -406,13 +546,31 @@ adminPriceReportRoutes.patch('/:id', async (c) => {
   const admin = c.get('user')!;
   const id = str(c.req.param('id'), 'id', { min: 1, max: 60 });
   const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-  const state = oneOf(body.state, 'state', REPORT_STATES);
+  // No `state` = «حفظ الملاحظة» (admin redesign 2026-12-14): the note alone, the state and the
+  // review stamp untouched — saving a note is not a decision and must not re-sign one.
+  const noteOnly = body.state === undefined;
+  const state = noteOnly ? null : oneOf(body.state, 'state', REPORT_STATES);
   const adminNote = str(body.adminNote, 'adminNote', { max: MAX_NOTE, required: false });
 
-  const existing = await c.env.DB.prepare('SELECT id, state FROM price_reports WHERE id = ?')
+  const existing = await c.env.DB.prepare('SELECT id, state, reviewed_by, reviewed_at FROM price_reports WHERE id = ?')
     .bind(id)
-    .first<{ id: string; state: string }>();
+    .first<{ id: string; state: string; reviewed_by: string; reviewed_at: string }>();
   if (!existing) throw notFound('Price report not found');
+
+  if (state === null) {
+    await c.env.DB.prepare('UPDATE price_reports SET admin_note = ? WHERE id = ?').bind(adminNote, id).run();
+    await audit(c.env.DB, admin.id, 'price_report.update', id, { from: existing.state, to: existing.state, note_only: true });
+    return c.json({
+      success: true,
+      report: {
+        id,
+        state: existing.state,
+        admin_note: adminNote,
+        reviewed_by: existing.reviewed_by || null,
+        reviewed_at: existing.reviewed_at || null,
+      },
+    });
+  }
 
   /**
    * Moving BACK to 'new' clears the review stamp rather than leaving a name

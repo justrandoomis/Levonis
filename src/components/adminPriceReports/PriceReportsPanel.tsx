@@ -1,274 +1,599 @@
-import { useState, useEffect, useCallback } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link2, RefreshCw, X } from 'lucide-react';
 import { useLanguage } from '../../LanguageContext';
 import { api, ApiError } from '../../lib/api';
-import { RefreshCw, ExternalLink, Tag } from 'lucide-react';
+import { formatMoney, formatSignedMoney } from '../../lib/money';
+import { toast } from '../../lib/toastStore';
+import { Button } from '../ui/Button';
+import {
+  ConfirmAction,
+  DataView,
+  DetailPane,
+  FilterChips,
+  PageHeader,
+  SearchInput,
+  SortSelect,
+  SplitView,
+  StatusPill,
+  StatusTabs,
+  Toolbar,
+  say,
+  type DataColumn,
+} from '../adminKit';
+import {
+  REPORT_STATES,
+  ageText,
+  composeNote,
+  dateText,
+  gapTone,
+  groupByProduct,
+  isReportId,
+  listQuery,
+  parseNote,
+  priceMoved,
+  signedPercent,
+  stillCheaper,
+  type AdminPriceReport,
+  type ListQuery,
+  type ProductGroup,
+  type RejectReason,
+  type ReportState,
+  type StateCounts,
+  type StateFilter,
+} from './model';
+import { refreshPriceReportsBadge } from './reportsBadge';
+import { BulkSheet, ReportDetail, STATE_TONE, type BulkKind, type DetailContext } from './ReportDetail';
+import { W, fill, type WordKey } from './words';
 
 /**
- * «شكاوى الأسعار» — THE SCREEN THAT WAS MISSING ENTIRELY.
+ * «شكاوى الأسعار» — the admin's queue of «لكيتها أرخص» reports (tab `price_reports`), rebuilt in the
+ * admin kit (2026-12-14, docs/ADMIN_DESIGN.md). The detail and the reject / bulk sheet are in
+ * ./ReportDetail.tsx; the pure rules in ./model.ts; the words in ./words.ts.
  *
- * WHAT WAS BROKEN. `worker/routes/priceReports.ts` has shipped a complete
- * owner-side API for some time — `GET /api/admin/price-reports` with the gap
- * already computed both ways, `PATCH /api/admin/price-reports/:id` with an
- * audited decision and a review stamp taken from the session — and `src/`
- * referenced NEITHER of them. The only caller anywhere in the app was the
- * CUSTOMER's `POST` in src/components/product/CheaperElsewhereSheet.tsx. So
- * every «لكيتها أرخص» a customer filed went into `price_reports` and was never
- * read by anybody: an admin API with no door.
+ * WHAT THE SCREEN IS FOR. Answering "where are we being beaten, and by how much" on one screen: status
+ * tabs with counts, a search that finds the report id the Telegram message names, sort by the gap, a
+ * «حسب المنتج» view, and a detail that puts our price THEN (frozen at filing), NOW and THEIRS side by
+ * side with the way to act: the product page and the price editor.
  *
- * WHY THE ROW SHOWS TWO OF OUR PRICES. `our_price_iqd` is frozen at the moment
- * the customer filed; `product.price_now_iqd` is what the catalogue charges
- * today. The two differing is the single most useful fact on the screen — it
- * means the price already moved and the gap on the row is history, not a
- * standing problem — so both are printed and the difference is called out
- * rather than left for the reader to spot.
+ * THE TWO PRICES. `our_price_iqd` is frozen when the customer files; `product.price_now_iqd` is what the
+ * catalogue charges today. Since 2026-12-14 both come from ONE expression on the server
+ * (worker/routes/priceReports.ts `priceNowSql`), so «تغيّر سعرنا» shows only when the price really moved.
  *
- * THE LINK IS TEXT, NOT A FETCH. The server's own note says nothing follows
- * these URLs; this screen keeps that true. It renders an `<a>` the admin may
- * choose to open, with `rel="noreferrer"` so the competitor never learns which
- * admin of which shop clicked, and it never requests the URL itself.
+ * THE LINK IS TEXT, NOT A FETCH. The competitor's address is an `<a>` the admin may open, with
+ * `rel="noreferrer noopener"` (CompetitorLink below) so the competitor never learns which admin of which
+ * shop clicked. This screen never requests it, never previews it, never draws its favicon.
  *
- * LANGUAGE. `loc(ar, en)` with no third argument hands a Kurdish-reading admin
- * the ARABIC sentence, which is this repository's fallback. No Sorani is
- * invented here — these labels are the owner's to write by hand.
+ * WHAT IS NOT HERE. A cost or a margin: every admin, assistants too, reaches this route. A message to
+ * the customer: a report is a record, not a conversation (owner decision pending).
  */
 
-const STATES = ['new', 'reviewed', 'actioned', 'rejected'] as const;
-type ReportState = (typeof STATES)[number];
+type Sort = ListQuery['sort'];
 
-interface AdminPriceReport {
-  id: string;
-  product: {
-    id: string | null;
-    slug: string | null;
-    name_ar: string;
-    name_en: string;
-    price_now_iqd: number | null;
-  };
-  our_price_iqd: number;
-  their_price_iqd: number;
-  gap_iqd: number;
-  gap_percent: number | null;
-  seller_name: string;
-  url: string;
-  note: string;
-  state: ReportState;
-  admin_note: string;
-  reviewed_by: string | null;
-  reviewed_at: string | null;
-  reported_by: { id: string; name: string; username: string };
-  created_at: string;
+const GAP_STEPS = [5, 10, 20] as const;
+const DAY_STEPS = [7, 30, 90] as const;
+
+/** A sentence for a failed request — in the reader's language, never the server's raw text. */
+function errText(e: unknown, loc: DetailContext['loc'], fallback: WordKey = 'errSave'): string {
+  const status = e instanceof ApiError ? e.status : 0;
+  const k: WordKey = status === 404 ? 'errGone' : status === 403 ? 'errForbidden' : status === 429 ? 'errBusy' : fallback;
+  return say(loc, W[k]);
 }
 
-const iqd = (n: number) => `${n.toLocaleString('en-US')} د.ع`;
+/** The competitor's address: opened only by the admin's own press, never fetched by this app. */
+export function CompetitorLink({ url, label, className }: { url: string; label: React.ReactNode; className?: string }) {
+  return (
+    <a className={className} href={url} target="_blank" rel="noreferrer noopener" title={url}>
+      {label}
+    </a>
+  );
+}
 
 export default function PriceReportsPanel() {
-  const { lang } = useLanguage();
-  const loc = (ar: string, en: string, ckb?: string) => (lang === 'en' ? en : lang === 'ckb' ? ckb || ar : ar);
+  const { lang, loc } = useLanguage();
+  const w = useCallback((k: WordKey) => say(loc, W[k]), [loc]);
+  const money = (n: number | null | undefined) => formatMoney(n, lang);
+  const stateLabel = (s: StateFilter) => w(s);
+  // The house rule: the English name wherever the reader is not on Arabic; each falls back to the other.
+  const productName = (p: { name_ar: string; name_en: string }) => (lang === 'ar' ? p.name_ar || p.name_en : p.name_en || p.name_ar);
+  const reporterName = (r: AdminPriceReport) => r.reported_by.name || r.reported_by.username || r.reported_by.id;
 
+  // ------------------------------------------------------------ filters
+  const [state, setState] = useState<StateFilter>('new');
+  const [q, setQ] = useState('');
+  const [sort, setSort] = useState<Sort>('new');
+  const [minGap, setMinGap] = useState(0);
+  const [since, setSince] = useState(0);
+  const [product, setProduct] = useState<{ id: string; name: string } | null>(null);
+  const [extras, setExtras] = useState<string[]>([]);
+  const [grouped, setGrouped] = useState(false);
+
+  // ------------------------------------------------------------ data
   const [rows, setRows] = useState<AdminPriceReport[] | null>(null);
-  const [filter, setFilter] = useState<'all' | ReportState>('new');
-  const [error, setError] = useState('');
-  const [busyId, setBusyId] = useState('');
+  const [counts, setCounts] = useState<StateCounts | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const seq = useRef(0);
+
+  // ------------------------------------------------------------ detail + selection
+  const [openId, setOpenId] = useState<string | null>(null);
+  /** The open report as last seen — kept when a decision moves it out of the current tab, and for a
+   *  deep-linked report that is not in the list. */
+  const [pinned, setPinned] = useState<AdminPriceReport | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  /** Notes being typed, per report — they survive a refresh of the list. */
   const [notes, setNotes] = useState<Record<string, string>>({});
+  const [bulk, setBulk] = useState<{ kind: BulkKind; reports: AdminPriceReport[] } | null>(null);
+
+  const queryText = listQuery({ state, q, sort, minGap, since, product: product?.id ?? '' });
 
   const load = useCallback(async () => {
-    setError('');
+    const mine = ++seq.current;
+    setLoading(true);
     try {
-      const d = await api.get<{ reports: AdminPriceReport[] }>(
-        `/api/admin/price-reports?state=${filter}&limit=100`
-      );
+      const d = await api.get<{ reports: AdminPriceReport[]; counts?: StateCounts }>(`/api/admin/price-reports?${queryText}`);
+      if (mine !== seq.current) return;
       setRows(d.reports);
-      // The admin's own note comes back with the row, so an edit in progress
-      // is not silently replaced by a refresh of somebody else's decision.
-      setNotes((prev) => {
-        const next = { ...prev };
-        for (const r of d.reports) if (next[r.id] === undefined) next[r.id] = r.admin_note ?? '';
-        return next;
-      });
+      setCounts(d.counts ?? null);
+      setError(null);
     } catch (e) {
-      setRows([]);
-      setError(e instanceof ApiError ? e.message : loc('تعذّر التحميل', 'Could not load'));
+      if (mine !== seq.current) return;
+      // A refusal's raw sentence never reaches the screen: the kit's error state, in our words.
+      setError(e instanceof ApiError && e.status >= 400 && e.status < 500 && ![401, 403, 404].includes(e.status) ? new ApiError(e.status, w('errLoad')) : e);
+    } finally {
+      if (mine === seq.current) setLoading(false);
     }
-    // `loc` is recreated every render; the request depends only on the filter.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filter]);
+  }, [queryText, w]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  async function decide(report: AdminPriceReport, state: ReportState) {
-    setBusyId(report.id);
-    setError('');
+  // The selection belongs to the rows on screen.
+  useEffect(() => setSelected(new Set()), [queryText]);
+
+  // «?tab=price_reports&report=<id>» — the Telegram message's link opens the report, whatever its state.
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const id = url.searchParams.get('report');
+    if (!isReportId(id)) return;
+    url.searchParams.delete('report');
+    window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+    void (async () => {
+      try {
+        const d = await api.get<{ reports: AdminPriceReport[] }>(`/api/admin/price-reports?state=all&id=${encodeURIComponent(id)}`);
+        const found = d.reports[0];
+        if (!found) {
+          toast.error(fill(say(loc, W.errNotFoundLink), { id }));
+          return;
+        }
+        setState(found.state);
+        setPinned(found);
+        setOpenId(found.id);
+      } catch (e) {
+        toast.error(errText(e, loc, 'errLoad'));
+      }
+    })();
+    // Once, on arrival.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // An id typed into search is looked up across every state, and opened when it is the only match.
+  const onSearch = (v: string) => {
+    setQ(v);
+    if (/^prep_[\w-]+$/i.test(v.trim())) setState('all');
+  };
+  useEffect(() => {
+    const id = q.trim();
+    if (rows && rows.length === 1 && rows[0].id === id) {
+      setPinned(rows[0]);
+      setOpenId(id);
+    }
+  }, [rows, q]);
+
+  // ------------------------------------------------------------ what is shown
+  const shown = useMemo(() => {
+    let list = rows;
+    if (list && extras.includes('cheaper')) list = list.filter(stillCheaper);
+    if (list && extras.includes('link')) list = list.filter((r) => !!r.url);
+    return list;
+  }, [rows, extras]);
+  const groups = useMemo(() => (shown ? groupByProduct(shown) : null), [shown]);
+  const open = (openId && (rows?.find((r) => r.id === openId) ?? (pinned?.id === openId ? pinned : null))) || null;
+  const filtered = !!(q || minGap || since || product || extras.length);
+
+  const openReport = (r: AdminPriceReport) => {
+    setPinned(r);
+    setOpenId(r.id);
+  };
+
+  // ------------------------------------------------------------ the decision (the one write)
+  async function send(report: AdminPriceReport, next: ReportState | null, adminNote: string): Promise<AdminPriceReport> {
+    await api.patch(`/api/admin/price-reports/${report.id}`, next === null ? { adminNote } : { state: next, adminNote });
+    if (next === null) return { ...report, admin_note: adminNote };
+    const stamped = next !== 'new';
+    return {
+      ...report,
+      state: next,
+      admin_note: adminNote,
+      reviewed_at: stamped ? new Date().toISOString() : null,
+      reviewed_by: stamped ? report.reviewed_by : null,
+      reviewed_by_name: stamped ? say(loc, ['أنت', 'You', 'تۆ']) : null,
+    };
+  }
+
+  const afterWrite = (updated: AdminPriceReport[]) => {
+    setRows((list) => list && list.map((r) => updated.find((u) => u.id === r.id) ?? r));
+    setPinned((p) => (p ? (updated.find((u) => u.id === p.id) ?? p) : p));
+    setNotes((n) => {
+      const next = { ...n };
+      for (const u of updated) delete next[u.id];
+      return next;
+    });
+    void load();
+    void refreshPriceReportsBadge();
+  };
+
+  /** A state change from the detail, after its confirm step; a failure stays in the dialog, in our words. */
+  async function decide(report: AdminPriceReport, next: ReportState) {
+    const draft = notes[report.id] ?? parseNote(report.admin_note).text;
     try {
-      await api.patch(`/api/admin/price-reports/${report.id}`, {
-        state,
-        adminNote: (notes[report.id] ?? '').trim(),
-      });
-      await load();
+      const updated = await send(report, next, composeNote(null, draft));
+      afterWrite([updated]);
+      toast.success(fill(w('savedAs'), { state: stateLabel(next) }));
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : loc('تعذّر الحفظ', 'Could not save'));
-    } finally {
-      setBusyId('');
+      throw new Error(errText(e, loc));
     }
   }
 
-  const stateLabel = (s: 'all' | ReportState) =>
-    s === 'all'
-      ? loc('الكل', 'All')
-      : s === 'new'
-        ? loc('جديدة', 'New')
-        : s === 'reviewed'
-          ? loc('روجعت', 'Reviewed')
-          : s === 'actioned'
-            ? loc('عُولجت', 'Actioned')
-            : loc('مرفوضة', 'Rejected');
+  /** «حفظ الملاحظة» — the note alone; the state and its stamp stay as they are (PATCH without `state`). */
+  async function saveNote(report: AdminPriceReport) {
+    const { reason } = parseNote(report.admin_note);
+    try {
+      const updated = await send(report, null, composeNote(reason, notes[report.id] ?? ''));
+      afterWrite([updated]);
+      toast.success(w('noteSaved'));
+    } catch (e) {
+      toast.error(errText(e, loc));
+    }
+  }
+
+  /** Reject (one or several) or bulk «روجعت»: one PATCH per report, in turn; the failed ones stay selected. */
+  async function runBulk(kind: BulkKind, reports: AdminPriceReport[], reason: RejectReason | null, text: string, onProgress: (done: number) => void) {
+    const done: AdminPriceReport[] = [];
+    const failed: string[] = [];
+    for (const report of reports) {
+      try {
+        done.push(await send(report, kind, composeNote(kind === 'rejected' ? reason : null, text)));
+      } catch {
+        failed.push(report.id);
+      }
+      onProgress(done.length + failed.length);
+    }
+    if (done.length) {
+      afterWrite(done);
+      toast.success(reports.length === 1 ? fill(w('savedAs'), { state: stateLabel(kind) }) : fill(w('bulkDone'), { n: done.length }));
+    }
+    setSelected(new Set(failed));
+    return failed;
+  }
+
+  const showProduct = (p: { id: string | null; name_ar: string; name_en: string }) => {
+    if (!p.id) return;
+    setProduct({ id: p.id, name: productName(p) });
+    setGrouped(false);
+    setState('all');
+    setOpenId(null);
+  };
+
+  // ------------------------------------------------------------ columns
+  const thumb = (src: string | null | undefined) =>
+    src ? <img className="adm-pr-thumb" src={src} alt="" width={36} height={36} loading="lazy" decoding="async" /> : <span className="adm-pr-thumb" aria-hidden="true" />;
+
+  const compact = !!open && !grouped;
+  const columns: DataColumn<AdminPriceReport>[] = [
+    {
+      id: 'product',
+      header: w('product'),
+      card: 'title',
+      cell: (r) => (
+        <span className="adm-pr-prod">
+          {thumb(r.product.image)}
+          <span className="adm-clamp2">{productName(r.product) || w('productGone')}</span>
+        </span>
+      ),
+    },
+    {
+      id: 'gap',
+      header: w('gap'),
+      numeric: true,
+      width: '7.5rem',
+      cell: (r) => (
+        <span className="adm-pr-gap" data-tone={gapTone(r.gap_iqd)}>
+          <bdi dir="ltr">{signedPercent(r.gap_percent)}</bdi>
+          <small>
+            <bdi dir="ltr">{formatSignedMoney(r.gap_iqd, lang)}</bdi>
+          </small>
+        </span>
+      ),
+    },
+    { id: 'theirs', header: w('theirs'), numeric: true, width: '8.5rem', tableHidden: compact, cell: (r) => <bdi dir="ltr">{money(r.their_price_iqd)}</bdi> },
+    {
+      id: 'ours',
+      header: compact ? w('oursNow') : w('ours'),
+      numeric: true,
+      width: '9.5rem',
+      cell: (r) =>
+        priceMoved(r) ? (
+          <span className="adm-pr-then">
+            <s>
+              <bdi dir="ltr">{money(r.our_price_iqd)}</bdi>
+            </s>
+            <bdi dir="ltr">{money(r.product.price_now_iqd)}</bdi>
+          </span>
+        ) : (
+          <bdi dir="ltr">{money(r.product.price_now_iqd ?? r.our_price_iqd)}</bdi>
+        ),
+    },
+    {
+      id: 'seller',
+      header: w('seller'),
+      card: 'meta',
+      tableHidden: compact,
+      cell: (r) => (
+        <span className="adm-pr-seller">
+          <span className="adm-trunc">{r.seller_name || w('noSeller')}</span>
+          {!!r.url && <Link2 className="adm-pr-ico" role="img" aria-label={w('link')} />}
+        </span>
+      ),
+    },
+    { id: 'reporter', header: w('reporter'), card: 'hidden', tableHidden: compact, cell: (r) => <span className="adm-trunc">{reporterName(r)}</span> },
+    { id: 'age', header: w('age'), card: 'meta', width: '7rem', tableHidden: compact, cell: (r) => <time dateTime={r.created_at}>{ageText(r.created_at, loc)}</time> },
+    { id: 'state', header: w('status'), card: 'badge', width: '8rem', cell: (r) => <StatusPill tone={STATE_TONE[r.state]}>{stateLabel(r.state)}</StatusPill> },
+  ];
+
+  const groupColumns: DataColumn<ProductGroup>[] = [
+    {
+      id: 'product',
+      header: w('product'),
+      card: 'title',
+      cell: (g) => (
+        <span className="adm-pr-prod">
+          {thumb(g.image)}
+          <span className="adm-clamp2">{productName(g) || w('productGone')}</span>
+        </span>
+      ),
+    },
+    {
+      id: 'count',
+      header: w('reports'),
+      numeric: true,
+      width: '7rem',
+      cell: (g) => (
+        <span>
+          <bdi dir="ltr">{g.count}</bdi>
+          {g.open > 0 && (
+            <small className="adm-muted">
+              {' · '}
+              {w('openCount')} <bdi dir="ltr">{g.open}</bdi>
+            </small>
+          )}
+        </span>
+      ),
+    },
+    {
+      id: 'widest',
+      header: w('widest'),
+      numeric: true,
+      width: '7rem',
+      cell: (g) => (
+        <span className="adm-pr-gap" data-tone={gapTone(g.widest ?? 0)}>
+          <bdi dir="ltr">{signedPercent(g.widest)}</bdi>
+        </span>
+      ),
+    },
+    { id: 'lowest', header: w('lowestTheirs'), numeric: true, width: '9rem', cell: (g) => <bdi dir="ltr">{money(g.lowestTheirs)}</bdi> },
+    { id: 'now', header: w('oursNow'), numeric: true, width: '9rem', cell: (g) => (g.priceNow === null ? w('needsPricing') : <bdi dir="ltr">{money(g.priceNow)}</bdi>) },
+    { id: 'latest', header: w('latest'), card: 'meta', width: '7rem', cell: (g) => <time dateTime={g.newest}>{ageText(g.newest, loc)}</time> },
+  ];
+
+  // ------------------------------------------------------------ the detail's footer
+  const confirmBtn = (report: AdminPriceReport, next: ReportState, qk: WordKey, whyK: WordKey, labelK: WordKey, variant: 'ghost' | 'secondary' | 'primary') => (
+    <ConfirmAction
+      key={next}
+      title={w(qk)}
+      consequence={`${w(whyK)} ${w('customerNotTold')}`}
+      confirmLabel={w(labelK)}
+      onConfirm={() => decide(report, next)}
+      errorText={(e) => (e instanceof Error ? e.message : w('errSave'))}
+    >
+      {(ask) => (
+        <Button variant={variant} className={variant === 'primary' ? 'adm-primary' : undefined} onClick={ask} data-decide={next}>
+          {w(labelK)}
+        </Button>
+      )}
+    </ConfirmAction>
+  );
+
+  const decisionBar = (report: AdminPriceReport) => (
+    <>
+      {report.state !== 'new' && confirmBtn(report, 'new', 'reopenQ', 'reopenWhy', 'reopen', 'ghost')}
+      {report.state !== 'rejected' && (
+        <Button variant="secondary" onClick={() => setBulk({ kind: 'rejected', reports: [report] })} data-decide="rejected">
+          {w('reject')}
+        </Button>
+      )}
+      {report.state !== 'reviewed' && confirmBtn(report, 'reviewed', 'reviewedQ', 'reviewedWhy', 'markReviewed', 'secondary')}
+      {report.state !== 'actioned' && confirmBtn(report, 'actioned', 'actionedQ', 'actionedWhy', 'markActioned', 'primary')}
+    </>
+  );
+
+  const ctx: DetailContext = {
+    w,
+    loc,
+    lang,
+    money,
+    productName,
+    reporterName,
+    stateLabel,
+    draftOf: (r) => notes[r.id] ?? parseNote(r.admin_note).text,
+    setDraft: (id, v) => setNotes((n) => ({ ...n, [id]: v })),
+    saveNote,
+    openReport,
+    showProduct,
+    searchReporter: (r) => {
+      setProduct(null);
+      setState('all');
+      setOpenId(null);
+      setQ(r.reported_by.username || r.reported_by.name);
+    },
+    competitorLink: (url, label) => <CompetitorLink className="adm-pr-link" url={url} label={label} />,
+  };
+
+  // ------------------------------------------------------------ the screen
+  const statusOptions = [...REPORT_STATES, 'all' as const].map((s) => ({ id: s, label: stateLabel(s), count: counts ? counts[s] : undefined }));
+  const emptyText = { title: w('none'), description: filtered ? w('noneFiltered') : state === 'new' ? w('noneNew') : undefined };
+  const picked = () => (shown ?? []).filter((r) => selected.has(r.id));
+
+  const list = grouped ? (
+    <DataView
+      label={w('groups')}
+      rows={groups}
+      rowKey={(g) => g.productId}
+      loading={loading}
+      error={error}
+      onRetry={() => void load()}
+      columns={groupColumns}
+      rowLabel={(g) => productName(g)}
+      onRowClick={(g) => showProduct({ id: g.productId.startsWith('?') ? null : g.productId, name_ar: g.name_ar, name_en: g.name_en })}
+      empty={emptyText}
+    />
+  ) : (
+    <DataView
+      label={w('list')}
+      rows={shown}
+      rowKey={(r) => r.id}
+      loading={loading}
+      error={error}
+      onRetry={() => void load()}
+      columns={columns}
+      rowLabel={(r) => productName(r.product)}
+      onRowClick={openReport}
+      activeKey={openId}
+      selection={{
+        selected,
+        onChange: setSelected,
+        actions: (
+          <>
+            <Button size="sm" variant="secondary" onClick={() => setBulk({ kind: 'reviewed', reports: picked() })}>
+              {w('bulkReviewed')}
+            </Button>
+            <Button size="sm" variant="secondary" onClick={() => setBulk({ kind: 'rejected', reports: picked() })}>
+              {w('bulkReject')}
+            </Button>
+          </>
+        ),
+      }}
+      empty={emptyText}
+    />
+  );
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between gap-3">
-        <h2 className="text-text-primary font-black text-[15px] flex items-center gap-2">
-          <Tag className="w-4 h-4 text-warning" />
-          {loc('شكاوى الأسعار', 'Price reports')}
-        </h2>
-        <button
-          type="button"
-          onClick={() => void load()}
-          className="inline-flex items-center gap-1.5 text-text-secondary text-[12.5px] min-h-[36px] px-3 rounded-xl border border-border-subtle"
-        >
-          <RefreshCw className="w-3.5 h-3.5" />
-          {loc('تحديث', 'Refresh')}
-        </button>
-      </div>
+    <div className="adm-pr adm-stack" data-price-reports>
+      <PageHeader
+        title={w('title')}
+        subtitle={
+          <>
+            {counts && (
+              <b className="adm-pr-waiting">
+                <bdi dir="ltr">{counts.new}</bdi> {w('waiting')}
+              </b>
+            )}
+            {w('subtitle')}
+          </>
+        }
+        actions={
+          <Button variant="secondary" size="sm" icon={<RefreshCw aria-hidden="true" />} onClick={() => load()} loading={loading && rows !== null}>
+            {w('refresh')}
+          </Button>
+        }
+      />
 
-      <p className="text-text-muted text-[12px] leading-relaxed">
-        {loc(
-          'بلاغات الزبائن بأن سعرًا لدينا أعلى من مكان آخر. الرابط نص فقط — لا يفتحه النظام ولا يجلبه.',
-          'Customer reports that a price of ours is higher elsewhere. The link is text only — the system never fetches it.'
-        )}
-      </p>
+      <Toolbar label={w('filters')}>
+        <StatusTabs label={w('status')} value={state} onChange={(s) => setState(s as StateFilter)} options={statusOptions} />
+        <SearchInput value={q} onChange={onSearch} placeholder={w('search')} />
+        <SortSelect
+          label={w('sort')}
+          value={sort}
+          onChange={(s) => setSort(s as Sort)}
+          options={[
+            { id: 'new', label: w('sortNew') },
+            { id: 'old', label: w('sortOld') },
+            { id: 'gap_pct', label: w('sortGapPct') },
+            { id: 'gap_iqd', label: w('sortGapIqd') },
+          ]}
+        />
+      </Toolbar>
 
-      <div className="flex gap-1.5 overflow-x-auto hide-scrollbar pb-1">
-        {(['all', ...STATES] as const).map((s) => (
-          <button
-            key={s}
-            type="button"
-            onClick={() => setFilter(s)}
-            className={`shrink-0 px-3.5 min-h-[36px] rounded-full text-[12px] font-semibold border transition-colors ${
-              filter === s
-                ? 'border-transparent bg-[var(--clay-well-bg)] text-text-primary shadow-press'
-                : 'border-border-subtle bg-surface-raised text-text-secondary shadow-xs hover:text-text-primary'
-            }`}
-          >
-            {stateLabel(s)}
+      <div className="adm-pr-filters">
+        <FilterChips
+          label={w('gapSize')}
+          value={minGap ? String(minGap) : ''}
+          onChange={(v) => setMinGap(Number(v) || 0)}
+          options={GAP_STEPS.map((n) => ({ id: String(n), label: fill(w('gapAtLeast'), { n }) }))}
+        />
+        <FilterChips
+          label={w('date')}
+          value={since ? String(since) : ''}
+          onChange={(v) => setSince(Number(v) || 0)}
+          options={DAY_STEPS.map((n) => ({ id: String(n), label: n === 7 ? w('lastWeek') : fill(w('lastDays'), { n }) }))}
+        />
+        <FilterChips
+          label={w('more')}
+          multiple
+          value={extras}
+          onChange={(v) => setExtras(v as string[])}
+          options={[
+            { id: 'cheaper', label: w('stillCheaper') },
+            { id: 'link', label: w('hasLink') },
+          ]}
+        />
+        <FilterChips label={w('view')} value={grouped ? 'product' : ''} onChange={(v) => setGrouped(v === 'product')} options={[{ id: 'product', label: w('byProduct') }]} />
+        {product && (
+          <button type="button" className="adm-chip adm-pr-on" aria-label={`${fill(w('productFilter'), { name: product.name })} — ${w('clearProduct')}`} onClick={() => setProduct(null)}>
+            <span className="adm-trunc">{fill(w('productFilter'), { name: product.name })}</span>
+            <X aria-hidden="true" />
           </button>
-        ))}
+        )}
+        {filtered && (
+          <Button variant="ghost" size="sm" onClick={() => { setQ(''); setMinGap(0); setSince(0); setProduct(null); setExtras([]); }}>
+            {w('clearFilters')}
+          </Button>
+        )}
       </div>
 
-      {!!error && <p className="lv-alert lv-alert-danger text-[12.5px]">{error}</p>}
+      <SplitView
+        open={compact}
+        list={list}
+        detail={
+          <DetailPane
+            open={compact}
+            onClose={() => setOpenId(null)}
+            title={open ? productName(open.product) || w('report') : ''}
+            subtitle={
+              open ? (
+                <>
+                  <bdi dir="ltr">{open.id}</bdi> · <time dateTime={open.created_at}>{dateText(open.created_at, lang)}</time>
+                </>
+              ) : undefined
+            }
+            footer={open ? decisionBar(open) : undefined}
+          >
+            {open && <ReportDetail key={open.id} report={open} ctx={ctx} />}
+          </DetailPane>
+        }
+      />
 
-      {rows === null && <p className="text-text-muted text-[12.5px]">{loc('جارٍ التحميل…', 'Loading…')}</p>}
-      {rows !== null && rows.length === 0 && (
-        <p className="text-text-muted text-[12.5px]">{loc('لا توجد بلاغات', 'No reports')}</p>
-      )}
-
-      <div className="space-y-3">
-        {(rows ?? []).map((r) => {
-          const moved = r.product.price_now_iqd !== null && r.product.price_now_iqd !== r.our_price_iqd;
-          return (
-            <div key={r.id} className="lv-surface p-4">
-              <div className="flex items-start justify-between gap-3 mb-2">
-                <span className="text-text-primary font-semibold text-[13.5px]">
-                  {lang === 'en' ? r.product.name_en || r.product.name_ar : r.product.name_ar || r.product.name_en}
-                </span>
-                <span className="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-white/[0.06] text-text-secondary">
-                  {stateLabel(r.state)}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px] mb-3">
-                <div>
-                  <p className="text-text-muted text-[11px]">{loc('سعرنا وقت البلاغ', 'Our price when filed')}</p>
-                  <p className="text-text-primary" dir="ltr">{iqd(r.our_price_iqd)}</p>
-                </div>
-                <div>
-                  <p className="text-text-muted text-[11px]">{loc('سعرهم', 'Their price')}</p>
-                  <p className="text-text-primary" dir="ltr">{iqd(r.their_price_iqd)}</p>
-                </div>
-                <div>
-                  <p className="text-text-muted text-[11px]">{loc('الفارق', 'Gap')}</p>
-                  <p className="text-warning" dir="ltr">
-                    {iqd(r.gap_iqd)}
-                    {r.gap_percent !== null ? ` · ${r.gap_percent}%` : ''}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-text-muted text-[11px]">{loc('سعرنا الآن', 'Our price now')}</p>
-                  <p className={moved ? 'text-info' : 'text-text-primary'} dir="ltr">
-                    {r.product.price_now_iqd === null ? '—' : iqd(r.product.price_now_iqd)}
-                  </p>
-                </div>
-              </div>
-
-              {/* THE ROW'S MOST USEFUL FACT, said out loud rather than left to
-                  the reader to notice by comparing two numbers. */}
-              {moved && (
-                <p className="text-info text-[11.5px] mb-2">
-                  {loc(
-                    'تغيّر سعرنا بعد هذا البلاغ — الفارق أعلاه تاريخ، لا وضعًا قائمًا.',
-                    'Our price moved after this report — the gap above is history, not a standing problem.'
-                  )}
-                </p>
-              )}
-
-              <div className="text-[11.5px] text-text-muted space-y-1 mb-3">
-                <p>
-                  {loc('البائع', 'Seller')}: <span className="text-text-secondary">{r.seller_name || '—'}</span>
-                </p>
-                {!!r.url && (
-                  <a
-                    href={r.url}
-                    target="_blank"
-                    rel="noreferrer noopener"
-                    className="inline-flex items-center gap-1 text-info break-all"
-                    dir="ltr"
-                  >
-                    <ExternalLink className="w-3 h-3 shrink-0" />
-                    {r.url}
-                  </a>
-                )}
-                {!!r.note && <p className="text-text-secondary whitespace-pre-wrap">{r.note}</p>}
-                <p>
-                  {loc('من', 'From')}: {r.reported_by.name || r.reported_by.username || r.reported_by.id}
-                </p>
-              </div>
-
-              <textarea
-                className="lv-input py-2 text-[12.5px] mb-2"
-                value={notes[r.id] ?? ''}
-                onChange={(e) => setNotes((n) => ({ ...n, [r.id]: e.target.value }))}
-                rows={2}
-                maxLength={500}
-                placeholder={loc('ملاحظة القرار (تُحفظ مع الحالة)', 'Decision note (saved with the state)')}
-              />
-
-              <div className="flex flex-wrap gap-2">
-                {STATES.map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    disabled={busyId === r.id || r.state === s}
-                    onClick={() => void decide(r, s)}
-                    className="lv-button lv-button-secondary lv-button-sm"
-                  >
-                    {stateLabel(s)}
-                  </button>
-                ))}
-              </div>
-            </div>
-          );
-        })}
-      </div>
+      <BulkSheet request={bulk} onClose={() => setBulk(null)} run={runBulk} w={w} />
     </div>
   );
 }

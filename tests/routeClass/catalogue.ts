@@ -87,6 +87,8 @@ export default {
       writes: 'customer price reports and their decision (status, note); the gap is computed from public prices',
       routes: {
         'GET /': 'op',
+        // The sidebar's count of new reports (admin redesign 2026-12-14): a count only.
+        'GET /badge': 'op',
         'PATCH /:id': 'op',
       },
     },
