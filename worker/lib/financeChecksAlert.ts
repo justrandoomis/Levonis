@@ -59,6 +59,18 @@ export const CHECK_WORDS: Record<FinanceCheckKey, string> = {
   courier_transfers_unchecked: 'تحويلات من شركة التوصيل لم تُطابَق منذ أكثر من أسبوع',
   promotion_linked_to_order: 'مصاريف ترويج شهري مربوطة بطلب تُحسب مرتين',
   manual_system_category_expenses: 'مصاريف مُدخلة يدويًا في فئة يكتبها النظام وحده',
+  staff_ledger_vs_journal: 'موظفون لا يطابق حسابهم في القيود (2100 − 1400) كشف أجورهم',
+  investor_profit_vs_journal: 'اتفاقات لا يطابق ربح مستثمريها في القيود (2450) ما يستحقونه',
+  investor_capital_vs_journal: 'رأس مال المستثمرين في القيود (3100) لا يطابق ما يستحقونه',
+  withdrawal_payments_mismatch: 'طلبات سحب لا تتطابق مخصصاتها ودفعاتها',
+  pickup_cash_unrecorded: 'نقد استلام من المخزن لم يُسجَّل منذ أكثر من 3 أيام',
+  personal_cash_unrecorded: 'نقد توصيل شخصي لم يُسجَّل منذ أكثر من 7 أيام',
+  vip_cash_unrecorded: 'نقد توصيل VIP لم يُسجَّل منذ أكثر من 7 أيام',
+  gini_bank_unrecorded: 'تحويلات Gini لم تُسجَّل في البنك منذ أكثر من 14 يومًا',
+  settlement_2990_unexplained: 'قيود على حساب التسويات 2990 بلا سبب معروف',
+  costs_on_ended_orders: 'تكاليف باقية على طلبات أُلغيت بعد التسليم',
+  nightly_recompute_mismatch: 'طلبات لا يطابق رقمها المعروض إعادة الحساب الليلية',
+  unrecorded_cash_opening: 'نقد وتحويلات Gini قديمة لم تُسجَّل (للمراجعة)',
 };
 
 const baghdadHour = (now: Date) => new Date(now.getTime() + 3 * 3600_000).getUTCHours();
@@ -68,7 +80,8 @@ const link = (env: Env) => {
 };
 
 export function foundMessage(report: FinanceChecksReport, env: Env): string {
-  const found = report.checks.filter((c) => c.count > 0);
+  // A review-only check (the opening position of unrecorded cash, DECISIONS row 401) is the page's, not the daily word's.
+  const found = report.checks.filter((c) => c.count > 0 && !c.review);
   const lines = found.map((c) => `${c.severity === 'error' ? '⛔' : '•'} ${CHECK_WORDS[c.key]}: ${c.count.toLocaleString('en-US')}`);
   const faults = found.some((c) => c.severity === 'error');
   return [
@@ -100,7 +113,8 @@ export async function dailyFinanceChecks(env: Env, now = new Date()): Promise<Fi
   if (stored?.day === today || baghdadHour(now) < ALERT_FROM_HOUR) return { ran: false, sent: null, signature: stored?.signature ?? '' };
 
   const report = await runFinanceChecks(env.DB, now);
-  const found = report.checks.filter((c) => c.count > 0);
+  // A review-only check (the opening position of unrecorded cash, DECISIONS row 401) is the page's, not the daily word's.
+  const found = report.checks.filter((c) => c.count > 0 && !c.review);
   const signature = found.map((c) => `${c.key}:${c.count}`).join(',');
   const errors = found.some((c) => c.severity === 'error');
   const out: FinanceChecksAlarmReport = { ran: true, sent: null, signature };

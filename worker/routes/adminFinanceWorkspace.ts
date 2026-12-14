@@ -23,7 +23,8 @@ import { reportAdjustments, type ReportAdjustments } from '../lib/financeReportO
 import { loadUsdRateSteps, usdRateAt, type UsdRateSteps } from '../lib/fx/historyRate';
 import { ADDITIVE_IQD_FIELDS, baghdadDayStart, batchCogsCents, centsOf, chartCents, expenseCompositionCents, iqdToCents, instantOf, rederive, sumCents, type Cents } from '../lib/financeUsdDisplay';
 import { loadLotUsdRates } from '../lib/batchSnapshot';
-import { runFinanceChecks } from '../lib/financeChecks';
+import { runFinanceChecks, settlement2990Statement } from '../lib/financeChecks';
+import { readRecomputeSummary } from '../lib/financeRecompute';
 import { xlsxResponse, xlsxWorkbook } from '../lib/xlsx';
 import { ordersReportHtml, ordersReportWorkbook, productsOf, type ReportLang } from '../lib/financeOrdersReport';
 import { staffPaymentStatement, staffStatementHtml, staffStatementSheet, withdrawalSheets, withdrawalStatement, withdrawalStatementHtml } from '../lib/financeStatements';
@@ -965,7 +966,13 @@ function dayBuckets(daily:Row[],by:'week'|'month'):Row[]{
  * be, with its count, its money where it is money, and its first ids. Read on demand by the accounting page; the daily
  * alert runs the same set.
  */
-adminFinanceWorkspaceRoutes.get('/accounting-checks',async(c)=>c.json({success:true,...await runFinanceChecks(c.env.DB)}));
+adminFinanceWorkspaceRoutes.get('/accounting-checks',async(c)=>{
+  // Beside the checks (money-fix F4, DECISIONS row 401): the statement that explains 2990 by reason class, and the
+  // nightly recompute's last run with its differences. Both read-only; null on a database without their tables.
+  // One after the other: the checks are one batch and the recompute's summary another, and a batch is not interleaved.
+  const report=await runFinanceChecks(c.env.DB),settlement_2990=await settlement2990Statement(c.env.DB),recompute=await readRecomputeSummary(c.env.DB);
+  return c.json({success:true,...report,settlement_2990,recompute});
+});
 /**
  * THE FINANCE ACTIVITY LOG (the owner's brief, 2026-11-12, part 4: «audit logs … traceable»): the rows every finance write
  * leaves in audit_log (DECISIONS row 326) — expenses, wages and their payments, withdrawals, collections, the journal,

@@ -8,6 +8,9 @@
  * - Mounted in the small browser over a fixed answer: the faults first, each row's chip, name, sentence, first ids — an
  *   order's id a button that opens its sheet, any other id plain — «and n more», the count and its money; nothing found is
  *   one line; a check that could not run says so and «افحص الآن» reads again; the time is Baghdad's.
+ * - Under the checks (money-fix F4, DECISIONS row 401): the last finished night of the recompute — its orders, its
+ *   differences (shown beside recomputed, a known one with the stage that fixes it, an order a button), the orders it could
+ *   not check — and the statement of 2990 by reason class with its total.
  *
  * Every figure is invented. Run: node --import tsx --test tests/accountingChecksPage.test.ts
  */
@@ -124,5 +127,49 @@ test('nothing found is one line; a check that could not run says so, and «اف�
   await page.settle();
   assert.equal(sent.length, 2, 'read again');
   assert.equal(rowsOf(page.container).length, 3);
+  await page.unmount();
+});
+
+test('the nightly recompute and the statement of 2990 under the checks, in three languages', async () => {
+  const night: FinanceChecksAnswer = {
+    ...ANSWER,
+    recompute: {
+      latest: { id: 'rcp:2026-11-13', started_at: '2026-11-13T00:00:00.000Z', finished_at: null, cursor: 'ORD-1', orders_checked: 4, differences: 0, orders_unchecked: 0 },
+      finished: { id: 'rcp:2026-11-12', started_at: '2026-11-12T00:00:00.000Z', finished_at: '2026-11-12T02:00:00.000Z', cursor: 'ORD-9', orders_checked: 150, differences: 2, orders_unchecked: 1 },
+      diffs: [
+        { order_id: 'ORD-0C00000001', figure: 'wage:cost-1', shown_iqd: 3700, recomputed_iqd: 2500, known_stage: null },
+        { order_id: 'ORD-0C00000002', figure: 'owner_net', shown_iqd: 9000, recomputed_iqd: 8000, known_stage: 'F10' },
+      ],
+      known: [{ stage: 'F10', count: 1 }],
+    },
+    settlement_2990: { balance_iqd: 5000, classes: [
+      { class: 'price', amount_iqd: 3000, orders: 2, entries: 2, since: '2026-10-01' },
+      { class: 'unexplained', amount_iqd: 2000, orders: 0, entries: 1, since: '2026-10-05' },
+    ] },
+  };
+  for (const [lang, i] of [['ar', 0], ['en', 1], ['ckb', 2]] as const) {
+    serve([night]);
+    const opened: string[] = [];
+    const page = await mount(lang, opened);
+    const panel = page.container.querySelector('[data-finance-nightly]') as unknown as FakeElement;
+    assert.ok(panel, `${lang}: the night's panel`);
+    const text = words(panel);
+    for (const part of [AS.nightTitle[i], AS.figWage[i], AS.figOwner[i], AS.nightKnown[i].replace('{stage}', 'F10'), AS.nightUnchecked[i].replace('{n}', '1'), AS.nightRunning[i].replace('{n}', '4')])
+      assert.ok(text.includes(part), `${lang}: «${part}» in «${text}»`);
+    assert.ok(text.includes(AS.nightDone[i].replace('{day}', '2026-11-12').replace('{n}', '150').replace('{d}', '2')), `${lang}: the night's line`);
+    const rows = panel.querySelectorAll('tr[data-finance-nightly-diff]') as unknown as FakeElement[];
+    assert.deepEqual(rows.map((r) => [r.getAttribute('data-finance-nightly-diff'), r.getAttribute('data-finance-nightly-known')]), [['wage:cost-1', null], ['owner_net', 'F10']]);
+    click(named(rows[0], 'button', 'ORD-0C00000001'));
+    assert.deepEqual(opened, ['ORD-0C00000001'], 'an order opens its sheet');
+    const s2990 = page.container.querySelector('[data-finance-2990]') as unknown as FakeElement;
+    const st = words(s2990);
+    for (const part of [AS.s2990Title[i], AS.cls_price[i], AS.cls_unexplained[i], AS.total[i]]) assert.ok(st.includes(part), `${lang}: «${part}» in «${st}»`);
+    await page.unmount();
+  }
+  // Without the night's tables (an older database) neither panel is drawn.
+  serve([{ ...ANSWER, recompute: null, settlement_2990: null }]);
+  const page = await mount('ar');
+  assert.equal(page.container.querySelector('[data-finance-nightly]'), null);
+  assert.equal(page.container.querySelector('[data-finance-2990]'), null);
   await page.unmount();
 });

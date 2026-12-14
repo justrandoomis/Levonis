@@ -46,7 +46,9 @@ async function sale(raw: Raw, orderId: string, day: string, amount: number) {
 }
 /** The run's moment: the courier checks measure two weeks and a week from it, whatever today is. */
 const NOW = new Date('2026-11-12T09:00:00.000Z');
-const byKey = async (raw: Raw) => new Map((await runFinanceChecks(asD1(raw), NOW)).checks.map((c) => [c.key, c]));
+/** The age checks of unrecorded cash start on UNRECORDED_CASH_SINCE (the day they shipped); this file's world is older. */
+const SINCE = { unrecordedSince: '2026-10-01' };
+const byKey = async (raw: Raw) => new Map((await runFinanceChecks(asD1(raw), NOW, SINCE)).checks.map((c) => [c.key, c]));
 
 test('a clean database finds nothing, and is ok', async () => {
   const report = await runFinanceChecks(asD1(base()));
@@ -118,11 +120,58 @@ async function seeded(): Promise<Raw> {
     INSERT INTO finance_expense_links(expense_id,order_id) VALUES ('exp-p','ORD-0A0000000A');`);
   // manual_system_category_expenses: a claim cost typed by hand, held by no claim.
   legacyManualExpense(raw, "INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,created_by) VALUES ('exp-m','exp_care_claims',3500,'2026-11-03','boss')");
+  // ── money-fix F4 (DECISIONS row 401) ──
+  // investor_capital_vs_journal: the unbalanced hand entry above credits 3100 with 8,000 no investor is owed.
+  // staff_ledger_vs_journal: a staff payment posted by hand on 2100 (G99) — no person's ledger explains it.
+  await db.batch(journalPlan(db, { key: 'manual:staff-pay', day: '2026-11-04', title: 'دفعة يدوية', source: 'manual', sourceId: 'staff-pay', actor: 'boss' },
+    [{ account: '2100', debit: 5500 }, { account: '1000', credit: 5500 }]).statements);
+  // investor_profit_vs_journal: investor profit credited by hand on 2450.
+  await db.batch(journalPlan(db, { key: 'manual:inv-profit', day: '2026-11-04', title: 'ربح يدوي', source: 'manual', sourceId: 'inv-profit', actor: 'boss' },
+    [{ account: '3200', debit: 2500 }, { account: '2450', credit: 2500 }]).statements);
+  // settlement_2990_unexplained: a hand entry on 2990 that no order correction carries.
+  await db.batch(journalPlan(db, { key: 'manual:2990', day: '2026-11-04', title: 'تسوية يدوية', source: 'manual', sourceId: '2990', actor: 'boss' },
+    [{ account: '2990', debit: 4500 }, { account: '1000', credit: 4500 }]).statements);
+  // withdrawal_payments_mismatch: a 10,000 withdrawal whose allocations add up to 9,000.
+  raw.exec(`INSERT INTO finance_withdrawals(id,user_id,amount_iqd,paid_iqd,state,created_at,updated_at) VALUES ('wd-1','u1',10000,0,'requested','2026-11-05T08:00:00.000Z','2026-11-05T08:00:00.000Z');
+    INSERT INTO finance_withdrawal_allocations(withdrawal_id,source_kind,source_id,amount_iqd,paid_iqd) VALUES ('wd-1','staff','cost-1',9000,0);`);
+  // The door-cash ages (G47): pickup over 3 days, personal and VIP over 7, each with its sale in the journal; and one of
+  // each still inside its days, which is not news.
+  for (const [id, method, delivered, due] of [
+    ['ORD-0D00000001', 'pickup', '2026-11-08T09:00:00.000Z', 15500], ['ORD-0D00000002', 'pickup', '2026-11-10T09:00:00.000Z', 1],
+    ['ORD-0D00000003', 'personal', '2026-11-03T09:00:00.000Z', 16500], ['ORD-0D00000004', 'personal', '2026-11-07T09:00:00.000Z', 1],
+    ['ORD-0D00000005', 'vip', '2026-11-02T09:00:00.000Z', 17500], ['ORD-0D00000006', 'vip', '2026-11-06T09:00:00.000Z', 1],
+  ] as const) {
+    order(raw, id, { status: 'delivered', delivered, total: due });
+    raw.prepare('UPDATE orders SET delivery_method_id=? WHERE id=?').run(method, id);
+    await sale(raw, id, delivered.slice(0, 10), due);
+  }
+  // gini_bank_unrecorded: Gini paid 40,000 for an order delivered before the books (so no sale is news) and no bank
+  // collection recorded it; nothing was due at the door.
+  order(raw, 'ORD-0D00000007', { status: 'delivered', delivered: '2026-10-20T09:00:00.000Z', total: 40000, due: 0 });
+  raw.exec("UPDATE orders SET gini_paid_iqd=40000, gini_state='received', gini_received_at='2026-10-21T09:00:00.000Z' WHERE id='ORD-0D00000007'");
+  // unrecorded_cash_opening (review only): a pickup delivered before the age checks start, its cash never recorded.
+  order(raw, 'ORD-0D00000008', { status: 'delivered', delivered: '2026-09-20T09:00:00.000Z', total: 6000 });
+  raw.prepare("UPDATE orders SET delivery_method_id='pickup' WHERE id='ORD-0D00000008'").run();
+  // costs_on_ended_orders: a material cost left on the order cancelled after delivery whose sale was reversed.
+  raw.exec(`INSERT INTO finance_order_costs(id,order_id,rule_id,rule_version,rule_name,group_key,staff_id,category_id,milestone,qty,amount_iqd,cost_day,state,snapshot)
+    VALUES ('cost-3','ORD-0A00000007','rule-2',1,'مواد','materials',NULL,'cat-x','delivered',1,2500,'2026-11-03','due','{}')`);
+  // nightly_recompute_mismatch: the last finished night found one order's stored wage off by 1,250; a known difference
+  // (fixed in F10) and an older night's are not news.
+  raw.exec(`INSERT INTO finance_recompute_runs(id,started_at,finished_at,cursor,orders_checked,differences) VALUES
+      ('rcp:2026-11-10','2026-11-10T00:00:00.000Z','2026-11-10T02:00:00.000Z','ORD-0A0000000A',9,1),
+      ('rcp:2026-11-11','2026-11-11T00:00:00.000Z','2026-11-11T02:00:00.000Z','ORD-0D00000007',12,2);
+    INSERT INTO finance_recompute_diffs(run_id,order_id,figure,shown_iqd,recomputed_iqd,known_stage) VALUES
+      ('rcp:2026-11-10','ORD-0A00000004','wage:cost-x',100,200,NULL),
+      ('rcp:2026-11-11','ORD-0A0000000A','wage:cost-1',1500,250,NULL),
+      ('rcp:2026-11-11','ORD-0A00000003','owner_net',9000,8000,'F10'),
+      ('rcp:2026-11-11','ORD-0A00000002','unchecked:wage',NULL,NULL,NULL);`);
   return raw;
 }
 
 test('each check finds exactly the one thing seeded for it — its count, its money, its id', async () => {
-  const found = await byKey(await seeded());
+  const raw = await seeded();
+  const found = await byKey(raw);
+  const hand2990 = (raw.prepare("SELECT id FROM accounting_entries WHERE event_key='manual:2990'").get() as { id: string }).id;
   const want: Record<FinanceCheckKey, [number, number | null, string[]]> = {
     journal_unbalanced: [1, 1000, ['je-bad']],
     posting_errors: [1, null, ['ORD-0A00000003']],
@@ -139,6 +188,18 @@ test('each check finds exactly the one thing seeded for it — its count, its mo
     courier_transfers_unchecked: [1, 4000, ['rem-1']],
     promotion_linked_to_order: [1, 6000, ['exp-p']],
     manual_system_category_expenses: [1, 3500, ['exp-m']],
+    staff_ledger_vs_journal: [1, 5500, ['unattributed']],
+    investor_profit_vs_journal: [1, 2500, ['unattributed']],
+    investor_capital_vs_journal: [1, 8000, ['capital']],
+    withdrawal_payments_mismatch: [1, 1000, ['wd-1']],
+    pickup_cash_unrecorded: [1, 15500, ['ORD-0D00000001']],
+    personal_cash_unrecorded: [1, 16500, ['ORD-0D00000003']],
+    vip_cash_unrecorded: [1, 17500, ['ORD-0D00000005']],
+    gini_bank_unrecorded: [1, 40000, ['ORD-0D00000007']],
+    settlement_2990_unexplained: [1, 4500, [hand2990]],
+    costs_on_ended_orders: [1, 2500, ['ORD-0A00000007']],
+    nightly_recompute_mismatch: [1, 1250, ['ORD-0A0000000A']],
+    unrecorded_cash_opening: [1, 6000, ['ORD-0D00000008']],
   };
   for (const [key, [count, amount, sample]] of Object.entries(want) as Array<[FinanceCheckKey, [number, number | null, string[]]]>) {
     const c = found.get(key)!;
@@ -194,11 +255,27 @@ test('the daily word: not before nine, once a day; a fault every day, a warning 
   assert.deepEqual(state(raw), { day: '2026-11-15', signature: '', errors: false });
 });
 
+test('the daily word leaves out a review-only check: an opening of unrecorded cash that cannot change is not re-sent', async () => {
+  const raw = base();
+  // Delivered before the age checks start (UNRECORDED_CASH_SINCE), its pickup cash never recorded: on the page, not in the word.
+  order(raw, 'ORD-0C00000009', { status: 'delivered', delivered: '2026-12-01T09:00:00.000Z', total: 8000 });
+  raw.prepare("UPDATE orders SET delivery_method_id='pickup' WHERE id='ORD-0C00000009'").run();
+  const e = env(raw);
+  const page = (await runFinanceChecks(asD1(raw), at('2026-12-20', 9))).checks.find((c) => c.key === 'unrecorded_cash_opening')!;
+  assert.deepEqual([page.count, page.review], [1, true]);
+  for (const day of ['2026-12-20', '2026-12-21']) assert.deepEqual(await dailyFinanceChecks(e, at(day, 9)), { ran: true, sent: null, signature: '' }, day);
+});
+
 test('the message names what and how many, never an amount; and links the owner’s page', async () => {
   const raw = await seeded();
-  const report = await runFinanceChecks(asD1(raw), NOW);
+  const report = await runFinanceChecks(asD1(raw), NOW, SINCE);
   const text = foundMessage(report, env(raw));
-  for (const c of report.checks) assert.ok(text.includes(`${CHECK_WORDS[c.key]}: ${c.count}`), c.key);
+  for (const c of report.checks) {
+    // A review-only check (the opening position of unrecorded cash) is the page's: the group's word leaves it out.
+    if (c.review) assert.ok(!text.includes(CHECK_WORDS[c.key]), `${c.key} is review only`);
+    else assert.ok(text.includes(`${CHECK_WORDS[c.key]}: ${c.count}`), c.key);
+  }
+  assert.ok(report.checks.some((c) => c.review && c.count > 0), 'the review check found its order');
   for (const amount of [41000, 27000, 22000, 18000, 12000, 9000, 7000, 6000, 4000, 3500, 1500, 1000, 500]) {
     assert.ok(!text.includes(String(amount)) && !text.includes(amount.toLocaleString('en-US')), `no amount (${amount}) in the group`);
   }

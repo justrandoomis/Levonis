@@ -432,9 +432,25 @@ export type FinanceCheckKey =
   | 'journal_unbalanced' | 'posting_errors' | 'collections_over_due' | 'undated_delivered' | 'staff_payment_overallocated'
   | 'delivered_without_sale' | 'cancelled_after_delivery_in_journal' | 'walk_backs' | 'cash_on_cancelled'
   | 'pending_cost_months' | 'expenses_counting_nowhere' | 'courier_money_overdue' | 'courier_transfers_unchecked'
-  | 'promotion_linked_to_order' | 'manual_system_category_expenses';
-export interface FinanceCheck { key: FinanceCheckKey; severity: 'error' | 'warning'; count: number; amount_iqd: number | null; sample: string[] }
-export interface FinanceChecksAnswer { checked_at: string; ok: boolean; checks: FinanceCheck[] }
+  | 'promotion_linked_to_order' | 'manual_system_category_expenses'
+  | 'staff_ledger_vs_journal' | 'investor_profit_vs_journal' | 'investor_capital_vs_journal' | 'withdrawal_payments_mismatch'
+  | 'pickup_cash_unrecorded' | 'personal_cash_unrecorded' | 'vip_cash_unrecorded' | 'gini_bank_unrecorded'
+  | 'settlement_2990_unexplained' | 'costs_on_ended_orders' | 'nightly_recompute_mismatch' | 'unrecorded_cash_opening';
+/** `review`: shown here, left out of the daily word (the opening position of unrecorded cash, DECISIONS row 401). */
+export interface FinanceCheck { key: FinanceCheckKey; severity: 'error' | 'warning'; count: number; amount_iqd: number | null; sample: string[]; review?: boolean }
+/** The order settlement account 2990 by reason class (worker/lib/financeChecks.ts `settlement2990Statement`). */
+export type Settlement2990Class = 'price' | 'goods_cost' | 'delivery_income' | 'fees' | 'direct_cost' | 'unexplained';
+export interface Settlement2990Statement { balance_iqd: number; classes: Array<{ class: Settlement2990Class; amount_iqd: number; orders: number; entries: number; since: string | null }> }
+/** The nightly recompute's last runs and differences (worker/lib/financeRecompute.ts `readRecomputeSummary`). */
+export interface RecomputeRun { id: string; started_at: string; finished_at: string | null; cursor: string; orders_checked: number; differences: number; orders_unchecked: number }
+export interface RecomputeDiff { order_id: string; figure: string; shown_iqd: number | null; recomputed_iqd: number | null; known_stage: string | null }
+export interface RecomputeSummary { latest: RecomputeRun | null; finished: RecomputeRun | null; diffs: RecomputeDiff[]; known: Array<{ stage: string; count: number }> }
+export interface FinanceChecksAnswer {
+  checked_at: string; ok: boolean; checks: FinanceCheck[];
+  /** Beside the checks (money-fix F4): null on a database without their tables; absent from the daily alert's run. */
+  settlement_2990?: Settlement2990Statement | null;
+  recompute?: RecomputeSummary | null;
+}
 export const currentMonth = () => new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 7);
 export const financeToday = () => new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10);
 export function validFinanceRange(range: FinanceRange): boolean {

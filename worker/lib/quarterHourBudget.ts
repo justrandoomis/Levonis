@@ -34,13 +34,18 @@
  *      first page is sized so that a failing batch's whole descent to one
  *      request and that request's `error` mark fit (40 for 25), so a tick
  *      always moves. One indexed read when nothing is pending.
- *   8. LAST, Levonis Print Cloud's durable tasks (DECISIONS row 271, worker/
+ *   8. Levonis Print Cloud's durable tasks (DECISIONS row 271, worker/
  *      lib/printCloud/background.ts): order and credit expiry, file analysis,
  *      URL imports, the scheduler, slicing leases, low-balance notices, the
  *      daily reconciliation — its own 120, cut to what is left after the
  *      request-model cache (`quarterHourPrintCloudBudget`). A task starts, and
  *      each unit of its work runs, only while a whole unit still fits; the
  *      rest waits for the next tick. Nothing at all on a database without 0215.
+ *   9. LAST, the nightly recompute of every order's figures (money-fix F4,
+ *      DECISIONS row 401, worker/lib/financeRecompute.ts): only while a run
+ *      is open, its own 300, cut to what is left after Print Cloud
+ *      (`quarterHourRecomputeBudget`); one read when no run is open. Every
+ *      statement it sends is refused past its share before it is sent.
  *
  * So the invocation's total is at most max(step 1, `QUARTER_HOUR_TICK_LIMIT`):
  * steps 2 to 8 never take it over the limit, and step 1 is bounded by its
@@ -139,4 +144,36 @@ export const PRINT_CLOUD_TICK_BUDGET = 120;
  */
 export function quarterHourPrintCloudBudget(usedBefore: number): number {
   return Math.max(0, Math.min(PRINT_CLOUD_TICK_BUDGET, QUARTER_HOUR_TICK_LIMIT - Math.max(0, Math.ceil(usedBefore))));
+}
+
+/**
+ * THE NIGHTLY RECOMPUTE'S OWN SUB-BUDGET (money-fix F4, DECISIONS row 401): a
+ * few orders a tick — an order's figures cost about a hundred statements.
+ */
+export const FINANCE_RECOMPUTE_TICK_BUDGET = 300;
+
+/**
+ * THE NIGHTLY RECOMPUTE'S SHARE OF A QUARTER-HOUR TICK: its own 300, cut to
+ * what everything before it left of `QUARTER_HOUR_TICK_LIMIT`, never below
+ * zero. It runs last.
+ */
+export function quarterHourRecomputeBudget(usedBefore: number): number {
+  return Math.max(0, Math.min(FINANCE_RECOMPUTE_TICK_BUDGET, QUARTER_HOUR_TICK_LIMIT - Math.max(0, Math.ceil(usedBefore))));
+}
+
+/**
+ * THE SIX-HOUR TICK'S SHARE-OUT (money-fix F4; the stage critique: a job on
+ * the `0 *\/6` slot shares that invocation's 1,000 statements). The exchange
+ * rates run first, on their own budget of `FX_INVOCATION_STATEMENT_BUDGET`
+ * (600, worker/lib/fx/budget.ts), on a counting view of the binding. Once they
+ * have settled, and on the 00:00 UTC run only, the nightly recompute opens
+ * its run and starts it with what they left of the same limit as the
+ * quarter-hour tick — 1,000 less the reserve — and never more than its own
+ * 300, the opening of the run included.
+ */
+export const SIX_HOUR_TICK_LIMIT = QUARTER_HOUR_TICK_LIMIT;
+
+/** The nightly recompute's share of the six-hour tick at 00:00 UTC, after the exchange rates spent `usedByFx`. */
+export function sixHourRecomputeBudget(usedByFx: number, fxBudget: number): number {
+  return Math.max(0, Math.min(FINANCE_RECOMPUTE_TICK_BUDGET, SIX_HOUR_TICK_LIMIT - Math.max(Math.ceil(usedByFx), fxBudget)));
 }
