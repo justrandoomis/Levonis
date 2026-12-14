@@ -1156,13 +1156,46 @@ reviewRoutes.get('/media/*', async (c) => {
 // ---------------------------------------------------------- admin: queue
 
 /**
+ * Whether the customer can still change this review themselves — the very
+ * rule of `PUT /:id` (and of the customer's «تعديل» button): their own manual
+ * review, not refused publication, with a reward row still open. Asking for
+ * changes on any other review would hide it with no way back for its author
+ * (admin redesign 2026-12-14: the request-changes dead end).
+ */
+export function customerCanEdit(r: { source?: unknown; review_status?: unknown; reward_id?: unknown; reward_state?: unknown }): boolean {
+  return (
+    String(r.source ?? 'user') === 'user' &&
+    r.review_status !== 'rejected' &&
+    !!r.reward_id &&
+    (r.reward_state === 'submitted' || r.reward_state === 'revision_needed')
+  );
+}
+
+/** How many rewards sit in each state: the gift queue's tab counts. */
+async function rewardStateCounts(db: D1Database): Promise<Record<string, number>> {
+  const { results } = await db
+    .prepare(`SELECT rr.state AS state, COUNT(*) AS n FROM review_rewards rr JOIN reviews r ON r.id = rr.review_id GROUP BY rr.state`)
+    .all<{ state: string; n: number }>();
+  const counts: Record<string, number> = { submitted: 0, revision_needed: 0, approved: 0, rejected: 0, all: 0 };
+  for (const row of results ?? []) {
+    counts[row.state] = Number(row.n) || 0;
+    counts.all += Number(row.n) || 0;
+  }
+  return counts;
+}
+
+/**
  * GET /api/reviews/admin/queue — reward-only queue with the deterministic
  * recommendation, its reasons, anti-abuse flags and compatibility facts.
+ * `?review=<id>`: that one review's reward row, whatever its state (the
+ * all-reviews list opens a review's gift decision through it). The answer
+ * also carries `counts` per reward state (the tabs) — additions only.
  */
 reviewRoutes.get('/admin/queue', async (c) => {
   const stateQ = c.req.query('state') || 'submitted';
   const allowed = ['submitted', 'revision_needed', 'approved', 'rejected', 'all'];
-  const state = allowed.includes(stateQ) ? stateQ : 'submitted';
+  const one = (c.req.query('review') ?? '').trim().slice(0, 80);
+  const state = one ? 'all' : allowed.includes(stateQ) ? stateQ : 'submitted';
 
   const { results } = await c.env.DB.prepare(
     `SELECT r.id AS review_id, r.user_id, r.stars, r.body, r.media, r.status AS review_status, r.source, r.moderation_note,
@@ -1170,19 +1203,21 @@ reviewRoutes.get('/admin/queue', async (c) => {
             rr.id AS reward_id, rr.kind, rr.instagram_evidence, rr.eligibility, rr.quality_score,
             rr.quality_snapshot, rr.state AS reward_state, rr.reason, rr.points_awarded, rr.decided_at, rr.decided_by,
             u.email, u.username, u.name AS user_name,
-            p.name AS product_name, p.name_ar AS product_name_ar, p.name_ku AS product_name_ku,
+            d.name AS decided_by_name, d.username AS decided_by_username,
+            p.name AS product_name, p.name_ar AS product_name_ar, p.name_ku AS product_name_ku, p.slug AS product_slug,
             o.delivered_at AS order_delivered_at, o.status AS order_status,
             (SELECT ge.id FROM gift_entitlements ge WHERE ge.reward_id = rr.id) AS entitlement_id
        FROM reviews r
        JOIN review_rewards rr ON rr.review_id = r.id
        JOIN users u ON u.id = r.user_id
+       LEFT JOIN users d ON d.id = rr.decided_by
        LEFT JOIN products p ON p.id = r.product_id
        LEFT JOIN orders o ON o.id = r.order_id
-      WHERE (?1 = 'all' OR rr.state = ?1)
+      WHERE (?1 = 'all' OR rr.state = ?1) AND (?2 = '' OR r.id = ?2)
       ORDER BY CASE WHEN ?1 IN ('submitted', 'revision_needed') THEN NULL ELSE rr.decided_at END DESC, r.created_at ASC
       LIMIT 100`
   )
-    .bind(state)
+    .bind(state, one)
     .all<Record<string, unknown>>();
 
   // The code of each approved reward, the customers' languages (the ready sentence
@@ -1221,8 +1256,8 @@ reviewRoutes.get('/admin/queue', async (c) => {
       review_id: r.review_id,
       reward_id: r.reward_id,
       created_at: r.created_at,
-      customer: { email: r.email, username: r.username, name: r.user_name ?? '', lang: reach.get(String(r.user_id ?? ''))?.lang ?? 'ar' },
-      product: { id: r.product_id, name: r.product_name, name_ar: r.product_name_ar, name_ckb: r.product_name_ku ?? null },
+      customer: { id: r.user_id, email: r.email, username: r.username, name: r.user_name ?? '', lang: reach.get(String(r.user_id ?? ''))?.lang ?? 'ar' },
+      product: { id: r.product_id, name: r.product_name, name_ar: r.product_name_ar, name_ckb: r.product_name_ku ?? null, slug: r.product_slug ?? null },
       order_id: r.order_id,
       stars: r.stars,
       body: r.body,
@@ -1245,6 +1280,11 @@ reviewRoutes.get('/admin/queue', async (c) => {
       reason: r.reason ?? '',
       points_awarded: Number(r.points_awarded) || 0,
       decided_at: r.decided_at ?? null,
+      // Who decided: a staff name for the audit line ('system' when an edit took the review out of the queue).
+      decided_by: r.decided_by
+        ? { id: r.decided_by, name: r.decided_by === 'system' ? 'system' : String(r.decided_by_name || r.decided_by_username || '') }
+        : null,
+      customer_can_edit: customerCanEdit(r),
       entitlement_id: r.entitlement_id ?? null,
       // Private evidence — this endpoint is admin-only.
       instagram: evidence
@@ -1263,8 +1303,177 @@ reviewRoutes.get('/admin/queue', async (c) => {
     };
   });
 
-  const pointsValue = await getReviewPointsValue(c.env.DB);
-  return c.json({ success: true, state, queue, review_points_configured: pointsValue, gift_levels: offer });
+  const [pointsValue, counts] = await Promise.all([getReviewPointsValue(c.env.DB), rewardStateCounts(c.env.DB)]);
+  return c.json({ success: true, state, queue, review_points_configured: pointsValue, gift_levels: offer, counts });
+});
+
+const LIST_PAGE_SIZE = 25;
+const LIST_STATUSES = ['all', 'published', 'pending', 'rejected'] as const;
+const LIST_SORTS = ['new', 'old', 'low', 'high'] as const;
+
+/** A LIKE pattern that matches what was typed, `%` and `_` included. */
+const likeOf = (text: string) => `%${text.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+
+/**
+ * GET /api/reviews/admin/list — EVERY review, not only those with a reward row
+ * (admin redesign 2026-12-14). Reviews go live the moment they are written, so
+ * complaints, one-star reviews and the automatic seven-day «Levonis» reviews
+ * have to be reachable to be unpublished at all.
+ *
+ *   status   all | published | pending (hidden) | rejected
+ *   stars    1..5, comma-separated («1,2» for the quick ≤2★)
+ *   product  a product id
+ *   source   all | user | system
+ *   media    1 = with a photo or a video
+ *   q        customer name / email / username, product name, review text,
+ *            review id, order id, or the last characters of a gift code
+ *   sort     new | old | low | high (stars)
+ *   page     1.. (25 a page; `limit` up to 100)
+ *
+ * Staff-safe: the review, its public media, the customer's name and email
+ * (as the queue already shows), the product and order ids, and whether a
+ * reward row exists with its kind and state. Never the Instagram evidence,
+ * a phone, a cost or a gift's value. `counts` (per publication state, under
+ * the other filters), `stars` (the 1–5★ breakdown under the other filters)
+ * and `products` (the reviewed products, for the picker) come with every page.
+ */
+reviewRoutes.get('/admin/list', async (c) => {
+  const q = (name: string) => (c.req.query(name) ?? '').trim();
+  const status = (LIST_STATUSES as readonly string[]).includes(q('status')) ? q('status') : 'all';
+  const stars = [...new Set(q('stars').split(',').map((s) => Number(s)).filter((n) => Number.isInteger(n) && n >= 1 && n <= 5))].sort();
+  const product = q('product').slice(0, 80);
+  const source = q('source') === 'user' || q('source') === 'system' ? q('source') : 'all';
+  const media = q('media') === '1';
+  const search = q('q').slice(0, 100);
+  const sort = (LIST_SORTS as readonly string[]).includes(q('sort')) ? q('sort') : 'new';
+  const pageSize = Math.max(1, Math.min(100, parseInt(q('limit') || String(LIST_PAGE_SIZE), 10) || LIST_PAGE_SIZE));
+  const page = Math.max(1, Math.min(10_000, parseInt(q('page') || '1', 10) || 1));
+
+  // A gift code's tail («…4MZX»): looked up apart, so a database without the code column still lists.
+  let codeHits: string[] = [];
+  const codeTailText = search.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (codeTailText.length >= 4) {
+    try {
+      const { results } = await c.env.DB.prepare(
+        `SELECT review_id FROM review_rewards WHERE redeem_code LIKE ? LIMIT 50`
+      ).bind(`%${codeTailText}`).all<{ review_id: string }>();
+      codeHits = (results ?? []).map((r) => String(r.review_id));
+    } catch (e) {
+      if (!isSchemaMissing(e)) throw e;
+    }
+  }
+
+  const where = (skip: 'status' | 'stars' | null) => {
+    const parts: string[] = [];
+    const binds: unknown[] = [];
+    if (skip !== 'status' && status !== 'all') {
+      parts.push('r.status = ?');
+      binds.push(status);
+    }
+    if (skip !== 'stars' && stars.length > 0) {
+      parts.push(`r.stars IN (${stars.map(() => '?').join(',')})`);
+      binds.push(...stars);
+    }
+    if (product) {
+      parts.push('r.product_id = ?');
+      binds.push(product);
+    }
+    if (source !== 'all') {
+      parts.push("COALESCE(r.source, 'user') = ?");
+      binds.push(source);
+    }
+    if (media) parts.push("r.media IS NOT NULL AND r.media NOT IN ('', '[]')");
+    if (search) {
+      const like = likeOf(search);
+      const text = ['u.email', 'u.name', 'u.username', 'p.name', 'p.name_ar', 'r.body'].map((col) => `${col} LIKE ? ESCAPE '\\'`);
+      parts.push(`(r.id = ? OR r.order_id = ? OR ${text.join(' OR ')}${codeHits.length ? ` OR r.id IN (${codeHits.map(() => '?').join(',')})` : ''})`);
+      binds.push(search, search, ...text.map(() => like), ...codeHits);
+    }
+    return { sql: parts.length ? `WHERE ${parts.join(' AND ')}` : '', binds };
+  };
+  const FROM = `FROM reviews r
+       JOIN users u ON u.id = r.user_id
+       LEFT JOIN products p ON p.id = r.product_id
+       LEFT JOIN review_rewards rr ON rr.review_id = r.id`;
+  const order = {
+    new: 'r.created_at DESC, r.id DESC',
+    old: 'r.created_at ASC, r.id ASC',
+    low: 'r.stars ASC, r.created_at DESC, r.id DESC',
+    high: 'r.stars DESC, r.created_at DESC, r.id DESC',
+  }[sort as (typeof LIST_SORTS)[number]];
+
+  const full = where(null);
+  const byStatus = where('status');
+  const byStars = where('stars');
+  const [rows, total, statusRows, starRows, productRows] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT r.id AS review_id, r.user_id, r.stars, r.body, r.media, r.status AS review_status, r.source, r.moderation_note,
+              r.created_at, r.order_id, r.product_id, r.quality_score,
+              u.email, u.username, u.name AS user_name,
+              p.name AS product_name, p.name_ar AS product_name_ar, p.name_ku AS product_name_ku, p.slug AS product_slug,
+              rr.id AS reward_id, rr.kind AS reward_kind, rr.state AS reward_state
+         ${FROM} ${full.sql}
+        ORDER BY ${order} LIMIT ? OFFSET ?`
+    ).bind(...full.binds, pageSize, (page - 1) * pageSize).all<Record<string, unknown>>(),
+    c.env.DB.prepare(`SELECT COUNT(*) AS n ${FROM} ${full.sql}`).bind(...full.binds).first<{ n: number }>(),
+    c.env.DB.prepare(`SELECT r.status AS status, COUNT(*) AS n ${FROM} ${byStatus.sql} GROUP BY r.status`).bind(...byStatus.binds).all<{ status: string; n: number }>(),
+    c.env.DB.prepare(`SELECT r.stars AS stars, COUNT(*) AS n ${FROM} ${byStars.sql} GROUP BY r.stars`).bind(...byStars.binds).all<{ stars: number; n: number }>(),
+    c.env.DB.prepare(
+      `SELECT r.product_id AS id, p.name, p.name_ar, p.name_ku, COUNT(*) AS n
+         FROM reviews r LEFT JOIN products p ON p.id = r.product_id
+        GROUP BY r.product_id ORDER BY n DESC, p.name ASC LIMIT 200`
+    ).all<Record<string, unknown>>(),
+  ]);
+
+  const counts: Record<string, number> = { all: 0, published: 0, pending: 0, rejected: 0 };
+  for (const row of statusRows.results ?? []) {
+    if (row.status in counts) counts[row.status] = Number(row.n) || 0;
+    counts.all += Number(row.n) || 0;
+  }
+  const starCounts: Record<string, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+  let starSum = 0;
+  let starTotal = 0;
+  for (const row of starRows.results ?? []) {
+    const n = Number(row.n) || 0;
+    if (String(row.stars) in starCounts) starCounts[String(row.stars)] = n;
+    starSum += (Number(row.stars) || 0) * n;
+    starTotal += n;
+  }
+  const totalRows = Number(total?.n) || 0;
+
+  return c.json({
+    success: true,
+    page,
+    page_size: pageSize,
+    total: totalRows,
+    page_count: Math.max(1, Math.ceil(totalRows / pageSize)),
+    counts,
+    stars: { counts: starCounts, total: starTotal, avg: starTotal ? Math.round((starSum / starTotal) * 10) / 10 : null },
+    products: (productRows.results ?? []).map((p) => ({
+      id: p.id,
+      name: p.name ?? null,
+      name_ar: p.name_ar ?? null,
+      name_ckb: p.name_ku ?? null,
+      count: Number(p.n) || 0,
+    })),
+    rows: (rows.results ?? []).map((r) => ({
+      review_id: r.review_id,
+      created_at: r.created_at,
+      stars: Number(r.stars) || 0,
+      body: String(r.body ?? ''),
+      media: publicMedia(r.media),
+      review_status: r.review_status,
+      moderation_note: r.moderation_note ?? '',
+      source: r.source ?? 'user',
+      customer: { id: r.user_id, name: r.user_name ?? '', username: r.username ?? null, email: r.email ?? '' },
+      product: { id: r.product_id ?? null, name: r.product_name ?? null, name_ar: r.product_name_ar ?? null, name_ckb: r.product_name_ku ?? null, slug: r.product_slug ?? null },
+      order_id: r.order_id ?? null,
+      // The system's usefulness score (1..100), when the review was scored; never a reward's value.
+      quality_score: r.quality_score == null ? null : Number(r.quality_score),
+      reward: r.reward_id ? { kind: r.reward_kind, state: r.reward_state } : null,
+      customer_can_edit: customerCanEdit(r),
+    })),
+  });
 });
 
 /**
@@ -1279,8 +1488,22 @@ reviewRoutes.post('/admin/:id/moderate', async (c) => {
   const action = oneOf(body.action, 'action', ['approve', 'reject', 'request_changes'] as const);
   const reason = str(body.reason, 'reason', { max: 1000, required: action !== 'approve', min: action !== 'approve' ? 3 : 0 });
 
-  const review = await c.env.DB.prepare('SELECT id, status FROM reviews WHERE id = ?').bind(id).first<{ id: string; status: string }>();
+  const review = await c.env.DB.prepare(
+    `SELECT r.id, r.status AS review_status, r.source, rr.id AS reward_id, rr.state AS reward_state
+       FROM reviews r LEFT JOIN review_rewards rr ON rr.review_id = r.id WHERE r.id = ?`
+  ).bind(id).first<{ id: string; review_status: string; source?: string; reward_id: string | null; reward_state: string | null }>();
   if (!review) throw notFound('Review not found');
+  /**
+   * THE REQUEST-CHANGES DEAD END (admin redesign 2026-12-14). «Request changes»
+   * takes the review off the store and waits for its author to edit it — but
+   * the author can edit only while its reward row is still open (`PUT /:id`).
+   * Without one (a complaint, a one-star review, an automatic review) or after
+   * the reward was decided, the review stayed hidden for good. Refused here, and
+   * the review stays as it is: the team can still reject its publication.
+   */
+  if (action === 'request_changes' && !customerCanEdit(review)) {
+    throw conflict('The customer cannot edit this review, so asking for changes would hide it for good. Reject its publication instead.', 'REVIEW_NOT_EDITABLE');
+  }
 
   const nextStatus = action === 'approve' ? 'published' : action === 'reject' ? 'rejected' : 'pending';
   await c.env.DB.prepare('UPDATE reviews SET status = ?, moderation_note = ? WHERE id = ?')

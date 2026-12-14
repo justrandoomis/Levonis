@@ -473,25 +473,38 @@ test('small controls keep their drawing and take a 44 px tap', () => {
   assert.match(src('src/index.css'), /\.lv-hit::after \{/, 'the helper they lean on');
 });
 
-test('the reviews queue’s state filter is the house’s 44 px lv-choice, pressed when chosen, and the clay census counts no hand-drawn button in it', async () => {
+test('the reviews queue’s state filter is the admin kit’s status tabs: one pressed and announced, 44 px on touch, and the clay census counts no hand-drawn button in it', async () => {
+  // Admin redesign 2026-12-14 (row 403): the flat console replaced the clay `lv-choice` options with the kit's
+  // StatusTabs. What this protected stays protected: the five states, the chosen one pressed (aria-pressed),
+  // a labelled group, and a 44 px target wherever a finger presses it.
   const queue = src('src/components/AdminReviews.tsx');
+  assert.match(queue, /const GIFT_FILTERS: readonly GiftFilter\[\] = \['submitted', 'revision_needed', 'approved', 'rejected', 'all'\];/);
   assert.match(
     queue,
-    /<div role="group" aria-label=\{S\.tabs\.queue\} className="flex flex-wrap items-center gap-1\.5">[\s\S]{0,260}aria-pressed=\{stateFilter === f\}[\s\S]{0,120}className="lv-choice press-scale min-h-\[44px\] px-3 text-\[12px\] leading-\[1\.5\] font-bold whitespace-nowrap"/
+    /<StatusTabs\s+label=\{S\.tabs\.queue\}\s+value=\{stateFilter\}\s+onChange=\{\(f\) => \{ setStateFilter\(f as GiftFilter\); open\(null\); \}\}\s+options=\{GIFT_FILTERS\.map\(\(f\) => \(\{ id: f, label: S\.states\[f\], count: queueCounts\?\.\[f\] \}\)\)\}/
   );
-  // A wrapping row, not a clipping scroller: the 44 px is the option's own, not a ::after a scroller would cut.
-  assert.doesNotMatch(queue, /overflow-x-auto">\s*\{\(\['submitted'/);
+  const tabs = src('src/components/adminKit/Toolbar.tsx');
+  assert.match(tabs, /<div className=\{`adm-tabs \$\{className\}`\} role="group" aria-label=\{label\}>/, 'a named group');
+  assert.match(tabs, /aria-pressed=\{value === o\.id\}/, 'the chosen state is pressed and announced');
+  const sheet = src('src/components/adminKit/admin.css');
+  assert.match(sheet, /\.adm-chip, \.adm-tabs button \{[^}]*min-block-size: 44px;/, 'the option is 44 px by the kit class');
+  assert.match(src('src/components/adminKit/pages/reviews.css'), /@media \(pointer: coarse\) \{ \.adm-reviews \.adm-tabs button \{ min-block-size: 44px; \} \}/, 'and the tab, 40 px in the kit, is 44 on touch here');
+  // A precise pointer gets a denser 30 px option, its press area kept by a ::after; a finger never loses the 44.
+  assert.match(sheet, /@media \(min-width: 768px\) and \(pointer: fine\) \{[^@]*\.adm-tabs button \{ min-block-size: 30px;[^@]*\.adm-tabs button::after \{ content: ''; position: absolute; inset-block: -4px;/);
   const { scanSource } = await import('../scripts/clay-census.mjs');
   assert.deepEqual(scanSource(queue).btn, [], 'tests/claySystem.test.ts’s ratchet counts no ad-hoc button here');
-  assert.match(src('src/index.css'), /\.lv-choice \{\s*position: relative;\s*min-block-size: 44px;/, 'the option is 44 px by the house class');
 });
 
 test('L3: a queue row’s printer name takes its own direction, so a long English name in an Arabic or Sorani row is cut at its end, not its start', () => {
   const queue = src('src/components/AdminReviews.tsx');
-  // dir="auto" (the house's way: adminCommunity/AdminCommunity.tsx), aligned with the row by two utilities the sheet already holds.
-  assert.match(queue, /<div dir="auto" className=\{`text-sm font-bold truncate \$\{dir === 'rtl' \? 'text-right' : 'text-left'\}`\}>\{productName\(row\.product\)\}<\/div>/);
-  // And the line under it: the email, the order and the written date each isolated, so the day stays with its month.
-  assert.match(queue, /<bdi>\{row\.customer\.email\}<\/bdi> · <bdi>\{row\.order_id \?\? '—'\}<\/bdi> · <bdi>\{formatDate\(row\.created_at, lang\)\}<\/bdi>/);
+  // dir="auto", aligned with the row by the reader's direction (admin redesign: a span in the list's title cell, cut by the page sheet).
+  assert.match(queue, /<span dir="auto" className="adm-rv-name" style=\{\{ textAlign: dir === 'rtl' \? 'right' : 'left' \}\}>\{productName\(row\.product\)\}<\/span>/);
+  assert.match(src('src/components/adminKit/pages/reviews.css'), /\.adm-rv-name \{ display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}/);
+  // And the parts beside it each isolated, so a written month keeps its day across a Latin email: the customer, the email, the date.
+  assert.match(queue, /<bdi className="adm-trunc">\{customerName\(row\.customer\)\}<\/bdi>/);
+  assert.match(queue, /<bdi dir="ltr" className="adm-trunc adm-muted adm-small">\{row\.customer\.email\}<\/bdi>/);
+  assert.match(queue, /\{starsCell\(base\)\} · <bdi>\{customerName\(base\.customer\)\}<\/bdi> · <bdi>\{formatDate\(base\.created_at, lang\)\}<\/bdi>/);
+  assert.match(queue, /<bdi dir="ltr" className="adm-num">\{r\.order_id\}<\/bdi>/, 'the order id, in its own direction, as a link');
 });
 
 test('the checkout gives a line’s name two lines, and nothing shows through the product page’s bar', () => {

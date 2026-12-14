@@ -1,58 +1,77 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import {
-  Star,
-  Check,
-  AlertTriangle,
-  RefreshCw,
-  Gift,
-  Instagram,
-  ExternalLink,
-  ClipboardList,
-  Boxes,
-} from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Boxes, Check, AlertTriangle, ExternalLink, Gift, Image as ImageIcon, Instagram, Lock, Play, RefreshCw, Star } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
+import { useAuth } from '../AuthContext';
 import { useLanguage } from '../LanguageContext';
-import VariantImg from './ui/VariantImg';
+import { formatFigure } from '../lib/localeNumber';
+import { useMediaQuery } from '../lib/useMediaQuery';
 import { usePrompt } from './ui/PromptDialog';
-import { formatDate } from './orders/format';
+import { Button, IconButton } from './ui/Button';
+import { toast } from './ui/Toast';
+import { formatDate, formatDateTime } from './orders/format';
+import {
+  Avatar,
+  ConfirmAction,
+  DataView,
+  DetailPane,
+  FilterChips,
+  KeyValueList,
+  PageHeader,
+  Panel,
+  SearchInput,
+  SortSelect,
+  SplitView,
+  StatusPill,
+  StatusTabs,
+  Toolbar,
+  type DataColumn,
+  type PillTone,
+} from './adminKit';
 import { CodePanel, ScoreField, canApproveScore, draftScore, initialDraft, type LevelOffer } from './adminReviews/ReviewGiftDecision';
 import { reviewGiftText, reviewFactWord } from './adminReviews/reviewGiftStrings';
+import { MediaLightbox } from './adminReviews/MediaLightbox';
+import { ageWords, reviewRefusal, rw, type RWKey } from './adminReviews/reviewsWords';
+import type { ListAnswer, ListRow, PublicState, QueueAnswer, QueueRow, ReviewBase, RewardKind, RewardState } from './adminReviews/types';
+import { giftLevelsForScore } from '../../packages/contracts/src/giftScore';
 
 /**
- * Admin: review/reward queue with eligibility facts and evidence viewing and
- * rubric quality scoring (independent from stars/sentiment). Approving a
- * printer-gift reward confirms its 1..100 score and issues a CODE the admin hands
- * to the customer; the gift is born when the customer writes it (DECISIONS row
- * 301). The gift levels and the granted gifts are managed in
- * src/components/adminGifts. Public moderation and reward approval are SEPARATE
- * decisions.
+ * ADMIN → المراجعات (admin redesign 2026-12-14, DECISIONS row 403). Two views:
+ *
+ *   طابور الهدايا   the reward queue (GET /api/reviews/admin/queue): a review of a
+ *                   delivered printer, its eligibility facts, private evidence and
+ *                   rubric quality score (independent from stars/sentiment).
+ *                   Approving a printer gift confirms its 1..100 score and issues a
+ *                   CODE the admin hands to the customer; the gift is born when the
+ *                   customer writes it (DECISIONS row 301).
+ *   كل المراجعات    every review (GET /api/reviews/admin/list) — complaints, one-star
+ *                   reviews and the automatic «Levonis» ones included, which the
+ *                   queue never showed and so could not be unpublished. Bulk publish
+ *                   or reject publication only: a reward is never decided in bulk
+ *                   (it pays out, needs its own score, and cannot be undone).
+ *
+ * Public moderation and reward approval are SEPARATE decisions, drawn as two
+ * groups in the detail. A money decision is shown only to who the server lets
+ * make it (`can_move_money`; one's own review is the owner's, with a reason).
+ * The gift levels and the granted gifts are managed in src/components/adminGifts.
  */
 
 const STRINGS = {
   ar: {
-    title: 'المراجعات والهدايا',
-    tabs: { queue: 'قائمة المراجعات', pools: 'مخزون الهدايا', gifts: 'الهدايا الممنوحة' },
-    loading: 'جارٍ التحميل...',
+    tabs: { queue: 'قائمة المراجعات', pools: 'مستويات الهدايا', gifts: 'الهدايا الممنوحة' },
     refresh: 'تحديث',
-    empty: 'لا توجد عناصر.',
     states: {
-      submitted: 'مُقدَّمة', revision_needed: 'بحاجة تعديل', approved: 'مقبولة', rejected: 'مرفوضة', all: 'الكل',
+      submitted: 'بانتظار القرار', revision_needed: 'بحاجة تعديل', approved: 'مقبولة', rejected: 'مرفوضة', all: 'الكل',
     } as Record<string, string>,
-    reviewStatus: { pending: 'غير منشورة', published: 'منشورة', rejected: 'رفض النشر' } as Record<string, string>,
+    reviewStatus: { pending: 'مخفية', published: 'منشورة', rejected: 'رُفض نشرها' } as Record<string, string>,
     kinds: { printer_gift: 'هدية طابعة', points: 'نقاط' } as Record<string, string>,
-    customer: 'العميل',
-    product: 'المنتج',
-    order: 'الطلب',
     facts: 'حقائق الأهلية (لا تُقرِّر تلقائيًا)',
     factLabels: {
       delivered: 'طلب مُسلَّم', is_printer: 'منتج طابعة', photos: 'صور', has_video: 'فيديو',
       has_instagram: 'دليل إنستغرام', written_detail: 'تفصيل مكتوب كافٍ',
     } as Record<string, string>,
-    evidence: 'دليل إنستغرام (خاص)',
+    evidence: 'دليل إنستغرام',
     evidenceFile: 'الملف المرفوع',
     noEvidence: 'لا يوجد',
-    media: 'الوسائط',
-    moderation: 'النشر العام (منفصل عن المكافأة)',
     publish: 'نشر',
     unpublishReject: 'رفض النشر',
     requestChanges: 'طلب تعديل',
@@ -61,67 +80,29 @@ const STRINGS = {
     rubricLabel: 'سبب التقييم وفق المعايير (إلزامي)',
     rubricPlaceholder: 'فائدة الكتابة، الوضوح، ملاءمة الصور/الفيديو، الاكتمال...',
     approvePoints: (n: number) => `اعتماد ومنح ${n.toLocaleString()} نقطة`,
-    pointsUnconfigured: 'قيمة نقاط المراجعة غير مُعدّة (reviewPointsConfig) — لا يمكن اعتماد مكافأة نقاط حتى إعدادها. لا أرقام مُختلقة.',
+    pointsUnconfigured: 'قيمة نقاط المراجعة غير مُعدّة في الإعدادات — لا يمكن اعتماد مكافأة نقاط حتى إعدادها. لا أرقام مُختلقة.',
     rejectReward: 'رفض المكافأة',
     rejectRewardPoints: 'يُعرض السبب للزبون. ومراجعة الطابعة تأخذ عند الرفض نقاط المراجعة المعتادة، مرة واحدة (المادة 7.8).',
     decided: 'القرار',
-    stars: 'النجوم',
-    working: 'جارٍ التنفيذ...',
-    // pools
-    addItem: 'إضافة عنصر',
-    level: 'المستوى',
-    kind: 'النوع',
-    kindNames: { accessory: 'إكسسوار', filament: 'فلامنت', nozzle: 'نوزل', plate: 'لوح', other: 'أخرى' } as Record<string, string>,
-    labelAr: 'الاسم (عربي)',
-    labelEn: 'الاسم (إنجليزي)',
-    labelCkb: 'الاسم (سۆرانی)',
-    brand: 'العلامة',
-    material: 'المادة',
-    color: 'اللون',
-    optionValue: 'قيمة الخيار (مقاس النوزل مثلًا)',
-    compat: 'معرّفات منتجات الطابعات المتوافقة (مفصولة بفاصلة) — إلزامي للنوزل/اللوح',
-    stock: 'المخزون',
-    active: 'فعّال',
-    save: 'حفظ',
-    cancel: 'إلغاء',
-    edit: 'تعديل',
-    del: 'حذف',
-    delConfirm: 'حذف هذا العنصر من المخزون؟ الهدايا الممنوحة سابقًا لا تتأثر.',
-    poolNote: 'محتوى الصناديق ومخزونها قرار المالك (سجل القرارات #19) — لا تُمنح هدايا من مخزون غير مُعدّ.',
-    // gifts
     score: 'الدرجة',
-    state: 'الحالة',
-    giftStates: { available: 'متاحة', selected: 'قيد التجهيز', fulfilled: 'سُلِّمت', cancelled: 'أُلغيت' } as Record<string, string>,
-    contents: 'المحتوى',
-    fulfill: 'تأكيد التسليم',
-    cancelGift: 'إلغاء (مع سبب)',
-    cancelReason: 'سبب الإلغاء (إلزامي، يُدقَّق):',
-    notRedeemed: 'لم تُصرف بعد',
+    cancel: 'إلغاء',
   },
   en: {
-    title: 'Reviews & Gifts',
-    tabs: { queue: 'Review queue', pools: 'Gift pools', gifts: 'Granted gifts' },
-    loading: 'Loading...',
+    tabs: { queue: 'Review queue', pools: 'Gift levels', gifts: 'Granted gifts' },
     refresh: 'Refresh',
-    empty: 'Nothing here.',
     states: {
-      submitted: 'Submitted', revision_needed: 'Needs changes', approved: 'Approved', rejected: 'Rejected', all: 'All',
+      submitted: 'Waiting', revision_needed: 'Needs changes', approved: 'Approved', rejected: 'Rejected', all: 'All',
     } as Record<string, string>,
-    reviewStatus: { pending: 'Not published', published: 'Published', rejected: 'Publication rejected' } as Record<string, string>,
+    reviewStatus: { pending: 'Hidden', published: 'Published', rejected: 'Publication rejected' } as Record<string, string>,
     kinds: { printer_gift: 'Printer gift', points: 'Points' } as Record<string, string>,
-    customer: 'Customer',
-    product: 'Product',
-    order: 'Order',
     facts: 'Eligibility facts (never auto-decide)',
     factLabels: {
       delivered: 'Delivered order', is_printer: 'Printer product', photos: 'Photos', has_video: 'Video',
       has_instagram: 'Instagram evidence', written_detail: 'Enough written detail',
     } as Record<string, string>,
-    evidence: 'Instagram evidence (private)',
+    evidence: 'Instagram evidence',
     evidenceFile: 'Uploaded file',
     noEvidence: 'None',
-    media: 'Media',
-    moderation: 'Public visibility (separate from reward)',
     publish: 'Publish',
     unpublishReject: 'Reject publication',
     requestChanges: 'Request changes',
@@ -130,65 +111,29 @@ const STRINGS = {
     rubricLabel: 'Rubric reason (required)',
     rubricPlaceholder: 'Useful writing, clarity, relevant images/video, completeness...',
     approvePoints: (n: number) => `Approve & award ${n.toLocaleString()} points`,
-    pointsUnconfigured: 'Review-points value is NOT configured (reviewPointsConfig) — points rewards cannot be approved until it is set. No invented numbers.',
+    pointsUnconfigured: 'The review-points value is not set in the settings — points rewards cannot be approved until it is. No invented numbers.',
     rejectReward: 'Reject reward',
     rejectRewardPoints: 'The customer sees the reason. A printer review then earns the usual review points, once (article 7.8).',
     decided: 'Decision',
-    stars: 'Stars',
-    working: 'Working...',
-    addItem: 'Add item',
-    level: 'Level',
-    kind: 'Kind',
-    kindNames: { accessory: 'Accessory', filament: 'Filament', nozzle: 'Nozzle', plate: 'Plate', other: 'Other' } as Record<string, string>,
-    labelAr: 'Name (Arabic)',
-    labelEn: 'Name (English)',
-    labelCkb: 'Name (Sorani)',
-    brand: 'Brand',
-    material: 'Material',
-    color: 'Color',
-    optionValue: 'Option value (e.g. nozzle size)',
-    compat: 'Compatible printer product ids (comma-separated) — required for nozzles/plates',
-    stock: 'Stock',
-    active: 'Active',
-    save: 'Save',
-    cancel: 'Cancel',
-    edit: 'Edit',
-    del: 'Delete',
-    delConfirm: 'Delete this pool item? Already-granted gifts keep their own snapshot and are unaffected.',
-    poolNote: 'Box contents/stock are an owner decision (decision register #19) — gifts are never granted from an unconfigured pool.',
     score: 'Score',
-    state: 'State',
-    giftStates: { available: 'Available', selected: 'Being prepared', fulfilled: 'Delivered', cancelled: 'Cancelled' } as Record<string, string>,
-    contents: 'Contents',
-    fulfill: 'Mark delivered',
-    cancelGift: 'Cancel (with reason)',
-    cancelReason: 'Cancellation reason (required, audited):',
-    notRedeemed: 'Not redeemed yet',
+    cancel: 'Cancel',
   },
   ckb: {
-    title: 'پێداچوونەوە و دیارییەکان',
-    tabs: { queue: 'ڕیزی پێداچوونەوەکان', pools: 'کۆگای دیارییەکان', gifts: 'دیارییە بەخشراوەکان' },
-    loading: 'باردەکرێت...',
+    tabs: { queue: 'ڕیزی پێداچوونەوەکان', pools: 'ئاستەکانی دیاری', gifts: 'دیارییە بەخشراوەکان' },
     refresh: 'نوێکردنەوە',
-    empty: 'هیچ نییە.',
     states: {
-      submitted: 'پێشکەشکراو', revision_needed: 'گۆڕانکاری پێویستە', approved: 'پەسەندکراو', rejected: 'ڕەتکراوە', all: 'هەموو',
+      submitted: 'چاوەڕێی بڕیار', revision_needed: 'گۆڕانکاری پێویستە', approved: 'پەسەندکراو', rejected: 'ڕەتکراوە', all: 'هەموو',
     } as Record<string, string>,
-    reviewStatus: { pending: 'بڵاونەکراوەتەوە', published: 'بڵاوکراوەتەوە', rejected: 'بڵاوکردنەوە ڕەتکرایەوە' } as Record<string, string>,
+    reviewStatus: { pending: 'شاردراوە', published: 'بڵاوکراوەتەوە', rejected: 'بڵاوکردنەوە ڕەتکرایەوە' } as Record<string, string>,
     kinds: { printer_gift: 'دیاری پرینتەر', points: 'خاڵ' } as Record<string, string>,
-    customer: 'کڕیار',
-    product: 'بەرهەم',
-    order: 'داواکاری',
     facts: 'ڕاستییەکانی شایستەیی (خۆکارانە بڕیار نادەن)',
     factLabels: {
       delivered: 'داواکاری گەیشتوو', is_printer: 'بەرهەمی پرینتەر', photos: 'وێنە', has_video: 'ڤیدیۆ',
       has_instagram: 'بەڵگەی ئینستاگرام', written_detail: 'وردەکاری نووسراوی پێویست',
     } as Record<string, string>,
-    evidence: 'بەڵگەی ئینستاگرام (تایبەت)',
+    evidence: 'بەڵگەی ئینستاگرام',
     evidenceFile: 'فایلی بارکراو',
     noEvidence: 'نییە',
-    media: 'میدیا',
-    moderation: 'بڵاوکردنەوەی گشتی (جیا لە خەڵات)',
     publish: 'بڵاوکردنەوە',
     unpublishReject: 'ڕەتکردنەوەی بڵاوکردنەوە',
     requestChanges: 'داواکردنی گۆڕانکاری',
@@ -197,92 +142,34 @@ const STRINGS = {
     rubricLabel: 'هۆکاری نمرەدان بەپێی پێوەرەکان (پێویستە)',
     rubricPlaceholder: 'سوودی نووسین، ڕوونی، گونجانی وێنە/ڤیدیۆ، تەواوی...',
     approvePoints: (n: number) => `پەسەندکردن و بەخشینی ${n.toLocaleString()} خاڵ`,
-    pointsUnconfigured: 'بەهای خاڵی پێداچوونەوە ڕێکنەخراوە (reviewPointsConfig) — ناتوانرێت خەڵاتی خاڵ پەسەند بکرێت هەتا ڕێکدەخرێت.',
+    pointsUnconfigured: 'بەهای خاڵی پێداچوونەوە لە ڕێکخستنەکاندا دیاری نەکراوە — ناتوانرێت خەڵاتی خاڵ پەسەند بکرێت هەتا دیاری دەکرێت.',
     rejectReward: 'ڕەتکردنەوەی خەڵات',
     rejectRewardPoints: 'کڕیار هۆکارەکە دەبینێت. پێداچوونەوەی چاپکەر لە کاتی ڕەتکردنەوەدا خاڵی ئاسایی پێداچوونەوە وەردەگرێت، یەک جار (ماددەی 7.8).',
     decided: 'بڕیار',
-    stars: 'ئەستێرەکان',
-    working: 'جێبەجێ دەکرێت...',
-    addItem: 'زیادکردنی دانە',
-    level: 'ئاست',
-    kind: 'جۆر',
-    kindNames: { accessory: 'ئێکسسوار', filament: 'فیلامێنت', nozzle: 'نۆزڵ', plate: 'پلێت', other: 'هیتر' } as Record<string, string>,
-    labelAr: 'ناو (عەرەبی)',
-    labelEn: 'ناو (ئینگلیزی)',
-    labelCkb: 'ناو (سۆرانی)',
-    brand: 'براند',
-    material: 'ماددە',
-    color: 'ڕەنگ',
-    optionValue: 'بەهای هەڵبژاردن (وەک قەبارەی نۆزڵ)',
-    compat: 'ناسنامەی بەرهەمە پرینتەرە گونجاوەکان (بە کۆما جیاکراوە) — بۆ نۆزڵ/پلێت پێویستە',
-    stock: 'کۆگا',
-    active: 'چالاک',
-    save: 'پاشەکەوت',
-    cancel: 'هەڵوەشاندنەوە',
-    edit: 'دەستکاری',
-    del: 'سڕینەوە',
-    delConfirm: 'ئەم دانەیە بسڕدرێتەوە؟ دیارییە پێشتر بەخشراوەکان کاریگەر نابن.',
-    poolNote: 'ناوەڕۆک و کۆگای سندوقەکان بڕیاری خاوەنە (تۆماری بڕیارەکان #19) — دیاری لە کۆگای ڕێکنەخراو نابەخشرێت.',
     score: 'نمرە',
-    state: 'دۆخ',
-    giftStates: { available: 'بەردەستە', selected: 'ئامادە دەکرێت', fulfilled: 'گەیەنرا', cancelled: 'هەڵوەشێنرایەوە' } as Record<string, string>,
-    contents: 'ناوەڕۆک',
-    fulfill: 'دڵنیاکردنەوەی گەیاندن',
-    cancelGift: 'هەڵوەشاندنەوە (بە هۆکار)',
-    cancelReason: 'هۆکاری هەڵوەشاندنەوە (پێویستە، تۆمار دەکرێت):',
-    notRedeemed: 'هێشتا وەرنەگیراوە',
+    cancel: 'هەڵوەشاندنەوە',
   },
 };
 
-interface QueueRow {
-  review_id: string;
-  reward_id: string;
-  created_at: string;
-  customer: { email: string; username: string | null; name?: string; lang?: string };
-  product: { id: string | null; name: string | null; name_ar: string | null; name_ckb?: string | null };
-  order_id: string | null;
-  stars: number;
-  body: string;
-  media: Array<{ url: string; kind: 'image' | 'video' }>;
-  review_status: 'pending' | 'published' | 'rejected';
-  moderation_note: string;
-  kind: 'printer_gift' | 'points';
-  reward_state: 'submitted' | 'revision_needed' | 'approved' | 'rejected';
-  quality_score: number | null;
-  quality: {
-    score: number;
-    tier: 1 | 2 | 3 | 4 | 5 | null;
-    reasons: string[];
-    textQuality: number;
-    imageCount: number;
-    imageQuality: number;
-    videoPresent: boolean;
-    videoQuality: number;
-    suspiciousSignals: string[];
-    rewardEligible: boolean;
-  } | null;
-  /** The confirmed score and the code (DECISIONS row 301); null on a reward approved before them. */
-  final_score: number | null;
-  levels: number[];
-  code: string | null;
-  code_issued_at: string | null;
-  code_redeemed_at: string | null;
-  /** Row 303 R1: the reviewed printer went back, or its order was cancelled; absent from an older server. */
-  code_void?: 'returned' | 'cancelled' | null;
-  reason: string;
-  points_awarded: number;
-  entitlement_id: string | null;
-  instagram: { link: string; file_url: string | null } | null;
-  facts: {
-    delivered: boolean;
-    is_printer: boolean;
-    photos: number;
-    has_video: boolean;
-    has_instagram: boolean;
-    text_chars: number;
-    written_detail: boolean;
-  };
-}
+type GiftFilter = RewardState | 'all';
+type PubFilter = PublicState | 'all';
+type View = 'gifts' | 'all';
+type AnyRow = QueueRow | ListRow;
+
+const GIFT_FILTERS: readonly GiftFilter[] = ['submitted', 'revision_needed', 'approved', 'rejected', 'all'];
+const PUB_FILTERS: readonly PubFilter[] = ['all', 'published', 'pending', 'rejected'];
+const RUBRIC_MIN = { printer_gift: 10, points: 3 } as const;
+const OWNER_REASON_MIN = 5;
+
+const isQueueRow = (r: AnyRow): r is QueueRow => 'reward_state' in r;
+const rewardOf = (r: AnyRow): { kind: RewardKind; state: RewardState } | null =>
+  isQueueRow(r) ? { kind: r.kind, state: r.reward_state } : r.reward;
+const REWARD_TONE: Record<RewardState, PillTone> = { submitted: 'warning', revision_needed: 'info', approved: 'success', rejected: 'danger' };
+const PUBLIC_TONE: Record<PublicState, PillTone> = { published: 'success', pending: 'warning', rejected: 'danger' };
+
+/** The page's own refresh of a failure: the shared ErrorState shows its message, so it gets ours, never the server's. */
+const sayable = (e: unknown, lang: 'ar' | 'en' | 'ckb') =>
+  e instanceof ApiError ? new ApiError(e.status, reviewRefusal(e, lang, 'loadFailed'), e.code) : e;
 
 /**
  * The review queue. The gift levels and the granted gifts moved to their own
@@ -292,63 +179,174 @@ interface QueueRow {
 export default function AdminReviews({ onOpenGifts }: { onOpenGifts?: (view: 'levels' | 'grants') => void } = {}) {
   const { lang, dir, loc } = useLanguage();
   const S = STRINGS[lang] ?? STRINGS.ar;
+  const w = useCallback((key: RWKey, vars?: Record<string, string | number>) => rw(loc, key, vars), [loc]);
   const [prompt, promptDialog] = usePrompt();
+  const { user } = useAuth();
+  // Hints, never the gate: the server refuses regardless (read only as `=== true`).
+  const canMoveMoney = user?.can_move_money === true;
+  const isOwner = user?.is_owner === true;
+  const fig = (n: number) => formatFigure(n, lang);
+  // A phone reads the breakdown; the star chips under it filter (five 44 px bars would fill the screen).
+  const wide = useMediaQuery('(min-width: 768px)');
 
-  // ---------------- queue state
-  const [stateFilter, setStateFilter] = useState<'submitted' | 'revision_needed' | 'approved' | 'rejected' | 'all'>('submitted');
-  const [queue, setQueue] = useState<QueueRow[]>([]);
+  const [view, setView] = useState<View>('gifts');
+
+  // ---------------- gift queue
+  const [stateFilter, setStateFilter] = useState<GiftFilter>('submitted');
+  const [queue, setQueue] = useState<QueueRow[] | null>(null);
+  const [queueCounts, setQueueCounts] = useState<QueueAnswer['counts']>(undefined);
   const [pointsConfigured, setPointsConfigured] = useState<number | null>(null);
-  const [queueLoading, setQueueLoading] = useState(false);
-  const [queueError, setQueueError] = useState('');
-  const [expanded, setExpanded] = useState<string | null>(null);
-  const [scoreDraft, setScoreDraft] = useState<Record<string, string>>({});
   const [giftLevels, setGiftLevels] = useState<LevelOffer[]>([]);
+  const [queueLoading, setQueueLoading] = useState(false);
+  const [queueError, setQueueError] = useState<unknown>(null);
+
+  // ---------------- all reviews
+  const [pub, setPub] = useState<PubFilter>('all');
+  const [stars, setStars] = useState<string[]>([]);
+  const [product, setProduct] = useState('');
+  const [source, setSource] = useState('');
+  const [withMedia, setWithMedia] = useState(false);
+  const [query, setQuery] = useState('');
+  const [sort, setSort] = useState('new');
+  const [page, setPage] = useState(1);
+  const [list, setList] = useState<ListAnswer | null>(null);
+  const [listLoading, setListLoading] = useState(false);
+  const [listError, setListError] = useState<unknown>(null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+
+  // ---------------- detail
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [giftRow, setGiftRow] = useState<QueueRow | null>(null);
+  const [giftLoading, setGiftLoading] = useState(false);
+  const [scoreDraft, setScoreDraft] = useState<Record<string, string>>({});
   const [rubricDraft, setRubricDraft] = useState<Record<string, string>>({});
+  const [ownerDraft, setOwnerDraft] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [rowError, setRowError] = useState<{ id: string; message: string } | null>(null);
+  const [lightbox, setLightbox] = useState<number | null>(null);
 
   const loadQueue = useCallback(async () => {
     setQueueLoading(true);
-    setQueueError('');
+    setQueueError(null);
     try {
-      const res = await api.get<{ queue: QueueRow[]; review_points_configured: number | null; gift_levels?: LevelOffer[] }>(
-        `/api/reviews/admin/queue?state=${stateFilter}`
-      );
+      const res = await api.get<QueueAnswer>(`/api/reviews/admin/queue?state=${stateFilter}`);
       setQueue(res.queue);
+      setQueueCounts(res.counts);
       setPointsConfigured(res.review_points_configured);
       setGiftLevels(res.gift_levels ?? []);
     } catch (e) {
-      setQueueError(e instanceof ApiError ? e.message : 'Failed to load queue');
+      setQueueError(sayable(e, lang));
     } finally {
       setQueueLoading(false);
     }
-  }, [stateFilter]);
+  }, [stateFilter, lang]);
+
+  const listQuery = useMemo(() => {
+    const p = new URLSearchParams();
+    if (pub !== 'all') p.set('status', pub);
+    if (stars.length) p.set('stars', [...stars].sort().join(','));
+    if (product) p.set('product', product);
+    if (source) p.set('source', source);
+    if (withMedia) p.set('media', '1');
+    if (query) p.set('q', query);
+    if (sort !== 'new') p.set('sort', sort);
+    if (page > 1) p.set('page', String(page));
+    return p.toString();
+  }, [pub, stars, product, source, withMedia, query, sort, page]);
+
+  const loadList = useCallback(async () => {
+    setListLoading(true);
+    setListError(null);
+    try {
+      setList(await api.get<ListAnswer>(`/api/reviews/admin/list${listQuery ? `?${listQuery}` : ''}`));
+    } catch (e) {
+      setListError(sayable(e, lang));
+    } finally {
+      setListLoading(false);
+    }
+  }, [listQuery, lang]);
 
   useEffect(() => {
-    loadQueue();
+    void loadQueue();
   }, [loadQueue]);
+  useEffect(() => {
+    if (view === 'all') void loadList();
+  }, [view, loadList]);
+  // A filter change starts again at page one, with nothing picked.
+  useEffect(() => {
+    setPage(1);
+    setSelected(new Set());
+  }, [pub, stars, product, source, withMedia, query, sort]);
 
-  // ---------------- queue actions
+  // ---------------- the open review
+  const base: AnyRow | null = useMemo(() => {
+    if (!openId) return null;
+    return view === 'gifts' ? queue?.find((r) => r.review_id === openId) ?? null : list?.rows.find((r) => r.review_id === openId) ?? null;
+  }, [openId, view, queue, list]);
 
-  const moderate = async (row: QueueRow, action: 'approve' | 'reject' | 'request_changes') => {
+  const loadGiftRow = useCallback(async (id: string) => {
+    setGiftLoading(true);
+    try {
+      const res = await api.get<QueueAnswer>(`/api/reviews/admin/queue?review=${encodeURIComponent(id)}`);
+      setGiftRow(res.queue.find((r) => r.review_id === id) ?? null);
+      setPointsConfigured(res.review_points_configured);
+      setGiftLevels(res.gift_levels ?? []);
+    } catch (e) {
+      setGiftRow(null);
+      setRowError({ id, message: reviewRefusal(e, lang, 'loadFailed') });
+    } finally {
+      setGiftLoading(false);
+    }
+  }, [lang]);
+
+  // In «all reviews», a review with a reward row brings its gift decision along.
+  const listRewardKey = view === 'all' && base && !isQueueRow(base) && base.reward ? `${base.review_id}:${base.reward.state}` : '';
+  useEffect(() => {
+    if (!listRewardKey) {
+      setGiftRow(null);
+      return;
+    }
+    void loadGiftRow(listRewardKey.split(':')[0]);
+  }, [listRewardKey, loadGiftRow]);
+
+  const open = (id: string | null) => {
+    setOpenId(id);
+    setRowError(null);
+    setLightbox(null);
+  };
+
+  const reloadAll = async () => {
+    await Promise.all([loadQueue(), view === 'all' ? loadList() : Promise.resolve()]);
+    if (view === 'all' && openId && giftRow) await loadGiftRow(openId);
+  };
+
+  // ---------------- public moderation (separate from the reward)
+
+  const moderate = async (row: ReviewBase, action: 'approve' | 'reject' | 'request_changes') => {
     let reason = '';
     if (action !== 'approve') {
-      const verb = action === 'reject' ? S.unpublishReject : S.requestChanges;
-      const input = await prompt({ title: verb, label: S.reasonPrompt, required: true, multiline: true, destructive: action === 'reject', confirmLabel: verb, cancelLabel: S.cancel });
+      const verb = action === 'reject' ? S.unpublishReject : w('hideAsk');
+      const description = action === 'reject' ? w('rejectPubWhy') : w('requestChangesHint');
+      const input = await prompt({ title: verb, description, label: S.reasonPrompt, required: true, multiline: true, maxLength: 1000, validate: (v) => (v.trim().length < 3 ? w('eShort') : null), destructive: action === 'reject', confirmLabel: verb, cancelLabel: S.cancel });
       if (input === null) return;
       reason = input;
     }
     setBusyId(row.review_id);
     setRowError(null);
     try {
-      await api.post(`/api/reviews/admin/${row.review_id}/moderate`, { action, reason });
-      await loadQueue();
+      await api.post(`/api/reviews/admin/${encodeURIComponent(row.review_id)}/moderate`, { action, reason });
+      toast.success(w(action === 'approve' ? 'tPublished' : action === 'reject' ? 'tHidden' : 'tChanges'));
+      await reloadAll();
     } catch (e) {
-      setRowError({ id: row.review_id, message: e instanceof ApiError ? e.message : 'Failed' });
+      if (action === 'approve') throw e;
+      setRowError({ id: row.review_id, message: reviewRefusal(e, lang) });
     } finally {
       setBusyId(null);
     }
   };
+
+  // ---------------- reward decision
 
   const decideReward = async (row: QueueRow, action: 'approve' | 'reject' | 'request_changes') => {
     let reason = rubricDraft[row.review_id]?.trim() ?? '';
@@ -356,7 +354,7 @@ export default function AdminReviews({ onOpenGifts }: { onOpenGifts?: (view: 'le
       const verb = action === 'reject' ? S.rejectReward : S.requestChanges;
       // Row 303 R4: refusing a printer review's gift pays the review its usual points; the dialog says so before the press.
       const description = action === 'reject' && row.kind === 'printer_gift' ? S.rejectRewardPoints : undefined;
-      const input = await prompt({ title: verb, description, label: S.reasonPrompt, initialValue: reason, required: true, multiline: true, destructive: action === 'reject', confirmLabel: verb, cancelLabel: S.cancel });
+      const input = await prompt({ title: verb, description, label: S.reasonPrompt, initialValue: reason, required: true, multiline: true, maxLength: 1000, validate: (v) => (v.trim().length < 3 ? w('eShort') : null), destructive: action === 'reject', confirmLabel: verb, cancelLabel: S.cancel });
       if (input === null) return;
       reason = input;
     }
@@ -364,364 +362,788 @@ export default function AdminReviews({ onOpenGifts }: { onOpenGifts?: (view: 'le
     if (action === 'approve' && row.kind === 'printer_gift') {
       payload.finalScore = draftScore(scoreDraft[row.review_id] ?? initialDraft(row.quality?.score));
     }
+    // The owner's own review: the server asks the owner for a reason it records (four eyes).
+    const pays = action === 'approve' || (action === 'reject' && row.kind === 'printer_gift');
+    if (pays && ownReview(row) && isOwner) payload.ownerReason = (ownerDraft[row.review_id] ?? '').trim();
     setBusyId(row.review_id);
     setRowError(null);
     try {
-      const res = await api.post<{ code?: string }>(`/api/reviews/admin/${row.review_id}/reward`, payload);
+      const res = await api.post<{ code?: string }>(`/api/reviews/admin/${encodeURIComponent(row.review_id)}/reward`, payload);
+      toast.success(w(action === 'approve' ? 'tApproved' : action === 'reject' ? 'tRejected' : 'tSentBack'));
       // The code is what the admin came for: it opens on the approved list, this row first.
-      if (res?.code && stateFilter !== 'approved' && stateFilter !== 'all') {
-        setExpanded(row.review_id);
+      if (res?.code && view === 'gifts' && stateFilter !== 'approved' && stateFilter !== 'all') {
+        setOpenId(row.review_id);
         setStateFilter('approved');
       } else {
-        await loadQueue();
+        await reloadAll();
       }
     } catch (e) {
-      const message =
-        e instanceof ApiError && e.code === 'GIFT_LEVEL_EMPTY'
-          ? reviewGiftText(lang, 'allEmpty')
-          : e instanceof ApiError
-            ? e.message
-            : 'Failed';
-      setRowError({ id: row.review_id, message });
+      // An approval runs inside its confirmation, which shows the refusal and stays open.
+      if (action === 'approve') throw e;
+      setRowError({ id: row.review_id, message: reviewRefusal(e, lang) });
     } finally {
       setBusyId(null);
     }
   };
 
-  // ---------------- render helpers
+  const ownReview = (row: ReviewBase) => !!user?.id && !!row.customer.id && row.customer.id === user.id;
 
-  const FactBadge = ({ ok, label }: { ok: boolean; label: string }) => (
-    <span
-      className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full ${
-        ok ? 'lv-chip [--chip:var(--color-success)]' : 'lv-chip [--chip:var(--color-warning)]'
-      }`}
-    >
-      {ok ? <Check className="w-3 h-3" /> : <AlertTriangle className="w-3 h-3" />} {label}
-    </span>
-  );
+  // ---------------- bulk (publication only — a reward is never decided in bulk)
+
+  const bulkModerate = async (action: 'approve' | 'reject', reason: string) => {
+    const ids = [...selected];
+    setBulkBusy(true);
+    const failed = new Set<string>();
+    for (const id of ids) {
+      try {
+        await api.post(`/api/reviews/admin/${encodeURIComponent(id)}/moderate`, { action, reason });
+      } catch {
+        failed.add(id);
+      }
+    }
+    setBulkBusy(false);
+    setSelected(failed);
+    const ok = ids.length - failed.size;
+    if (ok > 0) toast.success(w('bulkDone', { ok: fig(ok), n: fig(ids.length) }));
+    if (failed.size > 0) toast.error(w('bulkSomeFailed', { bad: fig(failed.size) }));
+    await reloadAll();
+  };
+
+  const bulkHide = async () => {
+    const n = selected.size;
+    const input = await prompt({ title: w('bulkHideQ', { n: fig(n) }), description: w('bulkHideWhy'), label: S.reasonPrompt, required: true, multiline: true, maxLength: 1000, validate: (v) => (v.trim().length < 3 ? w('eShort') : null), destructive: true, confirmLabel: w('bulkHide'), cancelLabel: S.cancel });
+    if (input === null) return;
+    await bulkModerate('reject', input);
+  };
+
+  // ---------------- render helpers
 
   // The product's own name, English on every surface (§3/§7), and so on Sorani too, where this fell back to the Arabic.
   const productName = (p: { name: string | null; name_ar: string | null }) => p.name || p.name_ar || '—';
+  const customerName = (c: ReviewBase['customer']) => c.name || c.username || c.email || '—';
+  const isSystem = (r: ReviewBase) => (r.source ?? 'user') === 'system';
 
-  return (
-    <div dir={dir} className="space-y-6 text-text-primary">
-      <div className="flex items-center justify-between flex-wrap gap-3">
-        <h2 className="text-2xl font-black">{S.title}</h2>
-        <div className="flex flex-wrap lv-well border border-border-subtle p-1 rounded-xl">
-          <span className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-surface-raised text-text-primary shadow-1" aria-current="page">
-            <ClipboardList className="w-3.5 h-3.5" aria-hidden /> {S.tabs.queue}
+  const FactBadge = ({ ok, label }: { ok: boolean; label: string }) => (
+    <StatusPill tone={ok ? 'success' : 'warning'} dot={false} icon={ok ? <Check aria-hidden="true" /> : <AlertTriangle aria-hidden="true" />}>
+      {label}
+    </StatusPill>
+  );
+
+  const rewardPill = (r: AnyRow) => {
+    const rw0 = rewardOf(r);
+    if (!rw0) return <span className="adm-muted adm-small">{isSystem(r) ? w('automaticTag') : w('noReward')}</span>;
+    return <StatusPill tone={REWARD_TONE[rw0.state]}>{S.states[rw0.state]}</StatusPill>;
+  };
+  const publicPill = (r: AnyRow) => <StatusPill tone={PUBLIC_TONE[r.review_status]}>{S.reviewStatus[r.review_status]}</StatusPill>;
+  const starsCell = (r: AnyRow) => (
+    <span className="adm-rv-stars" data-low={r.stars <= 2 || undefined} aria-label={`${r.stars}/5`}>
+      <Star aria-hidden="true" />
+      <bdi dir="ltr">{r.stars}</bdi>
+    </span>
+  );
+  const scoreOf = (r: AnyRow): number | null => (isQueueRow(r) ? r.final_score ?? r.quality?.score ?? null : r.quality_score);
+
+  const columns: DataColumn<AnyRow>[] = [
+    { id: 'stars', header: w('stars'), card: 'badge', width: '4.5rem', cell: starsCell },
+    {
+      id: 'product',
+      header: w('product'),
+      card: 'title',
+      width: openId ? '34%' : '16%',
+      // Its own direction, so a long English name in an Arabic or Sorani row is cut at its end, not its start; aligned with the row.
+      cell: (row) => <span dir="auto" className="adm-rv-name" style={{ textAlign: dir === 'rtl' ? 'right' : 'left' }}>{productName(row.product)}</span>,
+    },
+    {
+      id: 'customer',
+      header: w('customer'),
+      card: 'meta',
+      width: openId ? '26%' : '15%',
+      cell: (row) => (
+        <span className="adm-rv-who">
+          <bdi className="adm-trunc">{customerName(row.customer)}</bdi>
+          {row.customer.email && row.customer.email !== customerName(row.customer) && (
+            <bdi dir="ltr" className="adm-trunc adm-muted adm-small">{row.customer.email}</bdi>
+          )}
+        </span>
+      ),
+    },
+    {
+      id: 'excerpt',
+      header: w('review'),
+      card: 'meta',
+      width: '28%',
+      tableHidden: !!openId,
+      cell: (row) => (
+        <span dir="auto" className="adm-rv-excerpt adm-clamp2">
+          {row.body || (isSystem(row) ? w('noTextAuto') : w('noText'))}
+        </span>
+      ),
+    },
+    {
+      id: 'media',
+      header: w('media'),
+      card: 'hidden',
+      numeric: true,
+      width: '4.5rem',
+      tableHidden: !!openId,
+      cell: (row) =>
+        row.media.length > 0 ? (
+          <span className="adm-rv-media-n">
+            <ImageIcon aria-hidden="true" />
+            <bdi dir="ltr">{row.media.length}</bdi>
           </span>
-          {onOpenGifts &&
-            (
-              [
-                { view: 'levels', icon: Boxes, label: S.tabs.pools },
-                { view: 'grants', icon: Gift, label: S.tabs.gifts },
-              ] as const
-            ).map((t) => (
-              <button
-                key={t.view}
-                type="button"
-                onClick={() => onOpenGifts(t.view)}
-                data-open-gifts={t.view}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors text-text-secondary hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
-              >
-                <t.icon className="w-3.5 h-3.5" aria-hidden /> {t.label}
-              </button>
-            ))}
-        </div>
-      </div>
+        ) : (
+          <span className="adm-muted">—</span>
+        ),
+    },
+    {
+      id: 'score',
+      header: w('score'),
+      card: 'hidden',
+      numeric: true,
+      width: '4.5rem',
+      tableHidden: !!openId,
+      cell: (row) => {
+        const s = scoreOf(row);
+        return s === null ? <span className="adm-muted">—</span> : <bdi dir="ltr" className="adm-num">{s}</bdi>;
+      },
+    },
+    {
+      id: 'reward',
+      header: w('reward'),
+      width: '9rem',
+      // All reviews is about publication: with the pane open the reward reads in the pane.
+      tableHidden: view === 'all' && !!openId,
+      cell: (row) => {
+        const r = rewardOf(row);
+        return (
+          <span className="adm-rv-chipcell">
+            {rewardPill(row)}
+            {r && <span className="adm-muted adm-small">{S.kinds[r.kind]}</span>}
+          </span>
+        );
+      },
+    },
+    { id: 'public', header: w('public'), width: '9rem', cell: publicPill },
+    {
+      id: 'age',
+      header: w('age'),
+      card: 'meta',
+      width: '5.5rem',
+      tableHidden: !!openId,
+      cell: (row) => (
+        <time dateTime={row.created_at} title={formatDate(row.created_at, lang)} className="adm-muted adm-rv-nowrap">
+          {ageWords(row.created_at, lang)}
+        </time>
+      ),
+    },
+  ];
 
-      {/* ------------------------------------------------ QUEUE */}
-      {(
-        <div className="space-y-4">
-          <div className="flex items-center gap-3 flex-wrap">
-            {/* The house filter (adminFinance/PeriodControl): `lv-choice` options, 44 px each, the chosen one pressed and announced. */}
-            <div role="group" aria-label={S.tabs.queue} className="flex flex-wrap items-center gap-1.5">
-              {(['submitted', 'revision_needed', 'approved', 'rejected', 'all'] as const).map((f) => (
-                <button
-                  key={f}
-                  type="button"
-                  aria-pressed={stateFilter === f}
-                  onClick={() => setStateFilter(f)}
-                  className="lv-choice press-scale min-h-[44px] px-3 text-[12px] leading-[1.5] font-bold whitespace-nowrap"
-                >
-                  {S.states[f]}
-                </button>
-              ))}
-            </div>
-            <button
-              onClick={loadQueue}
-              className="lv-button lv-button-secondary w-11 px-0"
-              title={S.refresh}
-            >
-              <RefreshCw className={`w-4 h-4 ${queueLoading ? 'animate-spin' : ''}`} />
-            </button>
+  // ---------------- the detail
+
+  const mediaOf = base?.media ?? [];
+  const decidedLine = (row: QueueRow) => {
+    if (!row.decided_at) return null;
+    const date = formatDateTime(row.decided_at, lang);
+    const by = row.decided_by;
+    const text = by?.id === 'system' ? w('decidedBySystem', { date }) : by?.name ? w('decidedBy', { name: by.name, date }) : w('decidedOn', { date });
+    return <p className="adm-muted adm-small" data-review-decided>{text}</p>;
+  };
+
+  const renderPublic = (r: AnyRow) => {
+    const busy = busyId === r.review_id;
+    const canAsk = r.customer_can_edit === true;
+    return (
+      <Panel as="h3" title={w('publicTitle')} subtitle={w('publicHint')} actions={publicPill(r)} className="adm-rv-group adm-rv-public">
+        <div className="adm-stack">
+          {r.moderation_note && (
+            <p className="adm-rv-note">
+              <b>{w('moderationNote')}:</b> <bdi dir="auto">{r.moderation_note}</bdi>
+            </p>
+          )}
+          <div className="adm-row adm-rv-actions">
+            {r.review_status !== 'published' && (
+              <ConfirmAction title={w('publishQ')} consequence={w('publishWhy')} confirmLabel={S.publish} cancelLabel={S.cancel} errorText={(e) => reviewRefusal(e, lang)} onConfirm={() => moderate(r, 'approve')}>
+                {(ask) => (
+                  <Button variant="secondary" size="sm" disabled={busy} onClick={ask} data-review-publish>
+                    {S.publish}
+                  </Button>
+                )}
+              </ConfirmAction>
+            )}
+            {canAsk && r.review_status === 'published' && (
+              <Button variant="secondary" size="sm" disabled={busy} onClick={() => moderate(r, 'request_changes')} data-review-ask-changes>
+                {w('hideAsk')}
+              </Button>
+            )}
+            {r.review_status !== 'rejected' && (
+              <Button variant="danger" size="sm" disabled={busy} onClick={() => moderate(r, 'reject')} data-review-reject-publication>
+                {S.unpublishReject}
+              </Button>
+            )}
           </div>
+          {!canAsk && r.review_status === 'published' && <p className="adm-muted adm-small">{w('cantRequestChanges')}</p>}
+        </div>
+      </Panel>
+    );
+  };
 
-          {pointsConfigured === null && (
-            <div className="lv-alert lv-alert-warning text-[12px] font-medium text-text-primary">
-              {S.pointsUnconfigured}
+  /** The reward group: the score field, the rubric, the decision buttons — or the code once approved. */
+  const renderReward = (row: QueueRow) => {
+    const busy = busyId === row.review_id;
+    const undecided = row.reward_state === 'submitted' || row.reward_state === 'revision_needed';
+    const own = ownReview(row);
+    const ownBlocked = own && !isOwner;
+    const mayPay = canMoveMoney && !ownBlocked;
+    const draft = scoreDraft[row.review_id] ?? initialDraft(row.quality?.score);
+    const rubric = rubricDraft[row.review_id] ?? '';
+    const owner = ownerDraft[row.review_id] ?? '';
+    const rubricMin = RUBRIC_MIN[row.kind];
+    const needsOwnerReason = own && isOwner;
+    const mayReject = row.kind === 'points' || mayPay;
+    return (
+      <Panel
+        as="h3"
+        title={S.rewardPanel}
+        subtitle={S.kinds[row.kind]}
+        actions={<StatusPill tone={REWARD_TONE[row.reward_state]}>{S.states[row.reward_state]}</StatusPill>}
+        className="adm-rv-group adm-rv-reward"
+      >
+        <div className="adm-stack">
+          {row.reward_state === 'approved' ? (
+            <div className="adm-stack">
+              {row.kind === 'printer_gift' ? (
+                row.code ? (
+                  // A new code is a money act: hidden for whoever the server refuses it to (the panel itself is unchanged).
+                  <div className={mayPay && !own ? undefined : 'adm-rv-noregen'}>
+                    <CodePanel lang={lang} row={row} onChanged={() => void reloadAll()} />
+                  </div>
+                ) : (
+                  <p>
+                    {S.score}: <b className="adm-num">{row.quality_score}/5</b>
+                    {row.entitlement_id && <bdi dir="ltr" className="adm-muted adm-small"> · {row.entitlement_id}</bdi>}
+                  </p>
+                )
+              ) : (
+                <p>
+                  {S.kinds.points}: <b className="adm-num">{fig(row.points_awarded)}</b>
+                </p>
+              )}
+              {row.reason && (
+                <p className="adm-muted adm-small">
+                  {S.decided}: <bdi dir="auto">{row.reason}</bdi>
+                </p>
+              )}
             </div>
-          )}
-          {queueError && (
-            <div className="lv-alert lv-alert-danger text-sm text-text-primary">{queueError}</div>
-          )}
-          {queueLoading && queue.length === 0 && <div className="text-center text-text-muted py-10">{S.loading}</div>}
-          {!queueLoading && queue.length === 0 && !queueError && (
-            <div className="text-center text-text-muted py-10">{S.empty}</div>
-          )}
+          ) : row.reward_state === 'rejected' ? (
+            <p className="adm-small">
+              {S.states.rejected}
+              {row.reason ? <> — <bdi dir="auto">{row.reason}</bdi></> : null}
+            </p>
+          ) : null}
 
-          {queue.map((row) => {
-            const open = expanded === row.review_id;
-            const undecided = row.reward_state === 'submitted' || row.reward_state === 'revision_needed';
-            const draft = scoreDraft[row.review_id] ?? initialDraft(row.quality?.score);
-            const finalDraft = draftScore(draft);
-            return (
-              <div key={row.review_id} className="lv-surface overflow-hidden">
-                <button
-                  onClick={() => setExpanded(open ? null : row.review_id)}
-                  className="w-full text-start p-4 hover:bg-surface-raised transition-colors"
-                >
-                  <div className="flex items-center justify-between gap-3 flex-wrap">
-                    <div className="min-w-0">
-                      {/* Its own direction, so a long English name in an Arabic or Sorani row is cut at its end, not its start; aligned with the row. */}
-                      <div dir="auto" className={`text-sm font-bold truncate ${dir === 'rtl' ? 'text-right' : 'text-left'}`}>{productName(row.product)}</div>
-                      {/* Each part isolated: a written month after the Latin email and order id kept its day across the line. */}
-                      <div className="text-[11px] text-text-muted truncate">
-                        <bdi>{row.customer.email}</bdi> · <bdi>{row.order_id ?? '—'}</bdi> · <bdi>{formatDate(row.created_at, lang)}</bdi>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="flex items-center gap-1 text-[11px] text-gold">
-                        <Star className="w-3.5 h-3.5 fill-current" /> {row.stars}/5
-                      </span>
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full lv-chip [--chip:var(--color-info)]">
-                        {S.kinds[row.kind]}
-                      </span>
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/[0.06] text-text-secondary">
-                        {S.states[row.reward_state]}
-                      </span>
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/[0.06] text-text-secondary">
-                        {S.reviewStatus[row.review_status]}
-                      </span>
-                    </div>
-                  </div>
-                </button>
-
-                {open && (
-                  <div className="border-t border-border-subtle p-4 space-y-4">
-                    <p className="text-[13px] text-text-secondary whitespace-pre-wrap break-words">{row.body}</p>
-
-                    {row.media.length > 0 && (
-                      <div>
-                        <div className="text-[11px] font-bold text-text-muted mb-1">{S.media}</div>
-                        <div className="flex gap-2 overflow-x-auto pb-1">
-                          {row.media.map((m) =>
-                            m.kind === 'video' ? (
-                              <video key={m.url} src={m.url} controls preload="none" className="h-24 rounded-lg border border-border-subtle shrink-0" />
-                            ) : (
-                              <a key={m.url} href={m.url} target="_blank" rel="noreferrer" className="shrink-0">
-                                <VariantImg sizes="96px" src={m.url} alt="" loading="lazy" className="h-24 w-24 object-cover rounded-lg border border-border-subtle" />
-                              </a>
-                            )
-                          )}
-                        </div>
-                      </div>
-                    )}
-
-                    <div>
-                      <div className="text-[11px] font-bold text-text-muted mb-1">{S.facts}</div>
-                      <div className="flex flex-wrap gap-1.5">
-                        <FactBadge ok={row.facts.delivered} label={S.factLabels.delivered} />
-                        <FactBadge ok={row.facts.is_printer} label={S.factLabels.is_printer} />
-                        <FactBadge ok={row.facts.photos > 0} label={`${S.factLabels.photos} (${row.facts.photos})`} />
-                        <FactBadge ok={row.facts.has_video} label={S.factLabels.has_video} />
-                        <FactBadge ok={row.facts.has_instagram} label={S.factLabels.has_instagram} />
-                        <FactBadge ok={row.facts.written_detail} label={`${S.factLabels.written_detail} (${row.facts.text_chars})`} />
-                      </div>
-                    </div>
-
-                    {row.quality && (
-                      <div className="rounded-lg bg-white/[0.035] px-3 py-2.5 text-[11.5px] text-text-secondary">
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                          <span>{loc('درجة الجودة', 'Quality score', 'نمرەی کوالیتی')}: <b className="text-text-primary">{row.quality.score}/100</b></span>
-                          <span>{loc('جودة النص', 'Text quality', 'کوالیتی دەق')}: {row.quality.textQuality}/42</span>
-                          <span>{loc('الصور الفريدة', 'Unique images', 'وێنە ڕەسەنەکان')}: {row.quality.imageCount}</span>
-                          <span>{loc('جودة الفيديو', 'Video quality', 'کوالیتی ڤیدیۆ')}: {row.quality.videoQuality}/18</span>
-                        </div>
-                        {row.quality.reasons.length > 0 && (
-                          <p className="mt-1 break-words" data-review-reasons>{loc('الأسباب', 'Reasons', 'هۆکارەکان')}: {row.quality.reasons.map((r) => reviewFactWord(lang, r)).join(' · ')}</p>
-                        )}
-                        {row.quality.suspiciousSignals.length > 0 && (
-                          <p className="mt-1 text-warning break-words">
-                            {loc('إشارات تحتاج فحصًا', 'Signals to inspect', 'نیشانە پێویستە بپشکنرێت')}: {row.quality.suspiciousSignals.map((r) => reviewFactWord(lang, r)).join(' · ')}
-                          </p>
-                        )}
-                      </div>
-                    )}
-
-                    <div>
-                      <div className="text-[11px] font-bold text-text-muted mb-1 flex items-center gap-1">
-                        <Instagram className="w-3.5 h-3.5 text-pink-400" /> {S.evidence}
-                      </div>
-                      {row.instagram ? (
-                        <div className="flex items-center gap-3 text-[12px]">
-                          {row.instagram.link && (
-                            <a href={row.instagram.link} target="_blank" rel="noreferrer" className="text-violet-400 underline flex items-center gap-1" dir="ltr">
-                              {row.instagram.link} <ExternalLink className="w-3 h-3" />
-                            </a>
-                          )}
-                          {row.instagram.file_url && (
-                            <a href={row.instagram.file_url} target="_blank" rel="noreferrer" className="text-violet-400 underline flex items-center gap-1">
-                              {S.evidenceFile} <ExternalLink className="w-3 h-3" />
-                            </a>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="text-[12px] text-text-muted">{S.noEvidence}</div>
-                      )}
-                    </div>
-
-                    {/* Public moderation — separate from reward */}
-                    <div className="rounded-lg bg-surface-raised p-3 space-y-2">
-                      <div className="text-[11px] font-bold text-text-secondary">{S.moderation}</div>
-                      {row.moderation_note && <div className="text-[11px] text-warning">{row.moderation_note}</div>}
-                      <div className="flex flex-wrap gap-2">
-                        {row.review_status !== 'published' && (
-                          <button
-                            disabled={busyId === row.review_id}
-                            onClick={() => moderate(row, 'approve')}
-                            className="lv-button lv-button-secondary lv-button-sm"
-                          >
-                            {S.publish}
-                          </button>
-                        )}
-                        {row.review_status !== 'rejected' && (
-                          <button
-                            disabled={busyId === row.review_id}
-                            onClick={() => moderate(row, 'reject')}
-                            className="lv-button lv-button-danger lv-button-sm"
-                          >
-                            {S.unpublishReject}
-                          </button>
-                        )}
-                        <button
-                          disabled={busyId === row.review_id}
-                          onClick={() => moderate(row, 'request_changes')}
-                          className="lv-button lv-button-secondary lv-button-sm"
-                        >
-                          {S.requestChanges}
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Reward decision */}
-                    <div className="rounded-lg bg-surface-raised p-3 space-y-3">
-                      <div className="text-[11px] font-bold text-text-secondary">{S.rewardPanel}</div>
-                      {row.reward_state === 'approved' ? (
-                        <div className="text-[13px] text-text-secondary space-y-1">
-                          {row.kind === 'printer_gift' ? (
-                            row.code ? (
-                              <CodePanel lang={lang} row={row} onChanged={() => void loadQueue()} />
-                            ) : (
-                              <div>
-                                {S.score}: <b>{row.quality_score}/5</b>
-                                {row.entitlement_id && <span className="text-text-muted text-[11px]"> · {row.entitlement_id}</span>}
-                              </div>
-                            )
-                          ) : (
-                            <div>
-                              {S.kinds.points}: <b>{row.points_awarded.toLocaleString()}</b>
-                            </div>
-                          )}
-                          {row.reason && <div className="text-[12px] text-text-muted">{S.decided}: {row.reason}</div>}
-                        </div>
-                      ) : row.reward_state === 'rejected' ? (
-                        <div className="text-[12px] text-text-secondary">
-                          {S.states.rejected}
-                          {row.reason ? ` — ${row.reason}` : ''}
-                        </div>
-                      ) : null}
-
-                      {undecided && (
-                        <>
-                          {row.kind === 'printer_gift' && (
-                            <ScoreField
-                              lang={lang}
-                              value={draft}
-                              onChange={(v) => setScoreDraft((m) => ({ ...m, [row.review_id]: v }))}
-                              quality={row.quality}
-                              offer={giftLevels}
-                              onOpenLevels={onOpenGifts ? () => onOpenGifts('levels') : undefined}
-                            />
-                          )}
-                          <div>
-                            <label className="block text-[11px] text-text-muted mb-1">{S.rubricLabel}</label>
-                            <textarea
-                              className="lv-input py-2 text-[13px]"
-                              value={rubricDraft[row.review_id] ?? ''}
-                              onChange={(e) => setRubricDraft((m) => ({ ...m, [row.review_id]: e.target.value }))}
-                              rows={2}
-                              placeholder={S.rubricPlaceholder}
-                            />
-                          </div>
-                          <div className="flex flex-wrap gap-2">
-                            {row.kind === 'printer_gift' ? (
-                              <button
-                                disabled={
-                                  busyId === row.review_id ||
-                                  finalDraft === null ||
-                                  !canApproveScore(finalDraft, giftLevels) ||
-                                  (rubricDraft[row.review_id]?.trim().length ?? 0) < 10
-                                }
-                                onClick={() => decideReward(row, 'approve')}
-                                className="lv-button lv-button-primary lv-button-sm"
-                                data-review-approve
-                              >
-                                {busyId === row.review_id ? S.working : reviewGiftText(lang, 'approve')}
-                              </button>
-                            ) : pointsConfigured !== null ? (
-                              <button
-                                disabled={busyId === row.review_id || (rubricDraft[row.review_id]?.trim().length ?? 0) < 3}
-                                onClick={() => decideReward(row, 'approve')}
-                                className="lv-button lv-button-primary lv-button-sm"
-                              >
-                                {busyId === row.review_id ? S.working : S.approvePoints(pointsConfigured)}
-                              </button>
-                            ) : (
-                              <span className="text-[11px] text-warning">{S.pointsUnconfigured}</span>
-                            )}
-                            <button
-                              disabled={busyId === row.review_id}
-                              onClick={() => decideReward(row, 'request_changes')}
-                              className="lv-button lv-button-secondary lv-button-sm"
-                            >
-                              {S.requestChanges}
-                            </button>
-                            <button
-                              disabled={busyId === row.review_id}
-                              onClick={() => decideReward(row, 'reject')}
-                              className="lv-button lv-button-danger lv-button-sm"
-                            >
-                              {S.rejectReward}
-                            </button>
-                          </div>
-                        </>
-                      )}
-                    </div>
-
-                    {rowError?.id === row.review_id && (
-                      <div className="lv-alert lv-alert-danger text-[12px] text-text-primary">
-                        {rowError.message}
-                      </div>
-                    )}
-                  </div>
+          {undecided && (
+            <>
+              {!mayPay && <p className="adm-rv-note" data-review-readonly>{ownBlocked ? w('ownReviewOther') : w('financialOnly')}</p>}
+              {mayPay && row.kind === 'printer_gift' && (
+                <ScoreField
+                  lang={lang}
+                  value={draft}
+                  onChange={(v) => setScoreDraft((m) => ({ ...m, [row.review_id]: v }))}
+                  quality={row.quality}
+                  offer={giftLevels}
+                  onOpenLevels={onOpenGifts ? () => onOpenGifts('levels') : undefined}
+                />
+              )}
+              {mayPay && row.kind === 'points' && pointsConfigured === null && <p className="adm-rv-note">{S.pointsUnconfigured}</p>}
+              {mayPay && (
+                <div className="adm-rv-field">
+                  <label htmlFor={`rubric-${row.review_id}`}>{S.rubricLabel}</label>
+                  <textarea
+                    id={`rubric-${row.review_id}`}
+                    className="lv-input adm-rv-textarea"
+                    value={rubric}
+                    onChange={(e) => setRubricDraft((m) => ({ ...m, [row.review_id]: e.target.value }))}
+                    rows={2}
+                    maxLength={1000}
+                    placeholder={S.rubricPlaceholder}
+                    aria-describedby={`rubric-n-${row.review_id}`}
+                  />
+                  <p id={`rubric-n-${row.review_id}`} className="adm-small" data-ok={rubric.trim().length >= rubricMin || undefined} data-review-rubric-count>
+                    {w('chars', { n: fig(rubric.trim().length), min: fig(rubricMin) })}
+                  </p>
+                </div>
+              )}
+              {mayPay && needsOwnerReason && (
+                <div className="adm-rv-field">
+                  <label htmlFor={`owner-${row.review_id}`}>{w('ownerReason')}</label>
+                  <p className="adm-muted adm-small">{w('ownReviewOwner')}</p>
+                  <textarea
+                    id={`owner-${row.review_id}`}
+                    className="lv-input adm-rv-textarea"
+                    value={owner}
+                    onChange={(e) => setOwnerDraft((m) => ({ ...m, [row.review_id]: e.target.value }))}
+                    rows={2}
+                    maxLength={500}
+                    data-review-owner-reason
+                  />
+                </div>
+              )}
+              <div className="adm-row adm-rv-actions">
+                <Button variant="secondary" size="sm" disabled={busy} onClick={() => decideReward(row, 'request_changes')}>
+                  {S.requestChanges}
+                </Button>
+                {mayReject && (
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    disabled={busy || (row.kind === 'printer_gift' && needsOwnerReason && owner.trim().length < OWNER_REASON_MIN)}
+                    onClick={() => decideReward(row, 'reject')}
+                  >
+                    {S.rejectReward}
+                  </Button>
                 )}
               </div>
-            );
-          })}
+            </>
+          )}
+          {decidedLine(row)}
         </div>
+      </Panel>
+    );
+  };
+
+  /** What blocks the gold «approve», in words; empty when it may be pressed. */
+  const approveBlockers = (row: QueueRow): string[] => {
+    const why: string[] = [];
+    if (row.kind === 'printer_gift') {
+      const score = draftScore(scoreDraft[row.review_id] ?? initialDraft(row.quality?.score));
+      if (score === null || !canApproveScore(score, giftLevels)) why.push(w('needScore'));
+    }
+    const n = (rubricDraft[row.review_id] ?? '').trim().length;
+    const min = RUBRIC_MIN[row.kind];
+    if (n < min) why.push(w('needRubric', { n: fig(n), min: fig(min) }));
+    const o = (ownerDraft[row.review_id] ?? '').trim().length;
+    if (ownReview(row) && isOwner && o < OWNER_REASON_MIN) why.push(w('needOwnerReason', { n: fig(o), min: fig(OWNER_REASON_MIN) }));
+    return why;
+  };
+
+  const approveFooter = (row: QueueRow | null) => {
+    if (!row || !(row.reward_state === 'submitted' || row.reward_state === 'revision_needed')) return null;
+    if (!canMoveMoney || (ownReview(row) && !isOwner)) return null;
+    if (row.kind === 'points' && pointsConfigured === null) return null;
+    const blockers = approveBlockers(row);
+    const busy = busyId === row.review_id;
+    const score = draftScore(scoreDraft[row.review_id] ?? initialDraft(row.quality?.score));
+    const label = row.kind === 'printer_gift' ? reviewGiftText(lang, 'approve') : S.approvePoints(pointsConfigured ?? 0);
+    const sep = lang === 'en' ? ', ' : '، ';
+    return (
+      <div className="adm-rv-foot">
+        {blockers.length > 0 && <p className="adm-muted adm-small" data-review-approve-why>{w('approveNeeds', { what: blockers.join(sep) })}</p>}
+        <ConfirmAction
+          title={row.kind === 'printer_gift' ? w('approveGiftQ') : w('approvePointsQ', { n: fig(pointsConfigured ?? 0) })}
+          consequence={
+            row.kind === 'printer_gift' && score !== null
+              ? w('approveGiftWhy', { score: fig(score), list: giftLevelsForScore(score).map(fig).join(sep) })
+              : w('approvePointsWhy')
+          }
+          confirmLabel={label}
+          cancelLabel={S.cancel}
+          errorText={(e) => reviewRefusal(e, lang)}
+          onConfirm={() => decideReward(row, 'approve')}
+        >
+          {(ask) => (
+            <Button variant="primary" className="adm-primary" disabled={busy || blockers.length > 0} loading={busy} onClick={ask} data-review-approve>
+              {label}
+            </Button>
+          )}
+        </ConfirmAction>
+      </div>
+    );
+  };
+
+  const detailGift: QueueRow | null = base ? (isQueueRow(base) ? base : giftRow) : null;
+
+  const renderDetail = (r: AnyRow) => {
+    const row = detailGift;
+    const system = isSystem(r);
+    return (
+      <div className="adm-stack adm-rv-detail" data-review-detail={r.review_id}>
+        {/* 1. What the customer wrote, and what they showed. */}
+        <section className="adm-rv-sec" aria-label={w('reviewText')}>
+          <p dir="auto" className="adm-rv-body">{r.body || (system ? w('noTextAuto') : w('noText'))}</p>
+          {mediaOf.length > 0 && (
+            <ul className="adm-rv-thumbs" aria-label={S.factLabels.photos}>
+              {mediaOf.map((m, i) => (
+                <li key={m.url}>
+                  <button type="button" className="adm-rv-thumb" onClick={() => setLightbox(i)} aria-label={w(m.kind === 'video' ? 'videoOf' : 'photoOf', { i: i + 1, n: mediaOf.length })}>
+                    {m.kind === 'video' ? <span className="adm-rv-play"><Play aria-hidden="true" /></span> : <img src={m.url} alt="" loading="lazy" decoding="async" />}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        {/* 2–4. The gift's facts, quality and private evidence. */}
+        {row && (
+          <>
+            <section className="adm-rv-sec" aria-label={S.facts}>
+              <h3 className="adm-rv-h">{S.facts}</h3>
+              <div className="adm-rv-facts">
+                <FactBadge ok={row.facts.delivered} label={S.factLabels.delivered} />
+                <FactBadge ok={row.facts.is_printer} label={S.factLabels.is_printer} />
+                <FactBadge ok={row.facts.photos > 0} label={`${S.factLabels.photos} (${fig(row.facts.photos)})`} />
+                <FactBadge ok={row.facts.has_video} label={S.factLabels.has_video} />
+                <FactBadge ok={row.facts.has_instagram} label={S.factLabels.has_instagram} />
+                <FactBadge ok={row.facts.written_detail} label={`${S.factLabels.written_detail} (${fig(row.facts.text_chars)})`} />
+              </div>
+            </section>
+
+            {row.quality && (
+              <details className="adm-rv-quality" open={row.reward_state === 'submitted' || row.reward_state === 'revision_needed'}>
+                <summary>
+                  {w('quality')}: <b className="adm-num">{fig(row.quality.score)}/100</b>
+                </summary>
+                <div className="adm-rv-qgrid">
+                  <span>{loc('جودة النص', 'Text quality', 'کوالیتی دەق')}: <bdi dir="ltr">{row.quality.textQuality}/42</bdi></span>
+                  <span>{loc('الصور الفريدة', 'Unique images', 'وێنە ڕەسەنەکان')}: <bdi dir="ltr">{row.quality.imageCount}</bdi></span>
+                  <span>{loc('جودة الفيديو', 'Video quality', 'کوالیتی ڤیدیۆ')}: <bdi dir="ltr">{row.quality.videoQuality}/18</bdi></span>
+                </div>
+                {row.quality.reasons.length > 0 && (
+                  <p className="adm-small" data-review-reasons>{loc('الأسباب', 'Reasons', 'هۆکارەکان')}: {row.quality.reasons.map((r) => reviewFactWord(lang, r)).join(' · ')}</p>
+                )}
+                {row.quality.suspiciousSignals.length > 0 && (
+                  <p className="adm-small adm-rv-warn">
+                    {loc('إشارات تحتاج فحصًا', 'Signals to inspect', 'نیشانە پێویستە بپشکنرێت')}: {row.quality.suspiciousSignals.map((r) => reviewFactWord(lang, r)).join(' · ')}
+                  </p>
+                )}
+              </details>
+            )}
+
+            <section className="adm-rv-sec adm-rv-private" aria-label={S.evidence}>
+              <h3 className="adm-rv-h">
+                <Lock aria-hidden="true" /> {S.evidence} <span className="adm-muted adm-small">· {w('privateOnly')}</span>
+              </h3>
+              {row.instagram ? (
+                <div className="adm-row adm-rv-links">
+                  {row.instagram.link && (
+                    <a href={row.instagram.link} target="_blank" rel="noreferrer" className="adm-rv-link" dir="ltr">
+                      <Instagram aria-hidden="true" /> <span className="adm-trunc">{row.instagram.link}</span> <ExternalLink aria-hidden="true" />
+                    </a>
+                  )}
+                  {row.instagram.file_url && (
+                    <a href={row.instagram.file_url} target="_blank" rel="noreferrer" className="adm-rv-link">
+                      {S.evidenceFile} <ExternalLink aria-hidden="true" />
+                    </a>
+                  )}
+                </div>
+              ) : (
+                <p className="adm-muted adm-small">{S.noEvidence}</p>
+              )}
+            </section>
+          </>
+        )}
+
+        {/* 5–6. Who wrote it, and what it is about. */}
+        <section className="adm-rv-sec" aria-label={w('customer')}>
+          <div className="adm-row adm-rv-person">
+            <Avatar name={customerName(r.customer)} size={36} />
+            <div className="adm-grow">
+              <div className="adm-rv-strong"><bdi>{customerName(r.customer)}</bdi></div>
+              {r.customer.email && <bdi dir="ltr" className="adm-muted adm-small">{r.customer.email}</bdi>}
+            </div>
+          </div>
+          <KeyValueList
+            items={[
+              {
+                id: 'order',
+                label: w('order'),
+                value: r.order_id ? (
+                  <a className="adm-rv-link" href={`/admin?tab=orders&order=${encodeURIComponent(r.order_id)}`} target="_blank" rel="noreferrer">
+                    <bdi dir="ltr" className="adm-num">{r.order_id}</bdi> <ExternalLink aria-hidden="true" />
+                  </a>
+                ) : (
+                  '—'
+                ),
+              },
+              {
+                id: 'product',
+                label: w('product'),
+                value: r.product.slug ? (
+                  <a className="adm-rv-link" href={`/product/${encodeURIComponent(r.product.slug)}`} target="_blank" rel="noreferrer">
+                    <span dir="auto">{productName(r.product)}</span> <ExternalLink aria-hidden="true" />
+                  </a>
+                ) : (
+                  <span dir="auto">{productName(r.product)}</span>
+                ),
+              },
+              { id: 'source', label: w('source'), value: system ? w('sourceSystem') : w('sourceUser') },
+              { id: 'written', label: w('written'), value: <bdi>{formatDate(r.created_at, lang)}</bdi> },
+              { id: 'id', label: w('reviewId'), value: r.review_id, ltr: true },
+            ]}
+          />
+        </section>
+
+        {/* Two decisions, kept apart on purpose. */}
+        {renderPublic(r)}
+        {row ? (
+          renderReward(row)
+        ) : giftLoading ? (
+          <p className="adm-muted adm-small">{w('loadingGift')}</p>
+        ) : (
+          <Panel as="h3" title={S.rewardPanel} className="adm-rv-group adm-rv-reward">
+            <p className="adm-muted adm-small">{system ? w('systemNoReward') : w('noRewardRow')}</p>
+          </Panel>
+        )}
+
+        {rowError?.id === r.review_id && (
+          <p role="alert" className="adm-rv-error">
+            {rowError.message}
+          </p>
+        )}
+
+        {/* STAFF_NOTES subjectType="review" subjectId={r.review_id} */}
+      </div>
+    );
+  };
+
+  // ---------------- the header
+
+  const giftWaiting = queueCounts?.submitted;
+  const viewTabs = [
+    { id: 'gifts', label: w('giftQueue'), count: giftWaiting },
+    { id: 'all', label: w('allReviews'), count: list?.counts.all },
+  ];
+
+  const starOptions = [5, 4, 3, 2, 1].map((n) => ({ id: String(n), label: <bdi dir="ltr">{n}★</bdi> }));
+  const lowOn = stars.length === 2 && stars.includes('1') && stars.includes('2');
+  const anyFilter = pub !== 'all' || stars.length > 0 || !!product || !!source || withMedia || !!query;
+
+  const clearFilters = () => {
+    setPub('all');
+    setStars([]);
+    setProduct('');
+    setSource('');
+    setWithMedia(false);
+    setQuery('');
+  };
+
+  const breakdown = list && list.stars.total > 0 && (
+    <div className="adm-rv-dist" aria-label={w('breakdown')} role="group">
+      <div className="adm-rv-avg">
+        <span className="adm-muted adm-small">{w('average')}</span>
+        <b className="adm-num" dir="ltr">{list.stars.avg !== null ? formatFigure(list.stars.avg, lang, 1) : '—'}★</b>
+        <span className="adm-muted adm-small">{w('nReviews', { n: fig(list.stars.total) })}</span>
+      </div>
+      <ul className="adm-rv-bars">
+        {[5, 4, 3, 2, 1].map((n) => {
+          const c = list.stars.counts[String(n)] ?? 0;
+          const pct = list.stars.total ? Math.round((c / list.stars.total) * 100) : 0;
+          const on = stars.length === 1 && stars[0] === String(n);
+          const inner = (
+            <>
+              <span className="adm-num" dir="ltr">{n}★</span>
+              <span className="adm-rv-track"><span style={{ inlineSize: `${pct}%` }} /></span>
+              <span className="adm-num adm-muted" dir="ltr">{c}</span>
+            </>
+          );
+          return (
+            <li key={n}>
+              {wide ? (
+                <button
+                  type="button"
+                  className="adm-rv-bar"
+                  aria-pressed={on}
+                  aria-label={w('filterStar', { n })}
+                  data-low={n <= 2 || undefined}
+                  onClick={() => setStars(on ? [] : [String(n)])}
+                >
+                  {inner}
+                </button>
+              ) : (
+                <div className="adm-rv-bar" data-low={n <= 2 || undefined}>
+                  {inner}
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+
+  const rows: AnyRow[] | null = view === 'gifts' ? queue : list?.rows ?? null;
+
+  const listView = (
+    <DataView<AnyRow>
+      label={view === 'gifts' ? w('giftQueue') : w('allReviews')}
+      columns={columns}
+      rows={rows}
+      rowKey={(r) => r.review_id}
+      rowLabel={(r) => `${productName(r.product)} — ${customerName(r.customer)}`}
+      loading={view === 'gifts' ? queueLoading : listLoading}
+      error={view === 'gifts' ? queueError : listError}
+      onRetry={() => void (view === 'gifts' ? loadQueue() : loadList())}
+      onRowClick={(r) => open(r.review_id)}
+      activeKey={openId}
+      wideAt={680}
+      empty={{
+        title: view === 'gifts' ? w('giftEmpty') : w('listEmpty'),
+        action: view === 'all' && anyFilter ? <Button variant="secondary" size="sm" onClick={clearFilters}>{w('clearFilters')}</Button> : undefined,
+      }}
+      selection={
+        view === 'all'
+          ? {
+              selected,
+              onChange: setSelected,
+              actions: (
+                <>
+                  <ConfirmAction
+                    title={w('bulkPublishQ', { n: fig(selected.size) })}
+                    consequence={w('bulkPublishWhy')}
+                    confirmLabel={w('bulkPublish')}
+                    cancelLabel={S.cancel}
+                    onConfirm={() => bulkModerate('approve', '')}
+                  >
+                    {(ask) => (
+                      <Button size="sm" variant="secondary" disabled={bulkBusy} loading={bulkBusy} onClick={ask} data-bulk="publish">
+                        {w('bulkPublish')}
+                      </Button>
+                    )}
+                  </ConfirmAction>
+                  <Button size="sm" variant="danger" disabled={bulkBusy} onClick={bulkHide} data-bulk="reject">
+                    {w('bulkHide')}
+                  </Button>
+                </>
+              ),
+            }
+          : undefined
+      }
+      pagination={view === 'all' && list ? { page: list.page, pageCount: list.page_count, onPage: setPage, summary: `${fig(list.page)} / ${fig(list.page_count)}` } : undefined}
+    />
+  );
+
+  return (
+    <div dir={dir} className="adm-reviews" data-review-view={view}>
+      <PageHeader
+        title={w('title')}
+        subtitle={w('subtitle')}
+        actions={
+          <>
+            <IconButton label={S.refresh} icon={<RefreshCw aria-hidden="true" />} onClick={() => void reloadAll()} />
+            {onOpenGifts &&
+              (
+                [
+                  { view: 'levels', icon: Boxes, label: S.tabs.pools },
+                  { view: 'grants', icon: Gift, label: S.tabs.gifts },
+                ] as const
+              ).map((t) => (
+                <Button key={t.view} variant="secondary" size="sm" icon={<t.icon aria-hidden="true" />} onClick={() => onOpenGifts(t.view)} data-open-gifts={t.view}>
+                  {t.label}
+                </Button>
+              ))}
+          </>
+        }
+      >
+        <StatusTabs label={w('views')} value={view} onChange={(v) => { setView(v as View); open(null); }} options={viewTabs} className="adm-rv-views" />
+      </PageHeader>
+
+      {view === 'gifts' ? (
+        <>
+          {/* The state filter: the kit's status tabs — one pressed and announced, 44 px on touch, with counts. */}
+          <Toolbar label={w('status')}>
+            <StatusTabs
+              label={S.tabs.queue}
+              value={stateFilter}
+              onChange={(f) => { setStateFilter(f as GiftFilter); open(null); }}
+              options={GIFT_FILTERS.map((f) => ({ id: f, label: S.states[f], count: queueCounts?.[f] }))}
+            />
+          </Toolbar>
+          {pointsConfigured === null && queue !== null && <p className="adm-rv-note adm-rv-banner">{S.pointsUnconfigured}</p>}
+        </>
+      ) : (
+        <>
+          {breakdown}
+          <Toolbar label={w('status')}>
+            <StatusTabs
+              label={w('public')}
+              value={pub}
+              onChange={(v) => setPub(v as PubFilter)}
+              options={PUB_FILTERS.map((f) => ({ id: f, label: f === 'all' ? w('all') : S.reviewStatus[f], count: list?.counts[f] }))}
+            />
+            <SearchInput value={query} onChange={setQuery} placeholder={w('search')} label={w('searchShort')} />
+            <SortSelect
+              value={sort}
+              onChange={setSort}
+              options={[
+                { id: 'new', label: w('sortNew') },
+                { id: 'old', label: w('sortOld') },
+                { id: 'low', label: w('sortLow') },
+                { id: 'high', label: w('sortHigh') },
+              ]}
+            />
+          </Toolbar>
+          <div className="adm-rv-filters">
+            <FilterChips
+              label={w('stars')}
+              multiple
+              value={lowOn ? ['low', ...stars] : stars}
+              onChange={(v) => {
+                const next = v as string[];
+                // «2★ or less» is the pair 1 and 2: on, it picks them; off, it clears them.
+                if (next.includes('low') && !lowOn) setStars(['1', '2']);
+                else if (!next.includes('low') && lowOn) setStars([]);
+                else setStars(next.filter((x) => x !== 'low'));
+              }}
+              options={[{ id: 'low', label: w('lowStars') }, ...starOptions]}
+              className="adm-rv-starchips"
+            />
+            <FilterChips
+              label={w('source')}
+              value={source}
+              onChange={(v) => setSource(v as string)}
+              options={[
+                { id: 'user', label: w('fromCustomers') },
+                { id: 'system', label: w('automatic') },
+              ]}
+            />
+            <FilterChips label={w('media')} multiple value={withMedia ? ['media'] : []} onChange={(v) => setWithMedia((v as string[]).includes('media'))} options={[{ id: 'media', label: w('withMedia') }]} />
+            <select className="adm-sort adm-rv-product" aria-label={w('product')} value={product} onChange={(e) => setProduct(e.currentTarget.value)}>
+              <option value="">{w('allProducts')}</option>
+              {(list?.products ?? []).map((p) => (
+                <option key={String(p.id)} value={String(p.id ?? '')}>
+                  {productName(p)} ({p.count})
+                </option>
+              ))}
+            </select>
+          </div>
+        </>
       )}
+
+      <SplitView
+        open={!!base}
+        list={listView}
+        detail={
+          <DetailPane
+            open={!!base}
+            onClose={() => open(null)}
+            label={base ? productName(base.product) : undefined}
+            title={base ? <span dir="auto">{productName(base.product)}</span> : ''}
+            subtitle={
+              base ? (
+                <span className="adm-rv-sub">
+                  {starsCell(base)} · <bdi>{customerName(base.customer)}</bdi> · <bdi>{formatDate(base.created_at, lang)}</bdi>
+                </span>
+              ) : undefined
+            }
+            footer={approveFooter(detailGift)}
+          >
+            {base && renderDetail(base)}
+          </DetailPane>
+        }
+      />
+
+      <MediaLightbox items={mediaOf} index={lightbox} onIndex={setLightbox} onClose={() => setLightbox(null)} />
       {promptDialog}
     </div>
   );

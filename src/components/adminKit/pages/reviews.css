@@ -1,3 +1,103 @@
-/* Page styles for the admin «reviews» screen. Imported by ../admin.css, so they ship in the
-   admin-only lazy sheet (never the public one). Only `adm-` classes, scoped under a
-   page root class (e.g. `.adm-reviews`), and only what the kit cannot express. */
+/* Page styles for the admin «reviews» screen (src/components/AdminReviews.tsx). Imported by ../admin.css,
+   so they ship in the admin-only lazy sheet (never the public one). `adm-rv-*` only: the detail pane, the
+   lightbox and dialogs are portalled out of `.adm-reviews` on a phone or a drawer, so rules are not nested under it. */
+.adm-rv-views { margin-block-start: 12px; inline-size: fit-content; max-inline-size: 100%; }
+.adm-rv-nowrap { white-space: nowrap; }
+.adm-rv-stars { display: inline-flex; align-items: center; gap: 3px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--color-text-primary); }
+.adm-rv-stars svg { inline-size: 14px; block-size: 14px; color: var(--color-warning); fill: currentColor; }
+.adm-rv-stars[data-low] svg { color: var(--color-danger); }
+.adm-rv-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.adm-dv td .adm-rv-name { max-inline-size: 22rem; }
+.adm-rv-who { display: flex; flex-direction: column; min-inline-size: 0; line-height: 1.35; }
+.adm-dv-card-meta .adm-rv-who { flex-direction: row; gap: 6px; }
+.adm-dv-card-meta .adm-rv-who .adm-small { display: none; }
+.adm-dv-card-meta > span:has(.adm-rv-excerpt) { flex-basis: 100%; }
+.adm-rv-excerpt { color: var(--color-text-secondary); overflow-wrap: anywhere; }
+.adm-dv-card-meta .adm-rv-excerpt { margin-block-start: 4px; font-size: 13px; }
+.adm-rv-media-n { display: inline-flex; align-items: center; gap: 4px; }
+.adm-rv-media-n svg { inline-size: 14px; block-size: 14px; color: var(--color-text-muted); }
+.adm-rv-chipcell { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.adm-rv-chipcell .adm-pill, .adm-dv td .adm-pill { white-space: nowrap; }
+/* the star breakdown */
+.adm-rv-dist { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; margin-block-end: 12px; padding: 12px 14px; background: var(--color-surface); border: 1px solid var(--adm-line); border-radius: 8px; }
+.adm-rv-avg { display: flex; flex-direction: column; min-inline-size: 7rem; }
+.adm-rv-avg b { font-size: 24px; line-height: 32px; color: var(--color-text-primary); }
+.adm-rv-bars { list-style: none; margin: 0; padding: 0; flex: 0 1 32rem; display: grid; gap: 2px; }
+.adm-rv-bar { display: grid; grid-template-columns: 2.5rem 1fr 3rem; align-items: center; gap: 10px; inline-size: 100%; min-block-size: 28px; padding-inline: 6px; border-radius: 6px; font-size: 12px; color: var(--color-text-secondary); text-align: start; position: relative; }
+.adm-rv-bar:hover { background: var(--adm-hover); }
+.adm-rv-bar[aria-pressed='true'] { background: var(--color-surface-selected); color: var(--color-text-primary); }
+.adm-rv-bar > :last-child { text-align: end; }
+.adm-rv-track { display: block; block-size: 8px; border-radius: 999px; background: var(--clay-well-bg); border: 1px solid var(--adm-line); overflow: hidden; }
+.adm-rv-track > span { display: block; block-size: 100%; background: color-mix(in oklab, var(--color-warning) 70%, var(--color-surface)); }
+.adm-rv-bar[data-low] .adm-rv-track > span { background: color-mix(in oklab, var(--color-danger) 70%, var(--color-surface)); }
+@media (max-width: 767px) {
+  .adm-rv-dist { gap: 8px; padding: 10px 12px; }
+  .adm-rv-avg { flex-direction: row; align-items: baseline; gap: 8px; flex-basis: 100%; }
+  .adm-rv-bars { flex-basis: 100%; }
+  .adm-rv-bar { min-block-size: 22px; }
+  .adm-reviews .adm-ph-actions .lv-button svg { display: none; }
+}
+.adm-rv-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-block-end: 12px; }
+.adm-rv-product { max-inline-size: 18rem; }
+@media (max-width: 767px) {
+  .adm-rv-filters { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-inline: -12px; padding-inline: 12px; }
+  .adm-rv-filters > * { flex-shrink: 0; }
+  .adm-rv-filters .adm-chips { flex-wrap: nowrap; }
+  .adm-rv-product { max-inline-size: 14rem; }
+}
+.adm-rv-note { margin: 0; padding: 8px 10px; border-radius: 6px; font-size: 12.5px; color: var(--color-text-primary); background: color-mix(in oklab, var(--color-warning) 12%, transparent); border: 1px solid color-mix(in oklab, var(--color-warning) 35%, transparent); overflow-wrap: anywhere; }
+.adm-rv-banner { margin-block-end: 12px; }
+.adm-rv-error { margin: 0; padding: 8px 10px; border-radius: 6px; font-size: 13px; color: var(--color-error-ink); background: color-mix(in oklab, var(--color-danger) 10%, transparent); border: 1px solid color-mix(in oklab, var(--color-danger) 35%, transparent); }
+.adm-rv-warn { color: var(--color-warning); }
+/* the detail */
+.adm-rv-sub { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.adm-rv-detail { gap: 16px; }
+.adm-rv-sec { display: flex; flex-direction: column; gap: 8px; min-inline-size: 0; }
+.adm-rv-h { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12.5px; font-weight: 700; color: var(--color-text-secondary); }
+.adm-rv-h svg { inline-size: 14px; block-size: 14px; }
+.adm-rv-body { margin: 0; font-size: 14px; line-height: 1.7; color: var(--color-text-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.adm-rv-thumbs { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.adm-rv-thumb { display: grid; place-items: center; inline-size: 72px; block-size: 72px; padding: 0; border-radius: 6px; overflow: hidden; border: 1px solid var(--adm-line); background: var(--clay-well-bg); cursor: zoom-in; }
+.adm-rv-thumb img { inline-size: 100%; block-size: 100%; object-fit: cover; }
+.adm-rv-thumb:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.adm-rv-play svg { inline-size: 24px; block-size: 24px; color: var(--color-text-secondary); }
+.adm-rv-facts { display: flex; flex-wrap: wrap; gap: 6px; }
+.adm-rv-facts svg { inline-size: 12px; block-size: 12px; }
+.adm-rv-quality { border: 1px solid var(--adm-line); border-radius: 8px; padding: 0 12px; font-size: 12.5px; color: var(--color-text-secondary); }
+.adm-rv-quality > summary { min-block-size: 44px; display: flex; align-items: center; gap: 4px; cursor: pointer; font-weight: 600; color: var(--color-text-primary); }
+.adm-rv-quality[open] { padding-block-end: 10px; }
+.adm-rv-quality p { margin: 6px 0 0; overflow-wrap: anywhere; }
+.adm-rv-qgrid { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.adm-rv-private { padding: 10px 12px; border-radius: 8px; border: 1px dashed var(--adm-line); }
+.adm-rv-links { flex-wrap: wrap; }
+.adm-rv-link { display: inline-flex; align-items: center; gap: 4px; min-inline-size: 0; max-inline-size: 100%; color: var(--color-info); text-decoration: underline; text-underline-offset: 2px; font-size: 13px; }
+.adm-rv-link svg { inline-size: 13px; block-size: 13px; flex-shrink: 0; }
+.adm-rv-person { gap: 10px; }
+.adm-rv-person .adm-grow { display: flex; flex-direction: column; }
+.adm-rv-strong { font-weight: 700; color: var(--color-text-primary); }
+.adm-rv-group .adm-panel-h { flex-wrap: wrap; }
+.adm-rv-reward { border-inline-start: 3px solid color-mix(in oklab, var(--color-info) 55%, var(--adm-line)); }
+.adm-rv-public { border-inline-start: 3px solid color-mix(in oklab, var(--color-success) 45%, var(--adm-line)); }
+.adm-rv-actions { flex-wrap: wrap; }
+.adm-rv-field { display: flex; flex-direction: column; gap: 4px; }
+.adm-rv-field > label { font-size: 12.5px; font-weight: 600; color: var(--color-text-secondary); }
+.adm-rv-field > p { margin: 0; }
+.adm-rv-field > p[data-review-rubric-count] { color: var(--color-text-muted); }
+.adm-rv-field > p[data-ok] { color: var(--color-success); }
+.adm-rv-textarea { padding-block: 8px; font-size: 13px; resize: vertical; }
+.adm-rv-noregen [data-review-regenerate] { display: none; }
+.adm-rv-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; inline-size: 100%; }
+.adm-rv-foot > p { margin: 0; margin-inline-end: auto; flex: 1 1 12rem; }
+@media (max-width: 767px) { .adm-rv-foot > .lv-button { flex: 1 1 100%; } }
+/* the lightbox */
+.adm-rv-lb { inline-size: min(960px, 96vw); max-block-size: 94dvh; background: var(--color-surface); border: 1px solid var(--adm-line); border-radius: 10px; overflow: hidden; }
+.adm-rv-lb-body { display: flex; flex-direction: column; max-block-size: 94dvh; }
+.adm-rv-lb-top { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 14px; border-block-end: 1px solid var(--adm-line); }
+.adm-rv-lb-top > span { flex: 1; min-inline-size: 0; }
+.adm-rv-lb-stage { flex: 1; min-block-size: 0; display: grid; place-items: center; padding: 8px; background: var(--color-canvas); }
+.adm-rv-lb-stage img, .adm-rv-lb-stage video { max-inline-size: 100%; max-block-size: calc(94dvh - 120px); object-fit: contain; border-radius: 6px; }
+.adm-rv-lb-nav { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 4px; border-block-start: 1px solid var(--adm-line); }
+/* The kit's status tabs are 40 px inside their 2 px well; on this page a finger gets the full 44. */
+@media (pointer: coarse) { .adm-reviews .adm-tabs button { min-block-size: 44px; } }
+.adm-dv-card-title .adm-rv-name { white-space: normal; overflow-wrap: anywhere; }
+.adm-dv-card-top:has(.adm-rv-stars) > :not(.adm-dv-card-title) { flex-shrink: 0; }
