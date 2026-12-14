@@ -131,10 +131,10 @@ const OPERATIONS_CSS_BUDGET = 10.5 * KB;
  * users, trade-in, price reports, reviews): about 2 KB each at most.
  */
 const ADMIN_CSS_BUDGET = 16 * KB;
-const ADMIN_SHEET = { file: /^Admin-[\w-]+\.css$/, root: /^html\[data-adm\]\{/ } as const;
+const ADMIN_SHEET = { file: /^Admin-[\w-]+\.css$/, root: /html\[data-adm\]\{/ } as const;
 function adminCssFile(): string {
   const files = readdirSync(ASSETS).filter((f) => f.endsWith('.css') && ADMIN_SHEET.file.test(f) && ADMIN_SHEET.root.test(readFileSync(join(ASSETS, f), 'utf8')));
-  assert.equal(files.length, 1, 'the admin console must have exactly one stylesheet of its own, starting with its html[data-adm] tokens');
+  assert.equal(files.length, 1, 'the admin console must have exactly one stylesheet of its own, holding its html[data-adm] tokens (the page sheets it @imports land before them)');
   return files[0];
 }
 
