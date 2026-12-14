@@ -22,6 +22,9 @@ import { chatRoutes } from '../worker/routes/chats';
 import { ASSIST_AI_SETTING_KEY } from '../worker/lib/assist/ai/settings';
 import { supportAiTransport } from '../worker/lib/assist/ai/claude';
 import { draftLangOf, draftTranscript } from '../worker/lib/assist/ai/staffDraft';
+import { readFileSync } from 'node:fs';
+import { waitTone, waitWords } from '../src/components/adminSupport/waitTime';
+import { readDeskAddress } from '../src/components/adminSupport/supportNav';
 
 const BOSS: StubUser = { id: 'boss', role: 'admin', email: 'boss@x.co' };
 const ZAID: StubUser = { id: 'boss2', role: 'admin', email: 'boss2@x.co' };
@@ -332,4 +335,64 @@ test('DRAFT — the language is the customer’s latest line; the transcript kee
   const t = draftTranscript(many);
   assert.ok(!t.includes('line 13'));
   assert.ok(t.includes('line 14') && t.includes('line 29'));
+});
+
+// ------------------------------------------------------------- the screen (admin redesign, 2026-12-14)
+
+
+test('WAIT — from the last customer line, in words, with Arabic duals and plurals; never 12m / 3h', () => {
+  const now = Date.parse('2026-12-14T12:00:00Z');
+  const at = (mins: number) => new Date(now - mins * 60_000).toISOString();
+  assert.equal(waitWords(at(0), 'ar', now), 'الآن');
+  assert.equal(waitWords(at(1), 'ar', now), 'دقيقة');
+  assert.equal(waitWords(at(2), 'ar', now), 'دقيقتان');
+  assert.equal(waitWords(at(7), 'ar', now), '7 دقائق');
+  assert.equal(waitWords(at(38), 'ar', now), '38 دقيقة');
+  assert.equal(waitWords(at(130), 'ar', now), 'ساعتان');
+  assert.equal(waitWords(at(5 * 60), 'ar', now), '5 ساعات');
+  assert.equal(waitWords(at(3 * 1440), 'ar', now), '3 أيام');
+  assert.equal(waitWords(at(1), 'en', now), '1 min');
+  assert.equal(waitWords(at(60), 'en', now), '1 hour');
+  assert.equal(waitWords(at(47 * 60), 'en', now), '47 hours');
+  assert.equal(waitWords(at(2 * 1440), 'en', now), '2 days');
+  assert.equal(waitWords(at(38), 'ckb', now), '38 خولەک');
+  assert.equal(waitWords(at(3 * 60), 'ckb', now), '3 کاتژمێر');
+  assert.equal(waitWords(null, 'ar', now), '—');
+  for (const lang of ['ar', 'en', 'ckb']) for (const m of [1, 5, 59, 61, 300, 3000]) assert.doesNotMatch(waitWords(at(m), lang, now), /^\d+[mhd]$/);
+  assert.equal(waitTone(at(30), now), 'ok');
+  assert.equal(waitTone(at(90), now), 'warn');
+  assert.equal(waitTone(at(300), now), 'late');
+});
+
+test('ADDRESS — ?desk=…&ticket=…|chat=… names the thread to open; anything else is ignored', () => {
+  assert.deepEqual(readDeskAddress('?tab=support&desk=messages&chat=ch_1'), { desk: 'messages', ticket: null, chat: 'ch_1' });
+  assert.deepEqual(readDeskAddress('?tab=support&ticket=tk_9'), { desk: null, ticket: 'tk_9', chat: null });
+  assert.deepEqual(readDeskAddress('?desk=nope&ticket=%3Cscript%3E'), { desk: null, ticket: null, chat: null });
+});
+
+test('SCREEN — one gold resolve with undo, the customer beside the thread, order ids that open the order, nothing that sends a draft', () => {
+  const src = (p: string) => readFileSync(p, 'utf8');
+  const tickets = src('src/components/adminSupport/TicketsDesk.tsx');
+  assert.match(tickets, /className=\{resolved \? '' : 'adm-primary'\}/);
+  assert.match(tickets, /toast\.success\(done, undo \? \{ action: \{ label: cs\.undo/);
+  assert.match(tickets, /\{\/\* STAFF_NOTES subjectType="ticket" subjectId=\{shown\.id\} \*\/\}/);
+  assert.match(tickets, /useDeskExtrasFor\('ticket', id\)/);
+  assert.match(tickets, /p\.set\('state', 'waiting'\)/);
+  assert.match(tickets, /p\.set\('assigned', 'me'\)/);
+  const messages = src('src/components/adminSupport/MessagesDesk.tsx');
+  assert.match(messages, /\{\/\* STAFF_NOTES subjectType="chat" subjectId=\{open\.id\} \*\/\}/);
+  assert.match(messages, /useExtras=\{useExtras\}/);
+  const extras = src('src/components/adminSupport/useDeskExtras.tsx');
+  assert.match(extras, /o\.onChange\(now \?/);
+  assert.doesNotMatch(extras, /onSend|\.send\(|messages`/, 'the draft fills the box; a person sends it');
+  const ctx = src('src/components/adminSupport/CustomerContext.tsx');
+  for (const route of ['/api/admin/users/${id}/detail', '/api/support/admin/members/${id}', '/api/support/admin/customers/${id}/recent']) assert.ok(ctx.includes(route), route);
+  assert.match(ctx, /nav\.openOrder\(e, o\.id\)/);
+  assert.match(src('src/components/adminSupport/supportNav.ts'), /`\/admin\?tab=orders&order=\$\{encodeURIComponent\(orderId\)\}`/);
+  const admin = src('src/pages/Admin.tsx');
+  assert.match(admin, /DEEP_LINK_TABS[^;]*'support'/);
+  assert.match(admin, /<SupportQueue onNavigateTab=\{\(tab\) => setActiveTab\(tab as AdminTab\)\} \/>/);
+  const split = src('src/components/adminSupport/DeskSplit.tsx');
+  assert.match(split, /openLayerCount\(\) > 0/, 'a letter never acts under a dialog');
+  assert.match(split, /editable\(e\.target\)/, 'nor while typing');
 });

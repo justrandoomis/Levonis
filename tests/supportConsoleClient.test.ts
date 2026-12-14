@@ -126,7 +126,14 @@ test('THREAD — one conversation view for the customer and the desk, its compos
   assert.doesNotMatch(t, /scrollIntoView/, 'scrollIntoView would drag the admin page');
   assert.doesNotMatch(t.slice(t.indexOf('const Line'), t.indexOf('function Composer')), /object-cover/, 'evidence photos are not cropped');
   for (const path of ['src/components/adminSupport/TicketsDesk.tsx', TAB]) assert.match(code(path), /<SupportThread/, path);
-  assert.match(code('src/components/adminSupport/DeskSplit.tsx'), /h-\[calc\(100dvh-12\.5rem\)\] min-h-\[380px\]/, 'the desk has a height to scroll within');
+  // The desk has a height to scroll within: the shell's own <main>, not a guessed calc() (admin redesign, 2026-12-14).
+  const split = code('src/components/adminSupport/DeskSplit.tsx');
+  assert.doesNotMatch(split, /100dvh/);
+  assert.match(split, /className="adm-sup-split"/);
+  const sheet = readFileSync(join(ROOT, 'src/components/adminKit/pages/support.css'), 'utf8');
+  assert.match(sheet, /\.adm-main:has\(\.adm-sup\[data-fill\]\) \{ display: flex; flex-direction: column; \}/);
+  assert.match(sheet, /\.adm-sup\[data-fill\] \.adm-sup-rows \{ flex: 1; min-block-size: 0; overflow-y: auto;/);
+  assert.match(sheet, /\.adm-sup-thread \{ flex: 1; min-block-size: 0; display: flex; flex-direction: column;/);
 });
 
 test('SCROLL — the list is pinned with scrollTop, and re-pinned when a photo in it finishes loading', () => {

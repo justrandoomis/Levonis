@@ -1,13 +1,13 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLanguage } from '../../LanguageContext';
-import { LifeBuoy, MessageCircle, Scale } from 'lucide-react';
+import { useAuth } from '../../AuthContext';
 import TicketsDesk from './TicketsDesk';
 import MessagesDesk from './MessagesDesk';
 import { consoleStrings } from './strings';
-import { Segmented } from '../ui/Segmented';
 import { useSupportCounts } from './supportCounts';
-import { useAuth } from '../../AuthContext';
 import { CapabilityRefusal, ReviewerGrants } from '../adminScope/CapabilityGrants';
+import { DetailPane, Kbd, StatusTabs } from '../adminKit';
+import { SupportNavContext, orderHref, readDeskAddress, writeDeskAddress, type DeskId, type DeskTarget, type SupportNav } from './supportNav';
 
 /**
  * THE SUPPORT CONSOLE — the one place an agent answers a customer from.
@@ -16,7 +16,7 @@ import { CapabilityRefusal, ReviewerGrants } from '../adminScope/CapabilityGrant
  * على التذاكر.» The owner named three kinds of waiting customer, and the
  * console held one of them:
  *
- *   • «التذاكر» — support tickets. This was the whole console (TicketsDesk.tsx).
+ *   • «التذاكر» — support tickets (TicketsDesk.tsx).
  *   • «الرسائل» — a customer's «محادثة حول هذا الطلب». These threads existed and
  *     nothing listed them; staff joined one only by opening that order's modal
  *     (MessagesDesk.tsx, worker/routes/adminChats.ts).
@@ -25,9 +25,15 @@ import { CapabilityRefusal, ReviewerGrants } from '../adminScope/CapabilityGrant
  *     mounted here — the component itself, lazily, never a second copy that
  *     could drift from the one the community panel shows.
  *
- * Each tab carries the count of people waiting in it, from the same store the
+ * Each desk carries the count of people waiting in it, from the same store the
  * sidebar badge reads (./supportCounts.ts), so the console and the sidebar
  * cannot disagree.
+ *
+ * THE ADDRESS (admin redesign, 2026-12-14). `?tab=support&desk=tickets&ticket=<id>`
+ * (or `desk=messages&chat=<id>`) opens that thread, and the open thread is
+ * written back, so a reload or a pasted link lands on it. An order id in the
+ * inbox opens that order in «الطلبات» through `onNavigateTab` (the panel is
+ * one page; there is no router between its tabs).
  *
  * WHY IT IS ITS OWN SIDEBAR ENTRY. It used to be the SECOND TAB of «الأعضاء
  * والدعم», a membership panel filed under marketing — a feature nobody can
@@ -44,62 +50,120 @@ const ComplaintsDesk = React.lazy(() =>
   import('../adminCommunity/AdminCommunity').then((m) => ({ default: m.ComplaintsDesk }))
 );
 
-type Desk = 'tickets' | 'messages' | 'complaints';
+type Desk = DeskId;
 
-export default function SupportQueue() {
+/** «?» — every key the inbox answers to, in the person's language. */
+function Shortcuts({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { lang } = useLanguage();
+  const cs = consoleStrings(lang);
+  const rows: Array<[React.ReactNode, string]> = [
+    [<><Kbd>↑</Kbd> <Kbd>↓</Kbd></>, cs.keyMove],
+    [<Kbd>Enter</Kbd>, cs.keyOpen],
+    [<Kbd>Esc</Kbd>, cs.keyBack],
+    [<><Kbd>J</Kbd> <Kbd>K</Kbd> <Kbd>Alt+↓</Kbd> <Kbd>Alt+↑</Kbd></>, cs.keyNext],
+    [<Kbd>R</Kbd>, cs.keyReply],
+    [<Kbd>E</Kbd>, cs.keyResolve],
+    [<Kbd>A</Kbd>, cs.keyAssign],
+    [<Kbd>/</Kbd>, cs.keySearch],
+    [<Kbd>]</Kbd>, cs.keyContext],
+    [<Kbd>Enter</Kbd>, cs.keySend],
+    [<Kbd>?</Kbd>, cs.keyHelp],
+  ];
+  return (
+    <DetailPane open={open} onClose={onClose} title={cs.shortcutsTitle} className="adm-sup-keysheet">
+      <dl className="adm-sup-keylist">
+        {rows.map(([keys, what], i) => (
+          <div key={i}>
+            <dt dir="ltr">{keys}</dt>
+            <dd>{what}</dd>
+          </div>
+        ))}
+      </dl>
+    </DetailPane>
+  );
+}
+
+export default function SupportQueue({ onNavigateTab }: { onNavigateTab?: (tab: string) => void } = {}) {
   const { lang, dir } = useLanguage();
   const cs = consoleStrings(lang);
   const counts = useSupportCounts();
   const { user } = useAuth();
   const canHandleDisputes = user?.can_handle_disputes === true;
-  const [desk, setDesk] = useState<Desk>('tickets');
+  const [start] = useState(() => (typeof window === 'undefined' ? null : readDeskAddress(window.location.search)));
+  const [desk, setDesk] = useState<Desk>(() =>
+    start?.ticket ? 'tickets' : start?.chat ? 'messages' : start?.desk === 'messages' || (start?.desk === 'complaints' && canHandleDisputes) ? start.desk : 'tickets'
+  );
+  const [target, setTarget] = useState<DeskTarget | null>(() =>
+    start?.ticket ? { desk: 'tickets', id: start.ticket, nonce: 0 } : start?.chat ? { desk: 'messages', id: start.chat, nonce: 0 } : null
+  );
+  const [help, setHelp] = useState(false);
 
-  const tabs: Array<{ id: Desk; label: string; icon: React.ElementType; count: number }> = [
-    { id: 'tickets', label: cs.tabTickets, icon: LifeBuoy, count: counts?.tickets_waiting ?? 0 },
-    { id: 'messages', label: cs.tabMessages, icon: MessageCircle, count: counts?.chats_unread ?? 0 },
-    ...(canHandleDisputes
-      ? [{ id: 'complaints' as const, label: cs.tabComplaints, icon: Scale, count: counts?.complaints_open ?? 0 }]
-      : []),
+  useEffect(() => writeDeskAddress(desk, desk === 'tickets' || desk === 'messages' ? {} : { ticket: null, chat: null }), [desk]);
+
+  const openTicket = useCallback((id: string) => {
+    setDesk('tickets');
+    setTarget((prev) => ({ desk: 'tickets', id, nonce: (prev?.nonce ?? 0) + 1 }));
+  }, []);
+  const openOrder = useCallback(
+    (e: React.MouseEvent, orderId: string) => {
+      // A new tab or window keeps the ordinary link.
+      if (!onNavigateTab || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set('order', orderId);
+        for (const k of ['desk', 'ticket', 'chat']) url.searchParams.delete(k);
+        window.history.replaceState(window.history.state, '', url);
+      } catch {
+        /* the orders tab opens without the order; the id is still on screen */
+      }
+      onNavigateTab('orders');
+    },
+    [onNavigateTab]
+  );
+  const setOpen = useCallback(
+    (d: Desk, id: string | null) => writeDeskAddress(d, d === 'tickets' ? { ticket: id, chat: null } : { chat: id, ticket: null }),
+    []
+  );
+  const showHelp = useCallback(() => setHelp(true), []);
+  const nav = useMemo<SupportNav>(
+    () => ({ orderHref, openOrder, openTicket, target, setOpen, help: showHelp }),
+    [openOrder, openTicket, target, setOpen, showHelp]
+  );
+
+  const tabs: Array<{ id: Desk; label: string; count: number }> = [
+    { id: 'tickets', label: cs.tabTickets, count: counts?.tickets_waiting ?? 0 },
+    { id: 'messages', label: cs.tabMessages, count: counts?.chats_unread ?? 0 },
+    ...(canHandleDisputes ? [{ id: 'complaints' as const, label: cs.tabComplaints, count: counts?.complaints_open ?? 0 }] : []),
   ];
 
   return (
-    <div className="space-y-3" data-support-console>
-      {/* The app's one-of-N control (as «الأعضاء / صلاحية المساعد / تيليجرام»
-          in the users panel): a well with one lifted thumb that travels.
-          Choosing a desk changes what this screen is doing, so a radio group.
-          At phone width the three words and their counts are what fit; the
-          glyphs join them from `sm` up. */}
-      <Segmented
-        group="support-desk"
-        label={cs.consoleLabel}
-        dataAttr="data-support-desk"
-        value={desk}
-        onChange={(id) => setDesk(id as Desk)}
-        items={tabs.map((t) => ({
-          id: t.id,
-          label: t.label,
-          icon: <t.icon className="hidden h-4 w-4 shrink-0 sm:block" aria-hidden />,
-          badge:
-            t.count > 0 ? (
-              <span className="lv-chip min-w-5 rounded-full px-1.5 text-center text-[11px] font-black tabular-nums [--chip:var(--color-info)]">
-                <span className="sr-only">{cs.waiting}: </span>
-                {t.count.toLocaleString(lang === 'en' ? 'en' : 'ar')}
-              </span>
-            ) : undefined,
-        }))}
-      />
+    <SupportNavContext.Provider value={nav}>
+      <div className="adm-sup" data-support-console data-desk={desk} data-fill={desk === 'complaints' ? undefined : true}>
+        {/* Choosing a desk changes what this screen is doing: one pressed
+            button among three, each with the people waiting in it. */}
+        <div className="adm-sup-desks" data-support-desk>
+          <StatusTabs
+            label={cs.consoleLabel}
+            value={desk}
+            onChange={(id) => setDesk(id as Desk)}
+            options={tabs.map((t) => ({ id: t.id, label: t.label, count: t.count > 0 ? t.count : undefined }))}
+          />
+        </div>
 
-      {desk === 'tickets' && <TicketsDesk />}
-      {desk === 'messages' && <MessagesDesk />}
-      {desk === 'complaints' &&
-        (canHandleDisputes ? (
-          <React.Suspense fallback={<div className="py-10 text-center text-sm text-text-muted">…</div>}>
-            <ComplaintsDesk dir={dir} />
-            {user?.is_owner === true && <ReviewerGrants grantKey="DISPUTES" />}
-          </React.Suspense>
-        ) : (
-          <CapabilityRefusal code="DISPUTES_FORBIDDEN" />
-        ))}
-    </div>
+        {desk === 'tickets' && <TicketsDesk />}
+        {desk === 'messages' && <MessagesDesk />}
+        {desk === 'complaints' &&
+          (canHandleDisputes ? (
+            <React.Suspense fallback={<p className="adm-sup-empty">…</p>}>
+              <ComplaintsDesk dir={dir} />
+              {user?.is_owner === true && <ReviewerGrants grantKey="DISPUTES" />}
+            </React.Suspense>
+          ) : (
+            <CapabilityRefusal code="DISPUTES_FORBIDDEN" />
+          ))}
+        <Shortcuts open={help} onClose={() => setHelp(false)} />
+      </div>
+    </SupportNavContext.Provider>
   );
 }

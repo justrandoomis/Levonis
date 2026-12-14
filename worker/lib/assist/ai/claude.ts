@@ -117,6 +117,14 @@ export const ERROR_CODE_MENTION =
  */
 export const supportAiTransport: Transport = {};
 
+/**
+ * The one door to the provider for this folder's other callers (./staffDraft.ts,
+ * the desk's «مسودة Claude»): the shared Creative Studio client, with this
+ * folder's transport, so tests and a stubbed transport reach every call.
+ */
+export const callSupportModel = (env: Parameters<typeof createRawMessage>[0], body: Record<string, unknown>, timeoutMs: number) =>
+  createRawMessage(env, body, timeoutMs, supportAiTransport);
+
 /** What the customer "said" when they sent only a photo. */
 export const PHOTO_ONLY_TEXT = '(The customer sent this photo without words. Read it and help.)';
 

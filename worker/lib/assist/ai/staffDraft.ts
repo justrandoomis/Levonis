@@ -24,9 +24,8 @@ import type { Context } from 'hono';
 import type { AppContext, Env } from '../../types';
 import { HttpError } from '../../http';
 import type { Locale } from '../types';
-import { createRawMessage } from '../../creative/anthropic';
 import { SHOP_FACTS } from './shopFacts';
-import { GREETING_RULE, SORANI_ONLY, dropUnaskedGreeting, plainText, supportAiTransport } from './claude';
+import { GREETING_RULE, SORANI_ONLY, callSupportModel, dropUnaskedGreeting, plainText } from './claude';
 import { readAssistAi } from './settings';
 import { DAY_KEY_ALL, takeSlot } from './budget';
 
@@ -117,7 +116,7 @@ export async function draftStaffReply(
   if (!(await takeSlot(env.DB, DAY_KEY_ALL, settings.daily_turns, 86_400))) return { ok: false, code: 'AI_BUSY' };
   const started = Date.now();
   try {
-    const res = await createRawMessage(
+    const res = await callSupportModel(
       env,
       {
         model: settings.model,
@@ -125,8 +124,7 @@ export async function draftStaffReply(
         system: [{ type: 'text', text: draftSystemPrompt(lang), cache_control: { type: 'ephemeral' } }],
         messages: [{ role: 'user', content: draftTranscript(lines) }],
       },
-      DRAFT_TIMEOUT_MS,
-      supportAiTransport
+      DRAFT_TIMEOUT_MS
     );
     if (!res.ok) {
       console.log('support_staff_draft', JSON.stringify({ outcome: res.code, ms: Date.now() - started }));

@@ -3803,6 +3803,7 @@ supportRoutes.get('/admin/tickets', async (c) => {
    *                   id, the subject, or any line of the thread;
    *   user_id=…       one customer's tickets (the context panel);
    *   sort=waiting    longest-waiting customer line first (PRO still first);
+   *   sort=recent     last changed first («Closed»);
    *   limit / offset  pages, so no ticket is out of reach (`has_more`).
    */
   const assigned = str(c.req.query('assigned'), 'assigned', { max: 64, required: false });
@@ -3850,7 +3851,12 @@ supportRoutes.get('/admin/tickets', async (c) => {
     );
     params.push(...cols.map(() => text), ...(phone ? [phone] : []), text);
   }
-  const order = sort === 'waiting' ? 't.priority DESC, COALESCE(t.last_customer_msg_at, t.created_at) ASC' : 't.priority DESC, t.created_at ASC';
+  const order =
+    sort === 'waiting'
+      ? 't.priority DESC, COALESCE(t.last_customer_msg_at, t.created_at) ASC'
+      : sort === 'recent'
+        ? 't.updated_at DESC, t.id'
+        : 't.priority DESC, t.created_at ASC';
   const { results } = await c.env.DB.prepare(
     `SELECT t.*, u.email, u.username, u.name AS customer_name,
             COALESCE(NULLIF(a.name, ''), NULLIF(a.username, ''), a.email) AS assigned_name,
