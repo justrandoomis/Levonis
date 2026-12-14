@@ -20,7 +20,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Plus, Trash2, Save, Calculator as CalcIcon, History } from 'lucide-react';
 import * as T from '../adminProducts/theme';
-import { api, ApiError, failureText } from '../../lib/api';
+import { api, ApiError } from '../../lib/api';
+import { refusalLang, refusalText } from '../../lib/refusalStrings';
+import { formatMoney } from '../../lib/money';
+import { toast } from '../ui/Toast';
+import { dateText, labelOf } from '../tradeIn/model';
 import { useLanguage } from '../../LanguageContext';
 import {
   FACTOR_IDS,
@@ -59,6 +63,12 @@ interface RulesResponse {
   owner_scope?: boolean;
 }
 
+/** A refusal in the reader's words (its code's sentence), never the server's raw text. */
+const refusalOf = (e: unknown, lang: string, fallback: string) => {
+  const code = (e as { code?: unknown } | null)?.code;
+  return refusalText(typeof code === 'string' ? code : '', refusalLang(lang), fallback);
+};
+
 const clone = <X,>(x: X): X => JSON.parse(JSON.stringify(x)) as X;
 
 function Pct({ bp, onChange, label, invalid }: { bp: number; onChange: (bp: number) => void; label: string; invalid?: boolean }) {
@@ -67,9 +77,9 @@ function Pct({ bp, onChange, label, invalid }: { bp: number; onChange: (bp: numb
   return (
     <label className="block min-w-0">
       <span className={`block text-[11.5px] ${T.text3} mb-1 truncate`}>{label}</span>
-      <span className="relative block">
+      <span className="relative block" dir="ltr">
         <input
-          className={`${T.input} w-full tabular-nums pr-7 ${invalid ? 'border-[var(--ap-danger)]' : ''}`}
+          className={`${T.input} w-full tabular-nums pe-7 ${invalid ? 'border-[var(--ap-danger)]' : ''}`}
           dir="ltr"
           inputMode="decimal"
           value={text}
@@ -79,7 +89,7 @@ function Pct({ bp, onChange, label, invalid }: { bp: number; onChange: (bp: numb
             if (Number.isFinite(n)) onChange(Math.round(n * 100));
           }}
         />
-        <span className={`pointer-events-none absolute inset-y-0 right-2.5 flex items-center text-[12px] ${T.text3}`}>%</span>
+        <span className={`pointer-events-none absolute inset-y-0 end-2.5 flex items-center text-[12px] ${T.text3}`}>%</span>
       </span>
     </label>
   );
@@ -89,9 +99,9 @@ function Num({ value, onChange, label, suffix, invalid }: { value: number | null
   return (
     <label className="block min-w-0">
       <span className={`block text-[11.5px] ${T.text3} mb-1 truncate`}>{label}</span>
-      <span className="relative block">
+      <span className="relative block" dir="ltr">
         <input
-          className={`${T.input} w-full tabular-nums ${suffix ? 'pr-10' : ''} ${invalid ? 'border-[var(--ap-danger)]' : ''}`}
+          className={`${T.input} w-full tabular-nums ${suffix ? 'pe-10' : ''} ${invalid ? 'border-[var(--ap-danger)]' : ''}`}
           dir="ltr"
           inputMode="numeric"
           value={value === null ? '' : String(value)}
@@ -100,14 +110,14 @@ function Num({ value, onChange, label, suffix, invalid }: { value: number | null
             onChange(v === '' ? null : Number(v));
           }}
         />
-        {suffix ? <span className={`pointer-events-none absolute inset-y-0 right-2.5 flex items-center text-[11px] ${T.text3}`}>{suffix}</span> : null}
+        {suffix ? <span className={`pointer-events-none absolute inset-y-0 end-2.5 flex items-center text-[11px] ${T.text3}`}>{suffix}</span> : null}
       </span>
     </label>
   );
 }
 
 export default function RulesEditor() {
-  const { loc } = useLanguage();
+  const { loc, lang } = useLanguage();
   const L = (ar: string, en: string, ckb: string) => loc(ar, en, ckb);
   const [family, setFamily] = useState<TradeInFamily>('fdm');
   const [data, setData] = useState<RulesResponse | null>(null);
@@ -124,9 +134,9 @@ export default function RulesEditor() {
       const d = await api.get<RulesResponse>('/api/admin/trade-in/rules');
       setData(d);
     } catch (e) {
-      setError(failureText(e, loc('تعذّر التحميل', 'Could not load', 'بار نەکرا')));
+      setError(refusalOf(e, lang, loc('تعذّر التحميل', 'Could not load', 'بار نەکرا')));
     }
-  }, [loc]);
+  }, [loc, lang]);
   useEffect(() => {
     void load();
   }, [load]);
@@ -159,10 +169,12 @@ export default function RulesEditor() {
       });
       setNote('');
       await load();
-      setSaved(L('حُفظت نسخة جديدة من القواعد.', 'A new version of the rules was saved.', 'وەشانێکی نوێی یاساکان پاشەکەوت کرا.'));
+      const done = L('حُفظت نسخة جديدة من القواعد.', 'A new version of the rules was saved.', 'وەشانێکی نوێی یاساکان پاشەکەوت کرا.');
+      setSaved(done);
+      toast.success(done);
     } catch (e) {
       if (e instanceof ApiError && Array.isArray(e.details?.errors)) setServerErrors(e.details.errors as string[]);
-      setError(failureText(e, L('تعذّر الحفظ', 'Could not save', 'پاشەکەوت نەکرا')));
+      setError(refusalOf(e, lang, L('تعذّر الحفظ', 'Could not save', 'پاشەکەوت نەکرا')));
     } finally {
       setBusy(false);
     }
@@ -175,7 +187,7 @@ export default function RulesEditor() {
     <div className="space-y-4" data-rules-editor={family}>
       <div className="flex flex-wrap items-center gap-2">
         {TRADE_IN_FAMILIES.map((f) => (
-          <button key={f} type="button" aria-pressed={family === f} className={T.chip} onClick={() => setFamily(f)} data-family={f}>
+          <button key={f} type="button" aria-pressed={family === f} className="adm-chip" onClick={() => setFamily(f)} data-family={f}>
             {loc(FAMILY_LABELS[f].ar, FAMILY_LABELS[f].en, FAMILY_LABELS[f].ckb)}
           </button>
         ))}
@@ -340,7 +352,7 @@ export default function RulesEditor() {
                     {h.note ? <span className={T.text3}> · {h.note}</span> : null}
                   </span>
                   <span className={`${T.text3} tabular-nums shrink-0`}>
-                    {h.created_by_name ?? ''} {h.created_at.slice(0, 10)}
+                    {h.created_by_name ?? ''} {dateText(h.created_at, lang)}
                   </span>
                 </li>
               ))}
@@ -399,7 +411,7 @@ function OfferParamsPanel({
           return (
             <label key={k} className="block min-w-0">
               <span className={`mb-1 block truncate text-[11.5px] ${T.text3}`}>{label}</span>
-              <span className="relative block">
+              <span className="relative block" dir="ltr">
                 <input
                   className={`${T.input} w-full tabular-nums ${kind === 'pct' ? 'pe-7' : ''} ${bad ? 'border-[var(--ap-danger)]' : ''}`}
                   dir="ltr"
@@ -679,7 +691,7 @@ function ConfigEditor({ factor, config, onChange, bad }: { factor: string; confi
 
 /** «جرّب القواعد» — a sample device through the draft rules, live. */
 function Calculator({ family, rules }: { family: TradeInFamily; rules: TradeInRuleSet }) {
-  const { loc } = useLanguage();
+  const { loc, lang } = useLanguage();
   const L = (ar: string, en: string, ckb: string) => loc(ar, en, ckb);
   const [base, setBase] = useState<number | null>(1_000_000);
   const [months, setMonths] = useState<number | null>(12);
@@ -737,11 +749,11 @@ function Calculator({ family, rules }: { family: TradeInFamily; rules: TradeInRu
             <button
               key={f.id}
               type="button"
-              className={T.chip}
+              className="adm-chip"
               aria-pressed={inputs.faults.includes(f.id)}
               onClick={() => setInputs({ ...inputs, faults: inputs.faults.includes(f.id) ? inputs.faults.filter((x) => x !== f.id) : [...inputs.faults, f.id] })}
             >
-              {loc(f.label_ar, f.label_en, f.label_en)}
+              {labelOf(f, loc)}
             </button>
           ))}
         </div>
@@ -757,7 +769,7 @@ function Calculator({ family, rules }: { family: TradeInFamily; rules: TradeInRu
                     {l.effect_bp ? `${(l.effect_bp / 100).toFixed(1)}%` : ''}
                   </td>
                   <td className="py-0.5 text-end tabular-nums" dir="ltr">
-                    {l.amount_iqd.toLocaleString('en-US')}
+                    {formatMoney(l.amount_iqd, lang)}
                   </td>
                 </tr>
               ))}
@@ -766,14 +778,14 @@ function Calculator({ family, rules }: { family: TradeInFamily; rules: TradeInRu
           <p className="mt-2 flex items-baseline justify-between text-[13px] font-bold">
             <span>{L('القيمة', 'Value', 'بەها')}</span>
             <span className="tabular-nums" dir="ltr">
-              {out.v.value_iqd.toLocaleString('en-US')} IQD
+              {formatMoney(out.v.value_iqd, lang)}
             </span>
           </p>
           {out.s ? (
             <p className={`flex items-baseline justify-between text-[12.5px] ${T.text2}`}>
               <span>{L('الفرق المطلوب', 'Difference', 'جیاوازیی داواکراو')}</span>
               <span className="tabular-nums" dir="ltr">
-                {out.s.difference_iqd.toLocaleString('en-US')} IQD
+                {formatMoney(out.s.difference_iqd, lang)}
               </span>
             </p>
           ) : null}

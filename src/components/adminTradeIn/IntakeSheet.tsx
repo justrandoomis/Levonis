@@ -1,22 +1,35 @@
 /**
- * «استلام الجهاز» — THE DEVICE REACHES THE SHOP (owner decision 2, spec §6.5). Any admin, an
- * assistant too (no money moves here), never on their own request. The desk scans (or types) the
- * serial off the label, reads the hours off the screen, records the condition as it sees it, the
- * findings and the intake photographs, and how the device came in. The server matches the serial
- * against the unit sold, flags hours above what was declared and works out the ceiling — none of
- * it is decided here.
+ * «استلام الجهاز» — THE DEVICE REACHES THE SHOP (owner decision 2, spec §6.5; redesigned for the
+ * counter 2026-12-14). Any admin, an assistant too (no money moves here), never on their own
+ * request. A step at a time, thumb-sized, on the phone at the counter (a full page; a drawer on a
+ * desk):
  *
- * A serial that does not match is the owner's: the server refuses the desk
- * (TRADE_IN_SERIAL_MISMATCH) and the owner may receive it with a recorded reason.
+ *   1 serial      scan the label (or type it); the serial ON RECORD for the unit sold is shown
+ *                 beside it (owner decision 2026-12-14) and a mismatch is said BEFORE the receipt
+ *                 is sent — the owner may receive it with a recorded reason, the desk may not;
+ *   2 hours       read off the device's screen (required: never the customer's figure by default);
+ *   3 condition   per part, beside what the customer declared;
+ *   4 photos      several at once, each filed under the part it shows and what it proves; a wrong
+ *                 one is taken back (DELETE …/photos/:pid) while the device is at the counter;
+ *   5 notes       the findings and how the device came in;
+ *   6 review      everything on one screen, then «سجّل الاستلام».
+ *
+ * A half-typed intake is never lost: the draft is kept for this request in the tab's session
+ * storage (a stray tap outside, the Back button, a reload) and cleared only when the receipt is
+ * recorded. The photos are on the server as soon as they are taken. The server matches the serial,
+ * flags the hours and works out the ceiling — none of it is decided here.
  */
-import React, { Suspense, useRef, useState } from 'react';
-import { Camera, ScanLine } from 'lucide-react';
-import * as T from '../adminProducts/theme';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { Camera, Check, ScanLine, ShieldAlert, Trash2 } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import { apiRefusal, refusalLang, type Lang } from '../../lib/refusalStrings';
 import { estimateRefusalText } from '../../../packages/contracts/src/priceEstimates';
+import { normalizeSerial } from '../../../packages/catalog/src/deviceSerials';
 import { Overlay } from '../ui/Overlay';
 import Spinner from '../ui/Spinner';
+import { Button, IconButton } from '../ui/Button';
+import { toast } from '../ui/Toast';
+import { DetailPane } from '../adminKit';
 import { checklistOf, familyCountsHours, type TradeInFamily } from '../../../packages/pricing/src/tradeIn';
 import { uploadTradeInPhoto } from '../tradeIn/photoUpload';
 import { labelOf, type PhotoView } from '../tradeIn/model';
@@ -35,6 +48,16 @@ interface PartInput {
   faults: string[];
   original_accessories: 'all' | 'partial' | 'none';
 }
+type Step = 'serial' | 'hours' | 'condition' | 'photos' | 'notes' | 'review';
+interface Draft {
+  serial: string;
+  hours: string;
+  findings: string;
+  handover: 'store' | 'pickup';
+  parts: Record<string, PartInput>;
+  overrideReason: string;
+  step: Step;
+}
 
 /**
  * A refusal in the reader's language: an estimate refusal (the intake door answers 503
@@ -42,60 +65,126 @@ interface PartInput {
  */
 export const intakeRefusalText = (e: unknown, lang: Lang, fallback: string): string => estimateRefusalText(e, lang) ?? apiRefusal(e, lang, fallback);
 
+/** The customer's own answers as the preset nearest them (a score of 5 / 4 / 2 or below). */
 function initialPart(inputs: Record<string, unknown> | undefined): PartInput {
   const i = (inputs ?? {}) as { cleanliness?: number; exterior?: number; scratches?: number; faults?: string[]; original_accessories?: PartInput['original_accessories'] };
-  const overall = (['excellent', 'good', 'care'] as const).find((o) => i.cleanliness === PRESET[o] && i.exterior === PRESET[o] && i.scratches === PRESET[o]) ?? null;
+  const scores = [i.cleanliness, i.exterior, i.scratches].filter((x): x is number => typeof x === 'number');
+  const low = scores.length ? Math.min(...scores) : null;
+  const overall: Overall | null = low === null ? null : low >= 5 ? 'excellent' : low >= 4 ? 'good' : 'care';
   return { overall, faults: Array.isArray(i.faults) ? i.faults : [], original_accessories: i.original_accessories ?? 'all' };
 }
 
-export default function IntakeSheet({ req, ownerScope, onDone }: { req: AdminRequestView; ownerScope: boolean; onDone: (r: AdminRequestView) => void }) {
-  const { a, loc, lang } = useA();
+function readDraft(key: string): Partial<Draft> | null {
+  try {
+    const raw = window.sessionStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as Partial<Draft>) : null;
+  } catch {
+    return null;
+  }
+}
+
+export default function IntakeSheet({ req, ownerScope, onDone, onClose }: { req: AdminRequestView; ownerScope: boolean; onDone: (r: AdminRequestView) => void; onClose: () => void }) {
+  const { a, loc, lang, fail } = useA();
+  const draftKey = `lv-ti-intake:${req.id}`;
+  const [kept] = useState(() => readDraft(draftKey));
   const scanButton = useRef<HTMLButtonElement>(null);
-  const [serial, setSerial] = useState('');
-  const [hours, setHours] = useState('');
-  const [findings, setFindings] = useState('');
-  const [handover, setHandover] = useState<'store' | 'pickup'>(req.handover ?? 'store');
-  const [parts, setParts] = useState<Record<string, PartInput>>(() => Object.fromEntries(req.components.map((c) => [c.role, initialPart(c.inputs as Record<string, unknown>)])));
+  const [serial, setSerial] = useState(kept?.serial ?? '');
+  const [hours, setHours] = useState(kept?.hours ?? '');
+  const [findings, setFindings] = useState(kept?.findings ?? '');
+  const [handover, setHandover] = useState<'store' | 'pickup'>(kept?.handover ?? req.handover ?? 'store');
+  const [parts, setParts] = useState<Record<string, PartInput>>(() => ({
+    ...Object.fromEntries(req.components.map((c) => [c.role, initialPart(c.inputs as Record<string, unknown>)])),
+    ...(kept?.parts ?? {}),
+  }));
+  const [overrideReason, setOverrideReason] = useState(kept?.overrideReason ?? '');
   const [photos, setPhotos] = useState<Array<PhotoView & { proves?: string }>>(req.intake_photos ?? []);
+  const [photoPart, setPhotoPart] = useState<string>(req.components[0]?.role ?? 'device');
+  const [proves, setProves] = useState('');
   const [uploading, setUploading] = useState(0);
   const [scanner, setScanner] = useState(false);
   const [mismatch, setMismatch] = useState(false);
-  const [overrideReason, setOverrideReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [photoError, setPhotoError] = useState('');
+
   const countsHours = req.components.some((c) => c.role === 'device' && familyCountsHours(c.family));
   const amsOnly = req.scope === 'ams_only';
+  const steps = useMemo<Step[]>(() => [...(amsOnly ? [] : ['serial' as const]), ...(countsHours ? ['hours' as const] : []), 'condition', 'photos', 'notes', 'review'], [amsOnly, countsHours]);
+  const [step, setStep] = useState<Step>(kept?.step && steps.includes(kept.step) ? kept.step : steps[0]);
+  const at = steps.indexOf(step);
+
   // The hours are READ OFF THE DEVICE (review F-20): never left to default to the customer's own figure.
   const declaredHours = (() => {
     const h = (req.components.find((c) => c.role === 'device')?.inputs as { hours?: unknown } | undefined)?.hours;
     return typeof h === 'number' && Number.isFinite(h) ? h : null;
   })();
   const hoursMissing = countsHours && hours.trim() === '';
-  /** A chip the desk taps on a phone at the counter: 44 px tall (review F-30). */
-  const chip = `${T.chip} min-h-[44px]`;
+  const expected = req.expected_serial ?? null;
+  const scanned = normalizeSerial(serial);
+  /** Said before the receipt is sent: the server would refuse the desk (TRADE_IN_SERIAL_MISMATCH). */
+  const localMismatch = !amsOnly && !!expected && scanned.length > 0 && scanned !== expected;
+  const serialOff = mismatch || localMismatch;
+
+  // Keep the draft for this request: a stray tap, the Back button or a reload never loses it.
+  useEffect(() => {
+    try {
+      const draft: Draft = { serial, hours, findings, handover, parts, overrideReason, step };
+      window.sessionStorage.setItem(draftKey, JSON.stringify(draft));
+    } catch {
+      /* private mode: the draft lives as long as the sheet */
+    }
+  }, [draftKey, serial, hours, findings, handover, parts, overrideReason, step]);
 
   const faultsOf = (family: TradeInFamily) => {
     const q = req.questions?.[family]?.faults;
     if (q) return q;
-    const rules = (req as unknown as { rules?: Partial<Record<TradeInFamily, Parameters<typeof checklistOf>[0]>> }).rules?.[family];
+    const rules = req.rules?.[family] as Parameters<typeof checklistOf>[0] | undefined;
     return rules ? checklistOf(rules, 'faults') : [];
   };
+  const partName = (role: string) => a(role === 'ams' ? 'part.ams' : 'part.device');
+  const two = req.components.length > 1;
+  const provesOptions = (role: string): Array<{ id: string; label: string }> => {
+    const family = req.components.find((c) => c.role === role)?.family ?? req.family;
+    const base = [
+      { id: '', label: a('proves.general') },
+      ...(role === 'device' && !amsOnly ? [{ id: 'serial', label: a('proves.serial') }] : []),
+      ...(role === 'device' && countsHours ? [{ id: 'hours', label: a('proves.hours') }] : []),
+    ];
+    return [...base, ...faultsOf(family).map((f) => ({ id: f.id, label: labelOf(f, loc) }))];
+  };
+  const captionOf = (p: { component: string; proves?: string }) => {
+    const label = provesOptions(p.component).find((o) => o.id === (p.proves ?? ''))?.label ?? a('proves.general');
+    return two ? `${partName(p.component)} · ${label}` : label;
+  };
 
-  const upload = async (file: File) => {
-    setUploading((n) => n + 1);
-    setError('');
+  const upload = async (files: File[]) => {
+    setPhotoError('');
+    for (const file of files) {
+      setUploading((n) => n + 1);
+      try {
+        const p = await uploadTradeInPhoto(
+          `/api/admin/trade-in/requests/${encodeURIComponent(req.id)}/photos`,
+          file,
+          { component: photoPart === 'ams' ? 'ams' : 'device', ...(proves ? { proves } : {}) },
+          () => undefined
+        );
+        setPhotos((cur) => [...cur, { ...p, component: photoPart === 'ams' ? 'ams' : 'device', proves }]);
+      } catch (e) {
+        setError(intakeRefusalText(e, refusalLang(lang), a('failed')));
+        break;
+      } finally {
+        setUploading((n) => n - 1);
+      }
+    }
+  };
+
+  const removePhoto = async (id: string) => {
+    setPhotoError('');
     try {
-      const p = await uploadTradeInPhoto(
-        `/api/admin/trade-in/requests/${encodeURIComponent(req.id)}/photos`,
-        file,
-        { component: req.components[0]?.role ?? 'device' },
-        () => undefined
-      );
-      setPhotos((cur) => [...cur, p]);
+      await api.delete(`/api/admin/trade-in/requests/${encodeURIComponent(req.id)}/photos/${encodeURIComponent(id)}`);
+      setPhotos((cur) => cur.filter((p) => p.id !== id));
     } catch (e) {
-      setError(intakeRefusalText(e, refusalLang(lang), a('failed')));
-    } finally {
-      setUploading((n) => n - 1);
+      setPhotoError(fail(e));
     }
   };
 
@@ -119,11 +208,20 @@ export default function IntakeSheet({ req, ownerScope, onDone }: { req: AdminReq
         components,
         findings: findings.trim(),
         handover,
-        ...(mismatch && ownerScope && overrideReason.trim() ? { serial_override_reason: overrideReason.trim() } : {}),
+        ...(serialOff && ownerScope && overrideReason.trim() ? { serial_override_reason: overrideReason.trim() } : {}),
       });
+      try {
+        window.sessionStorage.removeItem(draftKey);
+      } catch {
+        /* nothing kept */
+      }
+      toast.success(a('done.intake'));
       onDone(d.request);
     } catch (e) {
-      if (e instanceof ApiError && e.code === 'TRADE_IN_SERIAL_MISMATCH') setMismatch(true);
+      if (e instanceof ApiError && e.code === 'TRADE_IN_SERIAL_MISMATCH') {
+        setMismatch(true);
+        setStep(steps[0]);
+      }
       setError(intakeRefusalText(e, refusalLang(lang), a('failed')));
     } finally {
       setBusy(false);
@@ -133,202 +231,379 @@ export default function IntakeSheet({ req, ownerScope, onDone }: { req: AdminReq
   const onScanned = (read: ScanRead) => {
     setScanner(false);
     const text = read.productSn ?? read.boxSn ?? '';
-    if (text) setSerial(text);
+    if (text) {
+      setSerial(text);
+      setMismatch(false);
+    }
+  };
+
+  /** What keeps a step from going on. */
+  const blockerOf = (s: Step): AdminKey | null => {
+    if (s === 'serial' && !serial.trim()) return 'intake.needSerial';
+    if (s === 'serial' && serialOff && !ownerScope) return 'intake.mismatchOwner';
+    if (s === 'serial' && serialOff && ownerScope && overrideReason.trim().length < 5) return 'intake.needOverride';
+    if (s === 'hours' && hoursMissing) return 'intake.hoursRequired';
+    if (s === 'condition' && req.components.some((c) => !parts[c.role]?.overall)) return 'intake.needCondition';
+    return null;
+  };
+  const firstBlocked = steps.find((s) => s !== 'review' && blockerOf(s));
+  const canSubmit = !(hoursMissing || busy || uploading > 0 || !!firstBlocked);
+  const stepLabel = (s: Step) => a(`step.${s}` as AdminKey);
+
+  const footer =
+    step === 'review' ? (
+      <div className="adm-ti-bar">
+        <Button variant="ghost" onClick={() => setStep(steps[at - 1])}>
+          {a('back')}
+        </Button>
+        <Button variant="primary" className="adm-primary" loading={busy} disabled={!canSubmit} onClick={submit} data-intake-submit>
+          {a('intake.submit')}
+        </Button>
+      </div>
+    ) : (
+      <div className="adm-ti-bar">
+        {at > 0 ? (
+          <Button variant="ghost" onClick={() => setStep(steps[at - 1])}>
+            {a('back')}
+          </Button>
+        ) : (
+          <Button variant="ghost" onClick={onClose}>
+            {a('intake.later')}
+          </Button>
+        )}
+        <Button variant="primary" className="adm-primary" disabled={!!blockerOf(step) || (step === 'photos' && uploading > 0)} onClick={() => setStep(steps[at + 1])} data-intake-next>
+          {a('next')}
+        </Button>
+      </div>
+    );
+
+  const part = (c: AdminRequestView['components'][number]) => {
+    const p = parts[c.role] ?? initialPart(undefined);
+    const set = (patch: Partial<PartInput>) => setParts((cur) => ({ ...cur, [c.role]: { ...p, ...patch } }));
+    const faults = faultsOf(c.family);
+    const said = initialPart(c.inputs as Record<string, unknown>);
+    return (
+      <fieldset key={c.role} className="adm-fg adm-ti-part" data-intake-part={c.role}>
+        {two ? <legend>{partName(c.role)}</legend> : <legend className="sr-only">{partName(c.role)}</legend>}
+        <p className="adm-ti-label">{a('intake.condition')}</p>
+        <div className="adm-chips" role="group" aria-label={a('intake.condition')}>
+          {(['excellent', 'good', 'care'] as const).map((o) => (
+            <button key={o} type="button" className="adm-chip" aria-pressed={p.overall === o} onClick={() => set({ overall: o })} data-intake-overall={o}>
+              {a(`cond.${o}` as AdminKey)}
+            </button>
+          ))}
+        </div>
+        {said.overall ? <p className="adm-muted adm-small">{a('intake.customerSaid', { x: a(`cond.${said.overall}` as AdminKey) })}</p> : null}
+        {faults.length ? (
+          <>
+            <p className="adm-ti-label">{a('intake.faults')}</p>
+            <div className="adm-chips">
+              <button type="button" className="adm-chip" aria-pressed={p.faults.length === 0} onClick={() => set({ faults: [] })}>
+                {a('intake.noFaults')}
+              </button>
+              {faults.map((f) => {
+                const on = p.faults.includes(f.id);
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    className="adm-chip"
+                    aria-pressed={on}
+                    onClick={() => set({ faults: on ? p.faults.filter((x) => x !== f.id) : [...p.faults, f.id] })}
+                    data-intake-fault={f.id}
+                    data-declared={said.faults.includes(f.id) || undefined}
+                  >
+                    {labelOf(f, loc)}
+                  </button>
+                );
+              })}
+            </div>
+            {said.faults.length ? (
+              <p className="adm-muted adm-small">
+                {a('intake.customerSaid', { x: said.faults.map((id) => faults.find((f) => f.id === id)).filter(Boolean).map((f) => labelOf(f!, loc)).join('، ') || '—' })}
+              </p>
+            ) : null}
+          </>
+        ) : null}
+        <p className="adm-ti-label">{a('intake.accessories')}</p>
+        <div className="adm-chips">
+          {(
+            [
+              ['all', 'acc.all'],
+              ['partial', 'acc.some'],
+              ['none', 'acc.none'],
+            ] as const
+          ).map(([id, key]) => (
+            <button key={id} type="button" className="adm-chip" aria-pressed={p.original_accessories === id} onClick={() => set({ original_accessories: id })}>
+              {a(key)}
+            </button>
+          ))}
+        </div>
+      </fieldset>
+    );
   };
 
   return (
-    <section className={`${T.surface} space-y-4 p-4`} data-intake-sheet aria-labelledby="ti-intake-title">
-      <h3 id="ti-intake-title" className="text-[15px] font-bold">
-        {a('intake')}
-      </h3>
+    <DetailPane open onClose={onClose} title={a('intake')} subtitle={a('step.of', { n: at + 1, of: steps.length, name: stepLabel(step) })} label={a('intake')} footer={footer}>
+      <section className="adm-stack adm-ti-intake" data-intake-sheet data-step={step}>
+        <ol className="adm-ti-steps" aria-label={a('intake')}>
+          {steps.map((s, i) => (
+            <li key={s}>
+              <button
+                type="button"
+                aria-current={s === step ? 'step' : undefined}
+                data-done={i < at || undefined}
+                // A step is reached in order: no jumping past one that still blocks.
+                disabled={i > at && steps.slice(0, i).some((x) => x !== 'review' && blockerOf(x))}
+                onClick={() => setStep(s)}
+              >
+                <span className="adm-ti-step-n" dir="ltr">
+                  {i < at ? <Check aria-hidden="true" /> : i + 1}
+                </span>
+                <span className="adm-ti-step-l">{stepLabel(s)}</span>
+              </button>
+            </li>
+          ))}
+        </ol>
+        {kept && at === 0 && (kept.serial || kept.hours || kept.findings) ? <p className="adm-muted adm-small">{a('intake.draftKept')}</p> : null}
 
-      {!amsOnly ? (
-        <div>
-          <label htmlFor="ti-serial" className={`mb-1 block text-[12px] ${T.text3}`}>
-            {a('intake.serial')}
-          </label>
-          <div className="flex gap-2">
-            <input
-              id="ti-serial"
-              className={`${T.input} min-w-0 flex-1 font-mono`}
-              dir="ltr"
-              autoComplete="off"
-              autoCapitalize="characters"
-              value={serial}
-              onChange={(e) => {
-                setSerial(e.target.value);
-                setMismatch(false);
-              }}
-              data-intake-serial
-            />
-            <button ref={scanButton} type="button" className={`${T.btnSecondary} min-h-[44px]`} onClick={() => setScanner(true)} data-intake-scan>
-              <ScanLine className="h-4 w-4" aria-hidden />
-              {a('intake.scan')}
-            </button>
-          </div>
-        </div>
-      ) : null}
-
-      {countsHours ? (
-        <div>
-          <label htmlFor="ti-hours" className={`mb-1 block text-[12px] ${T.text3}`}>
-            {a('intake.hours')} <span aria-hidden>*</span>
-          </label>
-          <input
-            id="ti-hours"
-            className={`${T.input} w-40 tabular-nums`}
-            dir="ltr"
-            inputMode="numeric"
-            required
-            aria-required="true"
-            aria-describedby="ti-hours-hint"
-            value={hours}
-            onChange={(e) => setHours(e.target.value.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[^0-9]/g, ''))}
-            data-intake-hours
-          />
-          <p id="ti-hours-hint" className={`mt-1 text-[12px] ${hoursMissing ? 'text-[var(--ap-warning)]' : T.text3}`} data-intake-hours-hint>
-            {declaredHours !== null ? a('intake.hoursDeclared', { n: declaredHours }) : null}
-            {declaredHours !== null && hoursMissing ? ' · ' : null}
-            {hoursMissing ? a('intake.hoursRequired') : null}
-          </p>
-        </div>
-      ) : null}
-
-      {req.components.map((c) => {
-        const p = parts[c.role] ?? initialPart(undefined);
-        const set = (patch: Partial<PartInput>) => setParts((cur) => ({ ...cur, [c.role]: { ...p, ...patch } }));
-        const faults = faultsOf(c.family);
-        return (
-          <div key={c.role} className="space-y-2 rounded-[var(--ap-radius-md)] border border-[var(--ap-border)] p-3" data-intake-part={c.role}>
-            {req.components.length > 1 ? <p className="text-[13px] font-bold">{a(c.role === 'ams' ? 'part.ams' : 'part.device')}</p> : null}
-            <p className={`text-[12px] ${T.text3}`}>{a('intake.condition')}</p>
-            <div className="flex flex-wrap gap-1.5" role="group" aria-label={a('intake.condition')}>
-              {(['excellent', 'good', 'care'] as const).map((o) => (
-                <button key={o} type="button" aria-pressed={p.overall === o} className={chip} onClick={() => set({ overall: o })} data-intake-overall={o}>
-                  {a(`cond.${o}` as AdminKey)}
-                </button>
-              ))}
+        {step === 'serial' ? (
+          <div className="adm-stack">
+            <label className="adm-ti-field">
+              <span>{a('intake.serial')}</span>
+              <span className="adm-row">
+                <input
+                  id="ti-serial"
+                  className="lv-input adm-ti-mono adm-grow"
+                  dir="ltr"
+                  autoComplete="off"
+                  autoCapitalize="characters"
+                  value={serial}
+                  onChange={(e) => {
+                    setSerial(e.target.value);
+                    setMismatch(false);
+                  }}
+                  data-intake-serial
+                />
+                <Button ref={scanButton} variant="secondary" icon={<ScanLine aria-hidden="true" />} onClick={() => setScanner(true)} data-intake-scan>
+                  {a('intake.scan')}
+                </Button>
+              </span>
+            </label>
+            <div className="adm-ti-expected" data-expected-serial={expected ?? ''}>
+              <span className="adm-muted adm-small">{a('intake.expected')}</span>
+              {expected ? (
+                <bdi dir="ltr" className="adm-ti-mono">
+                  {expected}
+                </bdi>
+              ) : (
+                <span className="adm-small">{a('intake.unrecordedHint')}</span>
+              )}
+              {expected && scanned ? (
+                serialOff ? (
+                  <span className="adm-ti-tag" data-tone="warning">
+                    {a('intake.mismatch')}
+                  </span>
+                ) : (
+                  <span className="adm-ti-tag" data-tone="success">
+                    {a('intake.match')}
+                  </span>
+                )
+              ) : null}
             </div>
-            {faults.length ? (
-              <>
-                <p className={`text-[12px] ${T.text3}`}>{a('intake.faults')}</p>
-                <div className="flex flex-wrap gap-1.5">
-                  <button type="button" aria-pressed={p.faults.length === 0} className={chip} onClick={() => set({ faults: [] })}>
-                    {a('intake.noFaults')}
-                  </button>
-                  {faults.map((f) => {
-                    const on = p.faults.includes(f.id);
-                    return (
-                      <button
-                        key={f.id}
-                        type="button"
-                        aria-pressed={on}
-                        className={chip}
-                        onClick={() => set({ faults: on ? p.faults.filter((x) => x !== f.id) : [...p.faults, f.id] })}
-                        data-intake-fault={f.id}
-                      >
-                        {labelOf(f, loc)}
-                      </button>
-                    );
-                  })}
+            {serialOff ? (
+              ownerScope ? (
+                <label className="adm-ti-field" data-intake-override>
+                  <span>{a('intake.overrideReason')}</span>
+                  <input className="lv-input" maxLength={500} value={overrideReason} onChange={(e) => setOverrideReason(e.target.value)} />
+                  <small className="adm-muted">{a('min5')}</small>
+                </label>
+              ) : (
+                <div className="adm-ti-warn">
+                  <ShieldAlert aria-hidden="true" />
+                  <p>{a('intake.mismatchOwner')}</p>
                 </div>
-              </>
+              )
             ) : null}
-            <p className={`text-[12px] ${T.text3}`}>{a('intake.accessories')}</p>
-            <div className="flex flex-wrap gap-1.5">
-              {(
-                [
-                  ['all', 'acc.all'],
-                  ['partial', 'acc.some'],
-                  ['none', 'acc.none'],
-                ] as const
-              ).map(([id, key]) => (
-                <button key={id} type="button" aria-pressed={p.original_accessories === id} className={chip} onClick={() => set({ original_accessories: id })}>
-                  {a(key)}
-                </button>
-              ))}
+          </div>
+        ) : null}
+
+        {step === 'hours' ? (
+          <label className="adm-ti-field">
+            <span>
+              {a('intake.hours')} <span aria-hidden="true">*</span>
+            </span>
+            <input
+              id="ti-hours"
+              className="lv-input adm-num adm-ti-short"
+              dir="ltr"
+              inputMode="numeric"
+              required
+              aria-required="true"
+              aria-describedby="ti-hours-hint"
+              value={hours}
+              onChange={(e) => setHours(e.target.value.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[^0-9]/g, ''))}
+              data-intake-hours
+            />
+            <small id="ti-hours-hint" className={hoursMissing ? 'adm-ti-warn-text' : 'adm-muted'} data-intake-hours-hint>
+              {declaredHours !== null ? a('intake.hoursDeclared', { n: declaredHours }) : null}
+              {declaredHours !== null && hoursMissing ? ' · ' : null}
+              {hoursMissing ? a('intake.hoursRequired') : null}
+            </small>
+          </label>
+        ) : null}
+
+        {step === 'condition' ? <div className="adm-stack">{req.components.map(part)}</div> : null}
+
+        {step === 'photos' ? (
+          <div className="adm-stack">
+            {two ? (
+              <div className="adm-tabs" role="group" aria-label={a('photo.part')}>
+                {req.components.map((c) => (
+                  <button key={c.role} type="button" aria-pressed={photoPart === c.role} onClick={() => setPhotoPart(c.role)} data-photo-part={c.role}>
+                    {partName(c.role)}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            <label className="adm-ti-field">
+              <span>{a('photo.proves')}</span>
+              <select className="adm-sort adm-ti-select" value={proves} onChange={(e) => setProves(e.target.value)} data-photo-proves>
+                {provesOptions(photoPart).map((o) => (
+                  <option key={o.id || 'general'} value={o.id}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="lv-button lv-button-secondary adm-ti-upload" data-busy={uploading > 0 || undefined}>
+              {uploading > 0 ? <Spinner size="sm" /> : <Camera aria-hidden="true" />}
+              {uploading > 0 ? a('photo.uploading', { n: uploading }) : a('intake.addPhoto')}
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                multiple
+                className="sr-only"
+                onChange={(e) => {
+                  const files = Array.from(e.target.files ?? []);
+                  e.target.value = '';
+                  if (files.length) void upload(files);
+                }}
+                data-intake-photo
+              />
+            </label>
+            {photos.length ? (
+              <ul className="adm-ti-photos adm-ti-photos-edit">
+                {photos.map((p) => (
+                  <li key={p.id}>
+                    <a href={p.url} target="_blank" rel="noreferrer" title={captionOf(p)}>
+                      <img src={p.url} alt={captionOf(p)} loading="lazy" />
+                      <span className="adm-ti-cap">{captionOf(p)}</span>
+                    </a>
+                    <IconButton variant="danger" className="adm-ti-del" label={a('photo.delete')} icon={<Trash2 aria-hidden="true" />} onClick={() => removePhoto(p.id)} data-photo-delete={p.id} />
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="adm-muted adm-small">{a('photo.none')}</p>
+            )}
+            {photoError ? (
+              <p className="adm-ti-err" role="alert">
+                {photoError}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+
+        {step === 'notes' ? (
+          <div className="adm-stack">
+            <label className="adm-ti-field">
+              <span>{a('intake.findings')}</span>
+              <textarea className="lv-input" rows={4} maxLength={1000} value={findings} onChange={(e) => setFindings(e.target.value)} data-intake-findings />
+            </label>
+            <div>
+              <p className="adm-ti-label">{a('f.handover')}</p>
+              <div className="adm-chips">
+                {(['store', 'pickup'] as const).map((h) => (
+                  <button key={h} type="button" className="adm-chip" aria-pressed={handover === h} onClick={() => setHandover(h)} data-intake-handover={h}>
+                    {a(`handover.${h}` as AdminKey)}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
-        );
-      })}
+        ) : null}
 
-      <label className="block">
-        <span className={`mb-1 block text-[12px] ${T.text3}`}>{a('intake.findings')}</span>
-        <textarea
-          className="lv-input resize-y px-3 py-2 text-[13px]"
-          rows={3}
-          maxLength={1000}
-          value={findings}
-          onChange={(e) => setFindings(e.target.value)}
-          data-intake-findings
-        />
-      </label>
+        {step === 'review' ? (
+          <dl className="adm-kv" data-intake-review>
+            {!amsOnly ? (
+              <div>
+                <dt>{a('intake.serial')}</dt>
+                <dd>
+                  <bdi dir="ltr" className="adm-ti-mono">
+                    {serial.trim() || '—'}
+                  </bdi>
+                  {serialOff ? <span className="adm-ti-warn-text"> · {a('intake.mismatch')}</span> : null}
+                </dd>
+              </div>
+            ) : null}
+            {countsHours ? (
+              <div>
+                <dt>{a('intake.hours')}</dt>
+                <dd>
+                  <bdi dir="ltr" className="adm-num">
+                    {hours || '—'}
+                  </bdi>
+                </dd>
+              </div>
+            ) : null}
+            {req.components.map((c) => {
+              const p = parts[c.role];
+              const faults = faultsOf(c.family);
+              return (
+                <div key={c.role}>
+                  <dt>{two ? partName(c.role) : a('intake.condition')}</dt>
+                  <dd>
+                    {p?.overall ? a(`cond.${p.overall}` as AdminKey) : '—'}
+                    {' · '}
+                    {p?.faults.length ? p.faults.map((id) => faults.find((f) => f.id === id)).filter(Boolean).map((f) => labelOf(f!, loc)).join('، ') : a('intake.noFaults')}
+                    {' · '}
+                    {a(p?.original_accessories === 'partial' ? 'acc.some' : p?.original_accessories === 'none' ? 'acc.none' : 'acc.all')}
+                  </dd>
+                </div>
+              );
+            })}
+            <div>
+              <dt>{a('intake.photos')}</dt>
+              <dd>
+                <bdi dir="ltr" className="adm-num">
+                  {photos.length}
+                </bdi>
+              </dd>
+            </div>
+            <div>
+              <dt>{a('intake.findings')}</dt>
+              <dd>{findings.trim() || '—'}</dd>
+            </div>
+            <div>
+              <dt>{a('f.handover')}</dt>
+              <dd>{a(`handover.${handover}` as AdminKey)}</dd>
+            </div>
+          </dl>
+        ) : null}
 
-      <div>
-        <p className={`mb-1 text-[12px] ${T.text3}`}>{a('intake.photos')}</p>
-        <div className="flex flex-wrap items-center gap-2">
-          {photos.map((p) => (
-            <a key={p.id} href={p.url} target="_blank" rel="noreferrer" className="block h-14 w-14 overflow-hidden rounded-[var(--ap-radius-sm)] bg-[var(--ap-surface-3)]">
-              <img src={p.url} alt={a('intake.photos')} className="h-full w-full object-cover" loading="lazy" />
-            </a>
-          ))}
-          {uploading > 0 ? <Spinner size="sm" /> : null}
-          <label className={`${T.btnSecondary} min-h-[44px] cursor-pointer focus-within:ring-2 focus-within:ring-focus`}>
-            <Camera className="h-4 w-4" aria-hidden />
-            {a('intake.addPhoto')}
-            <input
-              type="file"
-              accept="image/jpeg,image/png,image/webp"
-              capture="environment"
-              className="sr-only"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                e.target.value = '';
-                if (f) void upload(f);
-              }}
-              data-intake-photo
-            />
-          </label>
-        </div>
-      </div>
-
-      <div>
-        <p className={`mb-1 text-[12px] ${T.text3}`}>{a('f.handover')}</p>
-        <div className="flex flex-wrap gap-1.5">
-          {(['store', 'pickup'] as const).map((h) => (
-            <button key={h} type="button" aria-pressed={handover === h} className={chip} onClick={() => setHandover(h)} data-intake-handover={h}>
-              {a(`handover.${h}` as AdminKey)}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {mismatch ? (
-        ownerScope ? (
-          <label className="block" data-intake-override>
-            <span className={`mb-1 block text-[12px] ${T.text3}`}>{a('intake.overrideReason')}</span>
-            <input className={`${T.input} w-full`} maxLength={500} value={overrideReason} onChange={(e) => setOverrideReason(e.target.value)} />
-          </label>
-        ) : (
-          <p className="text-[12.5px] text-[var(--ap-warning)]">{a('intake.mismatchOwner')}</p>
-        )
-      ) : null}
-
-      {error ? (
-        <p className="text-[13px] text-[var(--ap-danger)]" role="alert">
-          {error}
-        </p>
-      ) : null}
-
-      <button
-        type="button"
-        className={`${T.btnPrimary} min-h-[44px] w-full`}
-        disabled={busy || uploading > 0 || (!amsOnly && !serial.trim()) || hoursMissing || (mismatch && ownerScope && overrideReason.trim().length < 5)}
-        onClick={submit}
-        data-intake-submit
-      >
-        {a('intake.submit')}
-      </button>
+        {step !== 'review' && blockerOf(step) && step !== 'serial' ? <p className="adm-muted adm-small">{a(blockerOf(step)!)}</p> : null}
+        {step === 'review' && firstBlocked ? (
+          <p className="adm-ti-warn-text" role="status">
+            {a('intake.blockedAt', { step: stepLabel(firstBlocked) })}
+          </p>
+        ) : null}
+        {error ? (
+          <p className="adm-ti-err" role="alert">
+            {error}
+          </p>
+        ) : null}
+      </section>
 
       <Overlay
         open={scanner}
@@ -360,6 +635,6 @@ export default function IntakeSheet({ req, ownerScope, onDone }: { req: AdminReq
           />
         </Suspense>
       </Overlay>
-    </section>
+    </DetailPane>
   );
 }
