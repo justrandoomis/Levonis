@@ -113,7 +113,7 @@ test('the admin payout card names the channel and prints the quoted dinars', () 
 });
 
 test('the admin member card prints the member’s dinars from the server', () => {
-  const modal = read('src/components/adminUsers/MemberDetailModal.tsx');
+  const modal = read('src/components/adminUsers/MemberPane.tsx'); // the member window's successor (2026-12-14)
   assert.match(modal, /typeof f\.wallet_iqd === 'number'/);
   assert.doesNotMatch(modal, /value=\{formatWalletIqd\(view\.financial\.wallet_usd_cents, exchangeRate\)\}/);
 });

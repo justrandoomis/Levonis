@@ -41,8 +41,10 @@ import React, { useState } from 'react';
 import { Lock, Search, Shield, ShieldCheck, ShieldOff, TriangleAlert, UserPlus, X } from 'lucide-react';
 import { useAuth } from '../../AuthContext';
 import { useLanguage } from '../../LanguageContext';
-import { api, ApiError } from '../../lib/api';
-import { apiRefusal, refusalText } from '../../lib/refusalStrings';
+import { api } from '../../lib/api';
+import { refusalText } from '../../lib/refusalStrings';
+import { toast } from '../ui/Toast';
+import { refusalWords, type Lang } from './words';
 import { useUsersStrings } from './strings';
 import { Pill, Row, Section, dayLabelOf } from './ui';
 import type { UserLookupResult } from './types';
@@ -50,7 +52,7 @@ import type { UserLookupResult } from './types';
 /** The three acts this screen can perform, and the columns each one writes. */
 type GrantAction = 'grant' | 'lift' | 'remove';
 
-export default function AssistantAccess({ onChanged }: { onChanged?: () => void }) {
+export default function AssistantAccess({ onChanged, initialEmail = '' }: { onChanged?: () => void; initialEmail?: string }) {
   const s = useUsersStrings();
   const { user } = useAuth();
   const { lang } = useLanguage();
@@ -63,7 +65,8 @@ export default function AssistantAccess({ onChanged }: { onChanged?: () => void 
   const mayGrant = user?.can_move_money === true;
   const mayLift = user?.is_owner === true;
 
-  const [emailInput, setEmailInput] = useState('');
+  // Opened from a member's pane, the email is already filled in.
+  const [emailInput, setEmailInput] = useState(initialEmail);
   const [found, setFound] = useState<UserLookupResult | null>(null);
   const [looking, setLooking] = useState(false);
   const [busy, setBusy] = useState<GrantAction | null>(null);
@@ -85,7 +88,7 @@ export default function AssistantAccess({ onChanged }: { onChanged?: () => void 
       );
       setFound(d.user);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Lookup failed');
+      setError(refusalWords(err, lang as Lang, s.lookupFailed));
     } finally {
       setLooking(false);
     }
@@ -118,13 +121,15 @@ export default function AssistantAccess({ onChanged }: { onChanged?: () => void 
         admin_scope: action === 'remove' ? null : stored,
       });
       setNotice(s.grantDone);
+      toast.success(s.grantDone);
       setConfirming(null);
       onChanged?.();
     } catch (err) {
       // The refusal in the admin's own language, by code — PROMOTION_STARTS_ASSISTANT,
       // SCOPE_ELEVATION_OWNER_ONLY, REAUTH_REQUIRED, ROLE_CHANGE_DENIED… are all in
       // REFUSAL_STRINGS through the programme's refusal contract.
-      setError(err instanceof ApiError ? apiRefusal(err, lang, err.message) : 'Update failed');
+      // Never the server's own sentence: an unknown code falls to the status, then to «saveFailed».
+      setError(refusalWords(err, lang as Lang, s.saveFailed));
     } finally {
       setBusy(null);
     }

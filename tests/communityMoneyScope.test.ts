@@ -192,6 +192,9 @@ const ADMIN_ROUTES: Record<string, MoneyClass> = {
   'GET /users': 'none',
   'GET /users/lookup': 'none',
   'GET /users/:id/detail': 'projected',
+  // The member's audit trail (2026-12-14, row 403): wallet / invest / payout / refund
+  // rows and their amounts are dropped for an assistant (tests/adminUsersList.test.ts).
+  'GET /users/:id/activity': 'projected',
   'PATCH /users/:id': 'none',
   'GET /products': 'none',
   'POST /products': 'none',

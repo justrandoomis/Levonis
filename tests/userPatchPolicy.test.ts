@@ -120,9 +120,18 @@ test('the panel echoes the unchanged row — an unchanged value is not an attemp
   assert.equal(userPatchRefusal(env, assistant, customer, { role: 'customer', is_investor: false }), null);
 });
 
-test('customer ↔ merchant is an operations task, open to an assistant', () => {
-  assert.equal(userPatchRefusal(env, assistant, customer, { role: 'merchant' }), null);
-  assert.equal(userPatchRefusal(env, assistant, merchant, { role: 'customer' }), null);
+// Owner decision 2026-12-14 (DECISIONS row 403): customer ↔ merchant from the
+// users screen used to be an operations task open to an assistant; it is now
+// the owner's or a full admin's, and an assistant goes through the
+// merchant-applications desk.
+test('customer ↔ merchant needs money scope: the owner and a full admin, never an assistant', () => {
+  assert.equal(code(userPatchRefusal(env, assistant, customer, { role: 'merchant' })), 'MERCHANT_ROLE_DENIED');
+  assert.equal(code(userPatchRefusal(env, assistant, merchant, { role: 'customer' })), 'MERCHANT_ROLE_DENIED');
+  assert.equal(userPatchRefusal(env, full, customer, { role: 'merchant' }), null);
+  assert.equal(userPatchRefusal(env, full, merchant, { role: 'customer' }), null);
+  assert.equal(userPatchRefusal(env, owner, customer, { role: 'merchant' }), null);
+  // Echoing an unchanged merchant role is still not an attempt.
+  assert.equal(userPatchRefusal(env, assistant, merchant, { role: 'merchant' }), null);
 });
 
 // ---------------------------------------------------------------- investors

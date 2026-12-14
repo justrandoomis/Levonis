@@ -548,11 +548,13 @@ const TALL: Array<{ file: string; within: string; testId?: string; kind: 'panel'
     why: 'iOS Safari’s steps and the customer’s two answers, no X: they fill an SE in English, and at 320×460 both answers were below the edge in Arabic, English and Sorani',
   },
   {
-    file: 'src/components/AdminUsers.tsx',
-    within: 'AdminUsers',
-    testId: 'admin-edit-user',
+    // The users editor window (admin-edit-user) is gone since 2026-12-14 (row 403);
+    // its successor is the confirm step every role / investor / membership change
+    // passes through — the same no-X, no-scrim shape, so the same rule.
+    file: 'src/components/adminUsers/ChangeConfirm.tsx',
+    within: 'ChangeConfirm',
     kind: 'panel',
-    why: 'no X and no scrim exit, so Cancel and Save are the only way out: at 320×460 the owner’s editor ran to 501px, and 581px after a failed save, in a 428px window — both buttons below the edge',
+    why: 'no X and no scrim exit, so Back and Confirm are the only way out: who, before → after, what happens, the reason and an error run past 460px in Sorani on a small phone',
   },
 ];
 

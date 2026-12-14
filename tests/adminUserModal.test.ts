@@ -358,32 +358,32 @@ const code = (p: string) =>
     .replace(/\/\*[\s\S]*?\*\//g, ' ')
     .replace(/(^|\s)\/\/[^\n]*/g, '$1');
 
-const MODAL = 'src/components/adminUsers/MemberDetailModal.tsx';
+// The member window became a kit DetailPane on 2026-12-14 (admin redesign, row 403).
+const PANE = 'src/components/adminUsers/MemberPane.tsx';
+const KIT_PANE = 'src/components/adminKit/DetailPane.tsx';
 const FOCUS = 'src/components/adminUsers/useModalFocus.ts';
 const GRANT = 'src/components/adminUsers/AssistantAccess.tsx';
 const TG = 'src/components/adminUsers/TelegramIdentities.tsx';
 const USERS = 'src/components/AdminUsers.tsx';
 
-test('the member detail is a window anchored to its row, not a block at the foot of the page', () => {
-  const modal = src(MODAL);
+test('the member detail is a pane beside the list, opened from its row or a link — not a block at the foot of the page', () => {
+  const pane = src(PANE);
   const users = src(USERS);
-  // The app's own primitive, reused — not a hand-rolled `fixed inset-0`.
-  assert.match(modal, /import \{ Overlay \} from '\.\.\/ui\/Overlay'/);
-  assert.match(modal, /mode="modal"/);
-  assert.match(modal, /anchor=\{anchorRef\}/);
-  assert.doesNotMatch(code(MODAL), /fixed inset-0/, 'the overlay owns the layer; a second one would fight it');
-  // The row's identity IS the control, and it is a real button so the keyboard
-  // and a screen reader can reach it.
-  assert.match(users, /detailAnchorRef\.current = e\.currentTarget;\s*\n\s*setDetailUserId\(u\.id\);/);
-  assert.match(users, /<MemberDetailModal/);
-  // Two windows open out of one row; each keeps the control it was opened from.
-  assert.match(users, /const detailAnchorRef = useRef<HTMLElement \| null>\(null\);/);
-  assert.match(users, /const editAnchorRef = useRef<HTMLElement \| null>\(null\);/);
+  // The kit's own pane (docked / drawer / full screen), not a hand-rolled layer.
+  assert.match(pane, /<DetailPane\b/);
+  assert.doesNotMatch(code(PANE), /fixed inset-0/, 'the kit owns the layer; a second one would fight it');
+  // The row IS the control (DataView makes it a real button), and the open row is marked.
+  assert.match(users, /<SplitView\b/);
+  assert.match(users, /onRowClick=\{\(u\) => open\(u\.id\)\}/);
+  assert.match(users, /activeKey=\{openId\}/);
+  assert.match(users, /<MemberPane\b/);
+  // A member can be linked to: ?tab=users&user=<id>.
+  assert.match(users, /\.get\('user'\)/);
+  assert.match(src('src/pages/Admin.tsx'), /DEEP_LINK_TABS[^;]*'users'/);
 });
 
 test('the window traps Tab and gives focus back to the row that opened it', () => {
   const focus = src(FOCUS);
-  const modal = src(MODAL);
   assert.match(focus, /e\.key !== 'Tab'/);
   assert.match(focus, /e\.preventDefault\(\);\s*\n\s*last\.focus/);
   assert.match(focus, /e\.preventDefault\(\);\s*\n\s*first\.focus/);
@@ -391,20 +391,27 @@ test('the window traps Tab and gives focus back to the row that opened it', () =
   assert.match(focus, /addEventListener\('keydown', onKeyDown, true\)/, 'capture, or a control could eat Tab');
   // The panel is tabbable only as an initial-focus target, never as a stop.
   assert.match(focus, /\[tabindex\]:not\(\[tabindex="-1"\]\)/);
-  assert.match(modal, /panelMotion=\{\{ ref: setPanel \}\}/);
+  // useModalFocus stays for «Members & support»; the member pane is the kit's,
+  // which takes focus when it floats and gives it back to the row on close.
+  const kit = src(KIT_PANE);
+  assert.match(kit, /panelRef\.current\?\.focus\(\{ preventScroll: true \}\)/);
+  assert.match(kit, /if \(before && document\.contains\(before\)\) before\.focus\(\{ preventScroll: true \}\)/);
+  assert.match(kit, /useBackClose\(floating, onClose\)/, 'the phone back button closes it first');
   // Escape and the page-scroll lock belong to Overlay; re-doing either here
   // would break its reference-counted lock for stacked dialogs.
   assert.doesNotMatch(code(FOCUS), /document\.body\.style\.overflow/);
   assert.doesNotMatch(code(FOCUS), /'Escape'/);
 });
 
-test('the modal renders money only when the SERVER sent it', () => {
-  const modal = src(MODAL);
+test('the pane renders money only when the SERVER sent it', () => {
+  const pane = src(PANE);
   // Presence of the key is the whole test: no role check, no can_view_financials
   // read, nothing that could render a number the response did not carry.
-  assert.match(modal, /view\.financial \? \(/);
-  assert.doesNotMatch(code(MODAL), /can_view_financials/, 'the session hint must not decide what this window draws');
-  assert.doesNotMatch(code(MODAL), /admin_scope === 'assistant' \?[\s\S]{0,120}lifetime/i);
+  assert.match(pane, /view\.financial \? \(/);
+  assert.doesNotMatch(code(PANE), /can_view_financials/, 'the session hint must not decide what this pane draws');
+  assert.doesNotMatch(code(PANE), /admin_scope === 'assistant' \?[\s\S]{0,120}lifetime/i);
+  // A membership's price is money too: drawn only when the server put it in the row.
+  assert.match(pane, /typeof r\.price_paid_iqd === 'number' &&/);
 });
 
 test('the Telegram identity is a numeric id, never a @username, and is never hard-coded', () => {
@@ -469,7 +476,7 @@ test('every new string asks the LANGUAGE, never the direction — Kurdish is als
 
 test('the table shows WHO CAN SEE THE MONEY, which is the point of the scope', () => {
   const users = src(USERS);
-  assert.match(users, /admin_scope\?: AdminScope;/);
+  assert.match(src('src/components/adminUsers/types.ts'), /export interface AdminUserRow \{[\s\S]*?admin_scope\?: AdminScope;/);
   assert.match(users, /u\.admin_scope === 'assistant' \? s\.assistantBadge : s\.fullBadge/);
 });
 
@@ -514,15 +521,17 @@ test('a restricted admin is not OFFERED the Telegram binding — and the screen 
   assert.match(route, /async function requireFinancialAdmin[\s\S]{0,200}canMoveMoney\(c\.env, c\.get\('user'\)\)/);
 });
 
-test('the member window keeps its own scroll, its own safe area and a route back to the editor', () => {
-  const modal = src(MODAL);
-  // The BODY scrolls, not the panel, so the member's name never leaves the
-  // screen while their history is being read — the whole complaint again, at
-  // a smaller scale.
-  assert.match(modal, /min-h-0 flex-1 overflow-y-auto overscroll-contain/);
-  assert.match(modal, /max-h-\[min\(88dvh,46rem\)\]/, 'dvh, so a phone address bar cannot clip the footer');
-  assert.match(modal, /env\(safe-area-inset-bottom\)/);
+test('the member pane keeps its own scroll, its own safe area and a route to the role editor and the other desks', () => {
+  const pane = src(PANE);
+  // The BODY scrolls, not the pane, so the member's name never leaves the
+  // screen while their history is being read (kit: .adm-pane-b).
+  const kitCss = src('src/components/adminKit/admin.css');
+  assert.match(kitCss, /\.adm-pane-b \{[^}]*overflow-y: auto/);
+  assert.match(kitCss, /\.adm-full \.adm-pane-f \{[^}]*env\(safe-area-inset-bottom\)/);
+  assert.match(kitCss, /\.adm-pane\[data-docked\] \{[^}]*100dvh/, 'dvh, so a phone address bar cannot clip the footer');
   // Reading a member and changing them are one flow, not two searches.
-  assert.match(modal, /onEdit\(m\.identity\.id\)/);
-  assert.match(src(USERS), /editAnchorRef\.current = detailAnchorRef\.current;/);
+  assert.match(pane, /<RoleEditor\b/);
+  // And the member's orders and support threads are one press away.
+  assert.match(pane, /onNavigate\('orders', \{ q: contact \}\)/);
+  assert.match(pane, /onNavigate\('support', \{ q: m\.identity\.email, user: m\.identity\.id \}\)/);
 });

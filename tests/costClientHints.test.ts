@@ -33,6 +33,9 @@ const SCREENS = {
   assistant: 'src/components/adminUsers/AssistantAccess.tsx',
   inventory: 'src/components/adminInventory/AdminInventory.tsx',
   users: 'src/components/AdminUsers.tsx',
+  // The role / investor editor moved into the member pane (2026-12-14, row 403).
+  roleEditor: 'src/components/adminUsers/RoleEditor.tsx',
+  changeConfirm: 'src/components/adminUsers/ChangeConfirm.tsx',
   printPricing: 'src/components/adminCommunity/PrintPricingAdmin.tsx',
   receiving: 'src/components/adminOperations/PurchaseReceivePanel.tsx',
   settings: 'src/pages/Settings.tsx',
@@ -187,12 +190,17 @@ test('every admin but the owner receives a shipment through the cost-free receiv
 });
 
 test('the users editor shows the stored scope after a save, offers the investor flag to the owner only, and speaks refusals by code', () => {
-  const code = codeOf(SCREENS.users);
+  const code = codeOf(SCREENS.roleEditor);
   assert.match(code, /const mayFlagInvestor = viewer\?\.is_owner === true;/);
-  assert.match(code, /\{mayFlagInvestor && \(/, 'the Investor checkbox is the owner’s');
-  assert.match(code, /\.\.\.\(mayFlagInvestor \? \{ is_investor: !!updatedUser\.is_investor \} : \{\}\)/, 'and only the owner sends it');
-  assert.match(code, /res && 'admin_scope' in res \? \(res\.admin_scope \?\? null\) : updatedUser\.admin_scope/, 'the scope read back is the one shown');
-  assert.match(code, /apiRefusal\(err, lang, err\.message\)/);
+  assert.match(code, /\{mayFlagInvestor && \(/, 'the investor switch is the owner’s');
+  assert.match(code, /\.\.\.\(mayFlagInvestor \? \{ is_investor: next \} : \{\}\)/, 'and only the owner sends it');
+  assert.match(code, /res && 'admin_scope' in res \? \(res\.admin_scope \?\? null\) : target\.admin_scope/, 'the scope read back is the one shown');
+  // A refusal is said by CODE in the admin's language, inside the confirm step —
+  // never the server's own sentence (refusalWords falls to the status, then a fallback).
+  assert.match(codeOf(SCREENS.changeConfirm), /setError\(w\.error\(err\)\)/);
+  const words = codeOf('src/components/adminUsers/words.ts');
+  assert.match(words, /apiRefusal\(\{ code \}, lang, ''\)/);
+  assert.doesNotMatch(words, /\.message/, 'no raw server text');
 });
 
 test('the owner is not offered an email change the server refuses; the reason is said in the reader’s language', () => {
@@ -218,7 +226,7 @@ test('«منح صلاحية كاملة (بلا تكاليف)» is offered to the
   assert.match(code, /action === 'lift'\s*\?\s*\{ admin_scope: 'full' \}/);
   assert.match(code, /\{s\.newAdminNote\}/, 'the new-admin notice is on the screen');
   // A refusal is rendered by CODE in the admin's language, not as the raw "ar / en" sentence.
-  assert.match(code, /apiRefusal\(err, lang, err\.message\)/);
+  assert.match(code, /refusalWords\(err, lang as Lang, s\.saveFailed\)/);
   // …and the scope shown after a change is the one the server read back (critique G-4).
   assert.match(code, /res && 'admin_scope' in res/);
 });
@@ -242,8 +250,8 @@ test('the full admin is labelled «كامل (بلا تكاليف)» in all three
 
 test('the users table tells the owner from a full admin', () => {
   const code = codeOf(SCREENS.users);
-  assert.match(code, /u\.role === 'admin' && u\.is_owner === true && \(/);
-  assert.match(code, /u\.role === 'admin' && u\.is_owner !== true && \(/);
+  // One badge per admin row: the owner's, else the scope's (2026-12-14 list).
+  assert.match(code, /u\.is_owner === true \? s\.ownerBadge : u\.admin_scope === 'assistant' \? s\.assistantBadge : s\.fullBadge/);
 });
 
 test('the session type documents the hints and the legacy alias', () => {

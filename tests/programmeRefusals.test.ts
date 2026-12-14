@@ -44,6 +44,8 @@ const REQUIRED: Record<string, readonly string[]> = {
     'GRANT_EXISTS',
   ],
   'S1 user PATCH (security spec §5.2)': ['SELF_DEMOTE', 'OWNER_LOCKED'],
+  // Owner decision 2026-12-14 (admin redesign, DECISIONS row 403): customer ↔ merchant needs money scope.
+  'users screen (2026-12-14)': ['MERCHANT_ROLE_DENIED'],
   // The owner chose the most secure option: the verified-owner rule stays, and
   // an unverified owner is told how to verify instead of being locked out.
   'DECISIONS row 185 amendment (2026-10-08)': ['OWNER_EMAIL_UNVERIFIED', 'VERIFY_SIGN_IN_REQUIRED', 'OWNER_FIRST_PROOF_REQUIRED'],

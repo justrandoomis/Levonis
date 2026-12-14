@@ -131,6 +131,12 @@ export const COST_REFUSALS = {
     en: 'Granting or removing the admin role needs full access.',
     ckb: 'پێدان یان لابردنی ڕۆڵی بەڕێوەبەر پێویستی بە دەسەڵاتی تەواو هەیە.',
   },
+  // Owner decision 2026-12-14: customer ↔ merchant from the users screen is the owner's or a full admin's.
+  MERCHANT_ROLE_DENIED: {
+    ar: 'جعل الحساب تاجرًا أو سحب صفة التاجر يحتاج صلاحية كاملة. المساعد يرسل الطلب عبر مكتب طلبات التجار.',
+    en: 'Making an account a merchant, or taking it away, needs full access. An assistant sends it through the merchant-applications desk.',
+    ckb: 'کردنی هەژمار بە بازرگان یان لابردنی پێویستی بە دەسەڵاتی تەواو هەیە. یاریدەدەر لە ڕێگەی مێزی داواکاریی بازرگانانەوە دەینێرێت.',
+  },
   SELF_DEMOTE: {
     ar: 'لا يمكنك سحب دور الأدمن من حسابك أنت.',
     en: 'You cannot remove the admin role from your own account.',

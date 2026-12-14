@@ -1,217 +1,432 @@
-import React, { useState, useEffect, useRef } from 'react';
+/**
+ * «المستخدمون» — THE USERS SCREEN, rebuilt in the admin kit (2026-12-14,
+ * DECISIONS row 403; audit D:/lv-tmp/adm/audit-users.md).
+ *
+ * The daily job is LOOKING SOMEONE UP: search by name, email, phone or id,
+ * narrow with filters, see how many match, and open the member beside the
+ * list (kit SplitView + DetailPane: docked on a wide screen, a drawer below
+ * that, full screen with a back button on a phone). Everything that changes
+ * an account lives in the pane, behind a confirm step that shows before →
+ * after and asks for a reason (adminUsers/ChangeConfirm).
+ *
+ * THE NUMBERS ARE THE SERVER'S. `total` counts what matches the filters, not
+ * the page; paging is real (offset, 50 at a time) — the old screen stopped at
+ * 100 and called it the total. The «has a wallet balance» filter is offered
+ * only to a session the server says may move money (`can_move_money`), and
+ * the route refuses it to anyone else (FINANCIAL_SCOPE_REQUIRED). The list
+ * itself never carries a balance.
+ *
+ * Two authority jobs sit behind their own segments, out of the daily path:
+ * «صلاحية المساعد» (appoint / widen / remove an admin) and Telegram identities.
+ * Page styles: adminKit/pages/users.css (the admin-only sheet).
+ */
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { SlidersHorizontal } from 'lucide-react';
 import { useLanguage } from '../LanguageContext';
-import { api, ApiError } from '../lib/api';
 import { useAuth } from '../AuthContext';
-import { apiRefusal } from '../lib/refusalStrings';
-import { Search, Edit2, Shield, User, Store, Check, CreditCard, TrendingUp, Lock, Link2 } from 'lucide-react';
-import { Overlay } from './ui/Overlay';
+import { api } from '../lib/api';
 import { Segmented } from './ui/Segmented';
+import { Button } from './ui/Button';
+import { Avatar, DataView, FilterChips, PageHeader, SearchInput, SortSelect, SplitView, StatusPill, Toolbar, type DataColumn } from './adminKit';
 import AssistantAccess from './adminUsers/AssistantAccess';
-import MemberDetailModal from './adminUsers/MemberDetailModal';
 import TelegramIdentities from './adminUsers/TelegramIdentities';
+import { MemberPane, type NavigateTo } from './adminUsers/MemberPane';
 import { useUsersStrings } from './adminUsers/strings';
-import { tierLabel } from './subscription/tierMeta';
-import type { AdminScope } from './adminUsers/types';
-
-interface AdminUserRow {
-  id: string;
-  email: string;
-  username: string | null;
-  name: string;
-  role: 'customer' | 'merchant' | 'admin';
-  is_investor: number;
-  membership_tier: 'free' | 'plus' | 'pro' | 'prime';
-  subscription_expiry: number;
-  created_at: string;
-  /**
-   * NULL/'full' = money actions, 'assistant' = catalogue and operations
-   * (worker/lib/adminScope.ts). NEITHER sees a cost: cost is the main admin's
-   * alone (owner decision 2). Who can move money is the most important fact
-   * about an admin row after who owns the shop; it has a badge.
-   */
-  admin_scope?: AdminScope;
-  /** The main admin (INITIAL_ADMIN_EMAIL), the one account that sees cost. */
-  is_owner?: boolean;
-}
+import { useMemberWords } from './adminUsers/words';
+import type { AdminUserRow, AdminUsersPage } from './adminUsers/types';
 
 /** Which of the three jobs this screen is doing. */
 type UsersView = 'members' | 'assistant' | 'telegram';
 
-/** A role is information: a flat chip in its tone (build plan §5). */
-const ROLE_STYLES: Record<string, string> = {
-  admin: 'lv-chip [--chip:var(--color-info)]',
-  merchant: 'lv-chip [--chip:var(--color-gold)]',
-  customer: 'bg-white/[0.06] text-text-secondary',
-};
+const PAGE = 50;
 
-export default function AdminUsers() {
-  const { t, lang } = useLanguage();
+interface Filters {
+  role: string;
+  tier: string;
+  membership: string;
+  verified: string;
+  restricted: string;
+  investor: string;
+  balance: string;
+  joinedFrom: string;
+  joinedTo: string;
+}
+
+const NO_FILTERS: Filters = { role: '', tier: '', membership: '', verified: '', restricted: '', investor: '', balance: '', joinedFrom: '', joinedTo: '' };
+
+/** The member a deep link (`?tab=users&user=<id>`) asks to open. */
+function linkedUser(): string | null {
+  try {
+    return new URLSearchParams(window.location.search).get('user');
+  } catch {
+    return null;
+  }
+}
+
+function setUserParam(id: string | null) {
+  try {
+    const url = new URL(window.location.href);
+    if (id) url.searchParams.set('user', id);
+    else url.searchParams.delete('user');
+    window.history.replaceState(window.history.state, '', url);
+  } catch {
+    /* an address we cannot write is not worth a crash */
+  }
+}
+
+const n = (v: number) => v.toLocaleString('en-US');
+
+export default function AdminUsers({ onNavigateTab }: { onNavigateTab?: (tab: string) => void }) {
+  const { loc } = useLanguage();
   const { user: viewer } = useAuth();
-  // Investor status is the owner's to change (INVESTOR_FLAG_OWNER_ONLY, owner
-  // decision 2): the checkbox is offered — and the field sent — by the owner only.
-  const mayFlagInvestor = viewer?.is_owner === true;
   const s = useUsersStrings();
-  // The words for a role and a plan, never the API's lowercase codes.
-  const roleWord = (role: string) =>
-    role === 'admin' ? s.roleAdmin : role === 'merchant' ? s.roleMerchant : role === 'customer' ? s.roleCustomer : role;
-  const planWord = (tier: string | null | undefined) => (tier && tier !== 'free' ? tierLabel(tier) : s.planFree);
+  const w = useMemberWords();
+  // Hints, never the gate (the routes refuse): compared with `=== true`.
+  const mayFilterBalance = viewer?.can_move_money === true;
+  const mayFilterInvestor = viewer?.is_owner === true;
+
   const [view, setView] = useState<UsersView>('members');
-  const [users, setUsers] = useState<AdminUserRow[]>([]);
+  const [search, setSearch] = useState('');
+  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const [sort, setSort] = useState('new');
+  const [showFilters, setShowFilters] = useState(false);
+  const [rows, setRows] = useState<AdminUserRow[] | null>(null);
   const [total, setTotal] = useState(0);
+  const [totalAll, setTotalAll] = useState<number | null>(null);
+  const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [searchTerm, setSearchTerm] = useState('');
-  const [editingUser, setEditingUser] = useState<AdminUserRow | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // The row's own edit button, captured at the moment it is pressed. The editor
-  // is opened from one of many identical buttons in a long table, so without
-  // this the window would grow out of the middle of the screen and the admin
-  // would lose track of WHICH user they just opened. Handing the button to the
-  // overlay makes it scale out of — and collapse back into — the exact row it
-  // belongs to, which is the whole point of the spatial rule.
-  const editAnchorRef = useRef<HTMLElement | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(linkedUser);
+  const [accessEmail, setAccessEmail] = useState('');
+  const seq = useRef(0);
 
-  /**
-   * THE MEMBER PROFILE'S OWN ANCHOR, and why it is a SECOND ref rather than a
-   * reuse of the editor's.
-   *
-   * Two windows open out of the same row from two different controls: the name
-   * (the profile) and the pencil (the role/plan editor). Sharing one ref means
-   * whichever was pressed last decides where BOTH windows fly from and where
-   * focus returns to — so closing the profile would drop the caret on the
-   * pencil the admin never touched. Each window keeps the control it was
-   * actually opened from.
-   */
-  const detailAnchorRef = useRef<HTMLElement | null>(null);
-  const [detailUserId, setDetailUserId] = useState<string | null>(null);
+  const query = useMemo(() => {
+    const p = new URLSearchParams();
+    if (search.trim()) p.set('search', search.trim());
+    if (filters.role) p.set('role', filters.role);
+    if (filters.tier) p.set('tier', filters.tier);
+    if (filters.membership) p.set('membership', filters.membership);
+    if (filters.verified) p.set('verified', filters.verified);
+    if (filters.restricted) p.set('restricted', filters.restricted);
+    if (filters.investor && mayFilterInvestor) p.set('investor', filters.investor);
+    if (filters.balance && mayFilterBalance) p.set('has_balance', 'yes');
+    if (filters.joinedFrom) p.set('joined_from', filters.joinedFrom);
+    if (filters.joinedTo) p.set('joined_to', filters.joinedTo);
+    if (sort !== 'new') p.set('sort', sort);
+    p.set('limit', String(PAGE));
+    return p.toString();
+  }, [search, filters, sort, mayFilterBalance, mayFilterInvestor]);
 
-  // WHY THE WINDOW DOES NOT READ `editingUser` DIRECTLY. `editingUser` going
-  // null IS the close, but the panel is still on screen for the length of its
-  // exit spring; reading the state would empty the form out from under the
-  // animation and the admin would watch a blank card shrink back into the row.
-  // So the last edited row is held for exactly as long as the window is still
-  // being drawn.
-  const lastEditedRef = useRef<AdminUserRow | null>(null);
-  if (editingUser) lastEditedRef.current = editingUser;
-  const editorUser = editingUser ?? lastEditedRef.current;
+  const fetchPage = useCallback((offset: number) => api.get<AdminUsersPage>(`/api/admin/users?${query}&offset=${offset}`), [query]);
 
-  // Closing is the Cancel button's behaviour, and Cancel is disabled while a
-  // save is in flight. Escape and any other route out has to obey the same
-  // rule, or the admin could dismiss the window mid-PATCH and never learn
-  // whether the change landed.
-  const closeEditor = () => {
-    if (saving) return;
-    setEditingUser(null);
-  };
-
-  const fetchUsers = async (search: string) => {
+  const reload = useCallback(async () => {
+    const mine = ++seq.current;
     setLoading(true);
-    setLoadError(null);
+    setError(null);
     try {
-      const qs = search ? `?search=${encodeURIComponent(search)}&limit=100` : '?limit=100';
-      const data = await api.get<{ users: AdminUserRow[]; total: number }>(`/api/admin/users${qs}`);
-      setUsers(data.users);
-      setTotal(data.total);
+      const d = await fetchPage(0);
+      if (mine !== seq.current) return; // a newer search has started
+      setRows(d.users);
+      setTotal(d.total);
+      setTotalAll(typeof d.total_all === 'number' ? d.total_all : null);
+      setHasMore(d.has_more ?? d.users.length < d.total);
     } catch (err) {
-      setLoadError(err instanceof ApiError ? err.message : 'Failed to load users');
+      if (mine !== seq.current) return;
+      setError(w.error(err, w.loadFailed));
     } finally {
-      setLoading(false);
+      if (mine === seq.current) setLoading(false);
     }
-  };
+  }, [fetchPage, w]);
 
   useEffect(() => {
-    fetchUsers('');
-  }, []);
+    if (view === 'members') void reload();
+  }, [reload, view]);
 
-  // Debounced server-side search.
-  useEffect(() => {
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => {
-      fetchUsers(searchTerm.trim());
-    }, 350);
-    return () => {
-      if (debounceRef.current) clearTimeout(debounceRef.current);
-    };
-  }, [searchTerm]);
-
-  // Client-side filter as a fallback on top of the server result.
-  const filteredUsers = users.filter(u =>
-    (u.name || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-    (u.email || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-    (u.username || '').toLowerCase().includes(searchTerm.toLowerCase())
-  );
-
-  const handleSaveUser = async (updatedUser: AdminUserRow) => {
-    if (saving) return;
-    setSaving(true);
-    setSaveError(null);
+  const loadMore = async () => {
+    if (loadingMore || !rows) return;
+    setLoadingMore(true);
+    const mine = seq.current;
     try {
-      const res = await api.patch<{ admin_scope?: AdminScope }>(`/api/admin/users/${updatedUser.id}`, {
-        role: updatedUser.role,
-        membership_tier: updatedUser.membership_tier,
-        ...(mayFlagInvestor ? { is_investor: !!updatedUser.is_investor } : {}),
+      const d = await fetchPage(rows.length);
+      if (mine !== seq.current) return;
+      setRows((cur) => {
+        const seen = new Set((cur ?? []).map((r) => r.id));
+        return [...(cur ?? []), ...d.users.filter((u) => !seen.has(u.id))];
       });
-      // THE ROW SHOWS WHAT THE SERVER STORED (critique G-4). A promotion is
-      // stored as 'assistant' by the 0177 trigger; writing back the local row
-      // — whose scope is still the customer's NULL — would badge a brand-new
-      // assistant «كامل (بلا تكاليف)» until the page is reloaded.
-      const scope = res && 'admin_scope' in res ? (res.admin_scope ?? null) : updatedUser.admin_scope;
-      setUsers(users.map(u => u.id === updatedUser.id ? { ...updatedUser, admin_scope: scope } : u));
-      setEditingUser(null);
+      setTotal(d.total);
+      setHasMore(d.has_more ?? rows.length + d.users.length < d.total);
     } catch (err) {
-      // By code, in the admin's own language — never the raw "ar / en" sentence.
-      setSaveError(err instanceof ApiError ? apiRefusal(err, lang, err.message) : s.saveFailed);
+      setError(w.error(err, w.loadFailed));
     } finally {
-      setSaving(false);
+      setLoadingMore(false);
     }
   };
 
-  return (
-    <div className="space-y-6">
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-        <div className="flex items-center gap-3">
-          <h2 className="text-2xl font-black text-text-primary">{t('adminUsers')}</h2>
-          {view === 'members' && (
-            <span className="text-xs font-bold text-text-secondary bg-white/[0.06] px-3 py-1 rounded-full tabular-nums">
-              {/* `loc(ar, en, ckb)` AND NOT `dir === 'rtl' ? ar : en`, which is
-                  what stood here. Kurdish is ALSO right-to-left, so the
-                  direction test served ARABIC to every Kurdish admin and called
-                  it a translation. The bug is invisible to an Arabic reader,
-                  which is why it survived. */}
-              {total.toLocaleString()} {s.totalSuffix}
+  const open = (id: string | null) => {
+    setOpenId(id);
+    setUserParam(id);
+  };
+
+  /** A quick link: the other tab opens with the member's search in the address. */
+  const navigate: NavigateTo = (tab, params) => {
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('user');
+      for (const [k, v] of Object.entries(params)) if (v) url.searchParams.set(k, v);
+      window.history.replaceState(window.history.state, '', url);
+    } catch {
+      /* the tab still opens */
+    }
+    onNavigateTab?.(tab);
+  };
+
+  const setFilter = (key: keyof Filters, value: string) => setFilters((f) => ({ ...f, [key]: value }));
+  const activeFilters =
+    (filters.tier ? 1 : 0) +
+    (filters.membership ? 1 : 0) +
+    (filters.verified ? 1 : 0) +
+    (filters.restricted ? 1 : 0) +
+    (filters.investor && mayFilterInvestor ? 1 : 0) +
+    (filters.balance && mayFilterBalance ? 1 : 0) +
+    (filters.joinedFrom || filters.joinedTo ? 1 : 0);
+
+  const all = { id: '', label: loc('الكل', 'All', 'هەموو') };
+  const roleOptions = [
+    all,
+    { id: 'customer', label: w.role('customer') },
+    { id: 'merchant', label: w.role('merchant') },
+    { id: 'admin', label: w.role('admin') },
+    { id: 'assistant', label: s.assistantBadge },
+  ];
+
+  const membershipCell = (u: AdminUserRow) => {
+    const m = u.membership;
+    if (!m) return <span className="adm-muted">{w.tier('free')}</span>;
+    const tone = m.state === 'active' ? 'success' : m.state === 'prepaid_pending_launch' ? 'info' : 'neutral';
+    return (
+      <StatusPill tone={tone}>
+        {w.tier(m.tier)}
+        {m.state !== 'active' ? ` · ${w.membershipState(m.state)}` : m.expires_at ? <> · <bdi dir="ltr" className="adm-num">{w.shortDate(m.expires_at, '')}</bdi></> : null}
+      </StatusPill>
+    );
+  };
+
+  const roleCell = (u: AdminUserRow) =>
+    u.role !== 'admin' ? (
+      <StatusPill tone={u.role === 'merchant' ? 'accent' : 'neutral'} dot={false}>
+        {w.role(u.role)}
+      </StatusPill>
+    ) : (
+      // The owner is told from a full admin by the server's flag, `=== true`.
+      <StatusPill tone={u.is_owner === true ? 'success' : u.admin_scope === 'assistant' ? 'warning' : 'info'} dot={false}>
+        {u.is_owner === true ? s.ownerBadge : u.admin_scope === 'assistant' ? s.assistantBadge : s.fullBadge}
+      </StatusPill>
+    );
+
+  const columns: DataColumn<AdminUserRow>[] = [
+    {
+      id: 'name',
+      header: s.colUser,
+      card: 'title',
+      cell: (u) => (
+        <div className="adm-users-id">
+          <Avatar name={u.name || u.email} size={32} />
+          <div className="adm-users-id-t">
+            <span className="adm-trunc adm-users-name" dir="auto">
+              {u.name || u.username || s.unnamed}
             </span>
+            <bdi dir="ltr" className="adm-trunc adm-muted adm-small">
+              {u.email}
+            </bdi>
+          </div>
+        </div>
+      ),
+    },
+    { id: 'role', header: s.fRole, card: 'badge', cell: roleCell },
+    {
+      id: 'phone',
+      header: s.fPhone,
+      card: 'meta',
+      // With the member pane docked beside it, the table keeps who / role / plan / flags.
+      tableHidden: openId !== null,
+      cell: (u) => (u.phone_e164 ? <bdi dir="ltr" className="adm-num">{u.phone_e164}</bdi> : <span className="adm-muted">—</span>),
+    },
+    { id: 'membership', header: loc('العضوية', 'Membership', 'ئەندامێتی'), card: 'field', cell: membershipCell },
+    {
+      id: 'flags',
+      header: loc('تنبيهات', 'Flags', 'ئاگادارییەکان'),
+      card: 'field',
+      cell: (u) => {
+        const flags: React.ReactNode[] = [];
+        if (u.active_restrictions && u.active_restrictions > 0)
+          flags.push(
+            <StatusPill key="r" tone="danger">
+              {loc('عليه قيد', 'Restricted', 'سنووردارکراو')}
+            </StatusPill>
+          );
+        if (u.email_verified === false)
+          flags.push(
+            <StatusPill key="v" tone="warning">
+              {loc('غير مؤكَّد', 'Unverified', 'پشتڕاست نەکراوە')}
+            </StatusPill>
+          );
+        if (u.is_investor)
+          flags.push(
+            <StatusPill key="i" tone="success">
+              {s.fInvestor}
+            </StatusPill>
+          );
+        return flags.length ? <div className="adm-row" data-wrap>{flags}</div> : <span className="adm-muted">—</span>;
+      },
+    },
+    { id: 'joined', header: s.fJoined, card: 'meta', tableHidden: openId !== null, cell: (u) => <bdi dir="ltr" className="adm-muted adm-small adm-num">{w.shortDate(u.created_at, '—')}</bdi> },
+  ];
+
+  const left = Math.max(0, total - (rows?.length ?? 0));
+  const countLine =
+    totalAll !== null && totalAll !== total
+      ? loc(`${n(total)} من ${n(totalAll)} حساب`, `${n(total)} of ${n(totalAll)} accounts`, `${n(total)} لە ${n(totalAll)} هەژمار`)
+      : loc(`${n(total)} حساب`, `${n(total)} accounts`, `${n(total)} هەژمار`);
+
+  const list = (
+    <div className="adm-stack">
+      <Toolbar label={loc('بحث وتصفية المستخدمين', 'Search and filter users', 'گەڕان و پاڵاوتنی بەکارهێنەران')}>
+        <SearchInput
+          value={search}
+          onChange={setSearch}
+          label={s.searchPlaceholder}
+          placeholder={loc('الاسم أو البريد أو الهاتف أو المعرّف', 'Name, email, phone or ID', 'ناو، ئیمەیڵ، تەلەفۆن یان ناسنامە')}
+          className="adm-grow adm-users-search"
+        />
+        <Button
+          variant={showFilters || activeFilters ? 'secondary' : 'ghost'}
+          icon={<SlidersHorizontal size={16} aria-hidden="true" />}
+          aria-expanded={showFilters}
+          aria-controls="adm-users-filters"
+          onClick={() => setShowFilters((v) => !v)}
+        >
+          {loc('تصفية', 'Filters', 'پاڵاوتن')}
+          {activeFilters > 0 ? ` · ${activeFilters}` : ''}
+        </Button>
+        <SortSelect
+          label={loc('الترتيب', 'Sort', 'ڕیزکردن')}
+          value={sort}
+          onChange={setSort}
+          options={[
+            { id: 'new', label: loc('الأحدث انضمامًا', 'Newest first', 'نوێترین') },
+            { id: 'old', label: loc('الأقدم انضمامًا', 'Oldest first', 'کۆنترین') },
+            { id: 'name', label: loc('بالاسم', 'By name', 'بە ناو') },
+          ]}
+        />
+      </Toolbar>
+      <FilterChips label={s.fRole} options={roleOptions} value={filters.role} onChange={(v) => setFilter('role', String(v))} className="adm-users-roles" />
+      {showFilters && (
+        <div id="adm-users-filters" className="adm-users-filters" data-users-filters>
+          <FilterChips
+            label={loc('الخطة', 'Plan', 'پلان')}
+            options={[all, ...(['free', 'plus', 'pro', 'prime'] as const).map((t) => ({ id: t, label: w.tier(t) }))]}
+            value={filters.tier}
+            onChange={(v) => setFilter('tier', String(v))}
+          />
+          <FilterChips
+            label={loc('حالة العضوية', 'Membership state', 'دۆخی ئەندامێتی')}
+            options={[
+              all,
+              { id: 'active', label: w.membershipState('active') },
+              { id: 'expiring', label: loc('تنتهي خلال 30 يومًا', 'Ends within 30 days', 'لە 30 ڕۆژدا کۆتایی دێت') },
+              { id: 'expired', label: w.membershipState('expired') },
+              { id: 'pending_launch', label: w.membershipState('prepaid_pending_launch') },
+            ]}
+            value={filters.membership}
+            onChange={(v) => setFilter('membership', String(v))}
+          />
+          <FilterChips
+            label={loc('البريد', 'Email', 'ئیمەیڵ')}
+            options={[all, { id: 'yes', label: loc('مؤكَّد', 'Verified', 'پشتڕاستکراوە') }, { id: 'no', label: loc('غير مؤكَّد', 'Unverified', 'پشتڕاست نەکراوە') }]}
+            value={filters.verified}
+            onChange={(v) => setFilter('verified', String(v))}
+          />
+          <FilterChips
+            label={s.secRestrictions}
+            options={[all, { id: 'yes', label: loc('عليه قيد', 'Restricted', 'سنووردارکراو') }, { id: 'no', label: loc('بلا قيود', 'No restriction', 'بێ سنوور') }]}
+            value={filters.restricted}
+            onChange={(v) => setFilter('restricted', String(v))}
+          />
+          {mayFilterInvestor && (
+            <FilterChips
+              label={s.fInvestor}
+              options={[all, { id: 'yes', label: s.yes }, { id: 'no', label: s.no }]}
+              value={filters.investor}
+              onChange={(v) => setFilter('investor', String(v))}
+            />
+          )}
+          {mayFilterBalance && (
+            <FilterChips
+              label={loc('المحفظة', 'Wallet', 'جزدان')}
+              options={[all, { id: 'yes', label: loc('لديه رصيد', 'Has a balance', 'باڵانسی هەیە') }]}
+              value={filters.balance}
+              onChange={(v) => setFilter('balance', String(v))}
+            />
+          )}
+          <div className="adm-users-dates" role="group" aria-label={loc('تاريخ الانضمام', 'Joined between', 'ڕێکەوتی بەشداربوون')}>
+            <label className="adm-users-date">
+              <span className="adm-small adm-muted">{loc('انضم من', 'Joined from', 'بەشداربوو لە')}</span>
+              <input type="date" className="lv-input" dir="ltr" value={filters.joinedFrom} max={filters.joinedTo || undefined} onChange={(e) => setFilter('joinedFrom', e.target.value)} />
+            </label>
+            <label className="adm-users-date">
+              <span className="adm-small adm-muted">{loc('إلى', 'to', 'تا')}</span>
+              <input type="date" className="lv-input" dir="ltr" value={filters.joinedTo} min={filters.joinedFrom || undefined} onChange={(e) => setFilter('joinedTo', e.target.value)} />
+            </label>
+          </div>
+          {activeFilters > 0 && (
+            <div>
+              <Button variant="ghost" size="sm" onClick={() => setFilters((f) => ({ ...NO_FILTERS, role: f.role }))}>
+                {loc('مسح التصفية', 'Clear filters', 'سڕینەوەی پاڵاوتن')}
+              </Button>
+            </div>
           )}
         </div>
-        {view === 'members' && (
-          <div className="relative w-full md:w-64">
-            <label className="sr-only" htmlFor="admin-users-search">
-              {s.searchPlaceholder}
-            </label>
-            <input
-              className="lv-input rounded-full ps-10 pe-4"
-              id="admin-users-search"
-              type="text"
-              placeholder={s.searchPlaceholder}
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-            />
-            <Search className="w-4 h-4 text-text-muted absolute start-3 top-1/2 -translate-y-1/2" />
-          </div>
-        )}
-      </div>
+      )}
+      <p className="adm-users-count" aria-live="polite" data-users-total={total}>
+        {loading && rows === null ? loc('جارٍ التحميل…', 'Loading…', 'باردەکرێت…') : countLine}
+      </p>
+      <DataView<AdminUserRow>
+        label={loc('المستخدمون', 'Users', 'بەکارهێنەران')}
+        columns={columns}
+        rows={rows}
+        rowKey={(u) => u.id}
+        rowLabel={(u) => u.name || u.email}
+        loading={loading}
+        error={error}
+        onRetry={() => void reload()}
+        onRowClick={(u) => open(u.id)}
+        activeKey={openId}
+        empty={{
+          title: loc('لا أحد يطابق', 'Nobody matches', 'کەس ناگونجێت'),
+          description: loc('غيّر البحث أو امسح التصفية.', 'Change the search or clear the filters.', 'گەڕانەکە بگۆڕە یان پاڵاوتنەکان بسڕەوە.'),
+        }}
+        loadMore={{
+          hasMore,
+          loading: loadingMore,
+          onLoadMore: () => void loadMore(),
+          label: loc(`عرض المزيد (${n(left)} متبقٍ)`, `Show more (${n(left)} left)`, `زیاتر پیشان بدە (${n(left)} ماوە)`),
+        }}
+      />
+    </div>
+  );
 
+  return (
+    <div className="adm-users" data-admin-users>
+      <PageHeader
+        title={loc('المستخدمون', 'Users', 'بەکارهێنەران')}
+        subtitle={loc('ابحث عن أي حساب وافتح ملفه: طلباته ومحفظته وعضويته ودعمه وسجله.', 'Find any account and open its file: orders, wallet, membership, support and history.', 'هەر هەژمارێک بدۆزەرەوە و فایلەکەی بکەرەوە: داواکاری، جزدان، ئەندامێتی، پشتگیری و مێژوو.')}
+      />
       {/*
-        THREE JOBS, ONE SCREEN — and a radio group rather than tabs.
-
-        `Segmented` is the app's canonical one-of-N control and it announces
-        itself as a radio group, which is the honest semantics here: choosing
+        THREE JOBS, ONE SCREEN — a radio group rather than tabs: choosing
         «صلاحية المساعد» changes what this screen IS doing, and each choice
-        owns its own data and its own requests. Putting the two authority
-        surfaces behind their own segments — instead of piling them under the
-        member table — also keeps them out of the way of the daily job, which
-        is looking someone up.
+        owns its own data and requests. The authority jobs stay out of the
+        way of the daily one, which is looking someone up.
       */}
       <Segmented
         group="admin-users-view"
@@ -219,346 +434,46 @@ export default function AdminUsers() {
         dataAttr="data-users-view"
         value={view}
         onChange={(id) => setView(id as UsersView)}
+        // Words only: at 390px three labels and three icons do not fit one row.
         items={[
-          // The glyphs join the words from `sm` up: at 390px three Arabic
-          // labels and three icons did not fit one row.
-          { id: 'members', label: s.tabMembers, icon: <User className="hidden sm:block w-4 h-4" /> },
-          { id: 'assistant', label: s.tabAssistant, icon: <Lock className="hidden sm:block w-4 h-4" /> },
-          { id: 'telegram', label: s.tabTelegram, icon: <Link2 className="hidden sm:block w-4 h-4" /> },
+          { id: 'members', label: s.tabMembers },
+          { id: 'assistant', label: s.tabAssistant },
+          { id: 'telegram', label: s.tabTelegram },
         ]}
       />
 
       {view === 'assistant' && (
         <AssistantAccess
+          key={accessEmail}
+          initialEmail={accessEmail}
           onChanged={() => {
-            // A grant changes a row that is already on screen behind this
-            // panel. Re-reading the list here means switching back to
-            // «الأعضاء» shows the new badge instead of the stale one.
-            void fetchUsers(searchTerm.trim());
+            // A grant changes a row that is already in the list behind this
+            // panel: re-read it so «الأعضاء» shows the new badge.
+            void reload();
           }}
         />
       )}
       {view === 'telegram' && <TelegramIdentities />}
 
-      {view === 'members' && loadError && (
-        <div className="lv-alert lv-alert-danger text-sm font-medium text-text-primary">
-          {loadError}
-        </div>
-      )}
-
       {view === 'members' && (
-      <div className="lv-surface overflow-hidden">
-        <div className="overflow-x-auto">
-          {/* The actions column is pinned: this table is 900px wide inside a
-              766px viewport on a tablet held upright, and its own row controls
-              measured at x=-79 — off the screen entirely. The backgrounds are
-              the row fills (the tray's surface, the header's raised step),
-              and they are opaque on purpose: a translucent cell lets the
-              scrolled columns show through the buttons. */}
-          <table className="w-full text-start border-collapse min-w-[900px] [&_tr>*:last-child]:sticky [&_tr>*:last-child]:end-0 [&_tr>*:last-child]:z-[1] [&_tbody_tr>*:last-child]:bg-surface [&_thead_tr>*:last-child]:bg-surface-raised">
-            <thead>
-              <tr className="bg-surface-raised border-b border-border-subtle">
-                <th className="py-3 px-4 text-start text-xs font-bold text-text-secondary">{s.colUser}</th>
-                <th className="py-3 px-4 text-start text-xs font-bold text-text-secondary">{s.fRole}</th>
-                <th className="py-3 px-4 text-start text-xs font-bold text-text-secondary">{s.colPlan}</th>
-                <th className="py-3 px-4 text-start text-xs font-bold text-text-secondary">{s.fInvestor}</th>
-                <th className="py-3 px-4 text-start text-xs font-bold text-text-secondary">{s.colJoined}</th>
-                <th className="py-3 px-4 text-xs font-bold text-text-secondary text-end">{s.colActions}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredUsers.map((u) => (
-                <tr key={u.id} className="border-b border-border-subtle hover:bg-surface-raised transition-colors">
-                  <td className="py-3 px-4">
-                    {/*
-                      «عند الضغط على مستخدم» — pressing the USER is what opens
-                      the profile, so the identity itself is the control.
-
-                      A REAL <button>, and not an onClick on the <tr>. A
-                      clickable row is invisible to the keyboard and silent to a
-                      screen reader, so half the panel's operators would have no
-                      way to reach the profile at all; and a row that swallows
-                      clicks also swallows the pencil sitting inside it. The
-                      button carries `text-start` because it is a left-aligned
-                      block of text inside a control that centres by default,
-                      and `w-full` so the whole cell is the hit target rather
-                      than the eleven pixels of the name.
-                    */}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        detailAnchorRef.current = e.currentTarget;
-                        setDetailUserId(u.id);
-                      }}
-                      aria-label={`${s.openMember}: ${u.name || u.username || u.email}`}
-                      className="flex w-full items-center gap-3 text-start rounded-xl -mx-2 px-2 py-1 transition-colors hover:bg-surface-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-                    >
-                      <div className="w-10 h-10 rounded-full flex items-center justify-center shrink-0 border border-border-subtle">
-                        {u.role === 'admin' ? <Shield className="w-5 h-5 text-iris" /> : u.role === 'merchant' ? <Store className="w-5 h-5 text-gilt" /> : <User className="w-5 h-5 text-text-secondary" />}
-                      </div>
-                      <div className="min-w-0">
-                        <div dir="auto" className="font-bold text-text-primary truncate">{u.name || u.username || s.unnamed}</div>
-                        <div dir="auto" className="text-sm text-text-muted font-medium truncate">{u.email}</div>
-                      </div>
-                    </button>
-                  </td>
-                  <td className="py-3 px-4">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className={`px-3 py-1 rounded-full text-xs font-bold ${ROLE_STYLES[u.role] || ROLE_STYLES.customer}`}>
-                        {roleWord(u.role)}
-                      </span>
-                      {/*
-                        WHO OWNS THE SHOP, AND WHO CAN MOVE MONEY, on the row.
-                        The main admin is the only account that sees cost (owner
-                        decision 2) and gets its own badge; every other admin is
-                        «كامل (بلا تكاليف)» or a padlocked assistant. The
-                        padlock is not decoration: it is the answer to "can this
-                        person move money?".
-                      */}
-                      {u.role === 'admin' && u.is_owner === true && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold lv-chip [--chip:var(--color-success)]">
-                          {s.ownerBadge}
-                        </span>
-                      )}
-                      {u.role === 'admin' && u.is_owner !== true && (
-                        <span
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold ${
-                            u.admin_scope === 'assistant'
-                              ? 'lv-chip [--chip:var(--color-gold)]'
-                              : 'lv-chip [--chip:var(--color-info)]'
-                          }`}
-                        >
-                          {u.admin_scope === 'assistant' && <Lock className="w-3 h-3" />}
-                          {u.admin_scope === 'assistant' ? s.assistantBadge : s.fullBadge}
-                        </span>
-                      )}
-                    </div>
-                  </td>
-                  <td className="py-3 px-4">
-                    <div className="flex items-center gap-2">
-                      <CreditCard className="w-4 h-4 text-text-muted" />
-                      <span className="text-sm font-bold text-text-secondary">{planWord(u.membership_tier)}</span>
-                    </div>
-                  </td>
-                  <td className="py-3 px-4">
-                    {u.is_investor ? (
-                      <span className="inline-flex items-center gap-1 text-xs font-bold text-success">
-                        <TrendingUp className="w-3.5 h-3.5" /> {s.yes}
-                      </span>
-                    ) : (
-                      <span className="text-xs text-text-muted font-medium">—</span>
-                    )}
-                  </td>
-                  <td className="py-3 px-4 text-xs text-text-muted whitespace-nowrap">
-                    {u.created_at ? new Date(u.created_at).toLocaleDateString() : '—'}
-                  </td>
-                  <td className="py-3 px-4 text-end">
-                    <button
-                      type="button"
-                      aria-label={`${s.editMember}: ${u.name || u.username || u.email}`}
-                      onClick={(e) => { editAnchorRef.current = e.currentTarget; setSaveError(null); setEditingUser(u); }}
-                      className="p-2 hover:bg-white/[0.06] rounded-lg text-text-secondary hover:text-text-primary transition-colors"
-                    >
-                      <Edit2 className="w-4 h-4" />
-                    </button>
-                  </td>
-                </tr>
-              ))}
-              {!loading && filteredUsers.length === 0 && (
-                <tr>
-                  <td colSpan={6} className="py-12 text-center text-text-muted font-medium">
-                    {searchTerm ? `${s.noneFound} — "${searchTerm}"` : s.noneFound}
-                  </td>
-                </tr>
-              )}
-              {loading && users.length === 0 && (
-                <tr>
-                  <td colSpan={6} className="py-12 text-center text-text-muted font-medium">{s.loading}</td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-      )}
-
-      {/*
-        THE MEMBER PROFILE WINDOW — «عند الضغط على مستخدم أريدها نافذة منبثقة
-        وليس أن يظهر في نهاية الصفحة». It is mounted unconditionally and driven
-        by `detailUserId`, exactly as the editor below is driven by
-        `editingUser`, so it owns its own exit animation instead of being torn
-        out of the DOM mid-flight.
-      */}
-      <MemberDetailModal
-        userId={detailUserId}
-        anchorRef={detailAnchorRef}
-        onClose={() => setDetailUserId(null)}
-        onEdit={(id) => {
-          // Straight from reading a member into changing them, without the
-          // admin having to find the row again. The editor takes over the
-          // profile's own anchor because the profile is the control the second
-          // window is now growing out of.
-          const row = users.find((u) => u.id === id);
-          if (!row) return;
-          setDetailUserId(null);
-          editAnchorRef.current = detailAnchorRef.current;
-          setSaveError(null);
-          setEditingUser(row);
-        }}
-      />
-
-      {/*
-        THE EDIT-USER WINDOW.
-
-        It used to be a hand-rolled, blurred `fixed inset-0 bg-black/60`
-        that was mounted the instant a row's pencil was pressed and torn out of
-        the DOM the instant it was dismissed: no arrival, and — the part that
-        actually hurts — no departure. The admin's eye had nothing to follow
-        back to the row they had just been editing, so after every save the
-        long table had to be re-scanned to find their place again.
-
-        `Overlay` AND NOT `Sheet`. This is a centred task dialog: it holds a
-        form with a role choice, a plan select and an investor flag, and it is
-        answered with Cancel or Save. `Sheet` is for a surface you throw away
-        with your thumb, and a half-filled form is not something that should
-        ever leave by accident. So the window stays centred, and the only ways
-        out are the two buttons and Escape.
-
-        NO SCRIM DISMISSAL, deliberately: the old backdrop had no onClick, so
-        clicking outside never closed this form, and gaining that silently
-        would mean a mis-aimed click on a full-screen dim could discard an
-        edit. Escape is new and is the one route the primitive adds — it is
-        the keyboard equivalent of Cancel, and it runs through the same
-        `closeEditor` that refuses to close mid-save.
-
-        `anchor` is the row's own pencil button, so the window grows out of the
-        user it belongs to and collapses back into it. The z-index is still 50,
-        exactly what the old markup used, so this keeps sitting under whatever
-        already sat above it.
-
-        The old markup had no role, no aria-modal and no accessible name at
-        all; the primitive supplies the first two, and the "Edit User" heading
-        that is already on screen now names the window through `labelledBy`.
-      */}
-      {editorUser && (
-        <Overlay
-          open={!!editingUser}
-          onClose={closeEditor}
-          mode="modal"
-          anchor={editAnchorRef}
-          labelledBy="admin-edit-user-title"
-          dismissOnScrim={false}
-          z={50}
-          testId="admin-edit-user"
-          // Geometry only — the material, the border and the rounding belong to
-          // the primitive. `pointer-events-none` on the way out: while the panel
-          // is playing its exit it is a picture of itself, and a click landing on
-          // a role button then would re-open the window the admin just closed.
-          // It scrolls itself: with no X and no scrim exit, Cancel and Save are
-          // its only way out, and on an iPhone SE with Display Zoom (320×460)
-          // the owner's editor is taller than the screen, more so with a failed
-          // save's error line, so they ended up below the bottom edge where
-          // nothing scrolls to (measured; tests/overlayViewportFit.test.ts).
-          panelClassName={`w-full max-w-md max-h-[90dvh] overflow-y-auto${editingUser ? '' : ' pointer-events-none'}`}
-        >
-          {/* The old inner padding lives on a plain div inside, where it belongs. */}
-          <div className="p-6">
-            <h3 id="admin-edit-user-title" className="text-xl font-bold text-text-primary mb-6">{s.editTitle}</h3>
-
-            <div className="space-y-4 mb-8">
-              <div>
-                <label className="block text-xs font-bold text-text-muted mb-2">{s.fName}</label>
-                <input
-                  type="text"
-                  value={editorUser.name || editorUser.username || ''}
-                  disabled
-                  className="lv-input text-text-secondary cursor-not-allowed"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-text-muted mb-2">{s.fRole}</label>
-                <div className="grid grid-cols-3 gap-3">
-                  <button
-                    type="button"
-                    aria-pressed={editorUser.role === 'customer'}
-                    onClick={() => setEditingUser({...editorUser, role: 'customer'})}
-                    className={`py-3 rounded-xl font-bold border flex items-center justify-center gap-2 transition-colors text-sm ${editorUser.role === 'customer' ? 'border-transparent bg-[var(--clay-well-bg)] text-text-primary shadow-press' : 'border-border-subtle bg-surface-raised text-text-secondary shadow-xs hover:text-text-primary'}`}
-                  >
-                    <User className="w-4 h-4" /> {s.roleCustomer}
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={editorUser.role === 'merchant'}
-                    onClick={() => setEditingUser({...editorUser, role: 'merchant'})}
-                    className={`py-3 rounded-xl font-bold border flex items-center justify-center gap-2 transition-colors text-sm ${editorUser.role === 'merchant' ? 'border-transparent bg-[var(--clay-well-bg)] text-text-primary shadow-press' : 'border-border-subtle bg-surface-raised text-text-secondary shadow-xs hover:text-text-primary'}`}
-                  >
-                    <Store className="w-4 h-4" /> {s.roleMerchant}
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={editorUser.role === 'admin'}
-                    onClick={() => setEditingUser({...editorUser, role: 'admin'})}
-                    className={`py-3 rounded-xl font-bold border flex items-center justify-center gap-2 transition-colors text-sm ${editorUser.role === 'admin' ? 'border-transparent bg-[var(--clay-well-bg)] text-text-primary shadow-press' : 'border-border-subtle bg-surface-raised text-text-secondary shadow-xs hover:text-text-primary'}`}
-                  >
-                    <Shield className="w-4 h-4" /> {s.roleAdmin}
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-text-muted mb-2">{s.fPlan}</label>
-                <select
-                  className="lv-input appearance-none font-medium"
-                  value={editorUser.membership_tier || 'free'}
-                  onChange={(e) => setEditingUser({...editorUser, membership_tier: e.target.value as AdminUserRow['membership_tier']})}
-                >
-                  <option value="free">{s.planFree}</option>
-                  <option value="plus">{tierLabel('plus')}</option>
-                  <option value="prime">{tierLabel('prime')}</option>
-                  <option value="pro">{tierLabel('pro')}</option>
-                </select>
-              </div>
-
-              {mayFlagInvestor && (
-                <label className="flex items-center gap-3 cursor-pointer rounded-lg border border-border-subtle px-4 py-3">
-                  <input
-                    type="checkbox"
-                    checked={!!editorUser.is_investor}
-                    onChange={(e) => setEditingUser({...editorUser, is_investor: e.target.checked ? 1 : 0})}
-                    className="w-5 h-5 rounded accent-gold"
-                  />
-                  <span className="text-text-primary font-medium flex items-center gap-2">
-                    <TrendingUp className="w-4 h-4 text-success" /> {s.fInvestor}
-                  </span>
-                </label>
-              )}
-
-              {saveError && (
-                <div className="lv-alert lv-alert-danger text-sm font-medium text-text-primary">
-                  {saveError}
-                </div>
-              )}
-            </div>
-
-            <div className="flex justify-end gap-3">
-              <button
-                onClick={closeEditor}
-                disabled={saving}
-                className="lv-button lv-button-ghost"
-              >
-                {s.cancel}
-              </button>
-              <button
-                onClick={() => handleSaveUser(editorUser)}
-                disabled={saving}
-                className="lv-button lv-button-primary"
-              >
-                <Check className="w-4 h-4" /> {saving ? s.saving : s.save}
-              </button>
-            </div>
-          </div>
-        </Overlay>
+        <SplitView
+          open={openId !== null}
+          paneWidth={480}
+          list={list}
+          detail={
+            <MemberPane
+              userId={openId}
+              onClose={() => open(null)}
+              onNavigate={navigate}
+              onManageAccess={(email) => {
+                setAccessEmail(email);
+                open(null);
+                setView('assistant');
+              }}
+              onChanged={(id, patch) => setRows((cur) => (cur ? cur.map((r) => (r.id === id ? { ...r, ...patch } : r)) : cur))}
+            />
+          }
+        />
       )}
     </div>
   );
