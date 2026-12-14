@@ -533,8 +533,9 @@ test('the review shows the resulting figure, and the amount parser takes Arabic 
   assert.ok(Number.isNaN(parseWholeAmount('-5')));
 });
 
-test('the member window mounts the adjustment control behind the server’s financial answer and reloads after it', () => {
-  const modal = src('src/components/adminUsers/MemberDetailModal.tsx');
+test('the member pane mounts the adjustment control behind the server’s financial answer and reloads after it', () => {
+  // The member window became the kit pane on 2026-12-14 (row 403); the gate is unchanged.
+  const modal = src('src/components/adminUsers/MemberPane.tsx');
   assert.match(modal, /\{view\.financial && \(\s*<Section[\s\S]*?<WalletAdjustPanel/, 'mounted only when the server sent `financial`');
   assert.match(modal, /onDone=\{\(\) => void load\(m\.identity\.id\)\}/, 'the window reloads from the server after an adjustment');
   assert.match(modal, /balanceIqd=\{[\s\S]*?view\.financial\.wallet_iqd/, 'the review starts from the dinars the member reads');

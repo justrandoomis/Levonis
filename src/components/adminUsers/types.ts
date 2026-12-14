@@ -137,3 +137,111 @@ export interface TelegramIdentity {
   revoked_at: string | null;
   revoke_reason: string;
 }
+
+// ------------------------------------------------ the redesigned screen (2026-12-14)
+
+/** A row of GET /api/admin/users (worker/routes/admin.ts). */
+export interface AdminUserRow {
+  id: string;
+  email: string;
+  username: string | null;
+  name: string;
+  role: 'customer' | 'merchant' | 'admin';
+  is_investor: number;
+  /** The `users` cache — NOT the membership (audit R2); `membership` is. */
+  membership_tier: 'free' | 'plus' | 'pro' | 'prime';
+  subscription_expiry: number;
+  created_at: string;
+  /**
+   * NULL/'full' = money actions, 'assistant' = catalogue and operations
+   * (worker/lib/adminScope.ts). NEITHER sees a cost: cost is the main admin's
+   * alone (owner decision 2).
+   */
+  admin_scope?: AdminScope;
+  /** The main admin (INITIAL_ADMIN_EMAIL), the one account that sees cost. */
+  is_owner?: boolean;
+  /** Absent from a server older than the redesign. */
+  phone_e164?: string | null;
+  email_verified?: boolean;
+  membership?: { tier: string; state: string; expires_at: string | null } | null;
+  active_restrictions?: number;
+  last_seen_at?: string | null;
+}
+
+export interface AdminUsersPage {
+  users: AdminUserRow[];
+  total: number;
+  total_all?: number;
+  has_more?: boolean;
+  can_filter_balance?: boolean;
+}
+
+/** GET /api/support/admin/members/:id — the parts this screen reads. */
+export interface SupportMemberView {
+  can_move_money?: boolean;
+  member: {
+    tier_status?: { tier: string; active: boolean; expires_at?: string | null; state?: string | null } | null;
+    memberships: Array<{
+      id: string;
+      plan_id: string;
+      tier: string;
+      state: string;
+      duration_months: number;
+      /** Money: present only for an admin with money scope. */
+      price_paid_iqd?: number;
+      purchased_at: string | null;
+      starts_at: string | null;
+      expires_at: string | null;
+      source: string;
+    }>;
+    debt?: { bnpl_enabled?: boolean; eligible?: boolean; eligibility_reason?: string | null; account_state?: string };
+    restriction_cases: Array<{
+      id: string;
+      case_type: string;
+      kind: string;
+      state: string;
+      reason: string;
+      benefit_flags: string[];
+      decision: string | null;
+      decision_reason: string;
+      opened_at: string;
+      resolved_at: string | null;
+    }>;
+    support_ticket_count: number;
+  };
+}
+
+/** One row of GET /api/admin/users/:id/activity. */
+export interface MemberActivityEvent {
+  id: number;
+  action: string;
+  at: string;
+  actor: { name: string; is_member: boolean } | null;
+  detail: Record<string, unknown>;
+}
+
+/** The parts of GET /api/devices/admin/units this screen reads. */
+export interface MemberDevice {
+  unit_id: string;
+  product: { name: string; name_ar: string; name_ckb: string };
+  serial: string | null;
+  delivered_at: string | null;
+  warranty: { state: string; end_at: string | null; cover_end_at?: string | null };
+}
+
+/** The parts of a trade-in queue row this screen reads. */
+export interface MemberTradeIn {
+  id: string;
+  chip?: string;
+  status: string;
+  name: string;
+  created_at: string;
+}
+
+/** GET /api/memberships/plans — a plan. */
+export interface MembershipPlan {
+  id: string;
+  tier: string;
+  duration_months: number;
+  purchasable?: boolean;
+}

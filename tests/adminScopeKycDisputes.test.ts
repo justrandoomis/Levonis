@@ -430,7 +430,8 @@ test('the member screens hide the KYC filter, column and sections without the hi
   // The header pill and the decision tile read the same optional list, and never crash on its absence.
   assert.match(detail, /const latestKyc = view\?\.kyc_cases\?\.\[0\] \?\? null;/);
   assert.match(detail, /\{view\.kyc_cases && \(\s*<Stat\s+label=\{s\.fKyc\}/);
-  const window = code('src/components/adminUsers/MemberDetailModal.tsx');
+  // The users screen's member window is the kit pane since 2026-12-14 (row 403).
+  const window = code('src/components/adminUsers/MemberPane.tsx');
   assert.match(window, /\{m\.kyc !== undefined && \(\s*<Section title=\{s\.secKyc\}/);
   assert.match(code('src/components/adminMemberships/types.ts'), /kyc_cases\?: KycCaseRow\[\];/);
   assert.match(code('src/components/adminUsers/types.ts'), /kyc\?: \{ state: string;/);

@@ -1,3 +1,73 @@
 /* Page styles for the admin «users» screen. Imported by ../admin.css, so they ship in the
    admin-only lazy sheet (never the public one). Only `adm-` classes, scoped under a
-   page root class (e.g. `.adm-users`), and only what the kit cannot express. */
+   page root class (e.g. `.adm-users`), and only what the kit cannot express.
+
+   The member pane (a drawer / full screen below 1280px) and the change-confirm window
+   portal to <body>, outside `.adm-users`: their own `adm-users-*` root classes scope them. */
+
+.adm-users { display: flex; flex-direction: column; gap: 14px; min-inline-size: 0; }
+
+/* list: name + email beside the avatar */
+.adm-users-id { display: flex; align-items: center; gap: 10px; min-inline-size: 0; }
+.adm-users-id-t { display: flex; flex-direction: column; min-inline-size: 0; }
+.adm-users-name { font-weight: 600; color: var(--color-text-primary); }
+.adm-users-count { margin: 0; font-size: 13px; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
+
+/* the filters drawer under the toolbar */
+.adm-users-filters {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 12px; border: 1px solid var(--adm-line); border-radius: 8px; background: var(--color-surface);
+}
+.adm-users-dates { display: flex; flex-wrap: wrap; gap: 10px; }
+.adm-users-date { display: flex; flex-direction: column; gap: 4px; flex: 1 1 150px; min-inline-size: 0; }
+.adm-users-date .lv-input { min-block-size: 44px; }
+
+/* the member pane */
+.adm-users-pane .adm-pane-b { display: flex; flex-direction: column; gap: 14px; }
+.adm-users-pane .adm-users-tabs { position: sticky; inset-block-start: -14px; z-index: 1; background: var(--color-surface); padding-block: 4px; }
+.adm-full .adm-users-pane .adm-users-tabs { background: var(--color-canvas); }
+.adm-users-pane .adm-pane-f > .lv-button { min-block-size: 44px; }
+.adm-users-pane select.lv-input { min-block-size: 44px; }
+.adm-users-note { margin: 0; font-size: 13px; line-height: 1.6; color: var(--color-text-secondary); }
+.adm-users-note[data-tone='warning'] { color: var(--color-warning); }
+.adm-users-note > svg { display: inline; vertical-align: -2px; }
+.adm-users-err { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; line-height: 1.6; color: var(--color-text-primary); }
+.adm-users-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.adm-users-item { display: flex; flex-direction: column; gap: 4px; padding-block: 10px; border-block-end: 1px solid var(--adm-line); min-inline-size: 0; }
+.adm-users-item:last-child { border-block-end: 0; }
+.adm-users-item p { margin: 0; overflow-wrap: anywhere; }
+
+/* the change-confirm window: who, before → after, why */
+.adm-users-dialog { padding: 20px; padding-block-end: max(20px, env(safe-area-inset-bottom)); }
+.adm-users-confirm { display: flex; flex-direction: column; gap: 12px; min-inline-size: 0; }
+.adm-users-confirm-t { margin: 0; font-size: 17px; font-weight: 700; line-height: 1.4; color: var(--color-text-primary); }
+.adm-users-who { margin: 0; font-size: 13px; color: var(--color-text-secondary); overflow-wrap: anywhere; }
+.adm-users-diff { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 10px 12px; border: 1px solid var(--adm-line); border-radius: 8px; }
+.adm-users-diff-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
+.adm-users-diff-row dt { font-size: 12px; color: var(--color-text-muted); }
+.adm-users-diff-row dd { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; font-size: 14px; }
+.adm-users-diff-row dd > svg { flex-shrink: 0; color: var(--color-text-muted); }
+.adm-users-before { color: var(--color-text-muted); text-decoration: line-through; text-decoration-thickness: 1px; }
+.adm-users-after { color: var(--color-text-primary); font-weight: 700; }
+.adm-users-consequence { margin: 0; font-size: 13px; line-height: 1.6; color: var(--color-text-secondary); }
+.adm-users-reason-l { font-size: 13px; font-weight: 600; color: var(--color-text-primary); }
+.adm-users-reason { inline-size: 100%; min-block-size: 64px; resize: vertical; }
+.adm-users-hint { margin: 0; font-size: 12px; color: var(--color-warning); }
+.adm-users-confirm-a { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-block-start: 4px; }
+.adm-users-confirm-a > .lv-button { min-block-size: 44px; }
+@media (max-width: 639px) {
+  .adm-users-confirm-a { flex-direction: column-reverse; }
+  .adm-users-confirm-a > .lv-button { inline-size: 100%; }
+}
+[dir='rtl'] .adm-users-arrow { transform: scaleX(-1); }
+
+/* phone: the search takes its own row; the role chips scroll instead of wrapping to two rows */
+@media (max-width: 639px) {
+  .adm-users .adm-users-search { flex: 1 1 100%; }
+  .adm-users .adm-users-roles { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .adm-users .adm-users-roles > .adm-chip { flex-shrink: 0; }
+}
+/* a pill in a table cell stays one line; the table scrolls before it wraps */
+.adm-users .adm-dv-scroll .adm-pill { white-space: nowrap; }
+/* the gold confirm reads as waiting until a reason is typed */
+.adm-users-confirm-a > .lv-button:disabled { opacity: 0.5; cursor: not-allowed; }

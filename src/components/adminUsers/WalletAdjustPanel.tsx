@@ -22,7 +22,10 @@
  */
 import React, { useMemo, useState } from 'react';
 import { ArrowLeftRight, CheckCircle2, TriangleAlert } from 'lucide-react';
-import { api, ApiError, formatIqd, newIdempotencyKey } from '../../lib/api';
+import { api, formatIqd, newIdempotencyKey } from '../../lib/api';
+import { useLanguage } from '../../LanguageContext';
+import { toast } from '../ui/Toast';
+import { refusalWords, type Lang } from './words';
 import { Segmented } from '../ui/Segmented';
 import { useUsersStrings } from './strings';
 
@@ -49,11 +52,14 @@ interface AdjustResponse {
 
 export function WalletAdjustPanel({
   userId,
+  who,
   balanceIqd,
   points,
   onDone,
 }: {
   userId: string;
+  /** The account, on the review step: name · email. */
+  who?: React.ReactNode;
   /** The member's balance as THEY read it (`wallet_iqd`). */
   balanceIqd: number;
   points: number;
@@ -61,6 +67,7 @@ export function WalletAdjustPanel({
   onDone: () => void;
 }) {
   const s = useUsersStrings();
+  const { lang } = useLanguage();
   const [kind, setKind] = useState<AdjustKind>('balance');
   const [direction, setDirection] = useState<AdjustDirection>('credit');
   const [amountRaw, setAmountRaw] = useState('');
@@ -99,12 +106,14 @@ export function WalletAdjustPanel({
         idempotencyKey: review.key,
       });
       setDone(`${s.adjDone} — ${fmt(kind === 'balance' ? res.after.balance_iqd : res.after.points)}`);
+      toast.success(s.adjDone);
       setAmountRaw('');
       setReason('');
       setReview(null);
       onDone();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      // By code, in the admin's own language — never the server's raw "ar / en" sentence.
+      setError(refusalWords(err, lang as Lang, s.adjFailed));
     } finally {
       setBusy(false);
     }
@@ -175,7 +184,7 @@ export function WalletAdjustPanel({
             <span className="mt-1 block text-[11px] leading-relaxed text-text-muted">{s.adjReasonHint}</span>
           </label>
           {overdraw && (
-            <p className="flex items-center gap-1.5 text-xs font-medium text-red-400">
+            <p className="flex items-center gap-1.5 text-xs font-medium text-danger">
               <TriangleAlert className="h-3.5 w-3.5 shrink-0" /> {s.adjOverBalance}
             </p>
           )}
@@ -183,7 +192,7 @@ export function WalletAdjustPanel({
             <p className="text-xs font-medium text-text-muted">{s.adjReasonShort}</p>
           )}
           {done && (
-            <p className="flex items-center gap-1.5 text-xs font-bold text-mint" role="status">
+            <p className="flex items-center gap-1.5 text-xs font-bold text-success" role="status">
               <CheckCircle2 className="h-3.5 w-3.5 shrink-0" /> {done}
             </p>
           )}
@@ -202,7 +211,8 @@ export function WalletAdjustPanel({
         </>
       ) : (
         <div className="space-y-3" data-adjust-review>
-          <h5 className="text-sm font-black text-white">{s.adjConfirmTitle}</h5>
+          <h5 className="text-sm font-black text-text-primary">{s.adjConfirmTitle}</h5>
+          {who != null && <p className="adm-users-who" dir="auto">{who}</p>}
           <p className="text-xs font-medium text-text-secondary">
             {direction === 'credit' ? s.adjAdd : s.adjDeduct} · {kind === 'balance' ? formatIqd(amount) : fmt(amount)}
           </p>
@@ -215,7 +225,7 @@ export function WalletAdjustPanel({
             <div className="min-w-0 text-end">
               <div className="text-[11px] font-bold text-text-muted">{s.adjAfter}</div>
               <div
-                className={`text-lg font-black tabular-nums ${direction === 'credit' ? 'text-mint' : 'text-white'}`}
+                className={`text-lg font-black tabular-nums ${direction === 'credit' ? 'text-success' : 'text-text-primary'}`}
                 data-adjust-after
               >
                 {after !== null ? fmt(after) : ''}
@@ -226,7 +236,7 @@ export function WalletAdjustPanel({
             {s.fReason}: {reason.trim()}
           </p>
           {error && (
-            <p className="flex items-start gap-1.5 text-xs font-medium text-red-400" role="alert">
+            <p className="flex items-start gap-1.5 text-xs font-medium text-danger" role="alert">
               <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" /> <span className="min-w-0 break-words">{error}</span>
             </p>
           )}

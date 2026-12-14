@@ -38,10 +38,13 @@
  * change — and this form states that rule instead of discovering it as a 400.
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link2, Lock, Search, Send, Shield, TriangleAlert, X } from 'lucide-react';
 import { useAuth } from '../../AuthContext';
-import { api, ApiError } from '../../lib/api';
+import { useLanguage } from '../../LanguageContext';
+import { api } from '../../lib/api';
+import { toast } from '../ui/Toast';
+import { refusalWords, type Lang } from './words';
 import { useUsersStrings } from './strings';
 import { Pill, Row, Section, whenLabel } from './ui';
 import type { TelegramIdentity, UserLookupResult } from './types';
@@ -51,6 +54,7 @@ const NUMERIC_ID = /^[0-9]{5,20}$/;
 
 export default function TelegramIdentities() {
   const s = useUsersStrings();
+  const { lang } = useLanguage();
   const { user } = useAuth();
   /**
    * A RESTRICTED ADMIN IS NOT OFFERED THIS, AND THIS IS NOT THE GATE.
@@ -83,6 +87,10 @@ export default function TelegramIdentities() {
   const [revokeReason, setRevokeReason] = useState('');
   const [revoking, setRevoking] = useState(false);
 
+  // The words for a failed load, read at the moment it fails: `load` keeps one
+  // identity so the effect below does not refire on every render.
+  const failWords = useRef({ lang, text: s.loadFailed });
+  failWords.current = { lang, text: s.loadFailed };
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -90,15 +98,17 @@ export default function TelegramIdentities() {
       const d = await api.get<{ identities: TelegramIdentity[] }>('/api/telegram/admin/tg-identities');
       setRows(d.identities ?? []);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to load identities');
+      setError(refusalWords(err, failWords.current.lang as Lang, failWords.current.text));
     } finally {
       setLoading(false);
     }
   }, []);
 
+  // The list is behind requireFinancialAdmin too: an assistant would only collect a 403.
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (mayBind) void load();
+    else setLoading(false);
+  }, [load, mayBind]);
 
   const lookup = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -113,7 +123,7 @@ export default function TelegramIdentities() {
       );
       setTarget(d.user);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Lookup failed');
+      setError(refusalWords(err, lang as Lang, s.lookupFailed));
     } finally {
       setLooking(false);
     }
@@ -138,13 +148,14 @@ export default function TelegramIdentities() {
         label: label.trim(),
       });
       setNotice(s.tgAdded);
+      toast.success(s.tgAdded);
       setTgId('');
       setLabel('');
       setTarget(null);
       setEmailInput('');
       await load();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to link identity');
+      setError(refusalWords(err, lang as Lang, s.saveFailed));
     } finally {
       setAdding(false);
     }
@@ -160,11 +171,12 @@ export default function TelegramIdentities() {
         reason: revokeReason.trim(),
       });
       setNotice(s.tgRevoked2);
+      toast.success(s.tgRevoked2);
       setRevokingId(null);
       setRevokeReason('');
       await load();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to revoke identity');
+      setError(refusalWords(err, lang as Lang, s.saveFailed));
     } finally {
       setRevoking(false);
     }

@@ -59,8 +59,11 @@ test('the latch is the house pattern, not a scattering of optional chains', () =
   assert.match(kyc, /const lastDetailRef = useRef<CaseDetail \| null>\(null\);/);
   assert.match(kyc, /if \(detail\) lastDetailRef\.current = detail;/);
   assert.match(kyc, /const shownCase = detail \?\? lastDetailRef\.current;/);
+  // AdminUsers held the first copy of this latch for its editor window. The
+  // window is gone since 2026-12-14 (row 403): role and investor changes live
+  // in the member pane behind ChangeConfirm, so there is no exit spring to latch.
   const users = read('src/components/AdminUsers.tsx');
-  assert.match(users, /const lastEditedRef = useRef<AdminUserRow \| null>\(null\);/, 'the precedent moved');
+  assert.doesNotMatch(users, /<Overlay\b/, 'a window came back to the users list — latch its state like the KYC desk');
 
   // «توثيق (قرار نهائي)» and «رفض» are still on screen during the exit spring,
   // and a stray click on an audited identity decision is not cosmetic.
@@ -76,7 +79,9 @@ test('every Overlay whose body reads a nullable state is guarded', () => {
     'src/components/AdminKyc.tsx',
     'src/components/AdminUsers.tsx',
     'src/components/AdminSerials.tsx',
-    'src/components/adminUsers/MemberDetailModal.tsx',
+    // The member window is the kit pane since 2026-12-14; its confirm is an Overlay.
+    'src/components/adminUsers/MemberPane.tsx',
+    'src/components/adminUsers/ChangeConfirm.tsx',
   ]) {
     const src = read(file);
     const re = /<Overlay\b[\s\S]{0,400}?open=\{!!(\w+)\}/g;
@@ -123,7 +128,7 @@ test('no admin screen shows a wallet amount as the ledger’s raw dollars', () =
     ['src/components/AdminOverview.tsx', 'req.amount'],
     // The member detail prints the SERVER's dinars (`wallet_iqd`, 0108) and
     // converts the cents only for a server older than that field.
-    ['src/components/adminUsers/MemberDetailModal.tsx', 'f.wallet_usd_cents'],
+    ['src/components/adminUsers/MemberPane.tsx', 'f.wallet_usd_cents'],
   ] as const) {
     const src = read(file);
     assert.ok(
@@ -132,7 +137,7 @@ test('no admin screen shows a wallet amount as the ledger’s raw dollars', () =
     );
   }
 
-  const member = read('src/components/adminUsers/MemberDetailModal.tsx');
+  const member = read('src/components/adminUsers/MemberPane.tsx');
   assert.match(member, /formatIqd\(f\.wallet_iqd\)/, 'the member detail stopped printing the server’s dinar balance');
   assert.match(member, /memberWalletIqd\(view\.financial, exchangeRate\)/);
 
@@ -153,7 +158,7 @@ test('no admin screen shows a wallet amount as the ledger’s raw dollars', () =
   for (const file of [
     'src/components/AdminOverview.tsx',
     'src/components/AdminWalletRequests.tsx',
-    'src/components/adminUsers/MemberDetailModal.tsx',
+    'src/components/adminUsers/MemberPane.tsx',
   ]) {
     const src = read(file);
     assert.match(src, /const \{ exchangeRate(?:, [\w, ]+)? \} = useWallet\(\);/, `${file} invents its own rate`);
