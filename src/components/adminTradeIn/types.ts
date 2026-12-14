@@ -5,18 +5,27 @@
  */
 import type { PhotoView, RequestView, TradeInFamily, TradeInStage, TradeInStatus } from '../tradeIn/model';
 
-export type QueueChip = 'awaiting_device' | 'inspecting' | 'decision' | 'credit_ready' | 'awaiting_new_device' | 'completed' | 'closed' | 'device_to_collect' | 'overdue';
-export const QUEUE_CHIPS: readonly QueueChip[] = [
-  'awaiting_device',
-  'inspecting',
-  'decision',
-  'credit_ready',
-  'awaiting_new_device',
-  'device_to_collect',
-  'overdue',
-  'completed',
-  'closed',
-];
+export type QueueChip =
+  | 'awaiting_device'
+  | 'inspecting'
+  | 'decision'
+  | 'credit_ready'
+  | 'awaiting_new_device'
+  | 'completed'
+  | 'closed'
+  | 'device_to_collect'
+  | 'overdue'
+  | 'needs_owner';
+/** The stage tabs of the queue, in the order the work flows (server chips). */
+export const QUEUE_CHIPS: readonly QueueChip[] = ['awaiting_device', 'inspecting', 'decision', 'credit_ready', 'awaiting_new_device', 'device_to_collect', 'completed', 'closed'];
+/** The work filters across the stages: what is late, what only the owner can move on. */
+export const WORK_FILTERS: readonly QueueChip[] = ['overdue', 'needs_owner'];
+/** Tabs where what waited longest comes first. */
+export const OLDEST_FIRST: ReadonlySet<string> = new Set(['awaiting_device', 'inspecting', 'decision', 'device_to_collect', 'overdue', 'needs_owner']);
+
+/** The owner's settings, one sub-page each (TradeInSettings, its own lazy chunk). */
+export type SettingsSection = 'pnl' | 'values' | 'policy' | 'ai' | 'refs' | 'rules';
+export const SETTINGS_SECTIONS: readonly SettingsSection[] = ['pnl', 'values', 'policy', 'ai', 'refs', 'rules'];
 
 export type SerialMatch = 'match' | 'mismatch' | 'unrecorded' | 'not_applicable';
 
@@ -36,9 +45,11 @@ export interface QueueRow {
   final_value_iqd: number | null;
   customer_name: string | null;
   customer_phone: string | null;
-  flags: { serial: SerialMatch | null; hours: boolean; above_ceiling: boolean; overdue: boolean; cutover: boolean };
+  flags: { serial: SerialMatch | null; hours: boolean; above_ceiling: boolean; overdue: boolean; cutover: boolean; needs_owner?: boolean };
   created_at: string;
   submitted_at: string | null;
+  /** When the device reached the shop (redesign 2026-12-14; absent from an older server). */
+  intake_at?: string | null;
   offer_expires_at: string | null;
   updated_at: string;
 }
@@ -77,6 +88,10 @@ export interface AdminRequestView extends Omit<RequestView, 'intake' | 'componen
   components: Array<RequestView['components'][number] & { intake_inputs?: Record<string, unknown> }>;
   /** Row 369: what the AI look saw, newest first (staff). */
   ai_assessments?: AiAssessment[];
+  /** The serial on record for the unit sold (owner decision 2026-12-14: the desk sees it at intake). */
+  expected_serial?: string | null;
+  /** The owner's view carries the rules instead of the questions. */
+  rules?: Partial<Record<TradeInFamily, unknown>>;
 }
 
 export interface AiAssessment {
@@ -95,6 +110,8 @@ export interface AiAssessment {
     reason_ar: string;
     reason_en: string;
     staff_note: string;
+    /** The issues in words (redesign 2026-12-14; absent from an older server). */
+    issue_labels?: Array<{ code: string; ar: string; en: string; ckb: string }>;
   };
 }
 

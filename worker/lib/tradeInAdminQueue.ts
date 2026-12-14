@@ -18,7 +18,7 @@ import { stageOf, type TradeInStage, type TradeInStatus } from '@levonis/pricing
 import { safeParse } from './types';
 import { likePattern } from './sqlLike';
 
-export const QUEUE_CHIPS = ['awaiting_device', 'inspecting', 'decision', 'credit_ready', 'awaiting_new_device', 'completed', 'closed', 'device_to_collect', 'overdue'] as const;
+export const QUEUE_CHIPS = ['awaiting_device', 'inspecting', 'decision', 'credit_ready', 'awaiting_new_device', 'completed', 'closed', 'device_to_collect', 'overdue', 'needs_owner'] as const;
 export type QueueChip = (typeof QUEUE_CHIPS)[number];
 export const QUEUE_PAGE = 30;
 const HOUR = 3_600_000;
@@ -40,11 +40,20 @@ const CHIP_SQL = `CASE
  * a credit whose order was DELIVERED but whose completion did not happen (review F-7/F-16: it failed
  * and the sweep retries it; the desk sees it, and a return of that order waits for it).
  */
+const DELIVERED_NOT_COMPLETED = `(r.status = 'awaiting_payment' AND EXISTS (SELECT 1 FROM coupon_redemptions dr JOIN orders dlo ON dlo.id = dr.order_id
+                                                  WHERE dr.coupon_id = r.coupon_id AND dr.state = 'active' AND dlo.status = 'delivered'))`;
 const OVERDUE_SQL = (soon: string, stale: string) =>
   `((${CHIP_SQL}) = 'awaiting_device' AND r.offer_expires_at IS NOT NULL AND r.offer_expires_at < ${soon})
    OR ((${CHIP_SQL}) = 'inspecting' AND r.intake_at < ${stale})
-   OR (r.status = 'awaiting_payment' AND EXISTS (SELECT 1 FROM coupon_redemptions dr JOIN orders dlo ON dlo.id = dr.order_id
-                                                  WHERE dr.coupon_id = r.coupon_id AND dr.state = 'active' AND dlo.status = 'delivered'))`;
+   OR ${DELIVERED_NOT_COMPLETED}`;
+/**
+ * «بانتظار المالك» (admin redesign 2026-12-14): what only the verified owner can move on — a
+ * received device whose serial is unrecorded or did not match (approving its money is the owner's,
+ * §16 D-5), or a credit whose order was delivered but whose completion did not happen (the owner
+ * completes it). A work filter across the stages, like «متأخر».
+ */
+const NEEDS_OWNER_SQL = `((r.intake_at IS NOT NULL AND r.status IN ('submitted','under_review') AND r.intake_serial_match IN ('mismatch','unrecorded'))
+   OR ${DELIVERED_NOT_COMPLETED})`;
 const SORT_AT = `COALESCE(r.submitted_at, r.created_at)`;
 
 
@@ -55,6 +64,8 @@ export interface QueueQuery {
   /** The old desk's filter (kept until pass B replaces it). */
   status: string | null;
   cursor: string | null;
+  /** `old`: oldest first (the work tabs: what waited longest on top); default newest first. */
+  sort?: 'new' | 'old';
   now?: Date;
 }
 
@@ -79,9 +90,11 @@ export interface QueueRow {
   target_price_iqd: number | null;
   customer_name: string | null;
   customer_phone: string | null;
-  flags: { serial: 'match' | 'mismatch' | 'unrecorded' | null; hours: boolean; above_ceiling: boolean; overdue: boolean; cutover: boolean };
+  flags: { serial: 'match' | 'mismatch' | 'unrecorded' | null; hours: boolean; above_ceiling: boolean; overdue: boolean; cutover: boolean; needs_owner: boolean };
   created_at: string;
   submitted_at: string | null;
+  /** When the device reached the shop (the age of an inspection); null before. */
+  intake_at: string | null;
   offer_expires_at: string | null;
   updated_at: string;
 }
@@ -132,15 +145,19 @@ export async function adminQueue(db: D1Database, query: QueueQuery): Promise<{ r
   const countWhere = [...where];
   const countArgs = [...args];
   if (query.chip === 'overdue') where.push(`(${OVERDUE_SQL('?1', '?2')})`);
+  else if (query.chip === 'needs_owner') where.push(NEEDS_OWNER_SQL);
   else if (query.chip) {
     args.push(query.chip);
     where.push(`(${CHIP_SQL}) = ?${args.length}`);
   }
+  const oldest = query.sort === 'old';
   const cursor = parseCursor(query.cursor);
   if (cursor) {
     args.push(cursor.at, cursor.id);
-    where.push(`(${SORT_AT} < ?${args.length - 1} OR (${SORT_AT} = ?${args.length - 1} AND r.id < ?${args.length}))`);
+    const cmp = oldest ? '>' : '<';
+    where.push(`(${SORT_AT} ${cmp} ?${args.length - 1} OR (${SORT_AT} = ?${args.length - 1} AND r.id ${cmp} ?${args.length}))`);
   }
+  const order = oldest ? 'ASC' : 'DESC';
   args.push(QUEUE_PAGE + 1);
   const [list, counts] = await Promise.all([
     db
@@ -150,25 +167,27 @@ export async function adminQueue(db: D1Database, query: QueueQuery): Promise<{ r
                 r.intake_serial_match, r.intake_json, r.valuation_version, r.cancel_reason, r.device_returned_at, r.offer_expires_at,
                 r.created_at, r.submitted_at, r.updated_at, ${SORT_AT} AS sort_at, (${CHIP_SQL}) AS chip,
                 CASE WHEN ${OVERDUE_SQL('?1', '?2')} THEN 1 ELSE 0 END AS overdue,
+                CASE WHEN ${NEEDS_OWNER_SQL} THEN 1 ELSE 0 END AS needs_owner,
                 ${LIVE_ORDER} AS live_order,
                 EXISTS (SELECT 1 FROM trade_in_credit_reissues x WHERE x.request_id = r.id AND x.ends_at > ?1) AS live_reissue,
                 u.name AS customer_name, u.phone_e164 AS customer_phone
            FROM trade_in_requests r LEFT JOIN users u ON u.id = r.user_id
           WHERE ${where.join(' AND ')}
-          ORDER BY ${SORT_AT} DESC, r.id DESC
+          ORDER BY ${SORT_AT} ${order}, r.id ${order}
           LIMIT ?${args.length}`
       )
       .bind(...args)
       .all<Record<string, unknown>>(),
     db
       .prepare(
-        `SELECT chip, status, COUNT(*) AS n, SUM(overdue) AS overdue FROM (
-           SELECT (${CHIP_SQL}) AS chip, r.status AS status, CASE WHEN ${OVERDUE_SQL('?1', '?2')} THEN 1 ELSE 0 END AS overdue
+        `SELECT chip, status, COUNT(*) AS n, SUM(overdue) AS overdue, SUM(needs_owner) AS needs_owner FROM (
+           SELECT (${CHIP_SQL}) AS chip, r.status AS status, CASE WHEN ${OVERDUE_SQL('?1', '?2')} THEN 1 ELSE 0 END AS overdue,
+                  CASE WHEN ${NEEDS_OWNER_SQL} THEN 1 ELSE 0 END AS needs_owner
              FROM trade_in_requests r LEFT JOIN users u ON u.id = r.user_id
             WHERE ${countWhere.join(' AND ')}) GROUP BY chip, status`
       )
       .bind(...countArgs)
-      .all<{ chip: QueueChip; status: string; n: number; overdue: number | null }>(),
+      .all<{ chip: QueueChip; status: string; n: number; overdue: number | null; needs_owner: number | null }>(),
   ]);
   const rows = list.results ?? [];
   const page = rows.slice(0, QUEUE_PAGE);
@@ -177,6 +196,7 @@ export async function adminQueue(db: D1Database, query: QueueQuery): Promise<{ r
   for (const c of counts.results ?? []) {
     if ((QUEUE_CHIPS as readonly string[]).includes(c.chip)) out[c.chip] += Number(c.n) || 0;
     out.overdue += Number(c.overdue) || 0;
+    out.needs_owner += Number(c.needs_owner) || 0;
     byStatus[c.status] = (byStatus[c.status] ?? 0) + (Number(c.n) || 0);
   }
   const last = page[page.length - 1];
@@ -239,9 +259,11 @@ function queueRow(r: Record<string, unknown>): QueueRow {
       overdue: Number(r.overdue) === 1,
       // A request opened before S-P2 (v1) that is still in flight: the desk sees it was valued on photos.
       cutover: Number(r.valuation_version ?? 1) < 2 && !['completed', 'cancelled', 'customer_rejected'].includes(status),
+      needs_owner: Number(r.needs_owner) === 1,
     },
     created_at: String(r.created_at),
     submitted_at: (r.submitted_at as string | null) ?? null,
+    intake_at: (r.intake_at as string | null) ?? null,
     offer_expires_at: (r.offer_expires_at as string | null) ?? null,
     updated_at: String(r.updated_at),
   };

@@ -179,7 +179,9 @@ test('F-27 / F-29 / F-30: the desk — a damage photo captioned by its fault, th
     assert.ok(!/min-h-\[(36|40)px\]/.test(src), `${f}: a target under 44 px`);
     assert.ok(!/className=\{T\.chip\}/.test(src), `${f}: a 32 px chip`);
   }
-  assert.match(read('src/components/adminTradeIn/TradeInQueue.tsx'), /\$\{T\.chip\} min-h-\[44px\]/);
+  // Admin redesign 2026-12-14 (row 403): the queue's tabs and filters are the kit's StatusTabs and
+  // FilterChips, 44 px on a touch screen (adminKit/admin.css `.adm-chip`, `.adm-tabs button`).
+  assert.match(read('src/components/adminTradeIn/TradeInQueue.tsx'), /<StatusTabs[\s\S]*<FilterChips/);
 });
 
 test('F-20: the hours are read off the device — required at intake, with the customer’s figure shown as a hint', () => {

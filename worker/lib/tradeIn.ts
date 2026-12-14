@@ -78,7 +78,7 @@
 import { needsPricingIds } from './needsPricing';
 import { listing } from './listing';
 import type { Env } from './types';
-import { assessTradeIn, assessmentsOf, publicAiNote, readTradeInAi, type AiVerdict, type PublicAiNote } from './tradeInAi';
+import { AI_ISSUES, assessTradeIn, assessmentsOf, publicAiNote, readTradeInAi, type AiVerdict, type PublicAiNote } from './tradeInAi';
 import type { WhyLine } from './tradeInOffer';
 import { safeParse } from './types';
 import { newId, randomToken } from './crypto';
@@ -3439,10 +3439,43 @@ export async function requestView(env: Env, req: RequestRow, audience: RequestAu
     intake_photos: intakePhotos,
     declared_vs_intake: declaredVsIntake,
     // Row 369: what the AI look saw, newest first — the desk checks it at intake (staff, never the customer).
-    ai_assessments: (await assessmentsOf(db, req.id)).filter((a) => a.status === 'ok' || a.status === 'failed').slice(0, 3),
+    // Each issue also in words (the fixed trilingual labels), so the desk never reads a code.
+    ai_assessments: (await assessmentsOf(db, req.id))
+      .filter((a) => a.status === 'ok' || a.status === 'failed')
+      .slice(0, 3)
+      .map((a) =>
+        a.verdict
+          ? {
+              ...a,
+              verdict: {
+                ...a.verdict,
+                issue_labels: (a.verdict.issues ?? []).flatMap((code) => (AI_ISSUES[code] ? [{ code, ...AI_ISSUES[code] }] : [])),
+              },
+            }
+          : a
+      ),
+    // The serial on record for the unit sold (owner decision 2026-12-14: the desk SEES it beside the
+    // scan at intake). Staff and the owner only; null for an AMS-only trade-in or a unit without one.
+    expected_serial: await expectedSerialOf(db, req),
     device_returned_at: req.device_returned_at ?? null,
     cutover: v2 ? false : req.status !== 'draft' && !isTerminal(req.status),
   };
+}
+
+/**
+ * The serial on record for the request's live unit — what intake matches against
+ * (worker/lib/tradeInIntake.ts `recordedSerial`) — or null: an AMS-only trade-in, no serial recorded.
+ */
+async function expectedSerialOf(db: D1Database, req: RequestRow): Promise<string | null> {
+  if (req.scope === 'ams_only') return null;
+  try {
+    const unit = await liveUnitOfSlot<{ id: string; replaced_by_unit_id: string | null }>(db, req.order_item_id, req.unit_index, 'u.id');
+    if (!unit) return null;
+    const row = await db.prepare('SELECT serial_norm FROM device_serials WHERE unit_id = ?').bind(unit.id).first<{ serial_norm: string }>();
+    return row?.serial_norm ? String(row.serial_norm) : null;
+  } catch {
+    return null;
+  }
 }
 
 /** The settlement a value would give against the request's target, the collection fee off the credit (v2). */
