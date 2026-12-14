@@ -66,7 +66,8 @@ type Section =
 
 export default function AdminCommunity({ dir }: { dir: 'ltr' | 'rtl' }) {
   const rtl = dir === 'rtl';
-  const t = (ar: string, en: string) => (rtl ? ar : en);
+  const { lang } = useLanguage();
+  const t: T = (ar, en, ckb) => (lang === 'ckb' && ckb ? ckb : rtl ? ar : en);
   const [section, setSection] = useState<Section>('overview');
   /** «النزاعات والشكاوى» is the disputes desk (DECISIONS row 261): owner, full admins, an assistant with DISPUTES. */
   const canHandleDisputes = useAuth().user?.can_handle_disputes === true;
@@ -125,7 +126,8 @@ export default function AdminCommunity({ dir }: { dir: 'ltr' | 'rtl' }) {
   );
 }
 
-type T = (ar: string, en: string) => string;
+/** Arabic, English, and — where the screen has it — real Sorani (DECISIONS row 183). */
+type T = (ar: string, en: string, ckb?: string) => string;
 
 /**
  * A refused admin action, in words from the refusal table — never the
@@ -134,7 +136,7 @@ type T = (ar: string, en: string) => string;
  */
 function refused(e: unknown, t: T): string {
   const code = e instanceof ApiError ? e.code ?? '' : '';
-  const text = refusalText(code, t('ar', 'en') as 'ar' | 'en', t('تعذّر تنفيذ الإجراء.', 'The action could not be completed.'));
+  const text = refusalText(code, t('ar', 'en', 'ckb') as 'ar' | 'en' | 'ckb', t('تعذّر تنفيذ الإجراء.', 'The action could not be completed.', 'نەتوانرا کردارەکە ئەنجام بدرێت.'));
   return code ? `${text} (${code})` : text;
 }
 
@@ -146,8 +148,9 @@ function refused(e: unknown, t: T): string {
  */
 export function ComplaintsDesk({ dir }: { dir: 'ltr' | 'rtl' }) {
   useScreenAccount();
+  const { lang } = useLanguage();
   const rtl = dir === 'rtl';
-  const t: T = (ar, en) => (rtl ? ar : en);
+  const t: T = (ar, en, ckb) => (lang === 'ckb' && ckb ? ckb : rtl ? ar : en);
   return <Disputes t={t} />;
 }
 
@@ -1524,24 +1527,25 @@ function Disputes({ t }: { t: T }) {
 
   return (
     <div className="space-y-4">
-      <div className="flex gap-1.5 overflow-x-auto hide-scrollbar pb-1">
+      <div className="adm-chips">
         {/* Every status the desk can put a complaint in has a chip: a
             complaint parked «بانتظار العميل» could not be listed on its own,
             so the one the customer had just answered was hard to find. */}
         {['', 'submitted', 'under_review', 'waiting_customer', 'waiting_merchant', 'resolved', 'rejected', 'closed'].map((s) => (
           <button
             key={s || 'all'}
+            type="button"
             onClick={() => setFilter(s)}
-            className={`shrink-0 px-3.5 min-h-[36px] rounded-full text-[12px] font-semibold border transition-colors ${
-              filter === s ? 'border-transparent bg-[var(--clay-well-bg)] text-text-primary shadow-press' : 'border-border-subtle bg-surface-raised text-text-secondary shadow-xs hover:text-text-primary'
-            }`}
+            className="adm-chip"
+            aria-pressed={filter === s}
+            data-filter={s || 'all'}
           >
-            {s ? complaintStatusLabel(s, t) : t('الكل', 'All')}
+            {s ? complaintStatusLabel(s, t) : t('الكل', 'All', 'هەموو')}
           </button>
         ))}
       </div>
 
-      {!rows.length && <Empty text={t('لا توجد شكاوى', 'No complaints')} />}
+      {!rows.length && <Empty text={t('لا توجد شكاوى', 'No complaints', 'هیچ سکاڵایەک نییە')} />}
 
       {rows.map((c) => (
         <button
@@ -1551,19 +1555,19 @@ function Disputes({ t }: { t: T }) {
         >
           <div className="flex items-start justify-between gap-3 mb-1.5">
             <span className="text-text-primary font-semibold text-[13.5px]">
-              {c.merchant_name ?? t('شكوى عامة', 'General complaint')}
+              {c.merchant_name ?? t('شكوى عامة', 'General complaint', 'سکاڵای گشتی')}
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
               {/* The same rule as the console's «الشكاوى» count: the reporter
                   (or the merchant) wrote last, or nobody has answered yet. */}
               {c.awaiting_reply === 1 && (
                 <span data-complaint-awaiting className="text-[10px] font-bold px-1.5 py-0.5 rounded-full lv-chip [--chip:var(--color-info)]">
-                  {t('بانتظار الرد', 'Awaiting a reply')}
+                  {t('بانتظار الرد', 'Awaiting a reply', 'چاوەڕوانی وەڵام')}
                 </span>
               )}
               {c.priority === 'urgent' && (
                 <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full lv-chip [--chip:var(--color-danger)] [--chip-ink:var(--color-error-ink)]">
-                  {t('عاجل', 'Urgent')}
+                  {t('عاجل', 'Urgent', 'بەپەلە')}
                 </span>
               )}
               <ComplaintPill status={c.status} t={t} />
@@ -1571,7 +1575,7 @@ function Disputes({ t }: { t: T }) {
           </div>
           <p className="text-text-secondary text-[12.5px] line-clamp-2 leading-relaxed">{c.description}</p>
           <p className="text-text-muted text-[11px] mt-1.5">
-            {t('من', 'From')}: {c.reporter_name} · {c.category}
+            {t('من', 'From', 'لەلایەن')}: {c.reporter_name} · {c.category}
           </p>
         </button>
       ))}
@@ -1669,31 +1673,31 @@ function DisputeDetail({ id, t, onBack }: { id: string; t: T; onBack: () => void
     // A reason is REQUIRED, and it goes on the record with the decision.
     const gross = d.escrow.gross_iqd;
     const reason = await prompt({
-      title: t('سبب القرار', 'Reason for this decision'),
-      description: t('يُسجَّل بشكل دائم مع القرار.', 'It is recorded permanently with the decision.'),
-      label: t('السبب', 'Reason'),
+      title: t('سبب القرار', 'Reason for this decision', 'هۆکاری بڕیارەکە'),
+      description: t('يُسجَّل بشكل دائم مع القرار.', 'It is recorded permanently with the decision.', 'بە هەمیشەیی لەگەڵ بڕیارەکە تۆمار دەکرێت.'),
+      label: t('السبب', 'Reason', 'هۆکار'),
       required: true,
       multiline: true,
       maxLength: 500,
-      confirmLabel: t('التالي', 'Next'),
+      confirmLabel: t('التالي', 'Next', 'دواتر'),
     });
     if (reason === null) return;
 
     let amount: number | undefined;
     if (decision === 'partial_refund') {
       const raw = await prompt({
-        title: t('المبلغ المُعاد للعميل', 'Amount to refund to the customer'),
-        description: t(`الإجمالي ${gross} د.ع.`, `The total is ${gross} IQD.`),
-        label: t('المبلغ بالدينار', 'Amount in IQD'),
+        title: t('المبلغ المُعاد للعميل', 'Amount to refund to the customer', 'ئەو بڕەی بۆ کڕیار دەگەڕێندرێتەوە'),
+        description: t(`الإجمالي ${gross} د.ع.`, `The total is ${gross} IQD.`, `کۆی گشتی ${gross} دینارە.`),
+        label: t('المبلغ بالدينار', 'Amount in IQD', 'بڕەکە بە دینار'),
         inputMode: 'numeric',
         required: true,
         validate: (v) => {
           const n = Number(v.replace(/[,\s]/g, ''));
           return /^\d[\d,\s]*$/.test(v) && n > 0 && n <= gross
             ? null
-            : t(`أدخل مبلغًا بين 1 و${gross} د.ع.`, `Enter an amount between 1 and ${gross} IQD.`);
+            : t(`أدخل مبلغًا بين 1 و${gross} د.ع.`, `Enter an amount between 1 and ${gross} IQD.`, `بڕێک لە نێوان 1 و ${gross} دینار بنووسە.`);
         },
-        confirmLabel: t('التالي', 'Next'),
+        confirmLabel: t('التالي', 'Next', 'دواتر'),
       });
       if (raw === null) return;
       amount = Number(raw.replace(/[,\s]/g, ''));
@@ -1703,19 +1707,21 @@ function DisputeDetail({ id, t, onBack }: { id: string; t: T; onBack: () => void
       decision === 'release'
         ? t(
             `سيُدفع ${d.escrow.merchant_receivable_iqd} د.ع للتاجر نهائيًا. متابعة؟`,
-            `${d.escrow.merchant_receivable_iqd} IQD will be paid to the merchant permanently. Continue?`
+            `${d.escrow.merchant_receivable_iqd} IQD will be paid to the merchant permanently. Continue?`,
+            `${d.escrow.merchant_receivable_iqd} دینار بە یەکجاری دەدرێت بە بازرگان. بەردەوام دەبیت؟`
           )
         : decision === 'refund'
           ? t(
               `سيُعاد ${d.escrow.gross_iqd} د.ع للعميل بالكامل. متابعة؟`,
-              `${d.escrow.gross_iqd} IQD will be returned to the customer in full. Continue?`
+              `${d.escrow.gross_iqd} IQD will be returned to the customer in full. Continue?`,
+              `${d.escrow.gross_iqd} دینار بە تەواوی بۆ کڕیار دەگەڕێندرێتەوە. بەردەوام دەبیت؟`
             )
-          : t(`سيُعاد ${amount} د.ع للعميل. متابعة؟`, `${amount} IQD will be returned to the customer. Continue?`);
+          : t(`سيُعاد ${amount} د.ع للعميل. متابعة؟`, `${amount} IQD will be returned to the customer. Continue?`, `${amount} دینار بۆ کڕیار دەگەڕێندرێتەوە. بەردەوام دەبیت؟`);
     const ok = await confirm({
-      title: decision === 'release' ? t('تحرير المبلغ للتاجر؟', 'Release the money to the merchant?') : t('إعادة المبلغ للعميل؟', 'Refund the customer?'),
+      title: decision === 'release' ? t('تحرير المبلغ للتاجر؟', 'Release the money to the merchant?', 'پارەکە بۆ بازرگان ئازاد بکرێت؟') : t('إعادة المبلغ للعميل؟', 'Refund the customer?', 'گەڕاندنەوەی پارە بۆ کڕیار؟'),
       consequence: confirmText,
-      confirmLabel: t('متابعة', 'Continue'),
-      cancelLabel: t('إلغاء', 'Cancel'),
+      confirmLabel: t('متابعة', 'Continue', 'بەردەوام بە'),
+      cancelLabel: t('إلغاء', 'Cancel', 'هەڵوەشاندنەوە'),
       destructive: true,
     });
     if (!ok) return;
@@ -1723,7 +1729,7 @@ function DisputeDetail({ id, t, onBack }: { id: string; t: T; onBack: () => void
     setBusy(true);
     try {
       const r = await adminCommunityApi.resolveEscrow(d.escrow.id, decision, reason, amount);
-      if (r.replayed) toast.info(t('هذا القرار مسجّل مسبقًا.', 'That decision was already recorded.'));
+      if (r.replayed) toast.info(t('هذا القرار مسجّل مسبقًا.', 'That decision was already recorded.', 'ئەم بڕیارە پێشتر تۆمار کراوە.'));
       await adminCommunityApi.setComplaintStatus(id, 'resolved', `${decision}: ${reason}`);
       load();
     } catch (e) {
@@ -1807,7 +1813,7 @@ function DisputeDetail({ id, t, onBack }: { id: string; t: T; onBack: () => void
       // it is the one way to make this worse.
       dropPending(tempId);
       setReply(text);
-      setReplyError(e instanceof ApiError ? e.message : t('تعذّر الإرسال', 'Could not send'));
+      setReplyError(e instanceof ApiError ? e.message : t('تعذّر الإرسال', 'Could not send', 'نەتوانرا بنێردرێت'));
     } finally {
       setBusy(false);
     }
@@ -1842,7 +1848,7 @@ function DisputeDetail({ id, t, onBack }: { id: string; t: T; onBack: () => void
     } catch (err) {
       dropPending(tempId);
       setReply(caption);
-      setReplyError(err instanceof ApiError ? err.message : t('تعذّر الإرسال', 'Could not send'));
+      setReplyError(err instanceof ApiError ? err.message : t('تعذّر الإرسال', 'Could not send', 'نەتوانرا بنێردرێت'));
     } finally {
       setUploading(false);
       URL.revokeObjectURL(localUrl);
@@ -1856,13 +1862,13 @@ function DisputeDetail({ id, t, onBack }: { id: string; t: T; onBack: () => void
     <div className="space-y-4">
       <button onClick={onBack} className="inline-flex items-center gap-1.5 text-text-secondary text-[13px]">
         <ChevronLeft className="w-4 h-4 rtl:rotate-180" />
-        {t('رجوع', 'Back')}
+        {t('رجوع', 'Back', 'گەڕانەوە')}
       </button>
 
-      <Section title={t('الشكوى', 'The complaint')}>
+      <Section title={t('الشكوى', 'The complaint', 'سکاڵاکە')}>
         <p className="text-text-primary text-[13px] leading-relaxed whitespace-pre-wrap mb-3">{d.complaint.description}</p>
         <div className="flex flex-wrap gap-2 text-[11.5px] text-text-muted">
-          <span>{t('من', 'From')}: {d.complaint.reporter_name}</span>
+          <span>{t('من', 'From', 'لەلایەن')}: {d.complaint.reporter_name}</span>
           <span>·</span>
           <span>{d.complaint.category}</span>
           <span>·</span>
@@ -1870,10 +1876,10 @@ function DisputeDetail({ id, t, onBack }: { id: string; t: T; onBack: () => void
         </div>
       </Section>
 
-      <Section title={t('المحادثة', 'The conversation')}>
+      <Section title={t('المحادثة', 'The conversation', 'گفتوگۆکە')}>
         {!d.messages.length && (
           <p className="text-text-muted text-[12px] mb-3">
-            {t('لا توجد رسائل بعد — أول رد يبدأ من هنا.', 'No messages yet — the first reply starts here.')}
+            {t('لا توجد رسائل بعد — أول رد يبدأ من هنا.', 'No messages yet — the first reply starts here.', 'هێشتا هیچ نامەیەک نییە — یەکەم وەڵام لێرەوە دەست پێدەکات.')}
           </p>
         )}
         {/* THE THREAD SCROLLS IN ITS OWN BOX, with the composer right under
@@ -1896,14 +1902,14 @@ function DisputeDetail({ id, t, onBack }: { id: string; t: T; onBack: () => void
                 <span className="text-text-secondary text-[11px]">{m.sender_name ?? m.sender_role}</span>
                 {!!m.internal && (
                   <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full lv-chip [--chip:var(--color-warning)]">
-                    {t('ملاحظة داخلية — لا يراها أحد الطرفين', 'Internal note — neither party sees it')}
+                    {t('ملاحظة داخلية — لا يراها أحد الطرفين', 'Internal note — neither party sees it', 'تێبینیی ناوخۆیی — هیچ کام لە دوو لایەنەکە نایبینێت')}
                   </span>
                 )}
               </div>
               <MessageMedia
                 kind={m.kind ?? (m.file_key ? 'image' : 'text')}
                 url={m.file_url ?? (m.file_key ? `/files/${m.file_key}` : null)}
-                openLabel={t('فتح الصورة بالحجم الكامل', 'Open the full-size image')}
+                openLabel={t('فتح الصورة بالحجم الكامل', 'Open the full-size image', 'کردنەوەی وێنەکە بە قەبارەی تەواو')}
               />
               {!!m.body && <p className="text-text-primary text-[13px] leading-relaxed whitespace-pre-wrap">{m.body}</p>}
             </div>
@@ -1923,7 +1929,7 @@ function DisputeDetail({ id, t, onBack }: { id: string; t: T; onBack: () => void
           onChange={(e) => setReply(e.target.value)}
           rows={2}
           maxLength={4000}
-          placeholder={t('اكتب ردك على الشكوى…', 'Write your reply to the complaint…')}
+          placeholder={t('اكتب ردك على الشكوى…', 'Write your reply to the complaint…', 'وەڵامی سکاڵاکە بنووسە…')}
         />
         <div className="flex flex-wrap items-center gap-2 mt-2">
           {/* Two named buttons, not one checkbox: the admin picks what this
@@ -1936,7 +1942,7 @@ function DisputeDetail({ id, t, onBack }: { id: string; t: T; onBack: () => void
               !internal ? 'border-transparent bg-[var(--clay-well-bg)] text-text-primary shadow-press' : 'border-border-subtle bg-surface-raised text-text-secondary shadow-xs hover:text-text-primary'
             }`}
           >
-            {t('رد يراه صاحب الشكوى', 'Reply the reporter sees')}
+            {t('رد يراه صاحب الشكوى', 'Reply the reporter sees', 'وەڵامێک کە خاوەنی سکاڵاکە دەیبینێت')}
           </button>
           <button
             type="button"
@@ -1947,15 +1953,15 @@ function DisputeDetail({ id, t, onBack }: { id: string; t: T; onBack: () => void
                 : 'border-border-subtle bg-surface-raised text-text-secondary shadow-xs hover:text-text-primary'
             }`}
           >
-            {t('ملاحظة داخلية', 'Internal note')}
+            {t('ملاحظة داخلية', 'Internal note', 'تێبینیی ناوخۆیی')}
           </button>
           <input ref={fileRef} type="file" accept="image/*,video/*" className="hidden" onChange={attach} data-complaint-attach-input />
           <button
             type="button"
             onClick={() => fileRef.current?.click()}
             disabled={busy || uploading}
-            aria-label={t('إرفاق صورة أو فيديو', 'Attach a photo or video')}
-            title={t('إرفاق صورة أو فيديو', 'Attach a photo or video')}
+            aria-label={t('إرفاق صورة أو فيديو', 'Attach a photo or video', 'هاوپێچکردنی وێنە یان ڤیدیۆ')}
+            title={t('إرفاق صورة أو فيديو', 'Attach a photo or video', 'هاوپێچکردنی وێنە یان ڤیدیۆ')}
             data-complaint-attach
             className="ms-auto lv-button lv-button-secondary w-11 px-0"
           >
@@ -1967,7 +1973,7 @@ function DisputeDetail({ id, t, onBack }: { id: string; t: T; onBack: () => void
             disabled={busy || uploading || !reply.trim()}
             className="lv-button lv-button-primary px-5"
           >
-            {t('إرسال', 'Send')}
+            {t('إرسال', 'Send', 'ناردن')}
           </button>
         </div>
         {!!replyError && <p className="text-danger text-[12px] mt-2">{replyError}</p>}
@@ -1975,22 +1981,23 @@ function DisputeDetail({ id, t, onBack }: { id: string; t: T; onBack: () => void
       </Section>
 
       {d.escrow && (
-        <Section title={t('الأموال المحتجزة', 'The money')}>
+        <Section title={t('الأموال المحتجزة', 'The money', 'پارەی ڕاگیراو')}>
           <div className="grid grid-cols-3 gap-3 mb-4">
-            <Stat label={t('الإجمالي', 'Gross')} value={iqd(d.escrow.gross_iqd)} />
-            <Stat label={t('للتاجر', 'To merchant')} value={iqd(d.escrow.merchant_receivable_iqd)} accent />
-            <Stat label={t('عمولة', 'Fee')} value={iqd(d.escrow.platform_fee_iqd)} />
+            <Stat label={t('الإجمالي', 'Gross', 'کۆی گشتی')} value={iqd(d.escrow.gross_iqd)} />
+            <Stat label={t('للتاجر', 'To merchant', 'بۆ بازرگان')} value={iqd(d.escrow.merchant_receivable_iqd)} accent />
+            <Stat label={t('عمولة', 'Fee', 'کۆمیسیۆن')} value={iqd(d.escrow.platform_fee_iqd)} />
           </div>
 
           {settled ? (
             <div className="rounded-lg bg-surface-raised px-4 py-3">
               <p className="text-text-secondary text-[12.5px]">
-                {t('تمت التسوية:', 'Already settled:')} <EscrowPill state={d.escrow.state} t={t} />
+                {t('تمت التسوية:', 'Already settled:', 'یەکلاکرایەوە:')} <EscrowPill state={d.escrow.state} t={t} />
               </p>
               <p className="text-text-muted text-[11.5px] mt-1">
                 {t(
                   'لا يمكن تغيير تسوية منتهية — أي تصحيح يكون حركة جديدة.',
-                  'A completed settlement cannot be changed — a correction is a new movement.'
+                  'A completed settlement cannot be changed — a correction is a new movement.',
+                  'یەکلاکردنەوەیەکی تەواوبوو ناگۆڕدرێت — هەر ڕاستکردنەوەیەک جووڵەیەکی نوێیە.'
                 )}
               </p>
             </div>
@@ -2001,21 +2008,21 @@ function DisputeDetail({ id, t, onBack }: { id: string; t: T; onBack: () => void
                 disabled={busy}
                 className="lv-button lv-button-primary w-full"
               >
-                {t('تحرير المبلغ للتاجر', 'Release to the merchant')}
+                {t('تحرير المبلغ للتاجر', 'Release to the merchant', 'ئازادکردنی پارەکە بۆ بازرگان')}
               </button>
               <button
                 onClick={() => settle('refund')}
                 disabled={busy}
                 className="lv-button lv-button-secondary w-full text-warning"
               >
-                {t('إرجاع كامل للعميل', 'Refund the customer in full')}
+                {t('إرجاع كامل للعميل', 'Refund the customer in full', 'گەڕاندنەوەی هەموو پارەکە بۆ کڕیار')}
               </button>
               <button
                 onClick={() => settle('partial_refund')}
                 disabled={busy}
                 className="lv-button lv-button-secondary w-full"
               >
-                {t('إرجاع جزئي', 'Partial refund')}
+                {t('إرجاع جزئي', 'Partial refund', 'گەڕاندنەوەی بەشێک لە پارەکە')}
               </button>
             </div>
           )}
@@ -2025,7 +2032,7 @@ function DisputeDetail({ id, t, onBack }: { id: string; t: T; onBack: () => void
       {/* The full event log, not a summary of it. A decision is made against
           the record. */}
       {!!d.escrow_events.length && (
-        <Section title={t('سجل الضمان', 'Escrow event log')}>
+        <Section title={t('سجل الضمان', 'Escrow event log', 'تۆماری پارەی ڕاگیراو')}>
           <div className="space-y-2">
             {d.escrow_events.map((e) => (
               <div key={String(e.id)} className="flex items-start justify-between gap-3 text-[12px]">
@@ -2044,7 +2051,7 @@ function DisputeDetail({ id, t, onBack }: { id: string; t: T; onBack: () => void
         </Section>
       )}
 
-      <Section title={t('حالة الشكوى', 'Complaint status')}>
+      <Section title={t('حالة الشكوى', 'Complaint status', 'دۆخی سکاڵا')}>
         <div className="flex flex-wrap gap-2">
           {['under_review', 'waiting_customer', 'waiting_merchant', 'resolved', 'rejected', 'closed'].map((s) => (
             <button
@@ -2055,10 +2062,10 @@ function DisputeDetail({ id, t, onBack }: { id: string; t: T; onBack: () => void
                 // prompt's Cancel used to change it anyway, with no note.
                 const note = await prompt({
                   title: complaintStatusLabel(s, t),
-                  label: t('ملاحظة', 'Note'),
+                  label: t('ملاحظة', 'Note', 'تێبینی'),
                   multiline: true,
                   maxLength: 500,
-                  confirmLabel: t('تغيير الحالة', 'Change status'),
+                  confirmLabel: t('تغيير الحالة', 'Change status', 'گۆڕینی دۆخ'),
                 });
                 if (note === null) return;
                 setBusy(true);
@@ -2743,13 +2750,13 @@ function EscrowPill({ state, t }: { state: string; t: T }) {
     cancelled: 'neutral',
   };
   const label: Record<string, string> = {
-    held: t('محتجز', 'Held'),
-    released: t('محرَّر', 'Released'),
-    refunded: t('مُعاد', 'Refunded'),
-    partially_refunded: t('مُعاد جزئيًا', 'Partly refunded'),
-    disputed: t('نزاع', 'Disputed'),
-    pending: t('قيد الإنشاء', 'Pending'),
-    cancelled: t('ملغي', 'Cancelled'),
+    held: t('محتجز', 'Held', 'ڕاگیراو'),
+    released: t('محرَّر', 'Released', 'ئازادکراو'),
+    refunded: t('مُعاد', 'Refunded', 'گەڕێندراوەتەوە'),
+    partially_refunded: t('مُعاد جزئيًا', 'Partly refunded', 'بەشێکی گەڕێندراوەتەوە'),
+    disputed: t('نزاع', 'Disputed', 'ناکۆکی'),
+    pending: t('قيد الإنشاء', 'Pending', 'لە دروستکردندایە'),
+    cancelled: t('ملغي', 'Cancelled', 'هەڵوەشێنراوە'),
   };
   return (
     <StatusChip tone={map[state] ?? map.pending} className="shrink-0">
@@ -2777,13 +2784,13 @@ function ComplaintPill({ status, t }: { status: string; t: T }) {
 
 function complaintStatusLabel(s: string, t: T): string {
   switch (s) {
-    case 'submitted': return t('جديدة', 'New');
-    case 'under_review': return t('قيد المراجعة', 'Under review');
-    case 'waiting_customer': return t('بانتظار العميل', 'Waiting on customer');
-    case 'waiting_merchant': return t('بانتظار التاجر', 'Waiting on merchant');
-    case 'resolved': return t('محلولة', 'Resolved');
-    case 'rejected': return t('مرفوضة', 'Rejected');
-    case 'closed': return t('مغلقة', 'Closed');
+    case 'submitted': return t('جديدة', 'New', 'نوێ');
+    case 'under_review': return t('قيد المراجعة', 'Under review', 'لە پێداچوونەوەدایە');
+    case 'waiting_customer': return t('بانتظار العميل', 'Waiting on customer', 'چاوەڕوانی کڕیار');
+    case 'waiting_merchant': return t('بانتظار التاجر', 'Waiting on merchant', 'چاوەڕوانی بازرگان');
+    case 'resolved': return t('محلولة', 'Resolved', 'چارەسەرکراو');
+    case 'rejected': return t('مرفوضة', 'Rejected', 'ڕەتکراوە');
+    case 'closed': return t('مغلقة', 'Closed', 'داخراو');
     default: return s;
   }
 }
