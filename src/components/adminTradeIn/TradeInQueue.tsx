@@ -17,6 +17,7 @@ import { DataView, FilterChips, SearchInput, SortSelect, StatusPill, StatusTabs,
 import { FAMILY_LABELS, TRADE_IN_FAMILIES, type TradeInFamily } from '../../../packages/pricing/src/tradeIn';
 import { dateText } from '../tradeIn/model';
 import { useA } from './useA';
+import { csvCell } from './csv';
 import { OLDEST_FIRST, QUEUE_CHIPS, WORK_FILTERS, type QueueAnswer, type QueueChip, type QueueRow, type SerialMatch } from './types';
 import type { AdminKey, AdminVars } from './copy';
 
@@ -78,11 +79,6 @@ export function flagsOf(flags: QueueRow['flags'] & { serial?: SerialMatch | null
   if (flags.cutover) out.push({ key: 'cutoverFlag', warn: false });
   return out;
 }
-
-const csvCell = (v: unknown) => {
-  const s = v === null || v === undefined ? '' : String(v);
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-};
 
 export default function TradeInQueue({ onOpen, openId, version, owner }: { onOpen: (id: string) => void; openId: string | null; version: number; owner: boolean }) {
   const { a, money, loc, lang, dir } = useA();
