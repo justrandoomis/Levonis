@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, PackagePlus } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
+import { refusalText } from '../../lib/refusalStrings';
 import { useLanguage } from '../../LanguageContext';
 import { Button, Loading, Money, Sheet, Surface } from './ui';
 import { financeDay, WORKSPACE_API } from './types';
@@ -62,7 +63,8 @@ export function groupMissing(lines: Line[]): Group[] {
 export default function MissingCostsSheet({ from, to, onClose, onChanged, openOrder, inline = false, reload = 0 }: { from: string; to: string; onClose: () => void; onChanged: () => void; openOrder: OpenOrder; inline?: boolean; reload?: number }) {
   const { loc, lang } = useLanguage();
   const [data, setData] = useState<Answer | null>(null);
-  const [error, setError] = useState('');
+  // The refusal's code is kept, so its words follow the reader's language (RANGE_TOO_WIDE, row 400).
+  const [error, setError] = useState<{ code?: string; message: string } | null>(null);
   const [revision, setRevision] = useState(0);
   // While one group is written, and until the list read after it arrives, the others wait:
   // two groups can share an order, and the list they were typed against is about to change.
@@ -71,8 +73,8 @@ export default function MissingCostsSheet({ from, to, onClose, onChanged, openOr
   const [pending, setPending] = useState<string[]>([]);
   useEffect(() => {
     let active = true;
-    setError('');
-    api.get<Answer>(`${WORKSPACE_API}/missing-costs?from=${from}&to=${to}`).then((r) => { if (active) { setData(r); setStale(false); } }).catch((e) => { if (active) { setError(e instanceof Error ? e.message : String(e)); setStale(false); } });
+    setError(null);
+    api.get<Answer>(`${WORKSPACE_API}/missing-costs?from=${from}&to=${to}`).then((r) => { if (active) { setData(r); setStale(false); } }).catch((e) => { if (active) { setError(e instanceof ApiError ? { code: e.code, message: e.message } : { message: e instanceof Error ? e.message : String(e) }); setStale(false); } });
     return () => { active = false; };
   }, [from, to, revision, reload]);
   const groups = useMemo(() => groupMissing(data?.lines ?? []), [data]);
@@ -89,7 +91,7 @@ export default function MissingCostsSheet({ from, to, onClose, onChanged, openOr
   const title = listed ? counted(lang, 'missingHead', data!.lines.length) : loc('التكاليف الناقصة', 'Missing costs', 'تێچووە کەمەکان');
   const subtitle = listed ? cs(loc, 'missSub') : loc('كل بند مُسلَّم لم تُثبَّت تكلفة بضاعته في هذه الفترة', 'Every delivered line in this period without a confirmed goods cost', 'هەموو بڕگەیەکی گەیەندراو لەم ماوەیەدا کە تێچووی کاڵاکەی جێگیر نەکراوە');
   const body = <>
-    {error && <div className="fw-error" role="alert">{error}<Button variant="ghost" onClick={() => setRevision((v) => v + 1)}>{loc('تحديث', 'Refresh', 'نوێکردنەوە')}</Button></div>}
+    {error && <div className="fw-error" role="alert">{error.code ? refusalText(error.code, lang, error.message) : error.message}<Button variant="ghost" onClick={() => setRevision((v) => v + 1)}>{loc('تحديث', 'Refresh', 'نوێکردنەوە')}</Button></div>}
     {!data && !error && <Loading text={loc('تحميل البنود الناقصة…', 'Loading missing lines…', 'بارکردنی بڕگە کەمەکان…')} />}
     {pending.length > 0 && <p className="fw-note" role="status">{loc('حُفظ السعر، لكن حساب هذه الطلبات لم يكتمل بعد؛ افتح كل طلب لترى ما ينتظره (منتج آخر بلا تكلفة مثبتة، أو تسوية لم تكتمل):', 'Price saved, but these orders are not complete yet; open each to see what it is waiting for (another product without a confirmed cost, or a settlement not finished):', 'نرخەکە پاشەکەوت کرا، بەڵام حیسابی ئەم داواکاریانە هێشتا تەواو نەبووە؛ هەر داواکارییەک بکەرەوە بۆ ئەوەی ببینیت چاوەڕێی چییە (بەرهەمێکی تر بێ تێچووی جێگیر، یان ڕێکخستنێکی تەواونەبوو):')}{' '}
       {pending.map((id, i) => <span key={id}>{i > 0 && ' · '}<button type="button" className="fw-link" dir="ltr" onClick={() => openOrder(id, 'cost')}>{id}</button></span>)}</p>}
