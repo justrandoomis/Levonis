@@ -482,3 +482,64 @@ button.adm-stat:hover { border-color: color-mix(in oklab, var(--color-text-prima
 .adm-ltr { direction: ltr; unicode-bidi: isolate; display: inline-block; }
 .adm-trunc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-inline-size: 0; }
 .adm-clamp2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* ---------------------------------------------------------- staff notes */
+/* «ملاحظات الفريق» — the kit's StaffNotes (./StaffNotes.tsx), DECISIONS row 403. Here and not in a pages/ sheet:
+   an @import is inlined at the TOP of the built sheet, and tests/bundleBudget.test.ts finds the admin sheet by its
+   leading html[data-adm] tokens. */
+.adm-notes { display: flex; flex-direction: column; gap: 12px; min-inline-size: 0; }
+.adm-notes-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
+.adm-notes-title {
+  display: inline-flex; align-items: center; gap: 8px; flex: 1; margin: 0;
+  font-size: 14px; font-weight: 700; color: var(--color-text-primary);
+}
+.adm-notes-n {
+  min-inline-size: 20px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--adm-line);
+  font-size: 11px; line-height: 18px; text-align: center; color: var(--color-text-muted);
+}
+.adm-notes-private { display: inline-flex; align-items: center; gap: 4px; }
+
+.adm-notes-compose { display: flex; flex-direction: column; gap: 8px; }
+.adm-notes-box {
+  display: block; resize: vertical; min-block-size: 64px; max-block-size: 40vh;
+  padding-block: 8px; font: inherit; font-size: 14px; line-height: 1.6;
+}
+.adm-notes-count { align-self: flex-end; margin-block-start: -4px; font-size: 11px; color: var(--color-text-muted); }
+.adm-notes-count[data-over] { color: var(--color-danger); font-weight: 700; }
+.adm-notes-bar { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.adm-notes-kbd { margin-inline-end: auto; display: inline-flex; align-items: center; gap: 6px; }
+.adm-notes-msg { margin: 0; padding: 8px 0; }
+
+.adm-notes-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.adm-notes-item { display: flex; align-items: flex-start; gap: 10px; padding-block: 12px; border-block-start: 1px solid var(--adm-line); }
+.adm-notes-item:first-child { border-block-start: 0; padding-block-start: 4px; }
+.adm-notes-main { flex: 1; min-inline-size: 0; display: flex; flex-direction: column; gap: 4px; }
+.adm-notes-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 6px; min-inline-size: 0; }
+.adm-notes-author { font-size: 13px; font-weight: 600; color: var(--color-text-primary); max-inline-size: 100%; }
+.adm-notes-body {
+  margin: 0; font-size: 14px; line-height: 1.65; color: var(--color-text-primary);
+  white-space: pre-wrap; overflow-wrap: anywhere; text-align: start;
+}
+/* A note keeps its own reading order (dir=auto) but lines up with the page, so a mixed list reads as one column. */
+html[dir='rtl'] .adm-notes-body { text-align: right; }
+html[dir='ltr'] .adm-notes-body { text-align: left; }
+.adm-notes-acts { display: flex; flex-wrap: wrap; gap: 4px; margin-inline-start: -8px; }
+.adm-notes-del { color: var(--color-danger); }
+.adm-notes-more { align-self: flex-start; }
+.adm-notes-empty { padding: 16px 8px; }
+/* A finger has no Ctrl+Enter; its 44 px buttons sit closer to the note they act on. */
+@media (pointer: coarse) {
+  .adm-notes-kbd { display: none; }
+  .adm-notes-acts { margin-block: -6px -10px; }
+}
+@media (pointer: fine) {
+  .adm-notes-acts .lv-button { min-block-size: 28px; }
+  .adm-notes-acts { opacity: 0.85; }
+  .adm-notes-item:hover .adm-notes-acts, .adm-notes-acts:focus-within { opacity: 1; }
+}
+
+.adm-notes[data-compact] { gap: 8px; }
+.adm-notes[data-compact] .adm-notes-item { padding-block: 8px; gap: 8px; }
+.adm-notes[data-compact] .adm-notes-body { font-size: 13px; }
+.adm-notes[data-compact] .adm-notes-box { min-block-size: 48px; }
+.adm-notes[data-compact] .adm-notes-kbd { display: none; }
