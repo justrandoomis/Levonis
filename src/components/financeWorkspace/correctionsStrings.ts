@@ -86,6 +86,10 @@ export const CDS = {
   unstoredWaiting: ['ينتظر التشغيل القادم.', 'Waiting for the next run.', 'چاوەڕوانی کارپێکردنی داهاتووە.'],
   freezeMissing: ['لا يُشغَّل التجميد قبل تخزين أرقام هذه الأشهر المغلقة: {months}', 'The freeze cannot be turned on before these closed months’ figures are stored: {months}', 'بەستن چالاک ناکرێت پێش پاشەکەوتکردنی ژمارەکانی ئەم مانگە داخراوانە: {months}'],
   moved: ['تغيّر: {figures}', 'Moved: {figures}', 'گۆڕا: {figures}'],
+  unstoredUnknown: ['لم تُخزَّن: أرقام غير معروفة ({figures}). يُقرأ الشهر حيًّا ويُخزَّن تلقائيًا حين تُعرف.', 'Not stored: figures unknown ({figures}). The month reads live and is stored by itself once they are known.', 'پاشەکەوت نەکراوە: ژمارەی نەزانراو ({figures}). مانگەکە ڕاستەوخۆ دەخوێندرێتەوە و کاتێک زانران خۆکارانە پاشەکەوت دەکرێت.'],
+  unstoredTooBig: ['لم تُخزَّن: الشهر أكبر من أن يُخزَّن. يُقرأ حيًّا.', 'Not stored: the month is too big to store. It reads live.', 'پاشەکەوت نەکراوە: مانگەکە زۆر گەورەیە بۆ پاشەکەوتکردن. ڕاستەوخۆ دەخوێندرێتەوە.'],
+  headlineOnly: ['خُزّن ملخّصه فقط (طلبات كثيرة)؛ طلباته تُقرأ حيًّا.', 'Its headline only is stored (many orders); its orders read live.', 'تەنها پوختەکەی پاشەکەوتکراوە (داواکاریی زۆر)؛ داواکارییەکانی ڕاستەوخۆ دەخوێندرێنەوە.'],
+  moreWaiting: ['بقي {count} شهر بلا أرقام مخزّنة؛ اضغط مرة أخرى.', '{count} months still without stored figures; press again.', '{count} مانگ هێشتا بێ ژمارەی پاشەکەوتکراون؛ دووبارە دابگرە.'],
   // the dated lines in the period report
   linesTitle: ['أسطر من أشهر مغلقة', 'Lines from closed months', 'دێڕەکان لە مانگە داخراوەکانەوە'],
   linesSubtitle: ['الأشهر المغلقة مجمّدة: ما تغيّر في بيعٍ منها بعد إغلاقها يظهر هنا بتاريخه.', 'Closed months are frozen: what changed in one of their sales after the close shows here, on its date.', 'مانگە داخراوەکان بەستراون: ئەوەی لە فرۆشێکیان دوای داخستن گۆڕا، لێرە بە بەروارەکەیەوە دەردەکەوێت.'],
@@ -98,6 +102,9 @@ export const CDS = {
 } as const;
 
 export type CdsKey = keyof typeof CDS;
+/** The order figures a line or a month names, in the bridge's words; anything else is «other figures». */
+const FIGURE_WORDS: Record<string, CdsKey> = { retained_revenue_iqd: 'f_sale', net_goods_iqd: 'f_sale', cogs_iqd: 'f_cogs', wages_iqd: 'f_wages', investor_iqd: 'f_investors' };
+export const figureWords = (loc: Loc, figures: readonly string[]) => [...new Set(figures.map((f) => cds(loc, FIGURE_WORDS[f] ?? 'f_other')))].join('، ');
 export const cds = (loc: Loc, key: CdsKey, vars: Record<string, string | number> = {}) => {
   const [ar, en, ckb] = CDS[key];
   return loc(ar, en, ckb).replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m));

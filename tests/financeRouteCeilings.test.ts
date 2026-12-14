@@ -30,6 +30,7 @@ import { adminFinanceRoutes } from '../worker/routes/adminFinance';
 import { adminFinanceReportRoutes } from '../worker/routes/adminFinanceReport';
 import { adminFinanceOperationsRoutes } from '../worker/routes/adminFinanceOperations';
 import { adminFinanceWorkspaceRoutes } from '../worker/routes/adminFinanceWorkspace';
+import { adminFinanceCorrectionsRoutes } from '../worker/routes/adminFinanceCorrections';
 import { adminFinancePeopleRoutes } from '../worker/routes/adminFinancePeople';
 import { adminInvestmentFinanceRoutes } from '../worker/routes/adminInvestmentFinance';
 import type { AppContext } from '../worker/lib/types';
@@ -39,6 +40,7 @@ import worker from '../worker/index';
 const ROUTERS: Array<[prefix: string, name: string, router: Hono<AppContext>]> = [
   ['/api/admin/finance-operations', 'adminFinanceOperationsRoutes', adminFinanceOperationsRoutes],
   ['/api/admin/finance-workspace', 'adminFinanceWorkspaceRoutes', adminFinanceWorkspaceRoutes],
+  ['/api/admin/finance-corrections', 'adminFinanceCorrectionsRoutes', adminFinanceCorrectionsRoutes],
   ['/api/admin/finance-people', 'adminFinancePeopleRoutes', adminFinancePeopleRoutes],
   ['/api/admin/investment-finance', 'adminInvestmentFinanceRoutes', adminInvestmentFinanceRoutes],
   ['/api/admin/finance', 'adminFinanceRoutes', adminFinanceRoutes],

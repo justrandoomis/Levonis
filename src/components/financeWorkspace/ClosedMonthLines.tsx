@@ -1,10 +1,7 @@
 import { useLanguage } from '../../LanguageContext';
 import { Money, Surface } from './ui';
 import type { FinanceSummary } from './types';
-import { cds, type CdsKey } from './correctionsStrings';
-
-/** The moved figures a line names, in the bridge's words; anything else is «other figures». */
-const FIGURE_WORDS: Record<string, CdsKey> = { retained_revenue_iqd: 'f_sale', cogs_iqd: 'f_cogs', wages_iqd: 'f_wages', investor_iqd: 'f_investors' };
+import { cds, figureWords, type CdsKey } from './correctionsStrings';
 
 /**
  * «أسطر من أشهر مغلقة» (money-fix stage F5, owner decision (b) 2026-12-14; DECISIONS row 402; worker/lib/closedBooks.ts).
@@ -27,7 +24,7 @@ export default function ClosedMonthLines({ data, onOpenOrder }: { data: FinanceS
         <div><strong>{cds(loc, `line_${l.kind}` as CdsKey)}</strong>
           <small>{onOpenOrder ? <button type="button" className="fw-link" onClick={() => onOpenOrder(l.order_id)}>{l.order_id}</button> : l.order_id} · {cds(loc, 'saleOf', { month: l.sale_month })}
             {' · '}{cds(loc, 'revenue')} <Money value={l.delta.retained_revenue_iqd ?? null} />
-            {' · '}{cds(loc, 'moved', { figures: [...new Set((l.figures ?? []).map((f) => cds(loc, FIGURE_WORDS[f] ?? 'f_other')))].join('، ') })}</small></div>
+            {' · '}{cds(loc, 'moved', { figures: figureWords(loc, l.figures ?? []) })}</small></div>
         <span>{cds(loc, 'ownerNet')} <Money value={l.delta.net_after_report_adjustments_iqd ?? l.delta.owner_net_iqd ?? null} /></span>
       </li>)}</ul>}
     </div>

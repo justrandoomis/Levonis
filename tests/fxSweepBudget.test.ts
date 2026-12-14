@@ -52,7 +52,7 @@ import { listPricedProducts } from '../worker/lib/pricingEngine/load';
 import { AUTO_REPRICE_SWEEP_BUDGET, D1_INVOCATION_STATEMENT_LIMIT, QUARTER_HOUR_RESERVE, quarterHourSweepBudget, sweepStaleEnginePrices } from '../worker/lib/fx/reprice';
 import { statementBudget } from '../worker/lib/fx/budget';
 import { countingD1, d1Base } from '../worker/lib/d1Count';
-import { COMPLETENESS_TICK_BUDGET, PRINT_CLOUD_TICK_BUDGET, QUARTER_HOUR_TICK_LIMIT, REQUEST_MODEL_TICK_BUDGET, SERVICES_TICK_BUDGET, STAFF_RECONCILIATION_TICK, quarterHourCompletenessBudget, quarterHourPrintCloudBudget, quarterHourRequestModelBudget, quarterHourSearchBudget, quarterHourServicesBudget } from '../worker/lib/quarterHourBudget';
+import { COMPLETENESS_TICK_BUDGET, PRINT_CLOUD_TICK_BUDGET, QUARTER_HOUR_TICK_LIMIT, REQUEST_MODEL_TICK_BUDGET, SERVICES_TICK_BUDGET, STAFF_RECONCILIATION_TICK, quarterHourClosedBooksBudget, quarterHourCompletenessBudget, quarterHourPrintCloudBudget, quarterHourRequestModelBudget, quarterHourSearchBudget, quarterHourServicesBudget } from '../worker/lib/quarterHourBudget';
 import { drainStaffReconciliations } from '../worker/lib/financeStaffAccrual';
 import { INDEX_FAILED_MARK, INDEX_STAMP, backfillSearchIndex } from '../worker/lib/search/store';
 import { resetEventBus } from '../worker/lib/eventBus';
@@ -83,6 +83,8 @@ const REQUEST_MODEL_FIRST = /FROM community_print_requests\s+WHERE model_mirror 
 const PRINT_CLOUD_FIRST = /\bpc_[a-z_]+/;
 /** The nightly recompute's step (money-fix F4, DECISIONS row 401, after Print Cloud): its read of the open run. */
 const RECOMPUTE_FIRST = /^SELECT \* FROM finance_recompute_runs WHERE finished_at IS NULL/;
+/** The closed months' store (money-fix F5, DECISIONS row 402, after the recompute): its one read of whether a closed month waits. */
+const CLOSED_BOOKS_FIRST = /^SELECT EXISTS\(SELECT 1 FROM accounting_periods p WHERE NOT EXISTS\(SELECT 1 FROM finance_month_snapshots/;
 
 class CountStmt {
   constructor(
@@ -161,8 +163,11 @@ async function tick(raw: DatabaseSync) {
   // (P1-04) before them, the services sweep before it, the completeness catch-up before that, on what
   // the engine sweep left.
   // The nightly recompute LAST of all (money-fix F4): one read when no run is open, as here.
-  const rc = d1.log.findIndex((sql) => RECOMPUTE_FIRST.test(sql));
-  const recomputeAt = rc === -1 ? d1.log.length : rc;
+  // …and the closed months' store after it (money-fix F5): one read when every closed month is stored.
+  const cb = d1.log.findIndex((sql) => CLOSED_BOOKS_FIRST.test(sql));
+  const closedAt = cb === -1 ? d1.log.length : cb;
+  const rc = d1.log.slice(0, closedAt).findIndex((sql) => RECOMPUTE_FIRST.test(sql));
+  const recomputeAt = rc === -1 ? closedAt : rc;
   const pc = d1.log.slice(0, recomputeAt).findIndex((sql) => PRINT_CLOUD_FIRST.test(sql));
   const cloud = pc === -1 ? recomputeAt : pc;
   const rm = d1.log.slice(0, cloud).findIndex((sql) => REQUEST_MODEL_FIRST.test(sql));
@@ -179,7 +184,7 @@ async function tick(raw: DatabaseSync) {
   const probes = d1.log.flatMap((sql, i) => (sql === CATCH_UP_FIRST ? [i] : []));
   assert.ok(probes.length <= 1, 'the catch-up probe runs once a tick, and no other job runs it');
   const own = probes.length === 1 && probes[0] < jobs ? probes[0] : jobs;
-  return { total: d1.log.length, own, catchUp: jobs - own, jobs, sweep: sweepEnd - jobs, recovery: end - sweepEnd, completeness: stop - end, services: tail - stop, requestModel: cloud - tail, printCloud: recomputeAt - cloud, recompute: d1.log.length - recomputeAt, log: d1.log, errors };
+  return { total: d1.log.length, own, catchUp: jobs - own, jobs, sweep: sweepEnd - jobs, recovery: end - sweepEnd, completeness: stop - end, services: tail - stop, requestModel: cloud - tail, printCloud: recomputeAt - cloud, recompute: closedAt - recomputeAt, closedBooks: d1.log.length - closedAt, log: d1.log, errors };
 }
 
 // ------------------------------------------------------------- the world, every job at its bound
@@ -392,7 +397,7 @@ test('the usual tick at its bounds — 200 upload sessions expired and 200 delet
   assert.ok(withSweep.services > 0, 'the services sweep looked');
   assert.ok(withSweep.services <= servicesShare && servicesShare <= SERVICES_TICK_BUDGET, `the services sweep spent ${withSweep.services} of its ${servicesShare}`);
   // The request-model cache (P1-04) after it: one indexed read when nothing is pending.
-  const beforeCloud = withSweep.total - withSweep.printCloud - withSweep.recompute;
+  const beforeCloud = withSweep.total - withSweep.printCloud - withSweep.recompute - withSweep.closedBooks;
   assert.ok(withSweep.requestModel >= 1 && withSweep.requestModel <= quarterHourRequestModelBudget(beforeCloud - withSweep.requestModel), `the request-model cache spent ${withSweep.requestModel}`);
   // Print Cloud's tasks (DECISIONS row 271) last of all, within their own share of what everything before them left.
   const cloudShare = quarterHourPrintCloudBudget(beforeCloud);
@@ -400,6 +405,9 @@ test('the usual tick at its bounds — 200 upload sessions expired and 200 delet
   assert.ok(withSweep.log.slice(beforeCloud, beforeCloud + withSweep.printCloud).every((sql) => /\bpc_[a-z_]+|^SELECT COUNT\(\*\) AS n FROM sqlite_master/.test(sql)), 'nothing but Print Cloud after its step began');
   // The nightly recompute after it (money-fix F4): with no run open, its one read, within its share of what was left.
   assert.equal(withSweep.recompute, 1, 'the nightly recompute reads whether a run is open, once');
+  // The closed months' store LAST (money-fix F5): with every closed month stored, its one read, within its share.
+  assert.equal(withSweep.closedBooks, 1, 'the closed months\' store reads whether a month waits, once');
+  assert.ok(withSweep.closedBooks <= quarterHourClosedBooksBudget(withSweep.total - withSweep.closedBooks), 'within what the recompute left');
   assert.ok(withSweep.total - 1 <= QUARTER_HOUR_TICK_LIMIT, 'the tick, the recompute included, within the shared limit');
   console.log(`usual quarter-hour tick at its bounds: jobs ${withSweep.jobs}, sweep ${withSweep.sweep} (share ${share}), completeness ${withSweep.completeness} (share ${completenessShare}), services ${withSweep.services} (share ${servicesShare}), total ${withSweep.total} < ${D1_INVOCATION_STATEMENT_LIMIT}`);
 });
@@ -480,7 +488,7 @@ test('the request-model cache LAST, at its bound: within its own 40 of what the 
   seedUnbuiltRequestModels(current);
   const t = await tick(current);
   assert.deepEqual(t.errors, [], 'no job reported an error');
-  const beforeCloud = t.total - t.printCloud - t.recompute;
+  const beforeCloud = t.total - t.printCloud - t.recompute - t.closedBooks;
   const share = quarterHourRequestModelBudget(beforeCloud - t.requestModel);
   assert.ok(t.total < D1_INVOCATION_STATEMENT_LIMIT, `the tick executed ${t.total} statements`);
   assert.ok(t.requestModel <= share && share <= REQUEST_MODEL_TICK_BUDGET, `the request-model cache spent ${t.requestModel} of its ${share}`);

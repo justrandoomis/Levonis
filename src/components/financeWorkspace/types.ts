@@ -457,7 +457,7 @@ export type FinanceCheckKey =
 /** `review`: shown here, left out of the daily word (the opening position of unrecorded cash, DECISIONS row 401). */
 export interface FinanceCheck { key: FinanceCheckKey; severity: 'error' | 'warning'; count: number; amount_iqd: number | null; sample: string[]; review?: boolean }
 /** The order settlement account 2990 by reason class (worker/lib/financeChecks.ts `settlement2990Statement`). */
-export type Settlement2990Class = 'price' | 'goods_cost' | 'delivery_income' | 'fees' | 'direct_cost' | 'unexplained';
+export type Settlement2990Class = 'price' | 'goods_cost' | 'delivery_income' | 'fees' | 'direct_cost' | 'correction' | 'unexplained';
 export interface Settlement2990Statement { balance_iqd: number; classes: Array<{ class: Settlement2990Class; amount_iqd: number; orders: number; entries: number; since: string | null }> }
 /** The nightly recompute's last runs and differences (worker/lib/financeRecompute.ts `readRecomputeSummary`). */
 export interface RecomputeRun { id: string; started_at: string; finished_at: string | null; cursor: string; orders_checked: number; differences: number; orders_unchecked: number }

@@ -183,13 +183,16 @@ export function profitEffect(debitKind: string | null | undefined, creditKind: s
  * waiting for approval, and the last approval batches with their times.
  */
 export async function ownerInbox(db: D1Database) {
-  const installed = await correctionsInstalled(db);
-  const [corrections, marks, withdrawals, batches] = await Promise.all([
-    installed ? listCorrections(db, { state: 'proposed' }) : Promise.resolve([] as Correction[]),
+  // The desk's own reads wait for its install check; the delivery marks and the withdrawals do not (one wave fewer).
+  const desk = correctionsInstalled(db).then(async (installed) => installed
+    ? { installed, rows: await Promise.all([listCorrections(db, { state: 'proposed' }),
+      db.prepare('SELECT b.*,COALESCE(NULLIF(u.name,\'\'),u.email) AS approver_name FROM finance_correction_batches b LEFT JOIN users u ON u.id=b.approved_by ORDER BY b.approved_at DESC LIMIT 10').all<Row>().then((r) => r.results ?? [])]) }
+    : { installed, rows: [[] as Correction[], [] as Row[]] as const });
+  const [{ installed, rows: [corrections, batches] }, marks, withdrawals] = await Promise.all([
+    desk,
     pendingDeliveryMarks(db),
     db.prepare(`SELECT w.id,w.user_id,COALESCE(NULLIF(u.name,''),u.email) AS name,w.amount_iqd,w.balance_type,w.created_at FROM finance_withdrawals w
       LEFT JOIN users u ON u.id=w.user_id WHERE w.state='requested' ORDER BY w.created_at LIMIT 50`).all<Row>().then((r) => r.results ?? []).catch(() => [] as Row[]),
-    installed ? db.prepare('SELECT b.*,COALESCE(NULLIF(u.name,\'\'),u.email) AS approver_name FROM finance_correction_batches b LEFT JOIN users u ON u.id=b.approved_by ORDER BY b.approved_at DESC LIMIT 10').all<Row>().then((r) => r.results ?? []) : Promise.resolve([] as Row[]),
   ]);
   return { corrections, delivery_marks: marks, withdrawals, batches, installed };
 }

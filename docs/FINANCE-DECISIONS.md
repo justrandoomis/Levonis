@@ -86,8 +86,12 @@ order as it is today. `worker/lib/closedBooks.ts` applies it.
   (FREEZE_MONTHS_MISSING).
 - **Finding the lines.** With the switch on, the quarter-hour jobs check every
   stored sale once a Baghdad day (and the ones with a new refund or a cancel
-  every run); turning the switch on and the owner's «خزّن الآن» check them all at
-  once. A sale whose figure today is unknown waits; nothing is guessed.
+  every run), a bounded slice a run, so a large pass takes several runs;
+  turning the switch on starts the pass again. A sale whose figure today is
+  unknown waits; nothing is guessed.
+- **A month that cannot be stored as it is** — a figure still unknown, or too
+  many orders — is not stored and does not hold the switch off: it is listed for
+  the owner and read live, and stored by itself once its figures are known.
 - **No month is closed with a figure unknown.** With the switch on, a month
   whose goods cost, investor share or other figure is still unknown is not
   closed (MONTH_FIGURES_UNKNOWN): its stored figures would hold the hole for good.

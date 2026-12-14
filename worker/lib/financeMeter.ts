@@ -44,6 +44,8 @@ import { routePatternOf } from './securityEvents';
 export const FINANCE_METER_PREFIXES = [
   '/api/admin/finance',
   '/api/admin/finance-workspace',
+  // The corrections desk's proposing door for financial admins (money-fix F5, DECISIONS row 402).
+  '/api/admin/finance-corrections',
   '/api/admin/finance-people',
   '/api/admin/finance-operations',
   '/api/admin/investment-finance',

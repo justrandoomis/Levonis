@@ -237,7 +237,8 @@ export interface DurableJobsReport {
    * F5 (DECISIONS row 402): the close-snapshot run — a closed month without stored figures gets them, one month a tick,
    * oldest first. `null` only if the step threw.
    */
-  close_snapshots: { written: string[]; waiting: number } | null;
+  /** The closed months' sweep (F5): lines written, sales checked, whether the day's pass wrapped, cut off by its cap. */
+  close_snapshots: { on: boolean; lines: number; checked: number; wrapped: boolean; cut?: boolean } | null;
   /** The owner's security watch (securityWatch.ts; security round 2026-12-02). `null` only if the step threw. */
   security_watch: SecurityWatchReport | null;
   errors: string[];
@@ -819,10 +820,11 @@ export async function runDurableJobs(env: Env, opts: DurableJobsOptions = {}): P
   });
 
   /*
-   * THE CLOSED MONTHS (F5, DECISIONS row 402): with the owner's freeze switch on, the sweep writes what moved in a stored
-   * month's sales as dated lines (every such sale once a Baghdad day, the ones with a refund or a cancel every tick); then a
-   * month closed before the deploy, or whose close-time store failed, is stored — one month a tick, a failing month
-   * backed off after three tries so the next one is not held up. Switch off, nothing to store: two reads.
+   * THE CLOSED MONTHS' SWEEP (F5, DECISIONS row 402): with the owner's freeze switch on, what moved in a stored month's
+   * sales is written as dated lines — the sales with a new refund or cancel first, then the day's pass over every stored
+   * sale from its cursor, 200 sales and 100 lines a tick — on a view that refuses past 150 statements (a sweep it cuts off
+   * writes nothing; the next tick does it). Switch off: one read. Storing closed months is NOT here: it runs last in the
+   * tick, only when what the tick left covers a month (worker/index.ts, quarterHourBudget.ts).
    */
   await step('close_snapshots', async () => {
     report.close_snapshots = await closedBooksTick(env.DB);

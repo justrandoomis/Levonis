@@ -3,7 +3,7 @@ import { api, ApiError } from '../../lib/api';
 import { useLanguage } from '../../LanguageContext';
 import { Button, Field, Money, Status, Surface } from './ui';
 import { WORKSPACE_API } from './types';
-import { cds, type CdsKey } from './correctionsStrings';
+import { cds, figureWords, type CdsKey } from './correctionsStrings';
 
 /**
  * «الأشهر المغلقة والأرقام المخزّنة» (money-fix stage F5, owner decision (b) 2026-12-14; DECISIONS row 402;
@@ -14,7 +14,7 @@ import { cds, type CdsKey } from './correctionsStrings';
  * bridge: the journal against the workspace per month, with whether they agree.
  */
 interface Snapshot { month: string; kind: 'baseline' | 'closed'; created_at: string; headline: Record<string, number | null>; lines: number }
-interface Unstored { month: string; attempts: number; last_at: string | null }
+interface Unstored { month: string; reason: 'waiting' | 'failed' | 'unknown' | 'too_big' | 'headline_only'; attempts: number; last_at: string | null; figures: string[] }
 interface Books { freeze: { on: boolean; changed_at: string | null }; snapshots: Snapshot[]; closed_months: Array<{ month: string; closed_at: string }>; unstored?: Unstored[] }
 type BridgeKey = 'sale' | 'cogs' | 'wages' | 'investors' | 'expenses' | 'corrections';
 interface BridgeMonth { month: string; journal: Record<BridgeKey, number>; workspace: Record<BridgeKey, number | null>; difference: Record<BridgeKey, number | null>; parity: boolean }
@@ -44,8 +44,21 @@ export default function ClosedBooksPanel({ onChanged }: { onChanged?: () => void
   };
   const saved = (months: string[]) => (months.length ? cds(loc, 'saved', { months: months.join('، ') }) : cds(loc, 'nothingNew'));
   const toggle = () => act('freeze', async () => { await api.put(`${WORKSPACE_API}/books/freeze`, { on: !books?.freeze.on }); return null; });
-  const storeNow = () => act('store', async () => saved((await api.post<{ written: string[] }>(`${WORKSPACE_API}/books/close-snapshots`, {})).written));
-  const baseline = () => act('baseline', async () => saved((await api.post<{ written: string[] }>(`${WORKSPACE_API}/books/baseline`, {})).written));
+  // A press stores a couple of months; `waiting` says how many are left for the next press (or the quarter-hour runs).
+  const storeNow = () => act('store', async () => {
+    const run = await api.post<{ written: string[]; waiting: number }>(`${WORKSPACE_API}/books/close-snapshots`, {});
+    return [saved(run.written), run.waiting > 0 ? cds(loc, 'moreWaiting', { count: run.waiting }) : ''].filter(Boolean).join(' ');
+  });
+  // The baseline is saved twelve months a request: the screen follows `next` until every month is saved.
+  const baseline = () => act('baseline', async () => {
+    const written: string[] = [];
+    for (let guard = 0; guard < 20; guard++) {
+      const res = await api.post<{ written: string[]; next: string | null }>(`${WORKSPACE_API}/books/baseline`, {});
+      written.push(...res.written);
+      if (!res.next) break;
+    }
+    return saved(written);
+  });
   const showBridge = () => act('bridge', async () => { setBridge((await api.get<{ months: BridgeMonth[] }>(`${WORKSPACE_API}/books/bridge?from=${range.from}&to=${range.to}`)).months); return null; });
 
   const on = !!books?.freeze.on;
@@ -61,7 +74,10 @@ export default function ClosedBooksPanel({ onChanged }: { onChanged?: () => void
       {message && <p className="fw-note" role="status">{message}</p>}
       {!!books?.unstored?.length && <div data-unstored-months><strong>{cds(loc, 'unstored')}</strong><ul className="fw-att">{books.unstored.map((u) => <li key={u.month}>
         <small dir="ltr">{u.month}</small>
-        <div><small>{u.attempts && u.last_at ? cds(loc, 'unstoredLine', { count: u.attempts, at: u.last_at.slice(0, 16).replace('T', ' ') }) : cds(loc, 'unstoredWaiting')}</small></div>
+        <div><small>{u.reason === 'unknown' ? cds(loc, 'unstoredUnknown', { figures: figureWords(loc, u.figures) })
+          : u.reason === 'too_big' ? cds(loc, 'unstoredTooBig')
+          : u.reason === 'headline_only' ? cds(loc, 'headlineOnly')
+          : u.attempts && u.last_at ? cds(loc, 'unstoredLine', { count: u.attempts, at: u.last_at.slice(0, 16).replace('T', ' ') }) : cds(loc, 'unstoredWaiting')}</small></div>
         <span><Status tone={u.attempts >= 3 ? 'warning' : 'neutral'}>{cds(loc, 'closedLabel')}</Status></span>
       </li>)}</ul></div>}
       {!!books?.snapshots.length && <ul className="fw-att" data-snapshots>{books.snapshots.map((s) => <li key={`${s.month}:${s.kind}`}>

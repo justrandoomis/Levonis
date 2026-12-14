@@ -19,12 +19,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { asD1, freshDb, get, json, post, put, row, stubApp } from './fixtures/app';
-import { adminFinanceWorkspaceRoutes, closedBooksTick, closedLinesSweep } from '../worker/routes/adminFinanceWorkspace';
+import { adminFinanceWorkspaceRoutes, closedBooksTick, closedLinesSweep, closedMonthsStoreTick } from '../worker/routes/adminFinanceWorkspace';
 import { adminFinanceOperationsRoutes } from '../worker/routes/adminFinanceOperations';
-import { FAILURES_KEY, runCloseSnapshots, SNAPSHOT_BACKOFF_MS, type ComputeMonth } from '../worker/lib/closedBooks';
+import { blockingClosedMonths, FAILURES_KEY, HEADLINE_FIELDS, ORDER_FIELDS, restartSweep, runCloseSnapshots, SNAPSHOT_BACKOFF_MS, SWEEP_STATEMENT_CAP, SWEPT_KEY, type ComputeMonth } from '../worker/lib/closedBooks';
+import { countingD1 } from '../worker/lib/d1Count';
+import { runFinanceChecks, settlement2990Statement } from '../worker/lib/financeChecks';
+import type { OrderProfitBase } from '../worker/lib/orderProfit';
 import { adminFinanceCorrectionsRoutes } from '../worker/routes/adminFinanceCorrections';
 import { approveCorrections } from '../worker/lib/correctionsDesk';
-import { baghdadDay } from '../worker/lib/operations';
+import { baghdadDay, journalPlan } from '../worker/lib/operations';
 import type { Env } from '../worker/lib/types';
 
 const OWNER = { id: 'owner', email: 'boss@x.co', role: 'admin' as const, admin_scope: 'full' };
@@ -366,11 +369,10 @@ test('the freeze is not turned on while a closed month has no stored figures (FR
   await ok(await put(x.owner, '/f/books/freeze', { on: false }), 'switch off');
 });
 
-test('switch ON: a month with a figure still unknown is not closed (MONTH_FIGURES_UNKNOWN); switch OFF: closed as before, storing only that month', async () => {
+test('switch ON: a month with a figure still unknown is not closed (MONTH_FIGURES_UNKNOWN); switch OFF: it closes, is NOT stored while unknown, is listed, reads live and never holds the switch off', async () => {
   const x = setup();
   x.add('ORD-NOCOST', `${SALE_MONTH}-04T10:00:00Z`, 1, null);
   x.raw.exec(`INSERT INTO accounting_periods(month,closed_at,closed_by) VALUES ('2026-08','2026-09-01T00:00:00Z','owner')`);
-  x.raw.prepare('INSERT INTO admin_settings(key,value) VALUES (?,?)').run(FAILURES_KEY, JSON.stringify({ '2026-08': { count: 3, last_at: new Date().toISOString(), error: 'x' } }));
   x.raw.prepare('INSERT INTO admin_settings(key,value) VALUES (?,?)').run('ops:finance_freeze_closed_months', JSON.stringify({ on: true, at: new Date().toISOString(), by: 'owner' }));
   const refusedClose = await post(x.owner, '/o/periods/close', { month: SALE_MONTH });
   const body = await json(refusedClose.clone());
@@ -378,10 +380,118 @@ test('switch ON: a month with a figure still unknown is not closed (MONTH_FIGURE
   assert.equal(body.code, 'MONTH_FIGURES_UNKNOWN');
   assert.ok(body.details.figures.includes('cogs_iqd'), JSON.stringify(body.details));
   assert.equal(row(x.raw, 'SELECT COUNT(*) n FROM accounting_periods WHERE month=?', SALE_MONTH)?.n, 0);
-  // Off: the month closes as before, and the close stores that month only (August stays the jobs').
+  // Off: the month closes as before; the close tries that month only (August stays the jobs'), and does not store it
+  // while its goods cost is unknown.
   await ok(await put(x.owner, '/f/books/freeze', { on: false }), 'switch off');
   const closed = await ok(await post(x.owner, '/o/periods/close', { month: SALE_MONTH }), 'close october');
-  assert.deepEqual(closed.stored, [SALE_MONTH]);
-  assert.equal(row(x.raw, "SELECT COUNT(*) n FROM finance_month_snapshots WHERE kind='closed' AND month='2026-08'")?.n, 0);
+  assert.deepEqual(closed.stored, []);
+  assert.equal(row(x.raw, "SELECT COUNT(*) n FROM finance_month_snapshots WHERE kind='closed'")?.n, 0);
+  const books = await ok(await get(x.owner, '/f/books'), 'books');
+  const october = books.unstored.find((u: { month: string }) => u.month === SALE_MONTH);
+  assert.equal(october.reason, 'unknown');
+  assert.ok(october.figures.includes('cogs_iqd'), JSON.stringify(october));
+  // It never holds the switch off: August is stored on the way, October is read live.
+  assert.deepEqual(await blockingClosedMonths(x.db), ['2026-08']);
+  await ok(await put(x.owner, '/f/books/freeze', { on: true }), 'switch on with an unknown month');
+  assert.equal(row(x.raw, "SELECT COUNT(*) n FROM finance_month_snapshots WHERE kind='closed' AND month='2026-08'")?.n, 1);
+  const live = await ok(await get(x.owner, `/f/summary?from=${SALE_MONTH}-01&to=${SALE_MONTH}-31`), 'october live');
+  assert.deepEqual(live.closed_books.frozen_months, [], 'not frozen: read live');
+  assert.equal(live.totals.cogs_iqd, null);
 });
 
+test('a month too big: RANGE_TOO_WIDE is listed as too big and tried once a day, a row past 1.5 MB keeps its headline only; neither holds the switch off', async () => {
+  const x = setup();
+  x.raw.exec(`INSERT INTO accounting_periods(month,closed_at,closed_by) VALUES ('2026-07','2026-08-01T00:00:00Z','owner'),('2026-08','2026-09-01T00:00:00Z','owner')`);
+  const tried: string[] = [];
+  const many = Array.from({ length: 3000 }, (_, i) => ({ order_id: `ORD-${String(i).padStart(5, '0')}`, totals: Object.fromEntries(ORDER_FIELDS.map((f) => [f, 123456789])) })) as unknown as OrderProfitBase[];
+  const compute: ComputeMonth = async (month) => {
+    tried.push(month);
+    if (month === '2026-07') throw Object.assign(new Error('too wide'), { code: 'RANGE_TOO_WIDE' });
+    return { totals: Object.fromEntries(HEADLINE_FIELDS.map((f) => [f, 0])), bases: many, lines: [], dayOf: () => `${month}-02` };
+  };
+  const first = await runCloseSnapshots(x.db, 'system', compute, { max: 5 });
+  assert.deepEqual([first.unstorable, first.written, first.failed], [['2026-07'], ['2026-08'], []]);
+  const stored = JSON.parse(String(row(x.raw, "SELECT figures_json FROM finance_month_snapshots WHERE kind='closed' AND month='2026-08'")!.figures_json));
+  assert.deepEqual([stored.orders, stored.orders_omitted], [{}, 3000], 'the headline only');
+  assert.ok(String(row(x.raw, "SELECT figures_json FROM finance_month_snapshots WHERE month='2026-08'")!.figures_json).length < 1_500_000);
+  const again = await runCloseSnapshots(x.db, 'system', compute, { max: 5 });
+  assert.deepEqual(again.unstorable, ['2026-07'], 'not tried again within the day');
+  assert.deepEqual(tried, ['2026-07', '2026-08']);
+  assert.deepEqual(await blockingClosedMonths(x.db), []);
+  const books = await ok(await get(x.owner, '/f/books'), 'books');
+  assert.deepEqual(books.unstored.map((u: { month: string; reason: string }) => [u.month, u.reason]).sort(), [['2026-07', 'too_big'], ['2026-08', 'headline_only']]);
+});
+
+test('the baseline is saved twelve months a request; `next` names where the screen continues', async () => {
+  const x = setup();
+  x.add('ORD-OLD', '2025-01-10T10:00:00Z', 1);
+  const first = await ok(await post(x.owner, '/f/books/baseline', {}), 'baseline, first part');
+  assert.equal(first.written.length, 12);
+  assert.equal(first.next, '2026-01');
+  const second = await ok(await post(x.owner, '/f/books/baseline', {}), 'baseline, the rest');
+  assert.equal(second.next, null);
+  assert.equal(second.written[0], '2026-01');
+  assert.equal(second.written.at(-1), baghdadDay().slice(0, 7));
+});
+
+test('the quarter-hour sweep never passes its cap, puts refunds first, and a pass over many stored sales with many changes completes over several ticks; the store waits for a tick with room', async () => {
+  const x = setup();
+  const N = 450, ids = Array.from({ length: N }, (_, i) => `ORD-B${String(i).padStart(4, '0')}`);
+  for (const id of ids) x.add(id, `${SALE_MONTH}-05T10:00:00Z`, 1);
+  x.raw.prepare("INSERT INTO accounting_periods(month,closed_at,closed_by) VALUES (?,?,'owner')").run(SALE_MONTH, new Date().toISOString());
+  // The store runs last in the tick and only when what is left covers the month.
+  assert.equal(await closedMonthsStoreTick(x.db, 40), null, 'no room: not even tried');
+  const stored = await closedMonthsStoreTick(x.db, 300);
+  assert.deepEqual(stored?.written, [SALE_MONTH]);
+  await ok(await put(x.owner, '/f/books/freeze', { on: true }), 'switch on');
+  // 250 wages recalculated and 5 refunds, after the close.
+  const wage = x.raw.prepare(`INSERT INTO finance_order_costs(id,order_id,order_item_id,rule_id,rule_version,rule_name,group_key,staff_id,category_id,milestone,base_iqd,qty,amount_iqd,cost_day,state,snapshot)
+    VALUES (?,?,NULL,'rule:budget',1,'تجهيز','prep','staff_sajjad',(SELECT id FROM expense_categories LIMIT 1),'delivered',0,1,1000,?,'approved','{}')`);
+  for (const id of ids.slice(0, 250)) wage.run(`cost_${id}`, id, `${SALE_MONTH}-05`);
+  for (const id of ids.slice(440, 445)) x.refund(`case-${id}`, id, baghdadDay());
+  await restartSweep(x.db);
+  const counted = countingD1(x.db);
+  let ticks = 0, refundsFirst = false;
+  for (; ticks < 20; ticks++) {
+    const before = counted.executed;
+    const tick = await closedBooksTick(counted.db);
+    const spent = counted.executed - before;
+    assert.ok(spent <= SWEEP_STATEMENT_CAP + 1, `tick ${ticks}: ${spent} statements (cap ${SWEEP_STATEMENT_CAP} + the switch read)`);
+    assert.notEqual((tick as { cut?: boolean }).cut, true, `tick ${ticks} was cut off by its cap`);
+    if (ticks === 0) refundsFirst = Number(row(x.raw, "SELECT COUNT(*) n FROM finance_closed_month_lines WHERE kind='refund'")?.n) === 5;
+    if (row(x.raw, 'SELECT value FROM admin_settings WHERE key=?', SWEPT_KEY)?.value === baghdadDay()) break;
+  }
+  assert.ok(refundsFirst, 'the refunds are written on the first tick');
+  assert.ok(ticks >= 2 && ticks < 20, `completed over several ticks (${ticks + 1})`);
+  assert.equal(row(x.raw, 'SELECT COUNT(*) n FROM finance_closed_month_lines')?.n, 255, 'every change written once');
+  assert.equal(row(x.raw, 'SELECT COUNT(DISTINCT order_id) n FROM finance_closed_month_lines')?.n, 255);
+});
+
+test('approved corrections of each kind leave the books checks ok (2990 has its own reason class); a correction entry no approved row explains is still unattributed', async () => {
+  const x = setup();
+  const month = baghdadDay().slice(0, 7);
+  const kinds = [
+    { kind: 'wage', debit_account: '5100', credit_account: '2100', person_id: 'staff_sajjad' },
+    { kind: 'wage', debit_account: '2100', credit_account: '1400', person_id: 'staff_sajjad' },
+    { kind: 'capital', debit_account: '1000', credit_account: '3100' },
+    { kind: 'benefit', debit_account: '5200', credit_account: '2450' },
+    { kind: 'settlement', debit_account: '2990', credit_account: '4000' },
+  ];
+  const keys = ['staff_ledger_vs_journal', 'investor_profit_vs_journal', 'investor_capital_vs_journal', 'settlement_2990_unexplained'];
+  const counts = async () => Object.fromEntries((await runFinanceChecks(x.db)).checks.filter((c) => keys.includes(c.key)).map((c) => [c.key, c.count]));
+  assert.deepEqual(await counts(), Object.fromEntries(keys.map((k) => [k, 0])), 'clean before');
+  const ids: string[] = [];
+  for (const k of kinds) ids.push((await ok(await post(x.fin, '/c', proposal({ ...k, finding: '', effective_month: month, amount_iqd: 7000, reason: `Approved ${k.kind} fix` })), `propose ${k.kind}`)).correction.id);
+  await ok(await post(x.owner, '/f/corrections/approve', { ids }), 'approve all');
+  const report = await runFinanceChecks(x.db);
+  assert.deepEqual(await counts(), Object.fromEntries(keys.map((k) => [k, 0])), 'still clean after approval');
+  assert.equal(report.ok, true, JSON.stringify(report.checks.filter((c) => c.severity === 'error' && c.count)));
+  const statement = await settlement2990Statement(x.db);
+  assert.deepEqual(statement?.classes.map((c) => [c.class, c.amount_iqd]), [['correction', -7000]]);
+  // A journal entry that says 'correction' with no approved row behind it is a hand entry: still unattributed.
+  const plan = journalPlan(x.db, { key: 'correction:none', day: baghdadDay(), title: 'hand entry', source: 'correction', sourceId: 'none', actor: 'owner' },
+    [{ account: '5100', debit: 3000 }, { account: '2100', credit: 3000 }]);
+  await x.db.batch(plan.statements);
+  const after = (await runFinanceChecks(x.db)).checks.find((c) => c.key === 'staff_ledger_vs_journal')!;
+  assert.deepEqual([after.count, after.sample], [1, ['unattributed']]);
+});

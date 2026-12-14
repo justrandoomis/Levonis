@@ -46,6 +46,11 @@
  *      is open, its own 300, cut to what is left after Print Cloud
  *      (`quarterHourRecomputeBudget`); one read when no run is open. Every
  *      statement it sends is refused past its share before it is sent.
+ *  10. LAST, the closed months' store (money-fix F5, DECISIONS row 402, worker/routes/
+ *      adminFinanceWorkspace.ts `closedMonthsStoreTick`): one closed month without stored figures a tick, its own 300
+ *      cut to what is left after the recompute (`quarterHourClosedBooksBudget`), and only when its expected cost (a
+ *      period read: about 45 + 11 per 250 orders) fits; otherwise it waits for a tick with room. One read when every
+ *      closed month is stored. The closed months' SWEEP is a durable job (step 1), capped at 150 statements.
  *
  * So the invocation's total is at most max(step 1, `QUARTER_HOUR_TICK_LIMIT`):
  * steps 2 to 8 never take it over the limit, and step 1 is bounded by its
@@ -176,4 +181,12 @@ export const SIX_HOUR_TICK_LIMIT = QUARTER_HOUR_TICK_LIMIT;
 /** The nightly recompute's share of the six-hour tick at 00:00 UTC, after the exchange rates spent `usedByFx`. */
 export function sixHourRecomputeBudget(usedByFx: number, fxBudget: number): number {
   return Math.max(0, Math.min(FINANCE_RECOMPUTE_TICK_BUDGET, SIX_HOUR_TICK_LIMIT - Math.max(Math.ceil(usedByFx), fxBudget)));
+}
+
+/** THE CLOSED MONTHS' STORE (money-fix F5, DECISIONS row 402): one month a tick — a period read and its write. */
+export const CLOSED_BOOKS_TICK_BUDGET = 300;
+
+/** Its share: `CLOSED_BOOKS_TICK_BUDGET`, cut to what the recompute left of `QUARTER_HOUR_TICK_LIMIT`, never below zero. */
+export function quarterHourClosedBooksBudget(usedBefore: number): number {
+  return Math.max(0, Math.min(CLOSED_BOOKS_TICK_BUDGET, QUARTER_HOUR_TICK_LIMIT - Math.max(0, Math.ceil(usedBefore))));
 }

@@ -37,7 +37,8 @@ import { PRINTER_PART_FROM_DAY, printerPartRuleApplies } from '../lib/printerPar
 import { isSchemaMissing } from '../lib/membershipBenefits';
 import { confirmDeliveryMark, pendingDeliveryMarks } from '../lib/deliveryMarks';
 import { ReadWave } from '../lib/readWave';
-import { freezeOn, freezeState, freezeView, frozenHeadline, HEADLINE_FIELDS, listSnapshots, missingClosedMonths, monthRange, nextMonth, ORDER_FIELDS, pick, runCloseSnapshots, setFreeze, snapshotFailures, sweepClosedLines, writeBaseline, type BookLine, type CloseRunResult, type ComputeMonth, type SweepResult } from '../lib/closedBooks';
+import { blockingClosedMonths, FREEZE_KEY, freezeValueOn, freezeState, restartSweep, storeCost, SWEEP_STATEMENT_CAP, SWEPT_KEY, freezeView, frozenHeadline, HEADLINE_FIELDS, listSnapshots, missingClosedMonths, monthRange, nextMonth, ORDER_FIELDS, pick, runCloseSnapshots, setFreeze, snapshotFailures, sweepClosedLines, writeBaseline, type BookLine, type CloseRunResult, type ComputeMonth, type SweepResult } from '../lib/closedBooks';
+import { D1BudgetExceeded, scopedCountingD1 } from '../lib/d1Count';
 import { approveCorrections, declineCorrection, listCorrections, ownerInbox, profitEffect } from '../lib/correctionsDesk';
 import { moneyAuthority } from '../lib/moneyAuthority';
 import { peopleFinance } from '../lib/personFinance';
@@ -604,13 +605,16 @@ adminFinanceWorkspaceRoutes.get('/participant-report',async c=>{const r=range(c.
  * the orders and their state, the products and sections, the days, «known» and «waiting», the overheads.
  */
 async function periodFigures(db:D1Database,r:{from:string;to:string},opts:{freeze?:boolean}={}){
-  // F5 (DECISIONS row 402): the owner's freeze switch, remembered a minute per binding (closedBooks.freezeOn): with it OFF a
-  // report reads nothing for it; the first report of a minute reads it beside its own first reads (no round trip of its own).
-  const freezeRead=opts.freeze===undefined?freezeOn(db):Promise.resolve(opts.freeze);
   // The period's promotions are read beside the orders (DECISIONS row 397): the orders' promotion shares and the
   // unallocated part below come from ONE memo, which knows from this read which months have an enabled promotion.
-  const promotionsRead=db.prepare("SELECT *,CASE WHEN currency='IQD' THEN amount_minor ELSE amount_minor/100.0 END amount FROM finance_monthly_promotions WHERE month BETWEEN ? AND ? ORDER BY month,id").bind(r.from.slice(0,7),r.to.slice(0,7)).all<Row>();
+  // F5 (DECISIONS row 402): the owner's freeze switch rides in the SAME statement (one row even with no promotion), so the
+  // report pays nothing for it, on or off, and never reads a stale value.
+  const promotionsAndSwitch=db.prepare(`SELECT p.*,CASE WHEN p.currency='IQD' THEN p.amount_minor ELSE p.amount_minor/100.0 END amount,f.v AS freeze_setting
+    FROM (SELECT (SELECT value FROM admin_settings WHERE key=?) AS v) f LEFT JOIN finance_monthly_promotions p ON p.month BETWEEN ? AND ? ORDER BY p.month,p.id`)
+    .bind(FREEZE_KEY,r.from.slice(0,7),r.to.slice(0,7)).all<Row>();
+  const promotionsRead=promotionsAndSwitch.then((p)=>({...p,results:(p.results??[]).filter((x)=>x.id!==null&&x.id!==undefined).map(({freeze_setting:_switch,...x})=>x)}));
   promotionsRead.catch(()=>undefined);// awaited below; never an unhandled rejection if the orders fail first
+  const freezeRead=opts.freeze!==undefined?Promise.resolve(opts.freeze):promotionsAndSwitch.then((p)=>freezeValueOn(p.results?.[0]?.freeze_setting),()=>false);
   const memo=new PromotionMemo(db,{from:r.from.slice(0,7),to:r.to.slice(0,7),enabled:promotionsRead.then((p)=>new Set((p.results??[]).filter((x)=>n(x.enabled)===1).map((x)=>s(x.month))))});
   const {bases,truncated}=await selectOrders(db,r,{summary:true,promotions:memo});
   // An expense linked to an order is that order's cost while the order can still be
@@ -999,7 +1003,9 @@ adminFinanceWorkspaceRoutes.get('/accounting-checks',async(c)=>{
   // Beside the checks (money-fix F4, DECISIONS row 401): the statement that explains 2990 by reason class, and the
   // nightly recompute's last run with its differences. Both read-only; null on a database without their tables.
   // One after the other: the checks are one batch and the recompute's summary another, and a batch is not interleaved.
-  const report=await runFinanceChecks(c.env.DB),settlement_2990=await settlement2990Statement(c.env.DB),recompute=await readRecomputeSummary(c.env.DB);
+  // The 2990 statement is one plain read, so it goes beside the checks (one wait fewer, money-fix F5 review); the
+  // recompute's summary is a batch and waits for the checks' batch.
+  const [report,settlement_2990]=await Promise.all([runFinanceChecks(c.env.DB),settlement2990Statement(c.env.DB)]),recompute=await readRecomputeSummary(c.env.DB);
   return c.json({success:true,...report,settlement_2990,recompute});
 });
 /**
@@ -1077,43 +1083,72 @@ export function monthComputer(db:D1Database):ComputeMonth{
     return {totals,bases,lines:bookLines.filter((l)=>l.day.slice(0,7)===month),dayOf:deliveredDay};
   };
 }
-/** The close-snapshot run (the close, the owner's button and the quarter-hour jobs call it): never throws into its caller. */
-export async function closeSnapshotRun(db:D1Database,actor:string,opts:{max?:number;months?:string[];force?:boolean}={}):Promise<CloseRunResult>{
-  try{return await runCloseSnapshots(db,actor,monthComputer(db),opts);}
-  catch(e){console.error('close snapshot run failed',e instanceof Error?e.message:String(e));return {written:[],failed:[],backed_off:[],waiting:-1};}
+/**
+ * The close-snapshot run, never throwing into its caller, on a view of `db` that refuses past `limit` statements and still
+ * counts in `db`'s own count (the tick's `used()`, the finance meter): a month whose expected cost does not fit what is
+ * left is skipped for a later run (closedBooks.runCloseSnapshots). Requests store at most a couple of months each.
+ */
+export async function closeSnapshotRun(db:D1Database,actor:string,opts:{max?:number;months?:string[];force?:boolean;limit?:number}={}):Promise<CloseRunResult>{
+  const limit=opts.limit??CLOSE_REQUEST_LIMIT,scoped=scopedCountingD1(db,{limit,through:true});
+  try{return await runCloseSnapshots(scoped.db,actor,monthComputer(scoped.db),{max:opts.max??2,months:opts.months,force:opts.force,budget:()=>limit-scoped.executed});}
+  catch(e){
+    if(!(e instanceof D1BudgetExceeded))console.error('close snapshot run failed',e instanceof Error?e.message:String(e));
+    return {written:[],failed:[],backed_off:[],unstorable:[],skipped:[],waiting:-1};
+  }
 }
-/** THE SWEEP (closedBooks.sweepClosedLines) with the period's own reading of an order today. Never throws into its caller. */
-const SWEPT_KEY='ops:finance_closed_lines_swept';
+/** What one request may spend storing closed months (a month of 5,000 orders costs about 270). */
+const CLOSE_REQUEST_LIMIT=600;
+/**
+ * THE SWEEP (closedBooks.sweepClosedLines) with the period's own reading of an order today, on a view that refuses past
+ * SWEEP_STATEMENT_CAP statements and still counts in `db`'s own count. A sweep the cap cuts off writes nothing (its lines
+ * and cursor are one batch, last) and the next one does it. Never throws into its caller.
+ */
 export async function closedLinesSweep(db:D1Database,actor:string,full:boolean):Promise<SweepResult|null>{
-  try{
-    const today=baghdadDay(),res=await sweepClosedLines(db,actor,(ids)=>liveBases(db,ids),{full,today});
-    if(full)await db.prepare('INSERT INTO admin_settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind(SWEPT_KEY,today).run();
-    return res;
-  }catch(e){console.error('closed lines sweep failed',e instanceof Error?e.message:String(e));return null;}
+  const scoped=scopedCountingD1(db,{limit:SWEEP_STATEMENT_CAP,through:true}),view=scoped.db;
+  try{return await sweepClosedLines(view,actor,(ids)=>liveBases(view,ids),{full,today:baghdadDay()});}
+  catch(e){
+    if(!(e instanceof D1BudgetExceeded))console.error('closed lines sweep failed',e instanceof Error?e.message:String(e));
+    return null;
+  }
 }
 /**
- * THE QUARTER-HOUR STEP (worker/lib/jobs.ts): with the switch ON, the sweep (every order of a stored month once a Baghdad
- * day, the ones with a sign of an event every run), then the close-snapshot run (one month a run). OFF: the run only.
+ * THE QUARTER-HOUR STEP (worker/lib/jobs.ts): with the switch ON, one capped sweep — the sales with a new refund or cancel,
+ * then the day's pass over every stored sale from its cursor until it wraps (SWEPT_KEY). Off: one read.
  */
 export async function closedBooksTick(db:D1Database){
-  const freeze=await freezeState(db).catch(()=>({on:false}));
-  let sweep:SweepResult|null=null;
-  if(freeze.on){
-    const swept=await db.prepare('SELECT value FROM admin_settings WHERE key=?').bind(SWEPT_KEY).first<{value:string}>().catch(()=>null);
-    sweep=await closedLinesSweep(db,'system',swept?.value!==baghdadDay());
-  }
-  const run=await closeSnapshotRun(db,'system',{max:1});
-  return {written:run.written,failed:run.failed,backed_off:run.backed_off,waiting:run.waiting,lines:sweep?sweep.written.length:0};
+  const got=await db.prepare('SELECT (SELECT value FROM admin_settings WHERE key=?) AS freeze,(SELECT value FROM admin_settings WHERE key=?) AS swept').bind(FREEZE_KEY,SWEPT_KEY)
+    .first<{freeze:string|null;swept:string|null}>().catch(()=>null);
+  if(!freezeValueOn(got?.freeze))return {on:false,lines:0,checked:0,wrapped:false};
+  const sweep=await closedLinesSweep(db,'system',got?.swept!==baghdadDay());
+  return {on:true,lines:sweep?sweep.written.length:0,checked:sweep?.checked??0,wrapped:sweep?.wrapped??false,cut:sweep===null};
+}
+/**
+ * THE CLOSED MONTHS' STORE, LAST IN THE QUARTER-HOUR TICK (worker/index.ts, quarterHourBudget.ts step 10): one closed month
+ * without stored figures a tick, only when its expected cost fits what the tick left (`budget`); otherwise skipped.
+ */
+export async function closedMonthsStoreTick(db:D1Database,budget:number){
+  if(budget<storeCost(1))return null;
+  // One read when every closed month is stored (or before 0269: none at all).
+  const waits=await db.prepare("SELECT EXISTS(SELECT 1 FROM accounting_periods p WHERE NOT EXISTS(SELECT 1 FROM finance_month_snapshots s WHERE s.month=p.month AND s.kind='closed')) AS n")
+    .first<{n:number}>().catch(()=>null);
+  if(!waits?.n)return null;
+  return closeSnapshotRun(db,'system',{max:1,limit:budget-1});
 }
 /**
  * THE CLOSE GATE (switch ON only): a month is not closed while one of its figures is still unknown — a goods cost not
- * pinned, an investor's share not settled, a period cut short — or its stored figures would hold a hole for good.
+ * pinned, an investor's share not settled — or its stored figures would hold a hole for good. A month too big for one
+ * read (RANGE_TOO_WIDE) is not judged here: it is closed, and listed as too big to store.
  */
 export async function monthUnknownFigures(db:D1Database,month:string):Promise<string[]>{
-  const {totals,truncated}=await periodFigures(db,monthRange(month),{freeze:true});
-  const out:string[]=ORDER_FIELDS.filter((f)=>totals[f]===null);
-  if(truncated)out.push('orders');
-  return out;
+  try{
+    const {totals,truncated}=await periodFigures(db,monthRange(month),{freeze:true});
+    const out:string[]=ORDER_FIELDS.filter((f)=>totals[f]===null);
+    if(truncated)out.push('orders');
+    return out;
+  }catch(e){
+    if((e as {code?:string})?.code==='RANGE_TOO_WIDE')return [];
+    throw e;
+  }
 }
 const MONTH_RE=/^\d{4}-(0[1-9]|1[0-2])$/;
 function monthsBetween(from:string,to:string,max=12){
@@ -1125,8 +1160,12 @@ adminFinanceWorkspaceRoutes.get('/books',async(c)=>{
   const db=c.env.DB;
   const [freeze,snapshots,periods,missing,failures]=await Promise.all([freezeState(db),listSnapshots(db),db.prepare('SELECT month,closed_at FROM accounting_periods ORDER BY month DESC LIMIT 24').all<Row>().then((r)=>r.results??[]),
     missingClosedMonths(db),snapshotFailures(db)]);
-  // A closed month still without stored figures, and how often storing it failed (the run moves on past it; the owner sees it here).
-  const unstored=missing.map((month)=>({month,attempts:failures[month]?.count??0,last_at:failures[month]?.last_at??null,error:failures[month]?.error??null}));
+  // A closed month still without stored figures and why: waiting for a run, a store that failed (how often; the run moves
+  // on past it), figures not all known yet (named; read live, stored once known), or too big to store. A month stored as
+  // its headline only (too big order by order) is listed too: its orders read live.
+  const unstored=[...missing.map((month)=>{const f=failures[month];
+      return {month,reason:f?.reason??(f?'failed':'waiting'),attempts:f&&(f.reason??'failed')==='failed'?f.count:0,last_at:f?.last_at??null,error:f?.error??null,figures:f?.figures??[]};}),
+    ...snapshots.filter((x)=>x.kind==='closed'&&x.orders_omitted>0).map((x)=>({month:x.month,reason:'headline_only',attempts:0,last_at:x.created_at,error:null,figures:[] as string[]}))];
   return c.json({success:true,freeze,snapshots,closed_months:periods,unstored});
 });
 adminFinanceWorkspaceRoutes.put('/books/freeze',async(c)=>{
@@ -1134,25 +1173,28 @@ adminFinanceWorkspaceRoutes.put('/books/freeze',async(c)=>{
   const b=await c.req.json<Row>().catch(()=>({} as Row));
   if(typeof b.on!=='boolean')throw badRequest('on: true أو false','FREEZE_INVALID');
   if(!(await c.env.DB.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='finance_month_snapshots'").first()))throw unavailable('تحديث الأشهر المخزّنة لم يطبق بعد','BOOKS_NOT_CONFIGURED');
-  // Turning it on stores every closed month that has no figures yet first, so the first frozen read has them; while one
-  // still has none (its store failed) the switch stays off and the owner is told which months. Then every stored month's
-  // sales are swept once, so what moved since their close is written as dated lines from today.
+  // Turning it on stores closed months that have no figures yet first (a couple a request: the button and the quarter-hour
+  // ticks store the rest), so the first frozen read has them; while one still has none for want of a store the switch
+  // stays off and the owner is told which months. A month whose figures are not all known, or too big to store, does NOT
+  // hold it off: it is read live and listed. Then the day's pass over the stored sales starts again from the first one —
+  // one capped sweep here, the quarter-hour ticks the rest — so what moved since their close is written as dated lines.
   let run:CloseRunResult|null=null,sweep:SweepResult|null=null;
   if(b.on){
     run=await closeSnapshotRun(c.env.DB,user.id);
-    const missing=await missingClosedMonths(c.env.DB);
+    const missing=await blockingClosedMonths(c.env.DB);
     if(missing.length){
       const months=missing.join(', ');
       throw new HttpError(409,`لم تُخزَّن أرقام هذه الأشهر المغلقة بعد: ${months} / These closed months have no stored figures yet: ${months} / ژمارەکانی ئەم مانگە داخراوانە هێشتا پاشەکەوت نەکراون: ${months}`,'FREEZE_MONTHS_MISSING',{months:missing});
     }
+    await restartSweep(c.env.DB);
     sweep=await closedLinesSweep(c.env.DB,user.id,true);
   }
-  return c.json({success:true,freeze:await setFreeze(c.env.DB,user.id,b.on,grant.audit as unknown as Row),run,lines:sweep?sweep.written.length:null});
+  return c.json({success:true,freeze:await setFreeze(c.env.DB,user.id,b.on,grant.audit as unknown as Row),run,lines:sweep?sweep.written.length:null,swept_all:sweep?.wrapped??false});
 });
 adminFinanceWorkspaceRoutes.post('/books/close-snapshots',async(c)=>{
   const user=c.get('user')!;moneyAuthority(c.env,user,{act:'books_freeze'});
-  // The owner's button: every month still without figures, a backed-off one too; with the switch on, then every stored
-  // sale checked now (what the quarter-hour jobs do once a day).
+  // The owner's button: the months still without figures, a backed-off one too — a couple a press (`waiting` says how many
+  // are left; press again) — then, with the switch on, one capped sweep of the stored sales from the day's cursor.
   const run=await closeSnapshotRun(c.env.DB,user.id,{force:true});
   if(run.written.length)await audit(c.env.DB,user.id,'finance.month_snapshots_stored','closed',{months:run.written});
   const sweep=(await freezeState(c.env.DB)).on?await closedLinesSweep(c.env.DB,user.id,true):null;
@@ -1171,6 +1213,7 @@ adminFinanceWorkspaceRoutes.post('/books/baseline',async(c)=>{
   const months=first?.day?monthsBetween(first.day.slice(0,7)<thisMonth?first.day.slice(0,7):thisMonth,thisMonth,60):[thisMonth];
   const res=await writeBaseline(db,user.id,months,async(month)=>(await periodFigures(db,monthRange(month))).totals,
     async()=>(await peopleFinance(db)).map((p)=>({user_id:p.user_id,staff_id:(p as {staff_id?:string}).staff_id??null,name:p.name,combined:p.combined})),thisMonth);
+  // At most BASELINE_MONTHS_PER_REQUEST months computed a request: `next` names the month the screen asks for next.
   if(res.written.length)await audit(db,user.id,'finance.baseline_saved','baseline',{months:res.written});
   return c.json({success:true,...res});
 });
@@ -1181,7 +1224,8 @@ adminFinanceWorkspaceRoutes.post('/books/baseline',async(c)=>{
  */
 adminFinanceWorkspaceRoutes.get('/books/bridge',async(c)=>{
   const db=c.env.DB,today=baghdadDay().slice(0,7);
-  const months=monthsBetween(c.req.query('from')||today,c.req.query('to')||today,12);
+  // A month (YYYY-MM) or a day (YYYY-MM-DD, as the workspace's other reads take) names its month.
+  const months=monthsBetween((c.req.query('from')||today).slice(0,7),(c.req.query('to')||today).slice(0,7),12);
   const journal=(await db.prepare(`SELECT substr(e.entry_day,1,7) AS month,l.account_code AS account,e.source_type AS source,a.kind AS kind,
       SUM(l.debit_iqd) AS debit,SUM(l.credit_iqd) AS credit FROM accounting_entries e JOIN accounting_lines l ON l.entry_id=e.id
       JOIN accounting_accounts a ON a.code=l.account_code WHERE e.state='posted' AND e.entry_day BETWEEN ? AND ? GROUP BY 1,2,3,4`)

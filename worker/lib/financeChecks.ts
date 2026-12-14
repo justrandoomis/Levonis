@@ -66,6 +66,14 @@ const giniUnrecordedSql = (o: string) => `(COALESCE(${o}.gini_paid_iqd,0)
           -COALESCE((SELECT SUM(r.refund_iqd) FROM finance_refund_facts r WHERE r.order_id=${o}.id AND r.channel='gini'),0)
           -COALESCE((SELECT SUM(fc.amount_iqd) FROM finance_collections fc WHERE fc.order_id=${o}.id AND fc.payer='bank'),0))`;
 
+/**
+ * AN APPROVED CORRECTION IS EXPLAINED (money-fix F5, DECISIONS row 402): the owner approved it, and its row in
+ * finance_corrections names its kind, its person or contract, its accounts and its reason. The people-ledger checks leave
+ * its journal lines out of BOTH sides — as if put on the person or contract it names and counted in their ledger too — so
+ * a fix the owner approved never rings the daily alarm, and everything else is compared as before. `st`/`sid`: the
+ * entry's source (a reversal stands for the entry it reverses). A 'correction' entry with no approved row is not explained.
+ */
+const approvedCorrectionSql = (st: string, sid: string) => `(${st}='correction' AND EXISTS (SELECT 1 FROM finance_corrections fc WHERE fc.id=${sid} AND fc.state='approved'))`;
 /** A journal entry with the source it stands for: a reversal stands for the entry it reverses. */
 const entrySourcesSql = `SELECT e.id AS entry_id,COALESCE(o.source_type,e.source_type) AS st,COALESCE(o.source_id,e.source_id) AS sid,
     COALESCE(o.event_key,e.event_key) AS ek FROM accounting_entries e LEFT JOIN accounting_entries o ON o.id=e.reversal_of WHERE e.state='posted'`;
@@ -78,7 +86,7 @@ export const SETTLEMENT_2990_CLASSES = {
   net_goods_iqd: 'price', cogs_iqd: 'goods_cost', shipping_iqd: 'delivery_income', cod_tax_iqd: 'delivery_income',
   courier_fee_iqd: 'fees', payment_fee_iqd: 'fees', manual_direct_iqd: 'direct_cost',
 } as const;
-export type Settlement2990Class = (typeof SETTLEMENT_2990_CLASSES)[keyof typeof SETTLEMENT_2990_CLASSES] | 'unexplained';
+export type Settlement2990Class = (typeof SETTLEMENT_2990_CLASSES)[keyof typeof SETTLEMENT_2990_CLASSES] | 'correction' | 'unexplained';
 const settlementClassSql = (field: string) => `CASE ${field} ${Object.entries(SETTLEMENT_2990_CLASSES).map(([f, c]) => `WHEN '${f}' THEN '${c}'`).join(' ')} END`;
 /** A wage row's effective amount (the recorded amount and every adjustment; a cost still waiting counts 0). */
 const effectiveCostSql = (c: string) => `COALESCE(${c}.amount_iqd+COALESCE((SELECT SUM(ca.delta_iqd) FROM finance_cost_adjustments ca WHERE ca.cost_id=${c}.id),0),0)`;
@@ -121,8 +129,8 @@ interface FinanceCheckSpec {
   /** Whether `amount` is dinars (a total worth showing) or a plain count. */
   money: boolean;
   sql: string;
-  /** A table a newer migration created: the check runs only once it exists. */
-  needs?: string;
+  /** The table(s) a newer migration created: the check runs only once they all exist. */
+  needs?: string | readonly string[];
   /** For the owner to review on the page only: the daily word leaves it out (money-fix F4, DECISIONS row 401). */
   review?: true;
 }
@@ -275,11 +283,11 @@ export const FINANCE_CHECKS: readonly FinanceCheckSpec[] = [
     key: 'staff_ledger_vs_journal',
     severity: 'error',
     money: true,
-    needs: 'finance_staff_settlements',
+    needs: ['finance_staff_settlements', 'finance_corrections'],
     sql: `WITH src AS (${entrySourcesSql}),
       jl AS (SELECT s.entry_id,s.st,s.sid,s.ek,
           SUM(CASE WHEN l.account_code='2100' THEN l.credit_iqd-l.debit_iqd ELSE 0 END)-SUM(CASE WHEN l.account_code='1400' THEN l.debit_iqd-l.credit_iqd ELSE 0 END) AS net
-        FROM src s JOIN accounting_lines l ON l.entry_id=s.entry_id WHERE l.account_code IN ('2100','1400') GROUP BY s.entry_id),
+        FROM src s JOIN accounting_lines l ON l.entry_id=s.entry_id WHERE l.account_code IN ('2100','1400') AND NOT ${approvedCorrectionSql('s.st', 's.sid')} GROUP BY s.entry_id),
       -- One join, one CASE per writer (live D1 refuses a compound SELECT of more than 5 terms): a line is put on the person of
       -- the row its writer names; a withdrawal payout, on each wd: staff payment it made, a line per person.
       att AS (SELECT staff_id,net FROM (SELECT COALESCE(c.staff_id,ac.staff_id,p.staff_id,s2.staff_id,t.staff_id,wp.staff_id) AS staff_id,
@@ -308,10 +316,10 @@ export const FINANCE_CHECKS: readonly FinanceCheckSpec[] = [
     key: 'investor_profit_vs_journal',
     severity: 'error',
     money: true,
-    needs: 'finance_withdrawal_payment_lines',
+    needs: ['finance_withdrawal_payment_lines', 'finance_corrections'],
     sql: `WITH src AS (${entrySourcesSql}),
       jl AS (SELECT s.entry_id,s.st,s.sid,s.ek,SUM(l.credit_iqd-l.debit_iqd) AS net FROM src s JOIN accounting_lines l ON l.entry_id=s.entry_id
-        WHERE l.account_code='2450' GROUP BY s.entry_id),
+        WHERE l.account_code='2450' AND NOT ${approvedCorrectionSql('s.st', 's.sid')} GROUP BY s.entry_id),
       att AS (SELECT j.sid AS contract_id,j.net FROM jl j WHERE j.st='investor' AND j.ek LIKE 'investor-profit:%'
         UNION ALL SELECT substr(pl.source_id,11) AS contract_id,CASE WHEN j.net<0 THEN -pl.amount_iqd ELSE pl.amount_iqd END FROM jl j
           JOIN finance_withdrawal_payment_lines pl ON pl.payment_id=substr(j.ek,21) AND pl.source_kind='investor_profit'
@@ -330,9 +338,10 @@ export const FINANCE_CHECKS: readonly FinanceCheckSpec[] = [
     key: 'investor_capital_vs_journal',
     severity: 'error',
     money: true,
-    needs: 'purchase_investor_receipts',
+    needs: ['purchase_investor_receipts', 'finance_corrections'],
     sql: `WITH j AS (SELECT COALESCE(SUM(l.credit_iqd-l.debit_iqd),0) AS n FROM accounting_lines l JOIN accounting_entries e ON e.id=l.entry_id
-          WHERE e.state='posted' AND l.account_code='3100'),
+          LEFT JOIN accounting_entries o ON o.id=e.reversal_of
+          WHERE e.state='posted' AND l.account_code='3100' AND NOT ${approvedCorrectionSql('COALESCE(o.source_type,e.source_type)', 'COALESCE(o.source_id,e.source_id)')}),
         owed AS (SELECT COALESCE((SELECT SUM(amount_iqd) FROM investor_finance_events WHERE kind='funding'),0)
           +COALESCE((SELECT SUM(amount_iqd-allocated_iqd) FROM purchase_investor_receipts),0)
           -COALESCE((SELECT SUM(amount_iqd) FROM investor_capital_losses),0)
@@ -401,14 +410,17 @@ export const FINANCE_CHECKS: readonly FinanceCheckSpec[] = [
   },
   {
     // G98 (DECISIONS row 401): every 2990 line is the other side of an order correction, and its field is its reason
-    // class (settlement2990Statement). A 2990 line no correction explains — a hand entry — is listed by its entry.
+    // class (settlement2990Statement). A 2990 line no correction explains — a hand entry — is listed by its entry. An
+    // approved corrections-desk correction (F5, DECISIONS row 402) is its own class, 'correction'.
     key: 'settlement_2990_unexplained',
     severity: 'warning',
     money: true,
-    needs: 'finance_workspace_postings',
+    needs: ['finance_workspace_postings', 'finance_corrections'],
     sql: `SELECT e.id AS id,ABS(SUM(l.credit_iqd-l.debit_iqd)) AS amount FROM accounting_entries e JOIN accounting_lines l ON l.entry_id=e.id
+      LEFT JOIN accounting_entries o ON o.id=e.reversal_of
       WHERE e.state='posted' AND l.account_code='2990'
         AND NOT EXISTS (SELECT 1 FROM finance_workspace_postings p WHERE p.journal_id=COALESCE(e.reversal_of,e.id) AND ${settlementClassSql('p.field')} IS NOT NULL)
+        AND NOT ${approvedCorrectionSql('COALESCE(o.source_type,e.source_type)', 'COALESCE(o.source_id,e.source_id)')}
       GROUP BY e.id`,
   },
   {
@@ -465,12 +477,13 @@ const wrapped = (sql: string) => `WITH q AS (${sql})
 /** Every check, one batch of reads. */
 export async function runFinanceChecks(db: D1Database, now = new Date(), opts: { unrecordedSince?: string } = {}): Promise<FinanceChecksReport> {
   const since = sinceInstant(opts.unrecordedSince ?? UNRECORDED_CASH_SINCE);
-  const needed = [...new Set(FINANCE_CHECKS.flatMap((c) => (c.needs ? [c.needs] : [])))];
+  const needsOf = (c: FinanceCheckSpec): readonly string[] => (c.needs === undefined ? [] : typeof c.needs === 'string' ? [c.needs] : c.needs);
+  const needed = [...new Set(FINANCE_CHECKS.flatMap(needsOf))];
   const present = new Set(needed.length
     ? ((await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN (SELECT value FROM json_each(?))")
       .bind(JSON.stringify(needed)).all<{ name: string }>()).results ?? []).map((r) => r.name)
     : []);
-  const live = FINANCE_CHECKS.filter((c) => !c.needs || present.has(c.needs));
+  const live = FINANCE_CHECKS.filter((c) => needsOf(c).every((t) => present.has(t)));
   const answers = await db.batch(live.map((c) => db.prepare(wrapped(c.sql.replaceAll(NOW_TOKEN, now.toISOString()).replaceAll(SINCE_TOKEN, since)))));
   const checks = live.map((c, i): FinanceCheckResult => {
     const r = (answers[i]?.results?.[0] ?? {}) as { n?: number; total?: number | null; sample?: string };
@@ -489,14 +502,17 @@ export interface Settlement2990Statement { balance_iqd: number; classes: Settlem
 /**
  * THE STATEMENT THAT EXPLAINS 2990 (money-fix F4, finding G98; DECISIONS row 401): the account's balance split by the
  * reason class of the order corrections behind it — a price correction, a goods cost saved or typed on a line sold without
- * a stock batch, a delivery income or fee correction, a direct cost — and 'unexplained' for the lines no correction
+ * a stock batch, a delivery income or fee correction, a direct cost, an approved corrections-desk correction (F5) — and
+ * 'unexplained' for the lines no correction
  * carries (the books check `settlement_2990_unexplained` lists those). One read; null before migration 0163.
  */
 export async function settlement2990Statement(db: D1Database): Promise<Settlement2990Statement | null> {
   try {
-    const rows = (await db.prepare(`SELECT COALESCE(${settlementClassSql('p.field')},'unexplained') AS class,SUM(l.credit_iqd-l.debit_iqd) AS amount,
-        COUNT(DISTINCT p.order_id) AS orders,COUNT(DISTINCT e.id) AS entries,MIN(e.entry_day) AS since
-      FROM accounting_entries e JOIN accounting_lines l ON l.entry_id=e.id LEFT JOIN finance_workspace_postings p ON p.journal_id=COALESCE(e.reversal_of,e.id)
+    const rows = (await db.prepare(`SELECT COALESCE(${settlementClassSql('p.field')},
+          CASE WHEN ${approvedCorrectionSql('COALESCE(o.source_type,e.source_type)', 'COALESCE(o.source_id,e.source_id)')} THEN 'correction' END,'unexplained') AS class,
+        SUM(l.credit_iqd-l.debit_iqd) AS amount,COUNT(DISTINCT p.order_id) AS orders,COUNT(DISTINCT e.id) AS entries,MIN(e.entry_day) AS since
+      FROM accounting_entries e JOIN accounting_lines l ON l.entry_id=e.id LEFT JOIN accounting_entries o ON o.id=e.reversal_of
+        LEFT JOIN finance_workspace_postings p ON p.journal_id=COALESCE(e.reversal_of,e.id)
       WHERE e.state='posted' AND l.account_code='2990' GROUP BY 1 ORDER BY 1`)
       .all<{ class: Settlement2990Class; amount: number; orders: number; entries: number; since: string | null }>()).results ?? [];
     const classes = rows.map((r) => ({ class: r.class, amount_iqd: Number(r.amount ?? 0), orders: Number(r.orders ?? 0), entries: Number(r.entries ?? 0), since: r.since ?? null }));

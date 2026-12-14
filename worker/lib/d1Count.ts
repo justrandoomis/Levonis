@@ -131,9 +131,13 @@ export interface ScopedCountingD1 extends CountingD1 {
  * (`D1BudgetExceeded`) and counted in `refused`: a read-only handler stops
  * there and drops what it was reading (a refusal something swallowed still
  * shows in `refused`).
+ *
+ * With `through`, the view sends every query through `db` as given rather than the binding behind it, so a counting
+ * view `db` is (the quarter-hour tick's `used()`, the finance meter) still counts them: a step that must stay inside its
+ * own cap AND inside the invocation's shared count (worker/lib/closedBooks.ts, the closed months' sweep and store).
  */
-export function scopedCountingD1(db: D1Database, opts: { limit?: number } = {}): ScopedCountingD1 {
-  const base = d1Base(db);
+export function scopedCountingD1(db: D1Database, opts: { limit?: number; through?: boolean } = {}): ScopedCountingD1 {
+  const base = opts.through ? db : d1Base(db);
   const c: Counter = { view: null as unknown as D1Database, n: 0 };
   let refused = 0;
   /** Counts `k` queries, or refuses them past the limit (a rejected promise, as D1 would answer). */
@@ -185,7 +189,7 @@ export function scopedCountingD1(db: D1Database, opts: { limit?: number } = {}):
       return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
     },
   });
-  BASES.set(c.view as unknown as object, base);
+  BASES.set(c.view as unknown as object, d1Base(db));
   return {
     db: c.view,
     get executed() {

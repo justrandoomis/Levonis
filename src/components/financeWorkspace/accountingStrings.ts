@@ -112,6 +112,7 @@ export const AS = {
   cls_delivery_income: ['دخل التوصيل', 'Delivery income', 'داهاتی گەیاندن'],
   cls_fees: ['رسوم التوصيل والدفع', 'Courier and payment fees', 'تێچووی گەیاندن و پارەدان'],
   cls_direct_cost: ['تكلفة مباشرة', 'Direct cost', 'تێچووی ڕاستەوخۆ'],
+  cls_correction: ['تصحيح معتمد من مكتب التصحيحات', 'Correction approved on the corrections desk', 'ڕاستکردنەوەی پەسەندکراو لە مێزی ڕاستکردنەوەکان'],
   cls_unexplained: ['بلا سبب معروف', 'No known reason', 'بێ هۆکاری زانراو'],
 } as const satisfies Record<string, Tri>;
 

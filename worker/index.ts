@@ -48,7 +48,7 @@ import { runSupplierFeedSync } from './lib/supplierFeed/sync';
 import { quarterHourSweepBudget, sweepStaleEnginePrices, recoverReceivedPricing } from './lib/fx/reprice';
 import { FX_INVOCATION_STATEMENT_BUDGET, statementBudget } from './lib/fx/budget';
 import { countingD1 } from './lib/d1Count';
-import { FINANCE_RECOMPUTE_TICK_BUDGET, QUARTER_HOUR_TICK_LIMIT, STAFF_RECONCILIATION_TICK, quarterHourCompletenessBudget, quarterHourPriceRequestBudget, quarterHourPrintCloudBudget, quarterHourRecomputeBudget, quarterHourRequestModelBudget, quarterHourSearchBudget, quarterHourServicesBudget, sixHourRecomputeBudget } from './lib/quarterHourBudget';
+import { FINANCE_RECOMPUTE_TICK_BUDGET, QUARTER_HOUR_TICK_LIMIT, STAFF_RECONCILIATION_TICK, quarterHourClosedBooksBudget, quarterHourCompletenessBudget, quarterHourPriceRequestBudget, quarterHourPrintCloudBudget, quarterHourRecomputeBudget, quarterHourRequestModelBudget, quarterHourSearchBudget, quarterHourServicesBudget, sixHourRecomputeBudget } from './lib/quarterHourBudget';
 import { RECOMPUTE_START_STATEMENTS, continueNightlyRecompute, startNightlyRecompute } from './lib/financeRecompute';
 import { catchUpRequestModels } from './lib/requestModelBackfill';
 import { runServicesSweep } from './lib/tradeInSweep';
@@ -106,7 +106,7 @@ import { adminProcurementImportRoutes } from './routes/adminProcurementImport';
 import { adminPricingRoutes } from './routes/adminPricing';
 import { adminStockOperationsRoutes } from './routes/adminStockOperations';
 import { adminFinanceOperationsRoutes } from './routes/adminFinanceOperations';
-import { adminFinanceWorkspaceRoutes } from './routes/adminFinanceWorkspace';
+import { adminFinanceWorkspaceRoutes, closedMonthsStoreTick } from './routes/adminFinanceWorkspace';
 import { adminFinanceCorrectionsRoutes } from './routes/adminFinanceCorrections';
 import { adminServiceFundsRoutes } from './routes/adminServiceFunds';
 import { adminFinancePeopleRoutes } from './routes/adminFinancePeople';
@@ -1597,6 +1597,12 @@ export default {
         })
         .catch((error) => {
           console.error('scheduled nightly recompute rejected:', error instanceof Error ? error.name : 'unknown');
+        })
+        // LAST (money-fix F5, DECISIONS row 402): one closed month without stored figures, within its own 300 of what the
+        // recompute left (quarterHourClosedBooksBudget), only when its expected cost fits; one read when all are stored.
+        .then(() => closedMonthsStoreTick(tickEnv.DB, quarterHourClosedBooksBudget(used())))
+        .catch((error) => {
+          console.error('scheduled closed-months store rejected:', error instanceof Error ? error.name : 'unknown');
         })
     );
   },

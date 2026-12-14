@@ -30,8 +30,19 @@ export const FINANCE_ROUTE_BUDGETS: Record<string, { statements: number; waves: 
   'GET /api/admin/finance-workspace/orders/:id': { statements: 51, waves: 27 }, // answers 200
   'GET /api/admin/finance-workspace/promotions': { statements: 9, waves: 5 }, // answers 200
   'GET /api/admin/finance-workspace/expenses': { statements: 5, waves: 3 }, // answers 200
-  'GET /api/admin/finance-workspace/accounting-checks': { statements: 18, waves: 4 }, // answers 200
+  // Raised at money-f345 (F4 + F5, DECISIONS rows 401-402): F4's twelve new books checks ride in the same one batch (+12),
+  // plus the 2990 statement (+1) and the nightly recompute's summary (a batch of 4); the 2990 statement now reads beside
+  // the checks (no wait of its own), the recompute's batch after them (+1 wait: two batches are not interleaved).
+  'GET /api/admin/finance-workspace/accounting-checks': { statements: 35, waves: 5 }, // answers 200
   'GET /api/admin/finance-workspace/activity': { statements: 3, waves: 3 }, // answers 200
+  // New at money-f345 (F5, DECISIONS row 402): the owner's inbox (the desk's install check, then its two reads beside the
+  // delivery marks and the withdrawals), the corrections list, the stored months (switch, snapshots, closed months, the
+  // unstored ones and their failures, side by side) and the month bridge — per month one period read (~29 statements,
+  // ~7 waits) after one journal read; this world's range is two months, so 58 and 15 (12 months at most a request).
+  'GET /api/admin/finance-workspace/inbox': { statements: 8, waves: 4 }, // answers 200
+  'GET /api/admin/finance-workspace/corrections': { statements: 4, waves: 4 }, // answers 200
+  'GET /api/admin/finance-workspace/books': { statements: 9, waves: 4 }, // answers 200
+  'GET /api/admin/finance-workspace/books/bridge': { statements: 58, waves: 15 }, // answers 200
   'GET /api/admin/finance-workspace/delivery-marks': { statements: 4, waves: 4 }, // answers 200
   'GET /api/admin/finance-workspace/export.xlsx': { statements: 32, waves: 9 }, // answers 200
   'GET /api/admin/finance-workspace/statements': { statements: 4, waves: 3 }, // answers 200
@@ -61,6 +72,9 @@ export const FINANCE_ROUTE_BUDGETS: Record<string, { statements: number; waves: 
   'GET /api/admin/investment-finance/orders/:id': { statements: 31, waves: 19 }, // answers 200
   'GET /api/admin/investment-finance/lots': { statements: 3, waves: 3 }, // answers 200
   'GET /api/admin/investment-finance/lots/:id': { statements: 5, waves: 4 }, // answers 200
+  // New at money-f345 (F5): the financial admins' proposing door, metered like every finance prefix.
+  'GET /api/admin/finance-corrections/options': { statements: 2, waves: 2 }, // answers 200
+  'GET /api/admin/finance-corrections/mine': { statements: 3, waves: 3 }, // answers 200
   'GET /api/admin/finance/expense-categories': { statements: 3, waves: 3 }, // answers 200
   'GET /api/admin/finance/expenses': { statements: 4, waves: 4 }, // answers 200
   'GET /api/admin/finance/report/summary': { statements: 17, waves: 4 }, // answers 200
