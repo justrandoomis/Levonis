@@ -36,14 +36,14 @@ function walk(dir: string, out: string[] = []): string[] {
 // ------------------------------------------------------------ the headers
 
 test('every header globe opens the «المظهر واللغة والعملة» sheet; the dashboard keeps two rows', () => {
-  for (const f of ['src/components/Header.tsx', 'src/components/DashboardLayout.tsx']) {
+  for (const f of ['src/components/Header.tsx', 'src/components/adminShell/AdminShell.tsx']) {
     const src = read(f);
-    assert.match(src, /import LangThemeButton from '\.\/LangThemeSheet'/, `${f} does not use the sheet`);
+    assert.match(src, /import LangThemeButton from '(?:\.|\.\.)\/LangThemeSheet'/, `${f} does not use the sheet`);
     assert.match(src, /<LangThemeButton\b/, `${f} does not render the globe that opens the sheet`);
   }
   // Home: the 44px square, three rows. Dashboard: the quieter icon, two rows.
   assert.match(read('src/components/Header.tsx'), /<LangThemeButton\b(?![^>]*variant="dash")/);
-  assert.match(read('src/components/DashboardLayout.tsx'), /<LangThemeButton\b[^>]*variant="dash"/);
+  assert.match(read('src/components/adminShell/AdminShell.tsx'), /<LangThemeButton\b[^>]*variant="dash"/);
   const sheet = read('src/components/LangThemeSheet.tsx');
   assert.match(sheet, /const withCurrency = variant === 'home';/);
   assert.match(sheet, /withCurrency=\{withCurrency\}/);
@@ -58,7 +58,7 @@ test('every header globe opens the «المظهر واللغة والعملة» 
 test('the old language dropdown is gone', () => {
   const header = read('src/components/Header.tsx');
   assert.doesNotMatch(header, /header-language-menu|isLangOpen|langButtonRef|<Anchored/);
-  const dash = read('src/components/DashboardLayout.tsx');
+  const dash = read('src/components/adminShell/AdminShell.tsx');
   assert.doesNotMatch(dash, /showLangMenu|langRef|setLang\(/);
   // No other component draws a globe that switches the language on its own:
   // the globe is the sheet's, everywhere.

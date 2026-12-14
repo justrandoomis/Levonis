@@ -644,7 +644,7 @@ test('the entry points reflect the server, and none of them hard-codes the verdi
   for (const f of [
     'src/components/BottomNav.tsx',
     'src/components/home/ServicesGrid.tsx',
-    'src/components/DashboardLayout.tsx',
+    'src/components/adminShell/AdminShell.tsx',
     'src/pages/Storefront.tsx',
     'src/pages/Profile.tsx',
   ]) {

@@ -1,0 +1,3 @@
+/* Page styles for the admin «support» screen. Imported by ../admin.css, so they ship in the
+   admin-only lazy sheet (never the public one). Only `adm-` classes, scoped under a
+   page root class (e.g. `.adm-support`), and only what the kit cannot express. */

@@ -421,7 +421,7 @@ const MODAL_STRINGS = {
  * child was painted *inside* that context and therefore under the sidebar
  * (z-20) and the topbar (z-10). Bumping z-index in the dialog could never
  * fix that. The dialog is now rendered through a portal into `document.body`,
- * outside every clipping/transform/stacking ancestor, and DashboardLayout no
+ * outside every clipping/transform/stacking ancestor, and the admin shell no
  * longer opens a stacking context around page content.
  *
  * Also: focus is trapped and returned to the opener, Escape closes, the panel

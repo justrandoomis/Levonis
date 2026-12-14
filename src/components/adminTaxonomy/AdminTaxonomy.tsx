@@ -63,7 +63,7 @@ export default function AdminTaxonomy() {
   const notify = useCallback((tone: NoticeState['tone'], text: string) => setNotice({ tone, text }), []);
 
   // The admin shell keeps a slot in its topbar for the page's own strip
-  // (DashboardLayout `topbarSlot`); the breadcrumb goes there when it exists.
+  // (AdminShell `topbarSlot`); the breadcrumb goes there when it exists.
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   useEffect(() => {
     setSlot(document.getElementById('dash-topbar-slot'));

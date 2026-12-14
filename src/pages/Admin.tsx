@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useLanguage } from '../LanguageContext';
 
 import { Settings, Package, Boxes, Warehouse, LayoutList, Users, Wallet, Bell, LayoutDashboard, ClipboardList, Megaphone, Star, ShieldCheck, Crown, Ticket, Tag, Truck, Store, Factory, Dice5, Layers, Percent as PercentIcon, BadgePercent, MessageCircle, TrendingUp, LifeBuoy, Repeat, Gift, Calculator, ShieldAlert, Printer, Palette } from 'lucide-react';
-import DashboardLayout from '../components/DashboardLayout';
+import AdminShell from '../components/adminShell/AdminShell';
 import { supportTotal, useSupportCounts } from '../components/adminSupport/supportCounts';
 import { useServicesBadge } from '../components/adminTradeIn/servicesBadge';
 import { useAuth } from '../AuthContext';
@@ -244,6 +244,22 @@ export default function Admin() {
     url.searchParams.set('tab', activeTab);
     window.history.replaceState(window.history.state, '', url);
   }, [activeTab]);
+  // A sheet or a detail pushes one same-URL history entry while it is open
+  // (adminKit/useBackClose: the phone's back button closes it first). A tab
+  // chosen inside it is written to the entry it sits on; when that entry is
+  // popped, the one under it still names the old tab — so after any pop
+  // inside /admin the address names the tab on screen again.
+  useEffect(() => {
+    const resync = () => {
+      if (window.location.pathname !== '/admin') return;
+      const url = new URL(window.location.href);
+      if (url.searchParams.get('tab') === activeTab) return;
+      url.searchParams.set('tab', activeTab);
+      window.history.replaceState(window.history.state, '', url);
+    };
+    window.addEventListener('popstate', resync);
+    return () => window.removeEventListener('popstate', resync);
+  }, [activeTab]);
 
   /**
    * A COURTESY, NOT THE GATE. The finance, payroll, investor and profit
@@ -409,7 +425,7 @@ export default function Admin() {
   ];
 
   return (
-    <DashboardLayout
+    <AdminShell
       title="ADMIN"
       topbarSlot
       sidebarItems={sidebarItems}
@@ -417,11 +433,9 @@ export default function Admin() {
       onTabChange={(id) => setActiveTab(id as AdminTab)}
     >
       <Toaster />
-      {/* EVERY TAB SITS ON THE CANVAS (clay): its own cards are the raised
-          things. The surface-coloured panel that framed most tabs was the
-          same colour as the cards inside it, so each card in it read as a
-          card in a card. Every tab draws its own trays. */}
-      <div className="max-w-[1280px] mx-auto text-white">
+      {/* EVERY TAB SITS ON THE CANVAS: its own panels are the bordered
+          things. The shell centres the page at 1280 px (.adm-page). */}
+      <div className="text-white">
         <React.Suspense fallback={<PanelFallback dir={dir} />}>
 
         {activeTab === 'overview' && (
@@ -549,6 +563,6 @@ export default function Admin() {
         {activeTab === 'creative_studio' && canUseStudio && <StudioLauncher />}
         </React.Suspense>
       </div>
-    </DashboardLayout>
+    </AdminShell>
   );
 }

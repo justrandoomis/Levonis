@@ -1,6 +1,6 @@
 /**
  * The admin sidebar’s «الاستوديو الإبداعي» tab. The sidebar’s entries are
- * TABS (DashboardLayout switches them through the unsaved-work guard and
+ * TABS (AdminShell switches them through the unsaved-work guard and
  * keeps `?tab=` in the URL), so the entry opens this small panel rather than
  * navigating on select — the least surprising fit for how the sidebar works.
  * The studio itself is a full-screen route (/admin/creative-studio) because

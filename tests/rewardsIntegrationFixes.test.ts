@@ -463,8 +463,11 @@ test('small controls keep their drawing and take a 44 px tap', () => {
     ['src/components/adminRewards/RewardsPrinters.tsx', /className="relative lv-hit font-mono/],
     ['src/components/adminGifts/LevelsPanel.tsx', /\$\{T\.btnIcon\} relative lv-hit/],
     ['src/components/adminGifts/LevelsPanel.tsx', /\$\{T\.btnIconDanger\} relative lv-hit/],
-    ['src/components/DashboardLayout.tsx', /className="relative lv-hit hover:text-text-primary transition-colors min-h-11/],
-    ['src/components/DashboardLayout.tsx', /className="relative lv-hit w-9 h-9 rounded-full/],
+    // The admin shell's top-bar controls (account, search) are 44 px buttons
+    // drawn 36 px under a precise pointer with a 4 px slop (adminKit/admin.css).
+    ['src/components/adminShell/AdminShell.tsx', /className="adm-icon-btn adm-avatar-btn"/],
+    ['src/components/adminKit/admin.css', /\.adm-icon-btn \{[^}]*inline-size: 44px; block-size: 44px;/],
+    ['src/components/adminKit/admin.css', /\.adm-top \.adm-icon-btn::after \{ content: ''; position: absolute; inset: -4px; \}/],
   ];
   for (const [file, pin] of pins) assert.match(src(file), pin, file);
   assert.match(src('src/index.css'), /\.lv-hit::after \{/, 'the helper they lean on');

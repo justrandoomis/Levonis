@@ -177,9 +177,10 @@ test('SIDEBAR — «الدعم» carries a badge with the number of people waiti
   const admin = code('src/pages/Admin.tsx');
   assert.match(admin, /const supportWaiting = supportTotal\(useSupportCounts\(\)\);/);
   assert.match(admin, /id: 'support'[^\n]*badge: supportWaiting/);
-  const layout = code('src/components/DashboardLayout.tsx');
-  assert.match(layout, /badge\?: number;/);
-  assert.ok((layout.match(/item\.badge/g) ?? []).length >= 3, 'desktop, collapsed and drawer all show it');
+  assert.match(code('src/components/adminShell/nav.ts'), /badge\?: number;/);
+  const layout = code('src/components/adminShell/AdminShell.tsx');
+  assert.ok((layout.match(/item\.badge/g) ?? []).length >= 4, 'the sidebar, the rail and the phone bar all show it');
+  assert.ok((code('src/components/adminShell/MoreSheet.tsx').match(/item\.badge/g) ?? []).length >= 1, 'and «More»');
   const counts = code('src/components/adminSupport/supportCounts.ts');
   assert.match(counts, /api\s*\.get<SupportCounts>\('\/api\/admin\/chats\/summary', \{ mascot: 'silent' \}\)/);
 });
