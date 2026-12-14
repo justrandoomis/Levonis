@@ -74,7 +74,7 @@ import { productDocumentPublic } from './products';
 import { parseProductRow } from '../lib/productModel';
 import { applyRelations, loadRelationsViews, type ProductRelationsView } from '../lib/productOverlay';
 import { langOf, mysteryViewFor, orderPublic, shippingConfigFrom, ORDER_ITEMS_SELECT } from './orders';
-import { addDays, baghdadDay, isDay } from '../lib/baghdadTime';
+import { addDays, baghdadDay, BAGHDAD_OFFSET_MS, isDay } from '../lib/baghdadTime';
 import { dayLabel } from '../lib/deliveryDay';
 import { boardDayOf, boardDaySql, isBooked, lateReasonOf, leadBounds, leadDaysFor, leadDaysSql } from '../lib/deliveryLead';
 import { ARCHIVE_SORTS, DEFAULT_ARCHIVE_SORT, archiveOrderSql, doneLabelOf, isArchiveScope } from '../lib/orderArchive';
@@ -627,29 +627,216 @@ function maskEmailForAudit(address: string): string {
 
 // ---------------------------------------------------------------- users
 
+/**
+ * THE MEMBERS LIST (rebuilt with the users screen, 2026-12-14).
+ *
+ * Backward compatible: `search`, `limit`, `offset` and every row field the old
+ * table read are unchanged. New, all optional:
+ *
+ *   search       also an exact account id, and a phone number by its digits
+ *                (4+ digits; a leading 0 and Arabic digits are accepted)
+ *   role         customer | merchant | admin | assistant | full
+ *   tier         free | plus | pro | prime — the LIVE membership, not the
+ *                `users.membership_tier` cache (audit R2)
+ *   membership   active | expired | pending_launch | expiring (with expiry_days)
+ *   verified     yes | no (email)
+ *   restricted   yes | no (an active restriction case)
+ *   investor     yes | no
+ *   has_balance  yes — money scope only (a filter by balance tells who holds
+ *                money, so an assistant is refused rather than answered)
+ *   joined_from / joined_to   Baghdad days (YYYY-MM-DD), inclusive
+ *   sort         new (default) | old | name
+ *
+ * `total` now counts what MATCHES (the old chip said «1,234 members» while 3
+ * matched); `total_all` is every account. The page's rows carry the live
+ * membership, the phone, whether the email is verified, the active
+ * restriction count and the newest stored sign-in — read for the page's ids
+ * only, never for the whole table. No money is read or returned here.
+ */
+const USER_ROLE_FILTERS = ['customer', 'merchant', 'admin', 'assistant', 'full'] as const;
+const USER_TIER_FILTERS = ['free', 'plus', 'pro', 'prime'] as const;
+const USER_MEMBERSHIP_FILTERS = ['active', 'expired', 'pending_launch', 'expiring'] as const;
+const USER_SORTS = ['new', 'old', 'name'] as const;
+const YES_NO = ['yes', 'no'] as const;
+/** D1 refuses more than 100 bound parameters in one statement. */
+const USERS_IN_CHUNK = 90;
+
+/** A Baghdad day's first instant, as the ISO text `users.created_at` is stored in. */
+function baghdadDayStartIso(day: string): string {
+  return new Date(Date.parse(`${day}T00:00:00.000Z`) - BAGHDAD_OFFSET_MS).toISOString();
+}
+
 adminRoutes.get('/users', async (c) => {
   const q = c.req.query();
   const search = str(q.search, 'search', { max: 100, required: false });
   const limit = int(q.limit, 'limit', { min: 1, max: 100, def: 50 });
   const offset = int(q.offset, 'offset', { min: 0, max: 100_000, def: 0 });
-  let sql = `SELECT id, email, username, name, role, is_investor, membership_tier,
-                    admin_scope, subscription_plan, subscription_expiry, created_at
-               FROM users`;
+  const role = q.role ? oneOf(q.role, 'role', USER_ROLE_FILTERS) : null;
+  const tier = q.tier ? oneOf(q.tier, 'tier', USER_TIER_FILTERS) : null;
+  const membership = q.membership ? oneOf(q.membership, 'membership', USER_MEMBERSHIP_FILTERS) : null;
+  const expiryDays = int(q.expiry_days, 'expiry_days', { min: 1, max: 365, def: 30 });
+  const verified = q.verified ? oneOf(q.verified, 'verified', YES_NO) : null;
+  const restricted = q.restricted ? oneOf(q.restricted, 'restricted', YES_NO) : null;
+  const investor = q.investor ? oneOf(q.investor, 'investor', YES_NO) : null;
+  const hasBalance = q.has_balance ? oneOf(q.has_balance, 'has_balance', ['yes'] as const) : null;
+  const joinedFrom = q.joined_from ? q.joined_from : null;
+  const joinedTo = q.joined_to ? q.joined_to : null;
+  if (joinedFrom && !isDay(joinedFrom)) throw badRequest('joined_from must be a day (YYYY-MM-DD)');
+  if (joinedTo && !isDay(joinedTo)) throw badRequest('joined_to must be a day (YYYY-MM-DD)');
+  const sort = q.sort ? oneOf(q.sort, 'sort', USER_SORTS) : 'new';
+  // Who holds money is money: refused, not silently ignored (an unfiltered
+  // answer would read as «nobody has a balance»).
+  if (hasBalance) assertFinancialScope(c);
+
+  const nowIso = new Date().toISOString();
+  const conds: string[] = [];
   const params: unknown[] = [];
   if (search) {
-    sql += ` WHERE ${sqlLikeClause(['email', 'username', 'name'])}`;
     const like = likePattern(search);
-    params.push(like, like, like);
+    const parts = [sqlLikeClause(['email', 'username', 'name']), 'id = ?'];
+    params.push(like, like, like, search);
+    const digits = search
+      .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+      .replace(/\D/g, '')
+      .replace(/^0+/, '');
+    if (digits.length >= 4 && /^[+\d\s()\-٠-٩]+$/.test(search)) {
+      parts.push("phone_e164 LIKE ? ESCAPE '\\'");
+      params.push(likePattern(digits));
+    }
+    conds.push(`(${parts.join(' OR ')})`);
   }
-  sql += ' ORDER BY created_at DESC LIMIT ? OFFSET ?';
-  params.push(limit, offset);
-  const { results } = await c.env.DB.prepare(sql).bind(...params).all<{ role: string; email: string }>();
-  const total = await c.env.DB.prepare('SELECT COUNT(*) AS n FROM users').first<{ n: number }>();
+  if (role === 'customer' || role === 'merchant' || role === 'admin') {
+    conds.push('role = ?');
+    params.push(role);
+  } else if (role === 'assistant') {
+    conds.push("role = 'admin' AND admin_scope IS NOT NULL AND admin_scope <> 'full'");
+  } else if (role === 'full') {
+    conds.push("role = 'admin' AND (admin_scope IS NULL OR admin_scope = 'full')");
+  }
+  // A LIVE membership: active and not past its end, or bought before launch.
+  const live = "((m.state = 'active' AND (m.expires_at IS NULL OR m.expires_at >= ?)) OR m.state = 'prepaid_pending_launch')";
+  if (tier === 'free') {
+    conds.push(`NOT EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = users.id AND ${live})`);
+    params.push(nowIso);
+  } else if (tier) {
+    conds.push(`EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = users.id AND m.tier = ? AND ${live})`);
+    params.push(tier, nowIso);
+  }
+  if (membership === 'active') {
+    conds.push("EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = users.id AND m.state = 'active' AND (m.expires_at IS NULL OR m.expires_at >= ?))");
+    params.push(nowIso);
+  } else if (membership === 'pending_launch') {
+    conds.push("EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = users.id AND m.state = 'prepaid_pending_launch')");
+  } else if (membership === 'expired') {
+    conds.push(
+      `NOT EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = users.id AND ${live})
+       AND EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = users.id AND (m.state = 'expired' OR (m.state = 'active' AND m.expires_at < ?)))`
+    );
+    params.push(nowIso, nowIso);
+  } else if (membership === 'expiring') {
+    conds.push("EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = users.id AND m.state = 'active' AND m.expires_at >= ? AND m.expires_at <= ?)");
+    params.push(nowIso, new Date(Date.now() + expiryDays * 86_400_000).toISOString());
+  }
+  if (verified) conds.push(verified === 'yes' ? 'email_verified_at IS NOT NULL' : 'email_verified_at IS NULL');
+  if (restricted) {
+    conds.push(`${restricted === 'yes' ? '' : 'NOT '}EXISTS (SELECT 1 FROM restriction_cases r WHERE r.user_id = users.id AND r.state = 'active')`);
+  }
+  if (investor) conds.push(investor === 'yes' ? 'is_investor = 1' : 'COALESCE(is_investor, 0) = 0');
+  if (hasBalance) {
+    const sum = (currency: string) =>
+      `(SELECT COALESCE(SUM(CASE WHEN w.type = 'deposit' THEN w.amount ELSE -w.amount END), 0)
+          FROM wallet_transactions w WHERE w.user_id = users.id AND w.status = 'approved' AND w.currency = '${currency}') > 0`;
+    conds.push(`(${sum('USD')} OR ${sum('POINT')})`);
+  }
+  if (joinedFrom) {
+    conds.push('created_at >= ?');
+    params.push(baghdadDayStartIso(joinedFrom));
+  }
+  if (joinedTo) {
+    conds.push('created_at < ?');
+    params.push(baghdadDayStartIso(addDays(joinedTo, 1)));
+  }
+  const where = conds.length ? ` WHERE ${conds.join(' AND ')}` : '';
+  const order =
+    sort === 'old' ? 'created_at ASC, id ASC' : sort === 'name' ? 'name COLLATE NOCASE ASC, created_at DESC' : 'created_at DESC, id DESC';
+
+  const [{ results }, total, totalAll] = await Promise.all([
+    c.env.DB
+      .prepare(
+        `SELECT id, email, username, name, role, is_investor, membership_tier,
+                admin_scope, subscription_plan, subscription_expiry, created_at,
+                phone_e164, email_verified_at
+           FROM users${where} ORDER BY ${order} LIMIT ? OFFSET ?`
+      )
+      .bind(...params, limit, offset)
+      .all<{ id: string; role: string; email: string; email_verified_at: string | null }>(),
+    c.env.DB.prepare(`SELECT COUNT(*) AS n FROM users${where}`).bind(...params).first<{ n: number }>(),
+    conds.length ? c.env.DB.prepare('SELECT COUNT(*) AS n FROM users').first<{ n: number }>() : Promise.resolve(null),
+  ]);
+  const rows = results ?? [];
+
+  // The page's own facts, for its ids only (≤ 100, in chunks under D1's bind ceiling).
+  const ids = rows.map((r) => r.id);
+  const memberships = new Map<string, { tier: string; state: string; expires_at: string | null }>();
+  const restrictions = new Map<string, number>();
+  const lastSeen = new Map<string, string>();
+  for (let i = 0; i < ids.length; i += USERS_IN_CHUNK) {
+    const part = ids.slice(i, i + USERS_IN_CHUNK);
+    const marks = part.map(() => '?').join(',');
+    const [m, r, s] = await Promise.all([
+      c.env.DB
+        .prepare(
+          `SELECT u.id AS user_id, m.tier, m.state, m.expires_at
+             FROM users u
+             JOIN memberships m ON m.id = (
+               SELECT mm.id FROM memberships mm WHERE mm.user_id = u.id
+                ORDER BY CASE mm.state WHEN 'active' THEN 0 WHEN 'prepaid_pending_launch' THEN 1 ELSE 2 END,
+                         CASE mm.tier WHEN 'pro' THEN 0 ELSE 1 END,
+                         mm.created_at DESC
+                LIMIT 1)
+            WHERE u.id IN (${marks})`
+        )
+        .bind(...part)
+        .all<{ user_id: string; tier: string; state: string; expires_at: string | null }>(),
+      c.env.DB
+        .prepare(`SELECT user_id, COUNT(*) AS n FROM restriction_cases WHERE state = 'active' AND user_id IN (${marks}) GROUP BY user_id`)
+        .bind(...part)
+        .all<{ user_id: string; n: number }>(),
+      c.env.DB
+        .prepare(`SELECT user_id, MAX(created_at) AS at FROM sessions WHERE user_id IN (${marks}) GROUP BY user_id`)
+        .bind(...part)
+        .all<{ user_id: string; at: string | null }>(),
+    ]);
+    for (const x of m.results ?? []) memberships.set(x.user_id, { tier: x.tier, state: x.state, expires_at: x.expires_at ?? null });
+    for (const x of r.results ?? []) restrictions.set(x.user_id, Number(x.n) || 0);
+    for (const x of s.results ?? []) if (x.at) lastSeen.set(x.user_id, x.at);
+  }
+
   // `is_owner` beside each row (the lookup and the detail already say it), so
   // the table can tell the main admin from a «كامل (بلا تكاليف)» admin: the
   // owner sees cost, a full admin never does (owner decision 2).
-  const users = (results ?? []).map((u) => ({ ...u, is_owner: u.role === 'admin' && isOwner(c.env, u) }));
-  return c.json({ success: true, users, total: total?.n ?? 0 });
+  const users = rows.map((u) => {
+    const m = memberships.get(u.id);
+    return {
+      ...u,
+      is_owner: u.role === 'admin' && isOwner(c.env, u),
+      email_verified: !!u.email_verified_at,
+      membership: m
+        ? { tier: m.tier, state: m.state === 'active' && m.expires_at && m.expires_at < nowIso ? 'expired' : m.state, expires_at: m.expires_at }
+        : null,
+      active_restrictions: restrictions.get(u.id) ?? 0,
+      last_seen_at: lastSeen.get(u.id) ?? null,
+    };
+  });
+  const matched = total?.n ?? 0;
+  return c.json({
+    success: true,
+    users,
+    total: matched,
+    total_all: totalAll ? totalAll.n : matched,
+    has_more: offset + users.length < matched,
+    can_filter_balance: canMoveMoney(c.env, c.get('user')),
+  });
 });
 
 /**
@@ -1026,6 +1213,10 @@ adminRoutes.patch('/users/:id', limitRoute('admin-user-patch', 60), async (c) =>
   // actually asked for, not what the parser made of it.
   const role = body.role === undefined ? undefined : oneOf(body.role, 'role', ['customer', 'merchant', 'admin'] as const);
   const isInvestor = body.is_investor === undefined ? undefined : Boolean(body.is_investor);
+  // Why the change was made (the users screen asks for it before every role or
+  // investor change, 2026-12-14). Optional on the wire so an older caller still
+  // works; when sent it is kept in the audit row.
+  const reason = str(body.reason, 'reason', { max: 300, required: false });
   const scope = body.admin_scope === undefined ? undefined : normalizeAdminScope(body.admin_scope);
 
   // Who may change whom — worker/lib/adminScope.ts (owner decision 2): every
@@ -1126,8 +1317,113 @@ adminRoutes.patch('/users/:id', limitRoute('admin-user-patch', 60), async (c) =>
     // a scope nobody touched is left out.
     admin_scope: scope === undefined && !promotion ? undefined : stored?.admin_scope ?? null,
     is_investor: isInvestor ?? undefined,
+    reason: reason || undefined,
   });
   return c.json({ success: true, admin_scope: storedScope });
+});
+
+/**
+ * «مَن غيّر ماذا ومتى» FOR ONE MEMBER — the audit trail, read back.
+ *
+ * Every change to an account was already audited (`admin.user_update`,
+ * `wallet.manual_adjust`, a membership grant, a restriction) and nothing ever
+ * read it, so the users screen could not answer "who made this person an
+ * admin, and why". This reads the rows whose TARGET is the member, their
+ * memberships or their restriction cases — every one an indexed equality on
+ * `audit_log.target`, never a scan of the JSON.
+ *
+ * STAFF-SAFE BY CONSTRUCTION: each action has an allow-list of detail keys and
+ * nothing else leaves the server — no email, no idempotency key, no ledger id,
+ * never a cost. Money rows (wallet, BNPL repayments, investments) are not even
+ * selected for an admin without money scope, and an amount inside an allowed
+ * row is added only for one with it. The actor is a NAME, never an address.
+ */
+const ACTIVITY_DETAIL_KEYS: Record<string, readonly string[]> = {
+  'admin.user_update': ['fields', 'role', 'admin_scope', 'is_investor', 'reason'],
+  'admin.membership_granted': ['tier', 'reason'],
+  'membership.cancel': ['prev_state', 'refund_requested'],
+  'restriction.open': ['case_type', 'decision', 'flags', 'reason'],
+  'restriction.update': ['decision', 'reason'],
+  'restriction.resume': ['reason'],
+  'bnpl.account_update': ['state'],
+  'wallet.manual_adjust': ['kind', 'direction', 'reason'],
+};
+/** Added to the allow-list above for an admin with money scope only. */
+const ACTIVITY_MONEY_KEYS: Record<string, readonly string[]> = {
+  'wallet.manual_adjust': ['amount_iqd', 'points', 'before', 'after'],
+  'bnpl.account_update': ['credit_limit_iqd'],
+};
+/** Never selected for an admin without money scope. */
+const ACTIVITY_MONEY_ACTIONS = ["wallet.%", "invest.%", "bnpl.repayment", "finance.%", "payout.%", "refund.%"];
+
+adminRoutes.get('/users/:id/activity', async (c) => {
+  const admin = c.get('user')!;
+  const id = str(c.req.param('id'), 'id', { min: 1, max: 60 });
+  const limit = int(c.req.query('limit'), 'limit', { min: 1, max: 100, def: 40 });
+  const before = int(c.req.query('before'), 'before', { min: 0, max: Number.MAX_SAFE_INTEGER, def: 0 });
+  const money = canMoveMoney(c.env, admin);
+  const member = await c.env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(id).first<{ id: string }>();
+  if (!member) throw notFound('User not found');
+
+  const [mems, cases] = await Promise.all([
+    degradeIfSchemaMissing(
+      'memberships',
+      async () =>
+        (await c.env.DB.prepare('SELECT id FROM memberships WHERE user_id = ? ORDER BY created_at DESC LIMIT 40').bind(id).all<{ id: string }>()).results ?? [],
+      [] as Array<{ id: string }>
+    ),
+    degradeIfSchemaMissing(
+      'restriction cases',
+      async () =>
+        (await c.env.DB.prepare('SELECT id FROM restriction_cases WHERE user_id = ? ORDER BY opened_at DESC LIMIT 40').bind(id).all<{ id: string }>()).results ?? [],
+      [] as Array<{ id: string }>
+    ),
+  ]);
+  const targets = [id, ...mems.map((m) => m.id), ...cases.map((r) => r.id)].slice(0, 85);
+  const conds = [`a.target IN (${targets.map(() => '?').join(',')})`];
+  const params: unknown[] = [...targets];
+  if (!money) {
+    for (const pattern of ACTIVITY_MONEY_ACTIONS) {
+      conds.push('a.action NOT LIKE ?');
+      params.push(pattern);
+    }
+  }
+  if (before > 0) {
+    conds.push('a.id < ?');
+    params.push(before);
+  }
+  const { results } = await c.env.DB
+    .prepare(
+      `SELECT a.id, a.actor_id, a.action, a.detail, a.created_at, u.name AS actor_name, u.username AS actor_username
+         FROM audit_log a LEFT JOIN users u ON u.id = a.actor_id
+        WHERE ${conds.join(' AND ')}
+        ORDER BY a.id DESC LIMIT ?`
+    )
+    .bind(...params, limit + 1)
+    .all<{ id: number; actor_id: string | null; action: string; detail: string; created_at: string; actor_name: string | null; actor_username: string | null }>();
+  const rows = results ?? [];
+  const page = rows.slice(0, limit);
+  const events = page.map((r) => {
+    const raw = safeParse<Record<string, unknown>>(r.detail, {});
+    const keys = [...(ACTIVITY_DETAIL_KEYS[r.action] ?? []), ...(money ? ACTIVITY_MONEY_KEYS[r.action] ?? [] : [])];
+    const detail: Record<string, unknown> = {};
+    for (const k of keys) {
+      const v = raw && typeof raw === 'object' ? raw[k] : undefined;
+      if (v === undefined) continue;
+      // Words, flags and short lists only — never a nested object.
+      if (typeof v === 'string') detail[k] = v.slice(0, 300);
+      else if (typeof v === 'number' || typeof v === 'boolean' || v === null) detail[k] = v;
+      else if (Array.isArray(v)) detail[k] = v.filter((x) => typeof x === 'string').slice(0, 12);
+    }
+    return {
+      id: r.id,
+      action: r.action,
+      at: r.created_at,
+      actor: r.actor_id ? { name: r.actor_name || r.actor_username || '', is_member: r.actor_id === id } : null,
+      detail,
+    };
+  });
+  return c.json({ success: true, events, next_before: rows.length > limit ? page[page.length - 1]!.id : null });
 });
 
 // ---------------------------------------------------------------- products

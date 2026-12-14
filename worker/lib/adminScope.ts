@@ -891,7 +891,8 @@ export interface UserPatchRefusal {
     | 'ROLE_CHANGE_DENIED'
     | 'PROMOTION_STARTS_ASSISTANT'
     | 'SCOPE_ELEVATION_OWNER_ONLY'
-    | 'INVESTOR_FLAG_OWNER_ONLY';
+    | 'INVESTOR_FLAG_OWNER_ONLY'
+    | 'MERCHANT_ROLE_DENIED';
   message: string;
 }
 
@@ -938,6 +939,9 @@ export function userPatchElevates(target: UserPatchTarget, changes: UserPatchCha
  *     (SCOPE_ELEVATION_OWNER_ONLY). Restricting to 'assistant' needs money
  *     scope. Neither scope grants a single cost: cost is the owner's.
  *   - Investor status is changed by the owner only (INVESTOR_FLAG_OWNER_ONLY).
+ *   - Customer ↔ merchant needs money scope too (MERCHANT_ROLE_DENIED, owner
+ *     decision 2026-12-14): an assistant sends merchants through the
+ *     merchant-applications desk.
  *
  * ONLY A CHANGE IS AN ATTEMPT. The admin panel echoes the whole row on every
  * save, so an assistant editing a membership tier sends role: 'admin' for an
@@ -959,6 +963,10 @@ export function userPatchRefusal(
     if (target.id === actor.id && changes.role !== 'admin') return patchRefusal('SELF_DEMOTE');
     if (isOwner(env, target) && changes.role !== 'admin') return patchRefusal('OWNER_LOCKED');
     if ((changes.role === 'admin' || target.role === 'admin') && !money) return patchRefusal('ROLE_CHANGE_DENIED');
+    // Owner decision 2026-12-14: making someone a merchant (or taking it away)
+    // from the users screen is the owner's or a full admin's act, never an
+    // assistant's — the normal road is the merchant-applications desk.
+    if ((changes.role === 'merchant' || target.role === 'merchant') && !money) return patchRefusal('MERCHANT_ROLE_DENIED');
   }
   const promotion = target.role !== 'admin' && changes.role === 'admin';
   if (promotion && changes.admin_scope !== undefined && changes.admin_scope !== 'assistant' && !owner) {
