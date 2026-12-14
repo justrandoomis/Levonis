@@ -33,6 +33,8 @@ export default {
         'GET /users': 'op',
         'GET /users/lookup': 'op',
         'GET /users/:id/detail': 'op',
+        // The member's audit trail (2026-12-14, row 403): no cost; money rows only for money scope.
+        'GET /users/:id/activity': 'op',
         // Who may change whom: owner-only widening, investor status and promotion
         // rules (tests/userPatchPolicy.test.ts, tests/adminPromotionDefault.test.ts).
         'PATCH /users/:id': { cls: 'op', path: '/api/admin/users/u1', body: { membership_tier: 'plus' } },
