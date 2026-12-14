@@ -33,6 +33,34 @@ const systemWrittenSql = (e: string) => `(EXISTS (SELECT 1 FROM finance_monthly_
   OR EXISTS (SELECT 1 FROM service_claim_costs s WHERE s.expense_id = ${e}.id))`;
 const systemCategoriesSql = SYSTEM_EXPENSE_CATEGORIES.map((id) => `'${id}'`).join(',');
 
+/**
+ * HOW LONG MONEY MAY WAIT UNRECORDED (money-fix stage F4, finding G47; the owner accepted the recommended days on the
+ * money page, 2026-12-13, DECISIONS row 401). A delivered order's cash at the door, or Gini's bank transfer, that no
+ * collection has recorded this many days after delivery is listed for a look. The courier's own parcels keep their
+ * 14 days (COURIER_OVERDUE_DAYS, DECISIONS row 332).
+ */
+export const PICKUP_CASH_DAYS = 3;
+export const PERSONAL_CASH_DAYS = 7;
+export const VIP_CASH_DAYS = 7;
+export const GINI_BANK_DAYS = 14;
+
+/** A journal entry with the source it stands for: a reversal stands for the entry it reverses. */
+const entrySourcesSql = `SELECT e.id AS entry_id,COALESCE(o.source_type,e.source_type) AS st,COALESCE(o.source_id,e.source_id) AS sid,
+    COALESCE(o.event_key,e.event_key) AS ek FROM accounting_entries e LEFT JOIN accounting_entries o ON o.id=e.reversal_of WHERE e.state='posted'`;
+/** An order's door cash not yet recorded by a collection, for one delivery method, older than `days`. */
+const doorCashSql = (method: string, days: number) => `SELECT o.id AS id, ${courierDueSql('o')} AS amount FROM orders o
+      WHERE o.seller_type='levonis' AND o.status='delivered' AND o.delivery_method_id='${method}' AND ${courierDueSql('o')} > 0
+        AND julianday('{now}') - julianday(o.delivered_at) > ${days}`;
+/** The reason class of a 2990 posting, by the field of the order correction it carries (DECISIONS row 401). */
+export const SETTLEMENT_2990_CLASSES = {
+  net_goods_iqd: 'price', cogs_iqd: 'goods_cost', shipping_iqd: 'delivery_income', cod_tax_iqd: 'delivery_income',
+  courier_fee_iqd: 'fees', payment_fee_iqd: 'fees', manual_direct_iqd: 'direct_cost',
+} as const;
+export type Settlement2990Class = (typeof SETTLEMENT_2990_CLASSES)[keyof typeof SETTLEMENT_2990_CLASSES] | 'unexplained';
+const settlementClassSql = (field: string) => `CASE ${field} ${Object.entries(SETTLEMENT_2990_CLASSES).map(([f, c]) => `WHEN '${f}' THEN '${c}'`).join(' ')} END`;
+/** A wage row's effective amount (the recorded amount and every adjustment; a cost still waiting counts 0). */
+const effectiveCostSql = (c: string) => `COALESCE(${c}.amount_iqd+COALESCE((SELECT SUM(ca.delta_iqd) FROM finance_cost_adjustments ca WHERE ca.cost_id=${c}.id),0),0)`;
+
 export type FinanceCheckKey =
   | 'journal_unbalanced'
   | 'posting_errors'
@@ -48,7 +76,18 @@ export type FinanceCheckKey =
   | 'courier_money_overdue'
   | 'courier_transfers_unchecked'
   | 'promotion_linked_to_order'
-  | 'manual_system_category_expenses';
+  | 'manual_system_category_expenses'
+  | 'staff_ledger_vs_journal'
+  | 'investor_profit_vs_journal'
+  | 'investor_capital_vs_journal'
+  | 'withdrawal_payments_mismatch'
+  | 'pickup_cash_unrecorded'
+  | 'personal_cash_unrecorded'
+  | 'vip_cash_unrecorded'
+  | 'gini_bank_unrecorded'
+  | 'settlement_2990_unexplained'
+  | 'costs_on_ended_orders'
+  | 'nightly_recompute_mismatch';
 
 export type FinanceCheckSeverity = 'error' | 'warning';
 
@@ -202,6 +241,159 @@ export const FINANCE_CHECKS: readonly FinanceCheckSpec[] = [
     sql: `SELECT e.id AS id, e.amount_iqd AS amount FROM operating_expenses e
       WHERE e.voided_at IS NULL AND e.category_id IN (${systemCategoriesSql}) AND NOT ${systemWrittenSql('e')}`,
   },
+  {
+    // INV-6 (money-fix F4, findings G58 and G99): per staff record, the journal's 2100 (owed to staff) less its 1400 (staff
+    // advances) against the people ledger — effective wages less what was paid against them less the open advance. Each
+    // 2100/1400 line is put on its person by the writer that made it (an order cost, a wage adjustment, a payment or
+    // advance, an advance set against wages, a wage settlement, a withdrawal payout through its wd: staff payments); a
+    // line no writer explains (a hand journal entry, G99) is the 'unattributed' row.
+    key: 'staff_ledger_vs_journal',
+    severity: 'error',
+    money: true,
+    needs: 'finance_staff_settlements',
+    sql: `WITH src AS (${entrySourcesSql}),
+      jl AS (SELECT s.entry_id,s.st,s.sid,s.ek,
+          SUM(CASE WHEN l.account_code='2100' THEN l.credit_iqd-l.debit_iqd ELSE 0 END)-SUM(CASE WHEN l.account_code='1400' THEN l.debit_iqd-l.credit_iqd ELSE 0 END) AS net
+        FROM src s JOIN accounting_lines l ON l.entry_id=s.entry_id WHERE l.account_code IN ('2100','1400') GROUP BY s.entry_id),
+      att AS (
+        SELECT c.staff_id,j.net FROM jl j JOIN finance_order_costs c ON c.id=j.sid WHERE j.st IN ('order_cost','cost_reversal') AND c.staff_id IS NOT NULL
+        UNION ALL SELECT c.staff_id,j.net FROM jl j JOIN finance_cost_adjustments a ON a.id=j.sid JOIN finance_order_costs c ON c.id=a.cost_id
+          WHERE j.st='finance_cost_adjustment' AND c.staff_id IS NOT NULL
+        UNION ALL SELECT p.staff_id,j.net FROM jl j JOIN finance_staff_payments p ON p.id=j.sid WHERE j.st='staff_payment'
+        UNION ALL SELECT a.staff_id,j.net FROM jl j JOIN finance_advance_settlements a ON a.id=j.sid WHERE j.st='advance_settlement'
+        UNION ALL SELECT t.staff_id,j.net FROM jl j JOIN finance_staff_settlements t ON t.id=j.sid WHERE j.st='finance_staff_settlement'
+        UNION ALL SELECT p.staff_id,CASE WHEN j.net<0 THEN -p.amount_iqd ELSE p.amount_iqd END FROM jl j JOIN finance_staff_payments p
+          ON p.id='wd:'||substr(j.ek,21)||':'||p.staff_id WHERE j.st='finance_withdrawal' AND j.ek LIKE 'earnings-withdrawal:%'),
+      per AS (SELECT staff_id,SUM(net) AS j FROM att GROUP BY staff_id),
+      led AS (SELECT s.id AS staff_id,
+          COALESCE((SELECT SUM(${effectiveCostSql('c')}) FROM finance_order_costs c WHERE c.staff_id=s.id AND c.state<>'reversed'),0)
+          -COALESCE((SELECT SUM(pa.amount_iqd) FROM finance_payment_allocations pa JOIN finance_order_costs c ON c.id=pa.cost_id WHERE c.staff_id=s.id AND c.state<>'reversed'),0)
+          -COALESCE((SELECT SUM(p.amount_iqd-COALESCE((SELECT SUM(a.amount_iqd) FROM finance_payment_allocations a WHERE a.payment_id=p.id),0)) FROM finance_staff_payments p WHERE p.staff_id=s.id AND p.kind='advance'),0) AS net
+        FROM finance_staff s)
+      SELECT l.staff_id AS id,ABS(COALESCE(p.j,0)-l.net) AS amount FROM led l LEFT JOIN per p ON p.staff_id=l.staff_id WHERE COALESCE(p.j,0)<>l.net
+      UNION ALL SELECT 'unattributed' AS id,ABS(t.n-t.a) AS amount FROM (SELECT COALESCE((SELECT SUM(net) FROM jl),0) AS n,COALESCE((SELECT SUM(net) FROM att),0) AS a) t WHERE t.n<>t.a`,
+  },
+  {
+    // INV-6: per investment agreement, the journal's 2450 (investor profit owed) — its profit postings less the payouts of
+    // its profit — against the people ledger's profit accrued less paid. A 2450 line no writer explains is 'unattributed'.
+    key: 'investor_profit_vs_journal',
+    severity: 'error',
+    money: true,
+    needs: 'finance_withdrawal_payment_lines',
+    sql: `WITH src AS (${entrySourcesSql}),
+      jl AS (SELECT s.entry_id,s.st,s.sid,s.ek,SUM(l.credit_iqd-l.debit_iqd) AS net FROM src s JOIN accounting_lines l ON l.entry_id=s.entry_id
+        WHERE l.account_code='2450' GROUP BY s.entry_id),
+      att AS (SELECT j.sid AS contract_id,j.net FROM jl j WHERE j.st='investor' AND j.ek LIKE 'investor-profit:%'
+        UNION ALL SELECT substr(pl.source_id,11) AS contract_id,CASE WHEN j.net<0 THEN -pl.amount_iqd ELSE pl.amount_iqd END FROM jl j
+          JOIN finance_withdrawal_payment_lines pl ON pl.payment_id=substr(j.ek,21) AND pl.source_kind='investor_profit'
+          WHERE j.st='finance_withdrawal' AND j.ek LIKE 'earnings-withdrawal:%'),
+      per AS (SELECT contract_id,SUM(net) AS j FROM att GROUP BY contract_id),
+      led AS (SELECT e.contract_id,e.accrued_iqd-COALESCE((SELECT SUM(a.paid_iqd) FROM finance_withdrawal_allocations a WHERE a.source_kind='investor_profit' AND a.source_id=e.id),0) AS net
+        FROM finance_investor_earnings e WHERE e.kind='investor_profit'),
+      ids AS (SELECT contract_id FROM led UNION SELECT contract_id FROM per)
+      SELECT i.contract_id AS id,ABS(COALESCE(p.j,0)-COALESCE(l.net,0)) AS amount FROM ids i LEFT JOIN led l ON l.contract_id=i.contract_id LEFT JOIN per p ON p.contract_id=i.contract_id
+        WHERE COALESCE(p.j,0)<>COALESCE(l.net,0)
+      UNION ALL SELECT 'unattributed' AS id,ABS(t.n-t.a) AS amount FROM (SELECT COALESCE((SELECT SUM(net) FROM jl),0) AS n,COALESCE((SELECT SUM(net) FROM att),0) AS a) t WHERE t.n<>t.a`,
+  },
+  {
+    // INV-6: the journal's 3100 (investor capital) against the capital the investors are owed — funded into agreements,
+    // plus a funded purchase's surplus given back to its investor, less the capital losses booked, less what was paid out.
+    key: 'investor_capital_vs_journal',
+    severity: 'error',
+    money: true,
+    needs: 'purchase_investor_receipts',
+    sql: `WITH j AS (SELECT COALESCE(SUM(l.credit_iqd-l.debit_iqd),0) AS n FROM accounting_lines l JOIN accounting_entries e ON e.id=l.entry_id
+          WHERE e.state='posted' AND l.account_code='3100'),
+        owed AS (SELECT COALESCE((SELECT SUM(amount_iqd) FROM investor_finance_events WHERE kind='funding'),0)
+          +COALESCE((SELECT SUM(amount_iqd-allocated_iqd) FROM purchase_investor_receipts),0)
+          -COALESCE((SELECT SUM(amount_iqd) FROM investor_capital_losses),0)
+          -COALESCE((SELECT SUM(paid_iqd) FROM finance_withdrawal_allocations WHERE source_kind='investor_capital'),0) AS n)
+      SELECT 'capital' AS id,ABS(j.n-owed.n) AS amount FROM j,owed WHERE j.n<>owed.n`,
+  },
+  {
+    // INV-6: a withdrawal's allocations add up to its amount; what they say was paid, what its payments paid and its own
+    // paid figure agree; and each payment's lines add up to the payment (payments from before migration 0167 have no lines).
+    key: 'withdrawal_payments_mismatch',
+    severity: 'error',
+    money: true,
+    needs: 'finance_withdrawal_payment_lines',
+    sql: `WITH a AS (SELECT withdrawal_id,SUM(amount_iqd) AS amount,SUM(paid_iqd) AS paid FROM finance_withdrawal_allocations GROUP BY withdrawal_id),
+        p AS (SELECT withdrawal_id,SUM(amount_iqd) AS amount FROM finance_withdrawal_payments GROUP BY withdrawal_id),
+        pl AS (SELECT wp.withdrawal_id,SUM(ABS(x.lines-wp.amount_iqd)) AS gap FROM finance_withdrawal_payments wp
+          JOIN (SELECT payment_id,SUM(amount_iqd) AS lines FROM finance_withdrawal_payment_lines GROUP BY payment_id) x ON x.payment_id=wp.id GROUP BY wp.withdrawal_id)
+      SELECT w.id AS id,MAX(ABS(COALESCE(a.amount,0)-w.amount_iqd),ABS(COALESCE(a.paid,0)-w.paid_iqd),ABS(COALESCE(p.amount,0)-w.paid_iqd),COALESCE(pl.gap,0)) AS amount
+      FROM finance_withdrawals w LEFT JOIN a ON a.withdrawal_id=w.id LEFT JOIN p ON p.withdrawal_id=w.id LEFT JOIN pl ON pl.withdrawal_id=w.id
+      WHERE COALESCE(a.amount,0)<>w.amount_iqd OR COALESCE(a.paid,0)<>w.paid_iqd OR COALESCE(p.amount,0)<>w.paid_iqd OR COALESCE(pl.gap,0)<>0`,
+  },
+  {
+    // G47 (DECISIONS row 401): cash a customer paid at the store pickup that no collection has recorded after 3 days.
+    key: 'pickup_cash_unrecorded',
+    severity: 'warning',
+    money: true,
+    sql: doorCashSql('pickup', PICKUP_CASH_DAYS),
+  },
+  {
+    key: 'personal_cash_unrecorded',
+    severity: 'warning',
+    money: true,
+    sql: doorCashSql('personal', PERSONAL_CASH_DAYS),
+  },
+  {
+    // VIP parcels are outside the courier's controls until money-fix F8 (G13): their own 7 days here.
+    key: 'vip_cash_unrecorded',
+    severity: 'warning',
+    money: true,
+    sql: doorCashSql('vip', VIP_CASH_DAYS),
+  },
+  {
+    // Gini's bank transfer (what Gini paid less its refunds) no bank collection has recorded, 14 days after the later of
+    // the delivery and Gini's receipt.
+    key: 'gini_bank_unrecorded',
+    severity: 'warning',
+    money: true,
+    sql: `SELECT id,amount FROM (SELECT o.id AS id,COALESCE(o.gini_paid_iqd,0)
+          -COALESCE((SELECT SUM(r.refund_iqd) FROM finance_refund_facts r WHERE r.order_id=o.id AND r.channel='gini'),0)
+          -COALESCE((SELECT SUM(fc.amount_iqd) FROM finance_collections fc WHERE fc.order_id=o.id AND fc.payer='bank'),0) AS amount,
+          julianday('{now}')-MAX(julianday(o.delivered_at),COALESCE(julianday(o.gini_received_at),0)) AS age
+        FROM orders o WHERE o.seller_type='levonis' AND o.status='delivered' AND COALESCE(o.gini_paid_iqd,0)>0)
+      WHERE amount>0 AND age>${GINI_BANK_DAYS}`,
+  },
+  {
+    // G98 (DECISIONS row 401): every 2990 line is the other side of an order correction, and its field is its reason
+    // class (settlement2990Statement). A 2990 line no correction explains — a hand entry — is listed by its entry.
+    key: 'settlement_2990_unexplained',
+    severity: 'warning',
+    money: true,
+    needs: 'finance_workspace_postings',
+    sql: `SELECT e.id AS id,ABS(SUM(l.credit_iqd-l.debit_iqd)) AS amount FROM accounting_entries e JOIN accounting_lines l ON l.entry_id=e.id
+      WHERE e.state='posted' AND l.account_code='2990'
+        AND NOT EXISTS (SELECT 1 FROM finance_workspace_postings p WHERE p.journal_id=COALESCE(e.reversal_of,e.id) AND ${settlementClassSql('p.field')} IS NOT NULL)
+      GROUP BY e.id`,
+  },
+  {
+    // DECISIONS row 318 Q6(b), uncertain finding G23: an order cancelled after delivery counts in no period, so the costs
+    // left on it — its wages and other order costs still in force, and its collection fees — are named here.
+    key: 'costs_on_ended_orders',
+    severity: 'warning',
+    money: true,
+    needs: 'finance_cost_adjustments',
+    sql: `SELECT id,amount FROM (SELECT o.id AS id,
+          COALESCE((SELECT SUM(${effectiveCostSql('c')}) FROM finance_order_costs c WHERE c.order_id=o.id AND c.state<>'reversed'),0)
+          +COALESCE((SELECT SUM(fc.fee_iqd) FROM finance_collections fc WHERE fc.order_id=o.id),0) AS amount
+        FROM orders o WHERE o.seller_type='levonis' AND o.status='cancelled' AND COALESCE(o.delivered_at,'')<>'')
+      WHERE amount>0`,
+  },
+  {
+    // INV-9 (DECISIONS row 401): the last finished nightly recompute (financeRecompute.ts) found an order whose figure on
+    // the screens is not what its raw rows give today. A difference with a known cause a later stage fixes is not news.
+    key: 'nightly_recompute_mismatch',
+    severity: 'warning',
+    money: true,
+    needs: 'finance_recompute_diffs',
+    sql: `SELECT d.order_id AS id,SUM(ABS(COALESCE(d.recomputed_iqd,0)-COALESCE(d.shown_iqd,0))) AS amount FROM finance_recompute_diffs d
+      WHERE d.run_id=(SELECT id FROM finance_recompute_runs WHERE finished_at IS NOT NULL ORDER BY started_at DESC,id DESC LIMIT 1)
+        AND d.known_stage IS NULL AND d.figure NOT LIKE 'unchecked%' GROUP BY d.order_id`,
+  },
 ];
 
 export interface FinanceCheckResult {
@@ -244,4 +436,28 @@ export async function runFinanceChecks(db: D1Database, now = new Date()): Promis
     return { key: c.key, severity: c.severity, count, amount_iqd: c.money ? (count ? Number(r.total ?? 0) : 0) : null, sample };
   });
   return { checked_at: now.toISOString(), ok: checks.every((c) => c.severity !== 'error' || c.count === 0), checks };
+}
+
+/** One reason class of the order settlement account 2990: its balance (credit less debit), its orders and entries, its first day. */
+export interface Settlement2990Line { class: Settlement2990Class; amount_iqd: number; orders: number; entries: number; since: string | null }
+export interface Settlement2990Statement { balance_iqd: number; classes: Settlement2990Line[] }
+
+/**
+ * THE STATEMENT THAT EXPLAINS 2990 (money-fix F4, finding G98; DECISIONS row 401): the account's balance split by the
+ * reason class of the order corrections behind it — a price correction, a goods cost saved or typed on a line sold without
+ * a stock batch, a delivery income or fee correction, a direct cost — and 'unexplained' for the lines no correction
+ * carries (the books check `settlement_2990_unexplained` lists those). One read; null before migration 0163.
+ */
+export async function settlement2990Statement(db: D1Database): Promise<Settlement2990Statement | null> {
+  try {
+    const rows = (await db.prepare(`SELECT COALESCE(${settlementClassSql('p.field')},'unexplained') AS class,SUM(l.credit_iqd-l.debit_iqd) AS amount,
+        COUNT(DISTINCT p.order_id) AS orders,COUNT(DISTINCT e.id) AS entries,MIN(e.entry_day) AS since
+      FROM accounting_entries e JOIN accounting_lines l ON l.entry_id=e.id LEFT JOIN finance_workspace_postings p ON p.journal_id=COALESCE(e.reversal_of,e.id)
+      WHERE e.state='posted' AND l.account_code='2990' GROUP BY 1 ORDER BY 1`)
+      .all<{ class: Settlement2990Class; amount: number; orders: number; entries: number; since: string | null }>()).results ?? [];
+    const classes = rows.map((r) => ({ class: r.class, amount_iqd: Number(r.amount ?? 0), orders: Number(r.orders ?? 0), entries: Number(r.entries ?? 0), since: r.since ?? null }));
+    return { balance_iqd: classes.reduce((n, c) => n + c.amount_iqd, 0), classes };
+  } catch {
+    return null;
+  }
 }

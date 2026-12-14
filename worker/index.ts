@@ -45,9 +45,10 @@ import { drainWageAudits } from './lib/wageAudit';
 import { runFxScheduler } from './lib/fx/scheduler';
 import { runSupplierFeedSync } from './lib/supplierFeed/sync';
 import { quarterHourSweepBudget, sweepStaleEnginePrices, recoverReceivedPricing } from './lib/fx/reprice';
-import { statementBudget } from './lib/fx/budget';
+import { FX_INVOCATION_STATEMENT_BUDGET, statementBudget } from './lib/fx/budget';
 import { countingD1 } from './lib/d1Count';
-import { QUARTER_HOUR_TICK_LIMIT, STAFF_RECONCILIATION_TICK, quarterHourCompletenessBudget, quarterHourPriceRequestBudget, quarterHourPrintCloudBudget, quarterHourRequestModelBudget, quarterHourSearchBudget, quarterHourServicesBudget } from './lib/quarterHourBudget';
+import { FINANCE_RECOMPUTE_TICK_BUDGET, QUARTER_HOUR_TICK_LIMIT, STAFF_RECONCILIATION_TICK, quarterHourCompletenessBudget, quarterHourPriceRequestBudget, quarterHourPrintCloudBudget, quarterHourRecomputeBudget, quarterHourRequestModelBudget, quarterHourSearchBudget, quarterHourServicesBudget, sixHourRecomputeBudget } from './lib/quarterHourBudget';
+import { RECOMPUTE_START_STATEMENTS, continueNightlyRecompute, startNightlyRecompute } from './lib/financeRecompute';
 import { catchUpRequestModels } from './lib/requestModelBackfill';
 import { runServicesSweep } from './lib/tradeInSweep';
 import { sweepCompleteness } from './lib/productCompleteness';
@@ -1424,11 +1425,32 @@ export default {
     // cron's SCHEDULED time, so a late run never shifts the phase. It never
     // throws. A confirmed rate it commits reprices the engine products it left
     // stale through the engine's own writer, within the run's budget (FX-5).
+    //
+    // The 00:00 UTC run (03:00 Baghdad) then opens the night's recompute of
+    // every order's figures (money-fix F4, DECISIONS row 401) and starts it
+    // with what the rates left of this invocation's statements
+    // (quarterHourBudget.ts `sixHourRecomputeBudget`); the quarter-hour ticks
+    // carry it on. Read-only for money; never throws.
     if (jobs === 'fx') {
+      const scheduledTime = new Date(_event.scheduledTime);
+      const counted = countingD1(env.DB);
+      const before = counted.executed;
+      const fxEnv: Env = { ...env, DB: counted.db };
       ctx.waitUntil(
-        runFxScheduler(env, { now: new Date(), scheduledTime: new Date(_event.scheduledTime) }, { trigger: 'cron' }).catch((error) => {
-          console.error('scheduled fx rejected:', error instanceof Error ? error.name : 'unknown');
-        })
+        runFxScheduler(fxEnv, { now: new Date(), scheduledTime }, { trigger: 'cron' })
+          .catch((error) => {
+            console.error('scheduled fx rejected:', error instanceof Error ? error.name : 'unknown');
+          })
+          .then(async () => {
+            if (scheduledTime.getUTCHours() !== 0) return;
+            const share = sixHourRecomputeBudget(counted.executed - before, FX_INVOCATION_STATEMENT_BUDGET);
+            if (share < RECOMPUTE_START_STATEMENTS) return;
+            if ((await startNightlyRecompute(fxEnv.DB, scheduledTime)) === 'absent') return;
+            await continueNightlyRecompute(fxEnv, { budget: share - RECOMPUTE_START_STATEMENTS });
+          })
+          .catch((error) => {
+            console.error('scheduled nightly recompute rejected:', error instanceof Error ? error.name : 'unknown');
+          })
       );
       return;
     }
@@ -1555,6 +1577,19 @@ export default {
         // low-balance notices, the daily reconciliation — within its own 120 of what
         // the steps above left (quarterHourPrintCloudBudget). Never throws.
         .then(() => printCloudTick(tickEnv, { limit: 8, budget: quarterHourPrintCloudBudget(used()), used }))
+        .catch((error) => {
+          console.error('scheduled print cloud tick rejected:', error instanceof Error ? error.name : 'unknown');
+        })
+        // LAST (money-fix F4, DECISIONS row 401): the night's recompute of every order's figures, while a run
+        // is open, within its own 300 of what Print Cloud left (quarterHourRecomputeBudget); one read when no
+        // run is open. Read-only for money; never throws.
+        .then(() => {
+          const budget = quarterHourRecomputeBudget(used());
+          return continueNightlyRecompute(tickEnv, { budget, fullShare: budget >= FINANCE_RECOMPUTE_TICK_BUDGET });
+        })
+        .catch((error) => {
+          console.error('scheduled nightly recompute rejected:', error instanceof Error ? error.name : 'unknown');
+        })
     );
   },
 };

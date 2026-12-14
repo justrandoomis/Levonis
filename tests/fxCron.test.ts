@@ -65,6 +65,31 @@ test('scheduled({cron:"0 */6 * * *"}) waits on runFxScheduler only (1 waitUntil,
   assert.equal((raw.prepare('SELECT COUNT(*) n FROM outbox').get() as { n: number }).n, outboxBefore, 'no durable job ran');
 });
 
+test('the 00:00 UTC run, after the rates and in the same one waitUntil, opens the night\'s recompute and starts it within what they left (money-fix F4)', async () => {
+  for (const [at, opened] of [['2026-10-08T12:00:00.000Z', 0], ['2026-10-09T00:00:00.000Z', 1]] as const) {
+    const raw = freshDb();
+    providerFetch.handler = async (url) =>
+      new URL(url).hostname === 'iraqsm.com'
+        ? new Response(iqwealthBody({ publishedAt: new Date().toISOString() }), { status: 200 })
+        : new Response(ecbBody({ day: new Date().toISOString().slice(0, 10) }), { status: 200 });
+    const { waited, ctx } = fakeCtx();
+    try {
+      worker.scheduled({ cron: FX_CRON, scheduledTime: Date.parse(at), noRetry() {} } as unknown as ScheduledEvent, { DB: asD1(raw), IRAQ_PARALLEL_FX_API_KEY: GOOD_KEY, INITIAL_ADMIN_EMAIL: 'boss@x.co' } as Env, ctx);
+      assert.equal(waited.length, 1, 'still one job');
+      await Promise.all(waited);
+    } finally {
+      providerFetch.handler = null;
+      resetEventBus();
+    }
+    const runs = raw.prepare('SELECT id,finished_at FROM finance_recompute_runs').all() as Array<{ id: string; finished_at: string | null }>;
+    assert.equal(runs.length, opened, at);
+    // No delivered order on a fresh database: the night is over on its first tick.
+    if (opened) assert.deepEqual([runs[0].id, !!runs[0].finished_at], ['rcp:2026-10-09', true]);
+    const usd = row<Record<string, unknown>>(raw, "SELECT * FROM fx_rate_pairs WHERE pair='USD_IQD'")!;
+    assert.equal(usd.last_cron_success_at, at, 'the rates ran first, as before');
+  }
+});
+
 test('the minute and */15 branches never call it', async () => {
   for (const cron of ['* * * * *', '*/15 * * * *']) {
     const raw = freshDb();
@@ -92,7 +117,10 @@ test('an unknown cron string runs nothing (F13): the FX scheduler runs on its ow
   assert.deepEqual([...CRON_DISPATCH].filter(([, jobs]) => jobs === 'fx').map(([cron]) => cron), [FX_CRON]);
   const src = readFileSync(join(ROOT, 'worker/index.ts'), 'utf8');
   assert.match(src, /if \(jobs === 'fx'\) \{/);
-  assert.match(src, /runFxScheduler\(env, \{ now: new Date\(\), scheduledTime: new Date\(_event\.scheduledTime\) \}, \{ trigger: 'cron' \}\)/);
+  // The rates run on a counting view of the binding (fxEnv), so the nightly recompute that follows them on the 00:00 UTC
+  // run (money-fix F4, DECISIONS row 401) takes only what they left of the invocation.
+  assert.match(src, /const scheduledTime = new Date\(_event\.scheduledTime\);/);
+  assert.match(src, /runFxScheduler\(fxEnv, \{ now: new Date\(\), scheduledTime \}, \{ trigger: 'cron' \}\)/);
   // A cron step is spelled with the pair that closes a block comment; worker/index.ts
   // keeps that pair for real comment ends only (tests/storefrontIsolation.test.ts).
   assert.equal(src.includes(FX_CRON), false, 'the six-hour string is not written in worker/index.ts');
