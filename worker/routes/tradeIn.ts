@@ -515,7 +515,8 @@ async function adminRequest(c: Context<AppContext>) {
 
 /**
  * THE QUEUE (S-P2 §6.13, any admin): `q` searches the customer (name, e-mail, the phone's last
- * digits), the request and order ids, the serials and the device names; `chip` is a work stage;
+ * digits), the request and order ids, the serials and the device names; `chip` is a work stage
+ * (or a work filter: `overdue`, `needs_owner`); `sort` is `new` (default) or `old` (oldest first);
  * `cursor` the keyset of the next page. Rows carry staff figures (offer, ceiling, final), never a
  * cost. A database without 0192 answers the old list.
  */
@@ -530,7 +531,9 @@ adminTradeInRoutes.get('/requests', async (c) => {
     const chip = c.req.query('chip') || null;
     if (chip && !(QUEUE_CHIPS as readonly string[]).includes(chip)) throw badRequest('Unknown chip');
     const cursor = (c.req.query('cursor') || '').slice(0, 120) || null;
-    const out = await adminQueue(c.env.DB, { q: search, chip: chip as QueueChip | null, family, status, cursor });
+    const sort = c.req.query('sort') || 'new';
+    if (sort !== 'new' && sort !== 'old') throw badRequest('Unknown sort');
+    const out = await adminQueue(c.env.DB, { q: search, chip: chip as QueueChip | null, family, status, cursor, sort });
     return c.json({ success: true, ...out });
   }
   const page = int(c.req.query('page'), 'page', { min: 1, max: 1000, def: 1 });
@@ -664,6 +667,40 @@ adminTradeInRoutes.post('/requests/:id/photos', async (c) => {
     .bind(photoId, current.id, role, key, mime, buf.byteLength, dims?.width ?? null, dims?.height ?? null, admin.id, now, proves)
     .run();
   return c.json({ success: true, photo: { id: photoId, component: role, angle: 'intake', proves, url: `/files/${key}`, width: dims?.width ?? null, height: dims?.height ?? null, created_at: now } }, 201);
+});
+
+/**
+ * A WRONG INTAKE PHOTOGRAPH, TAKEN BACK (admin redesign 2026-12-14): while the device is still at the
+ * counter (no intake recorded yet), any admin but the request's own customer deletes an intake photo
+ * of this request; once the receipt is recorded the photos are its evidence and stay
+ * (TRADE_IN_ALREADY_RECEIVED). A customer's own photo is never deleted here. Audited.
+ */
+adminTradeInRoutes.delete('/requests/:id/photos/:pid', async (c) => {
+  const admin = c.get('user')!;
+  await rateLimit(c, 'admin-trade-in-upload', 120, 3600);
+  await requireTradeInV2(c.env.DB);
+  const current = await adminRequest(c);
+  const pid = c.req.param('pid') ?? '';
+  if (!PHOTO_ID_RE.test(pid)) throw notFound('Photo not found');
+  if (current.user_id === admin.id) throw new HttpError(403, 'Staff do not receive their own trade-in; a colleague handles it.', 'TRADE_IN_OWN_REQUEST');
+  if (current.intake_at) throw new HttpError(409, 'This device’s receipt was already recorded.', 'TRADE_IN_ALREADY_RECEIVED');
+  const photo = await c.env.DB.prepare(`SELECT file_key, component_role, proves FROM trade_in_photos WHERE id = ?1 AND request_id = ?2 AND phase = 'intake'`)
+    .bind(pid, current.id)
+    .first<{ file_key: string; component_role: string; proves: string | null }>();
+  if (!photo) throw notFound('Photo not found');
+  // The fence: still not received at the moment of the delete (a colleague may have just recorded it).
+  const gone = await c.env.DB.prepare(
+    `DELETE FROM trade_in_photos WHERE id = ?1 AND request_id = ?2 AND phase = 'intake'
+        AND EXISTS (SELECT 1 FROM trade_in_requests WHERE id = ?2 AND intake_at IS NULL)`
+  )
+    .bind(pid, current.id)
+    .run();
+  if (!Number(gone.meta?.changes ?? 0)) throw new HttpError(409, 'This device’s receipt was already recorded.', 'TRADE_IN_ALREADY_RECEIVED');
+  await c.env.DB.batch(
+    (await auditStatements(c.env.DB, admin.id, 'trade_in.intake_photo.delete', current.id, { photo_id: pid, component: photo.component_role, proves: photo.proves ?? '' })).statements
+  );
+  await deleteMediaObject(c.env, 'private', photo.file_key).catch(() => undefined);
+  return c.json({ success: true });
 });
 
 /** «أُعيد الجهاز للزبون» — a received device handed back after a cancel or a decline. Any admin, once. */

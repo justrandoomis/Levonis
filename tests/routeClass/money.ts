@@ -53,6 +53,8 @@ export default {
         // never on one's own request (TRADE_IN_OWN_REQUEST); a serial mismatch is the owner's, judged in the handler.
         'POST /requests/:id/intake': { cls: 'op', noBody: 'receives a sent trade-in device (serial, hours, condition); needs a sent request the role fixture does not seed' },
         'POST /requests/:id/photos': { cls: 'op', noBody: 'an intake photograph, multipart; needs a sent trade-in request the role fixture does not seed' },
+        // Admin redesign (2026-12-14): a wrong intake photograph taken back while the device is still at the counter.
+        'DELETE /requests/:id/photos/:pid': { cls: 'op', noBody: 'deletes an intake photograph before the receipt is recorded; needs a sent trade-in request and its intake photo the role fixture does not seed' },
         'POST /requests/:id/device-returned': { cls: 'op', noBody: 'stamps a received device as handed back after a cancel; needs such a request the role fixture does not seed' },
         // Retired by intake: every admin reads 409 TRADE_IN_INTAKE_REQUIRED (a cached desk tab reads a sentence).
         'POST /requests/:id/inspect': { cls: 'op', noBody: 'the retired inspection door; it answers 409 TRADE_IN_INTAKE_REQUIRED to every admin and writes nothing' },
