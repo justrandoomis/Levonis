@@ -70,6 +70,7 @@ import type { AssistReply, CardRenderer, TicketDraft } from '../lib/assist/types
 import type { AssistContext } from '../lib/assist/context';
 import { attachmentInsert, checkStoredAttachments, readAttachmentKeys, ticketAttachments } from '../lib/assist/attachments';
 import { handoffForStaff, readHandoff } from '../lib/assist/handoff';
+import { DRAFT_LINES_MAX, draftAnswer, draftAvailable, draftStaffReply } from '../lib/assist/ai/staffDraft';
 import { tableColumns } from '../lib/schemaColumns';
 import { cardAvailability, compositionAvailability, type AvailabilityState } from '@levonis/catalog/availability';
 import { catalogIndexFor, productTypeSql } from '../lib/catalogPresentation';
@@ -3346,7 +3347,25 @@ function ticketPublic(t: TicketRow, opts: { admin?: boolean } = {}) {
     resolved_at: t.resolved_at,
     message_count: typeof t.message_count === 'number' ? t.message_count : undefined,
     ...(opts.admin
-      ? { user_id: t.user_id, email: t.email ?? null, username: t.username ?? null, assigned_staff: t.assigned_staff ?? null, source: t.source }
+      ? {
+          user_id: t.user_id,
+          email: t.email ?? null,
+          username: t.username ?? null,
+          assigned_staff: t.assigned_staff ?? null,
+          source: t.source,
+          // The inbox's row (admin redesign, 2026-12-14): who, who holds it, and the last line.
+          ...('customer_name' in t ? { customer_name: (t.customer_name as string | null) ?? null } : {}),
+          ...('assigned_name' in t ? { assigned_name: (t.assigned_name as string | null) ?? null } : {}),
+          ...('last_body' in t
+            ? {
+                last_line: {
+                  body: typeof t.last_body === 'string' ? t.last_body.slice(0, 160) : '',
+                  kind: typeof t.last_kind === 'string' && t.last_kind ? t.last_kind : 'text',
+                  is_staff: Number(t.last_is_staff) === 1,
+                },
+              }
+            : {}),
+        }
       : {}),
   };
 }
@@ -3773,31 +3792,157 @@ supportRoutes.use('/admin/*', requireAdmin);
  * prominently — no invisible starvation of ordinary customers.
  */
 supportRoutes.get('/admin/tickets', async (c) => {
+  const admin = c.get('user')!;
   const stateFilter = str(c.req.query('state'), 'state', { max: 20, required: false });
-  let where = "t.state <> 'resolved'";
+  /**
+   * THE INBOX'S QUESTIONS (admin redesign, 2026-12-14), all optional so the
+   * old console's `?state=` reads exactly as before:
+   *   state=waiting   the ball is on the desk (`open` + `waiting_staff`);
+   *   assigned=me|none|<staff id>   «Mine», the unassigned, one colleague's;
+   *   q=…             customer name, username, email, phone, ticket or order
+   *                   id, the subject, or any line of the thread;
+   *   user_id=…       one customer's tickets (the context panel);
+   *   sort=waiting    longest-waiting customer line first (PRO still first);
+   *   sort=recent     last changed first («Closed»);
+   *   limit / offset  pages, so no ticket is out of reach (`has_more`).
+   */
+  const assigned = str(c.req.query('assigned'), 'assigned', { max: 64, required: false });
+  const q = str(c.req.query('q'), 'q', { max: 100, required: false }).trim();
+  const userId = str(c.req.query('user_id'), 'user_id', { max: 64, required: false });
+  const sort = str(c.req.query('sort'), 'sort', { max: 10, required: false });
+  const limit = int(c.req.query('limit'), 'limit', { min: 1, max: 200, def: 200 });
+  const offset = int(c.req.query('offset'), 'offset', { min: 0, max: 100_000, def: 0 });
+  const where: string[] = [];
   const params: unknown[] = [];
   if (stateFilter && (TICKET_STATES as readonly string[]).includes(stateFilter)) {
-    where = 't.state = ?';
+    where.push('t.state = ?');
     params.push(stateFilter);
-  } else if (stateFilter === 'all') {
-    where = '1=1';
+  } else if (stateFilter === 'waiting') {
+    where.push("t.state IN ('open','waiting_staff')");
+  } else if (stateFilter !== 'all') {
+    where.push("t.state <> 'resolved'");
   }
+  if (assigned === 'me') {
+    where.push('t.assigned_staff = ?');
+    params.push(admin.id);
+  } else if (assigned === 'none') {
+    where.push('t.assigned_staff IS NULL');
+  } else if (assigned) {
+    where.push('t.assigned_staff = ?');
+    params.push(assigned);
+  }
+  if (userId) {
+    where.push('t.user_id = ?');
+    params.push(userId);
+  }
+  const source = str(c.req.query('source'), 'source', { max: 12, required: false });
+  if (source === 'assistant' || source === 'manual') {
+    where.push('t.source = ?');
+    params.push(source);
+  }
+  if (q) {
+    const text = likePattern(q);
+    const digits = q.replace(/\D/g, '');
+    const phone = digits.length >= 4 ? likePattern(digits.startsWith('0') ? `964${digits.slice(1)}` : digits) : '';
+    const cols = ['t.id', 't.subject', 't.order_id', 'u.email', 'u.username', 'u.name'];
+    where.push(
+      `(${sqlLikeClause(cols)}${phone ? ` OR ${sqlLikeClause(['u.phone_e164'])}` : ''}
+        OR EXISTS (SELECT 1 FROM support_ticket_messages sm WHERE sm.ticket_id = t.id AND ${sqlLikeClause(['sm.body'])}))`
+    );
+    params.push(...cols.map(() => text), ...(phone ? [phone] : []), text);
+  }
+  const order =
+    sort === 'waiting'
+      ? 't.priority DESC, COALESCE(t.last_customer_msg_at, t.created_at) ASC'
+      : sort === 'recent'
+        ? 't.updated_at DESC, t.id'
+        : 't.priority DESC, t.created_at ASC';
   const { results } = await c.env.DB.prepare(
-    `SELECT t.*, u.email, u.username,
-            (SELECT COUNT(*) FROM support_ticket_messages m WHERE m.ticket_id = t.id) AS message_count
+    `SELECT t.*, u.email, u.username, u.name AS customer_name,
+            COALESCE(NULLIF(a.name, ''), NULLIF(a.username, ''), a.email) AS assigned_name,
+            (SELECT COUNT(*) FROM support_ticket_messages m WHERE m.ticket_id = t.id) AS message_count,
+            (SELECT lm.body FROM support_ticket_messages lm WHERE lm.ticket_id = t.id ORDER BY lm.created_at DESC, lm.rowid DESC LIMIT 1) AS last_body,
+            (SELECT lm.kind FROM support_ticket_messages lm WHERE lm.ticket_id = t.id ORDER BY lm.created_at DESC, lm.rowid DESC LIMIT 1) AS last_kind,
+            (SELECT lm.is_staff FROM support_ticket_messages lm WHERE lm.ticket_id = t.id ORDER BY lm.created_at DESC, lm.rowid DESC LIMIT 1) AS last_is_staff
        FROM support_tickets t JOIN users u ON u.id = t.user_id
-      WHERE ${where}
-      ORDER BY t.priority DESC, t.created_at ASC
-      LIMIT 200`
+       LEFT JOIN users a ON a.id = t.assigned_staff
+      WHERE ${where.length ? where.join(' AND ') : '1=1'}
+      ORDER BY ${order}
+      LIMIT ? OFFSET ?`
   )
-    .bind(...params)
+    .bind(...params, limit + 1, offset)
     .all<TicketRow>();
-  return c.json({ success: true, tickets: results.map((t) => ticketPublic(t, { admin: true })) });
+  // The view tabs' numbers, on the first page only (one indexed read).
+  const counts =
+    offset === 0
+      ? await c.env.DB.prepare(
+          `SELECT COALESCE(SUM(CASE WHEN state IN ('open','waiting_staff') THEN 1 ELSE 0 END), 0) AS waiting,
+                  COALESCE(SUM(CASE WHEN state <> 'resolved' AND assigned_staff = ? THEN 1 ELSE 0 END), 0) AS mine,
+                  COALESCE(SUM(CASE WHEN state <> 'resolved' THEN 1 ELSE 0 END), 0) AS open
+             FROM support_tickets`
+        )
+          .bind(admin.id)
+          .first<{ waiting: number; mine: number; open: number }>()
+      : null;
+  c.header('Cache-Control', 'private, no-store');
+  return c.json({
+    success: true,
+    tickets: results.slice(0, limit).map((t) => ticketPublic(t, { admin: true })),
+    has_more: results.length > limit,
+    ...(counts ? { counts: { waiting: Number(counts.waiting) || 0, mine: Number(counts.mine) || 0, open: Number(counts.open) || 0 } } : {}),
+  });
+});
+
+/**
+ * WHO CAN TAKE A TICKET: the shop's admins, by the name the desk shows. Only
+ * ids and names — the colleague picker in the support inbox needs nothing else.
+ */
+supportRoutes.get('/admin/staff', async (c) => {
+  const me = c.get('user')!.id;
+  const { results } = await c.env.DB.prepare(
+    `SELECT id, COALESCE(NULLIF(name, ''), NULLIF(username, ''), email) AS name FROM users WHERE role = 'admin' ORDER BY name COLLATE NOCASE LIMIT 200`
+  ).all<{ id: string; name: string | null }>();
+  c.header('Cache-Control', 'private, no-store');
+  return c.json({ success: true, staff: results.map((r) => ({ id: r.id, name: String(r.name ?? r.id), me: r.id === me })) });
+});
+
+/**
+ * THE CUSTOMER BESIDE THE THREAD: their latest shop orders (ids to open, the
+ * state, the day — no money) and their other tickets. Read-only; the inbox's
+ * context panel shows it next to /api/admin/users/:id/detail.
+ */
+supportRoutes.get('/admin/customers/:userId/recent', async (c) => {
+  const userId = str(c.req.param('userId'), 'userId', { min: 1, max: 64 });
+  const [orders, tickets, totals] = await Promise.all([
+    c.env.DB.prepare('SELECT id, status, created_at FROM orders WHERE user_id = ? AND merchant_id IS NULL ORDER BY created_at DESC LIMIT 5')
+      .bind(userId)
+      .all<{ id: string; status: string; created_at: string }>(),
+    c.env.DB.prepare('SELECT id, subject, state, created_at, updated_at FROM support_tickets WHERE user_id = ? ORDER BY created_at DESC LIMIT 10')
+      .bind(userId)
+      .all<{ id: string; subject: string; state: string; created_at: string; updated_at: string }>(),
+    c.env.DB.prepare(
+      `SELECT (SELECT COUNT(*) FROM orders WHERE user_id = ?1 AND merchant_id IS NULL) AS orders,
+              (SELECT COUNT(*) FROM support_tickets WHERE user_id = ?1) AS tickets`
+    )
+      .bind(userId)
+      .first<{ orders: number; tickets: number }>(),
+  ]);
+  c.header('Cache-Control', 'private, no-store');
+  return c.json({
+    success: true,
+    orders: orders.results ?? [],
+    tickets: tickets.results ?? [],
+    orders_total: Number(totals?.orders) || 0,
+    tickets_total: Number(totals?.tickets) || 0,
+  });
 });
 
 supportRoutes.get('/admin/tickets/:id', async (c) => {
   const ticket = await c.env.DB.prepare(
-    'SELECT t.*, u.email, u.username FROM support_tickets t JOIN users u ON u.id = t.user_id WHERE t.id = ?'
+    `SELECT t.*, u.email, u.username, u.name AS customer_name,
+            COALESCE(NULLIF(a.name, ''), NULLIF(a.username, ''), a.email) AS assigned_name
+       FROM support_tickets t JOIN users u ON u.id = t.user_id LEFT JOIN users a ON a.id = t.assigned_staff
+      WHERE t.id = ?`
   )
     .bind(c.req.param('id'))
     .first<TicketRow>();
@@ -3918,24 +4063,91 @@ supportRoutes.post('/admin/tickets/:id/messages', async (c) => {
   });
 });
 
+/**
+ * «مسودة Claude» (admin redesign, 2026-12-14): a first draft of the team's
+ * next line on this ticket, for the staff member's own box. Never sent, never
+ * stored (worker/lib/assist/ai/staffDraft.ts). The owner's Claude switch and
+ * daily budget decide whether there is one.
+ */
+supportRoutes.get('/admin/draft-status', async (c) => {
+  c.header('Cache-Control', 'private, no-store');
+  return c.json({ success: true, ...(await draftAvailable(c.env.DB)) });
+});
+
+supportRoutes.post('/admin/tickets/:id/draft', async (c) => {
+  const admin = c.get('user')!;
+  const ticket = await c.env.DB.prepare('SELECT id FROM support_tickets WHERE id = ?').bind(c.req.param('id')).first<{ id: string }>();
+  if (!ticket) throw notFound('Ticket not found');
+  const { results } = await c.env.DB.prepare(
+    `SELECT body, is_staff FROM (
+       SELECT body, is_staff, created_at, rowid AS r FROM support_ticket_messages WHERE ticket_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ${DRAFT_LINES_MAX}
+     ) ORDER BY created_at ASC, r ASC`
+  )
+    .bind(ticket.id)
+    .all<{ body: string | null; is_staff: number }>();
+  const out = await draftStaffReply(
+    c.env,
+    admin.id,
+    (results ?? []).map((m) => ({ from: Number(m.is_staff) === 1 ? ('staff' as const) : ('customer' as const), text: String(m.body ?? '') }))
+  );
+  return draftAnswer(c, out);
+});
+
 supportRoutes.patch('/admin/tickets/:id', async (c) => {
   const admin = c.get('user')!;
   const ticket = await c.env.DB.prepare('SELECT * FROM support_tickets WHERE id = ?').bind(c.req.param('id')).first<TicketRow>();
   if (!ticket) throw notFound('Ticket not found');
-  const body = await c.req.json().catch(() => ({}));
-  const state = oneOf(body.state, 'state', TICKET_STATES);
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  /**
+   * TWO THINGS A COLLEAGUE CAN CHANGE, together or alone (admin redesign,
+   * 2026-12-14): the state, and who holds the ticket (`assigned_staff`, the
+   * column 0010 made and nothing wrote). A body naming neither is refused as
+   * before — by the state check.
+   */
+  const assigning = Object.hasOwn(body, 'assigned_staff');
+  const state = assigning && body.state === undefined ? null : oneOf(body.state, 'state', TICKET_STATES);
+  let assignee: string | null = ticket.assigned_staff ?? null;
+  if (assigning) {
+    const raw = body.assigned_staff;
+    if (raw === null || raw === '') assignee = null;
+    else if (raw === 'me') assignee = admin.id;
+    else {
+      const id = str(raw, 'assigned_staff', { min: 1, max: 64 });
+      const staff = await c.env.DB.prepare("SELECT id FROM users WHERE id = ? AND role = 'admin'").bind(id).first<{ id: string }>();
+      if (!staff) throw badRequest('That person is not on the team', 'ASSIGNEE_NOT_STAFF');
+      assignee = staff.id;
+    }
+  }
   const now = new Date().toISOString();
   if (state === 'resolved') {
     await c.env.DB.prepare("UPDATE support_tickets SET state = 'resolved', updated_at = ?, resolved_at = ?, resolved_by = ? WHERE id = ?")
       .bind(now, now, admin.id, ticket.id)
       .run();
-  } else {
+  } else if (state) {
     await c.env.DB.prepare('UPDATE support_tickets SET state = ?, updated_at = ?, resolved_at = NULL, resolved_by = NULL WHERE id = ?')
       .bind(state, now, ticket.id)
       .run();
   }
-  await audit(c.env.DB, admin.id, 'support.ticket.state', ticket.id, { from: ticket.state, to: state });
-  return c.json({ success: true });
+  if (assigning && assignee !== (ticket.assigned_staff ?? null)) {
+    await c.env.DB.prepare('UPDATE support_tickets SET assigned_staff = ? WHERE id = ?').bind(assignee, ticket.id).run();
+    await audit(c.env.DB, admin.id, 'support.ticket.assign', ticket.id, { from: ticket.assigned_staff ?? null, to: assignee });
+  }
+  if (state) await audit(c.env.DB, admin.id, 'support.ticket.state', ticket.id, { from: ticket.state, to: state });
+  /**
+   * THE DESK SEES IT AT ONCE. A colleague's «resolved» used to reach another
+   * screen only on its next 45 s safety read; now every open queue and thread
+   * hears it (and the customer's own thread hears a state change).
+   */
+  if (state || assigning) {
+    await afterResponse(c, 'ticket event', () => publishTicket(c.env, 'ticket', ticket.id, state ? ticket.user_id : null));
+  }
+  const named = assignee
+    ? await c.env.DB.prepare("SELECT COALESCE(NULLIF(name, ''), NULLIF(username, ''), email) AS name FROM users WHERE id = ?").bind(assignee).first<{ name: string | null }>()
+    : null;
+  return c.json({
+    success: true,
+    ticket: { id: ticket.id, state: state ?? ticket.state, assigned_staff: assignee, assigned_name: named?.name ?? null, updated_at: state ? now : ticket.updated_at },
+  });
 });
 
 // --------------------------------------------------------- member console

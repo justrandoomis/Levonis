@@ -49,6 +49,117 @@ export interface ConsoleStrings {
   hfCode: string;
   hfProducts: string;
   hfAttachments: string;
+  // ---- the inbox (admin redesign, 2026-12-14)
+  /** The inbox views. */
+  viewsLabel: string;
+  /** Waiting for the team (needs a reply). */
+  viewWaiting: string;
+  /** Tickets I hold. */
+  viewMine: string;
+  /** Every ticket not resolved. */
+  viewOpen: string;
+  /** Resolved tickets. */
+  viewClosed: string;
+  /** Ticket search placeholder. */
+  searchTickets: string;
+  /** Thread search placeholder. */
+  searchThreads: string;
+  /** Ticket source filter. */
+  sourceLabel: string;
+  sourceAll: string;
+  sourceAssistant: string;
+  sourceManual: string;
+  /** Before the wait time. */
+  waitingFor: string;
+  /** Before the last-line time on a row nobody waits on. */
+  lastLine: string;
+  /** The gold action. */
+  resolve: string;
+  reopen: string;
+  resolvedToast: string;
+  reopenedToast: string;
+  undo: string;
+  /** The ⋯ menu. */
+  moreActions: string;
+  setState: string;
+  assignToMe: string;
+  assignTo: (name: string) => string;
+  unassign: string;
+  assignedTo: (name: string) => string;
+  assignedMe: string;
+  unassigned: string;
+  assignedToast: (name: string) => string;
+  unassignedToast: string;
+  copyTicketId: string;
+  copyOrderId: string;
+  copied: string;
+  /** Opens the order in the orders tab. */
+  openOrder: string;
+  /** Context panel title. */
+  customer: string;
+  contextShow: string;
+  contextHide: string;
+  ctxPhone: string;
+  ctxEmail: string;
+  ctxSince: string;
+  ctxLang: string;
+  ctxMembership: string;
+  ctxNoMembership: string;
+  ctxUntil: (date: string) => string;
+  ctxPaused: string;
+  ctxOrders: string;
+  ctxOrdersSummary: (total: number, open: number) => string;
+  ctxNoOrders: string;
+  ctxTickets: string;
+  ctxNoOtherTickets: string;
+  ctxRestrictions: (n: number) => string;
+  ctxWallet: string;
+  ctxPoints: string;
+  ctxTicket: string;
+  ctxSource: string;
+  ctxUnit: string;
+  ctxAssignee: string;
+  ctxOpened: string;
+  ctxChat: string;
+  ctxOrderStatus: string;
+  ctxLoadError: string;
+  /** Composer button. */
+  draftButton: string;
+  draftBusy: string;
+  draftOff: string;
+  draftCkbOff: string;
+  draftNothing: string;
+  draftLimit: string;
+  draftFailed: string;
+  /** Under the button: what it does. */
+  draftNote: string;
+  shortcutsTitle: string;
+  keyMove: string;
+  keyOpen: string;
+  keyBack: string;
+  keyNext: string;
+  keyReply: string;
+  keyResolve: string;
+  keyAssign: string;
+  keySearch: string;
+  keyContext: string;
+  keySend: string;
+  keyHelp: string;
+  shortcutsButton: string;
+  /** Visible line when the live socket is down. */
+  liveDown: string;
+  actionFailed: string;
+  notStaff: string;
+  emptyWaiting: string;
+  emptyMine: string;
+  emptySearch: string;
+  loadMore: string;
+  /** Messages view: unread. */
+  waitingOnly: string;
+  /** Row: the team wrote last. */
+  teamWrote: string;
+  /** Name fallback */
+  newCustomer: string;
 }
 
 export const CONSOLE_STRINGS: Record<'ar' | 'en' | 'ckb', ConsoleStrings> = {
@@ -87,6 +198,96 @@ export const CONSOLE_STRINGS: Record<'ar' | 'en' | 'ckb', ConsoleStrings> = {
     hfCode: 'رمز الخطأ',
     hfProducts: 'المنتجات التي عُرضت عليه',
     hfAttachments: 'المرفقات',
+    viewsLabel: 'عرض',
+    viewWaiting: 'بانتظار ردّنا',
+    viewMine: 'تذاكري',
+    viewOpen: 'كل المفتوحة',
+    viewClosed: 'المحلولة',
+    searchTickets: 'ابحث بالاسم أو الهاتف أو رقم الطلب أو النص',
+    searchThreads: 'ابحث بالاسم أو الهاتف أو رقم الطلب أو النص',
+    sourceLabel: 'المصدر',
+    sourceAll: 'كل المصادر',
+    sourceAssistant: 'من المساعد',
+    sourceManual: 'كتبها الزبون',
+    waitingFor: 'ينتظر منذ',
+    lastLine: 'آخر رسالة',
+    resolve: 'حلّ التذكرة',
+    reopen: 'إعادة فتح',
+    resolvedToast: 'حُلّت التذكرة',
+    reopenedToast: 'أُعيد فتح التذكرة',
+    undo: 'تراجع',
+    moreActions: 'إجراءات أخرى',
+    setState: 'نقل الحالة إلى',
+    assignToMe: 'خذها أنا',
+    assignTo: (name: string) => `أسند إلى ${name}`,
+    unassign: 'إلغاء الإسناد',
+    assignedTo: (name: string) => `عند ${name}`,
+    assignedMe: 'عندي',
+    unassigned: 'غير مُسندة',
+    assignedToast: (name: string) => `أُسندت إلى ${name}`,
+    unassignedToast: 'أُلغي الإسناد',
+    copyTicketId: 'نسخ رقم التذكرة',
+    copyOrderId: 'نسخ رقم الطلب',
+    copied: 'نُسخ',
+    openOrder: 'فتح الطلب',
+    customer: 'الزبون',
+    contextShow: 'إظهار معلومات الزبون',
+    contextHide: 'إخفاء معلومات الزبون',
+    ctxPhone: 'الهاتف',
+    ctxEmail: 'البريد',
+    ctxSince: 'عضو منذ',
+    ctxLang: 'لغة الحساب',
+    ctxMembership: 'العضوية',
+    ctxNoMembership: 'بلا عضوية',
+    ctxUntil: (date: string) => `حتى ${date}`,
+    ctxPaused: 'متوقفة مؤقتًا',
+    ctxOrders: 'الطلبات',
+    ctxOrdersSummary: (total: number, open: number) => `${total} طلب، ${open} مفتوح`,
+    ctxNoOrders: 'لا طلبات من المتجر بعد',
+    ctxTickets: 'تذاكر الزبون',
+    ctxNoOtherTickets: 'لا تذاكر أخرى',
+    ctxRestrictions: (n: number) => `${n.toLocaleString('ar')} قيد فعّال على الحساب`,
+    ctxWallet: 'الرصيد',
+    ctxPoints: 'النقاط',
+    ctxTicket: 'التذكرة',
+    ctxSource: 'المصدر',
+    ctxUnit: 'الجهاز',
+    ctxAssignee: 'المسؤول عنها',
+    ctxOpened: 'فُتحت',
+    ctxChat: 'المحادثة',
+    ctxOrderStatus: 'حالة الطلب',
+    ctxLoadError: 'تعذّر تحميل معلومات الزبون.',
+    draftButton: 'مسودة Claude',
+    draftBusy: 'Claude يكتب مسودة…',
+    draftOff: 'مسودات Claude متوقفة. يشغّلها المالك من إعدادات مساعد الدعم.',
+    draftCkbOff: 'Claude لا يكتب بالكردية إلا بإذن المالك. اكتب الرد بنفسك.',
+    draftNothing: 'لا رسالة من الزبون ليرد عليها.',
+    draftLimit: 'وصلت مسودات Claude إلى حدّها. حاول لاحقًا.',
+    draftFailed: 'لم تصل مسودة. حاول مرة أخرى أو اكتب الرد بنفسك.',
+    draftNote: 'تملأ المربع فقط، ولا تُرسل شيئًا. راجعها قبل الإرسال.',
+    shortcutsTitle: 'اختصارات لوحة المفاتيح',
+    keyMove: 'التنقل في القائمة',
+    keyOpen: 'فتح المحادثة',
+    keyBack: 'الرجوع إلى القائمة',
+    keyNext: 'المحادثة التالية / السابقة',
+    keyReply: 'الكتابة في الرد',
+    keyResolve: 'حلّ التذكرة',
+    keyAssign: 'خذ التذكرة',
+    keySearch: 'البحث',
+    keyContext: 'إظهار أو إخفاء معلومات الزبون',
+    keySend: 'إرسال (سطر جديد: Shift+Enter)',
+    keyHelp: 'هذه القائمة',
+    shortcutsButton: 'الاختصارات',
+    liveDown: 'الاتصال المباشر متقطع — نحدّث القائمة كل بضع ثوانٍ.',
+    actionFailed: 'تعذّر الحفظ. حاول مرة أخرى.',
+    notStaff: 'هذا الشخص ليس من الفريق.',
+    emptyWaiting: 'لا أحد ينتظر ردًا الآن.',
+    emptyMine: 'لا تذاكر عندك الآن.',
+    emptySearch: 'لا نتائج لهذا البحث.',
+    loadMore: 'عرض المزيد',
+    waitingOnly: 'بانتظار ردّنا',
+    teamWrote: 'ردّ الفريق',
+    newCustomer: 'زبون',
   },
   en: {
     tabTickets: 'Tickets',
@@ -123,6 +324,96 @@ export const CONSOLE_STRINGS: Record<'ar' | 'en' | 'ckb', ConsoleStrings> = {
     hfCode: 'Error code',
     hfProducts: 'Products shown',
     hfAttachments: 'Attachments',
+    viewsLabel: 'View',
+    viewWaiting: 'Waiting',
+    viewMine: 'Mine',
+    viewOpen: 'All open',
+    viewClosed: 'Closed',
+    searchTickets: 'Search name, phone, order id or text',
+    searchThreads: 'Search name, phone, order id or text',
+    sourceLabel: 'Source',
+    sourceAll: 'All sources',
+    sourceAssistant: 'From the assistant',
+    sourceManual: 'Written by the customer',
+    waitingFor: 'Waiting',
+    lastLine: 'Last message',
+    resolve: 'Resolve',
+    reopen: 'Reopen',
+    resolvedToast: 'Ticket resolved',
+    reopenedToast: 'Ticket reopened',
+    undo: 'Undo',
+    moreActions: 'More actions',
+    setState: 'Move to',
+    assignToMe: 'Assign to me',
+    assignTo: (name: string) => `Assign to ${name}`,
+    unassign: 'Unassign',
+    assignedTo: (name: string) => `With ${name}`,
+    assignedMe: 'With me',
+    unassigned: 'Unassigned',
+    assignedToast: (name: string) => `Assigned to ${name}`,
+    unassignedToast: 'Unassigned',
+    copyTicketId: 'Copy ticket id',
+    copyOrderId: 'Copy order id',
+    copied: 'Copied',
+    openOrder: 'Open the order',
+    customer: 'Customer',
+    contextShow: 'Show customer details',
+    contextHide: 'Hide customer details',
+    ctxPhone: 'Phone',
+    ctxEmail: 'Email',
+    ctxSince: 'Member since',
+    ctxLang: 'Account language',
+    ctxMembership: 'Membership',
+    ctxNoMembership: 'No membership',
+    ctxUntil: (date: string) => `Until ${date}`,
+    ctxPaused: 'Paused',
+    ctxOrders: 'Orders',
+    ctxOrdersSummary: (total: number, open: number) => `${total} orders, ${open} open`,
+    ctxNoOrders: 'No shop orders yet',
+    ctxTickets: 'Customer tickets',
+    ctxNoOtherTickets: 'No other tickets',
+    ctxRestrictions: (n: number) => `${n.toLocaleString('en')} active restriction(s) on the account`,
+    ctxWallet: 'Wallet',
+    ctxPoints: 'Points',
+    ctxTicket: 'Ticket',
+    ctxSource: 'Source',
+    ctxUnit: 'Device',
+    ctxAssignee: 'Assigned to',
+    ctxOpened: 'Opened',
+    ctxChat: 'Conversation',
+    ctxOrderStatus: 'Order status',
+    ctxLoadError: 'Could not load the customer details.',
+    draftButton: 'Claude draft',
+    draftBusy: 'Claude is writing a draft…',
+    draftOff: 'Claude drafts are off. The owner turns them on in the support assistant settings.',
+    draftCkbOff: 'Claude writes Sorani only when the owner allows it. Write this reply yourself.',
+    draftNothing: 'There is no customer message to answer.',
+    draftLimit: 'Claude drafts reached their limit. Try again later.',
+    draftFailed: 'No draft came back. Try again or write the reply yourself.',
+    draftNote: 'Fills the box only; nothing is sent. Check it before sending.',
+    shortcutsTitle: 'Keyboard shortcuts',
+    keyMove: 'Move in the list',
+    keyOpen: 'Open the conversation',
+    keyBack: 'Back to the list',
+    keyNext: 'Next / previous conversation',
+    keyReply: 'Write the reply',
+    keyResolve: 'Resolve the ticket',
+    keyAssign: 'Assign the ticket to me',
+    keySearch: 'Search',
+    keyContext: 'Show or hide customer details',
+    keySend: 'Send (new line: Shift+Enter)',
+    keyHelp: 'This list',
+    shortcutsButton: 'Shortcuts',
+    liveDown: 'Live connection lost — the list refreshes every few seconds.',
+    actionFailed: 'Could not save. Try again.',
+    notStaff: 'That person is not on the team.',
+    emptyWaiting: 'Nobody is waiting for a reply right now.',
+    emptyMine: 'You hold no tickets right now.',
+    emptySearch: 'Nothing matches this search.',
+    loadMore: 'Load more',
+    waitingOnly: 'Waiting',
+    teamWrote: 'Team replied',
+    newCustomer: 'Customer',
   },
   ckb: {
     tabTickets: 'تیکێتەکان',
@@ -159,6 +450,96 @@ export const CONSOLE_STRINGS: Record<'ar' | 'en' | 'ckb', ConsoleStrings> = {
     hfCode: 'کۆدی هەڵە',
     hfProducts: 'ئەو بەرهەمانەی پیشانی دران',
     hfAttachments: 'هاوپێچەکان',
+    viewsLabel: 'پیشاندان',
+    viewWaiting: 'چاوەڕێی وەڵامە',
+    viewMine: 'هی من',
+    viewOpen: 'هەموو کراوەکان',
+    viewClosed: 'داخراوەکان',
+    searchTickets: 'بە ناو، ژمارەی تەلەفۆن، ژمارەی داواکاری یان دەق بگەڕێ',
+    searchThreads: 'بە ناو، ژمارەی تەلەفۆن، ژمارەی داواکاری یان دەق بگەڕێ',
+    sourceLabel: 'سەرچاوە',
+    sourceAll: 'هەموو سەرچاوەکان',
+    sourceAssistant: 'لە یاریدەدەرەوە',
+    sourceManual: 'کڕیار نووسیویەتی',
+    waitingFor: 'چاوەڕێیە بۆ',
+    lastLine: 'دوایین نامە',
+    resolve: 'چارەسەرکردن',
+    reopen: 'دووبارە کردنەوە',
+    resolvedToast: 'تیکێتەکە چارەسەر کرا',
+    reopenedToast: 'تیکێتەکە دووبارە کرایەوە',
+    undo: 'پاشگەزبوونەوە',
+    moreActions: 'کرداری تر',
+    setState: 'گواستنەوە بۆ',
+    assignToMe: 'بیدە بە من',
+    assignTo: (name: string) => `بیدە بە ${name}`,
+    unassign: 'لابردنی سپاردن',
+    assignedTo: (name: string) => `لای ${name}`,
+    assignedMe: 'لای منە',
+    unassigned: 'نەسپێردراوە',
+    assignedToast: (name: string) => `سپێردرا بە ${name}`,
+    unassignedToast: 'سپاردنەکە لابرا',
+    copyTicketId: 'کۆپیکردنی ژمارەی تیکێت',
+    copyOrderId: 'کۆپیکردنی ژمارەی داواکاری',
+    copied: 'کۆپی کرا',
+    openOrder: 'کردنەوەی داواکارییەکە',
+    customer: 'کڕیار',
+    contextShow: 'پیشاندانی زانیاریی کڕیار',
+    contextHide: 'شاردنەوەی زانیاریی کڕیار',
+    ctxPhone: 'تەلەفۆن',
+    ctxEmail: 'ئیمەیڵ',
+    ctxSince: 'ئەندامە لە',
+    ctxLang: 'زمانی هەژمار',
+    ctxMembership: 'ئەندامێتی',
+    ctxNoMembership: 'بێ ئەندامێتی',
+    ctxUntil: (date: string) => `تا ${date}`,
+    ctxPaused: 'ڕاگیراوە',
+    ctxOrders: 'داواکارییەکان',
+    ctxOrdersSummary: (total: number, open: number) => `${total} داواکاری، ${open} کراوە`,
+    ctxNoOrders: 'هێشتا هیچ داواکارییەک لە فرۆشگا نییە',
+    ctxTickets: 'تیکێتەکانی کڕیار',
+    ctxNoOtherTickets: 'هیچ تیکێتێکی تر نییە',
+    ctxRestrictions: (n: number) => `${n} سنووردارکردنی چالاک لەسەر هەژمارەکە`,
+    ctxWallet: 'باڵانس',
+    ctxPoints: 'خاڵەکان',
+    ctxTicket: 'تیکێت',
+    ctxSource: 'سەرچاوە',
+    ctxUnit: 'ئامێر',
+    ctxAssignee: 'بەرپرس',
+    ctxOpened: 'کرایەوە',
+    ctxChat: 'گفتوگۆ',
+    ctxOrderStatus: 'دۆخی داواکاری',
+    ctxLoadError: 'زانیاریی کڕیار بار نەکرا.',
+    draftButton: 'ڕەشنووسی Claude',
+    draftBusy: 'Claude ڕەشنووسێک دەنووسێت…',
+    draftOff: 'ڕەشنووسەکانی Claude کوژاونەتەوە. خاوەن لە ڕێکخستنەکانی یاریدەدەری پشتگیری هەڵیان دەکات.',
+    draftCkbOff: 'Claude تەنها بە ڕێگەپێدانی خاوەن بە کوردی دەنووسێت. ئەم وەڵامە خۆت بنووسە.',
+    draftNothing: 'هیچ نامەیەکی کڕیار نییە بۆ وەڵامدانەوە.',
+    draftLimit: 'ڕەشنووسەکانی Claude گەیشتنە سنوور. دواتر هەوڵ بدەرەوە.',
+    draftFailed: 'هیچ ڕەشنووسێک نەگەڕایەوە. دووبارە هەوڵ بدە یان وەڵامەکە خۆت بنووسە.',
+    draftNote: 'تەنها خانەکە پڕ دەکاتەوە و هیچ نانێرێت. پێش ناردن بیپشکنە.',
+    shortcutsTitle: 'کورتەڕێکانی تەختەکلیل',
+    keyMove: 'جووڵان لە لیستەکەدا',
+    keyOpen: 'کردنەوەی گفتوگۆ',
+    keyBack: 'گەڕانەوە بۆ لیستەکە',
+    keyNext: 'گفتوگۆی دواتر / پێشوو',
+    keyReply: 'نووسینی وەڵام',
+    keyResolve: 'چارەسەرکردنی تیکێت',
+    keyAssign: 'تیکێتەکە بیدە بە من',
+    keySearch: 'گەڕان',
+    keyContext: 'پیشاندان یان شاردنەوەی زانیاریی کڕیار',
+    keySend: 'ناردن (هێڵی نوێ: Shift+Enter)',
+    keyHelp: 'ئەم لیستە',
+    shortcutsButton: 'کورتەڕێکان',
+    liveDown: 'پەیوەندیی ڕاستەوخۆ پچڕاوە — لیستەکە هەموو چەند چرکەیەک نوێ دەکرێتەوە.',
+    actionFailed: 'پاشەکەوت نەکرا. دووبارە هەوڵ بدەرەوە.',
+    notStaff: 'ئەم کەسە لە تیمەکەدا نییە.',
+    emptyWaiting: 'ئێستا کەس چاوەڕێی وەڵام نییە.',
+    emptyMine: 'ئێستا هیچ تیکێتێک لای تۆ نییە.',
+    emptySearch: 'هیچ شتێک لەگەڵ ئەم گەڕانە ناگونجێت.',
+    loadMore: 'زیاتر پیشان بدە',
+    waitingOnly: 'چاوەڕێی وەڵامە',
+    teamWrote: 'تیم وەڵامی دایەوە',
+    newCustomer: 'کڕیار',
   },
 };
 

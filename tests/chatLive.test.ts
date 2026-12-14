@@ -460,6 +460,21 @@ test('a ticket is announced to its owner and the desk by id; an internal note to
   assert.deepEqual([h.desk.length, h.sara.length, h.omar.length], [1, 1, 0]);
 });
 
+test("a colleague's resolve or take reaches the desk at once (admin inbox, 2026-12-14); the customer hears only the state", async () => {
+  const w = world();
+  const opened = await post(w.as(SARA), '/api/support/tickets', { subject: 'Printer stopped', body: 'It stopped at layer 3', confirm: true });
+  const ticket = (await json(opened)).ticket;
+  await w.heard();
+  assert.ok((await patch(w.as(STAFF), `/api/support/admin/tickets/${ticket.id}`, { assigned_staff: 'me' })).ok);
+  let h = await w.heard();
+  assert.deepEqual(h.desk.map((e) => [e.type, e.kind, e.id]), [['ticket', 'ticket', ticket.id]]);
+  assert.equal(h.sara.length, 0, 'who holds a ticket is the desk\'s business');
+  assert.ok((await patch(w.as(STAFF), `/api/support/admin/tickets/${ticket.id}`, { state: 'resolved' })).ok);
+  h = await w.heard();
+  assert.deepEqual(h.desk.map((e) => [e.type, e.kind, e.id]), [['ticket', 'ticket', ticket.id]]);
+  assert.deepEqual(h.sara.map((e) => [e.type, e.kind, e.id]), [['ticket', 'ticket', ticket.id]]);
+});
+
 test('a hub that is down costs nobody a message', async () => {
   const w = world();
   w.hubs.failing = true;

@@ -17,7 +17,7 @@ import { quoteText } from '../chat/thread/MessageRow';
 import { CHAT_CSS } from '../chat/thread/styles';
 import ThreadList from '../chat/thread/ThreadList';
 import { useChatWords } from '../chat/thread/words';
-import ThreadComposer, { type ComposerHandle } from '../support/ThreadComposer';
+import ThreadComposer, { type ComposerHandle, type UseExtras } from '../support/ThreadComposer';
 import { THEIRS_ON_SURFACE } from '../support/threadLook';
 import { ErrorState } from '../ui/AsyncStates';
 import { useConfirm } from '../ui/ConfirmDialog';
@@ -57,6 +57,8 @@ export interface OrderChatPanelProps {
   focusOnOpen?: boolean;
   /** The server has taken the read: the queue's badge may be asked for again. */
   onRead?: () => void;
+  /** What the desk adds to the composer (the support inbox: quick replies and «مسودة Claude»). Quick replies when absent. */
+  useExtras?: UseExtras;
 }
 
 /** Without a live connection; `useLiveSync` never asks from a hidden tab. */
@@ -140,7 +142,7 @@ function ReadOnlyNote() {
   );
 }
 
-function Thread({ uid, chatId, readOnly, active, customerId, customerName, focusOnOpen, onRead }: OrderChatPanelProps & { uid: string; chatId: string; readOnly: boolean }) {
+function Thread({ uid, chatId, readOnly, active, customerId, customerName, focusOnOpen, onRead, useExtras = useQuickReplies }: OrderChatPanelProps & { uid: string; chatId: string; readOnly: boolean }) {
   const { lang, loc } = useLanguage();
   const words = useChatWords();
   const store = threadOf(uid, chatId);
@@ -368,7 +370,7 @@ function Thread({ uid, chatId, readOnly, active, customerId, customerName, focus
             attachLabel={loc('إرفاق ملف', 'Attach a file', 'هاوپێچکردنی فایل')}
             focusOnOpen={focusOnOpen}
             customerText={lastWords}
-            useExtras={useQuickReplies}
+            useExtras={useExtras}
             className="shrink-0 border-t border-border-subtle p-2"
             hooks={HOOKS}
             camera
