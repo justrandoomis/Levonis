@@ -435,8 +435,9 @@ export type FinanceCheckKey =
   | 'promotion_linked_to_order' | 'manual_system_category_expenses'
   | 'staff_ledger_vs_journal' | 'investor_profit_vs_journal' | 'investor_capital_vs_journal' | 'withdrawal_payments_mismatch'
   | 'pickup_cash_unrecorded' | 'personal_cash_unrecorded' | 'vip_cash_unrecorded' | 'gini_bank_unrecorded'
-  | 'settlement_2990_unexplained' | 'costs_on_ended_orders' | 'nightly_recompute_mismatch';
-export interface FinanceCheck { key: FinanceCheckKey; severity: 'error' | 'warning'; count: number; amount_iqd: number | null; sample: string[] }
+  | 'settlement_2990_unexplained' | 'costs_on_ended_orders' | 'nightly_recompute_mismatch' | 'unrecorded_cash_opening';
+/** `review`: shown here, left out of the daily word (the opening position of unrecorded cash, DECISIONS row 401). */
+export interface FinanceCheck { key: FinanceCheckKey; severity: 'error' | 'warning'; count: number; amount_iqd: number | null; sample: string[]; review?: boolean }
 /** The order settlement account 2990 by reason class (worker/lib/financeChecks.ts `settlement2990Statement`). */
 export type Settlement2990Class = 'price' | 'goods_cost' | 'delivery_income' | 'fees' | 'direct_cost' | 'unexplained';
 export interface Settlement2990Statement { balance_iqd: number; classes: Array<{ class: Settlement2990Class; amount_iqd: number; orders: number; entries: number; since: string | null }> }

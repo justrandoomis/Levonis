@@ -264,11 +264,14 @@ export async function continueNightlyRecompute(env: { DB: D1Database }, opts: { 
   report.statements += scoped.executed;
   if (!report.orders && !report.done) return report;
   const statements: D1PreparedStatement[] = [];
+  // Fenced on the cursor this tick read, as the run's update below is: two continuations of one run from the same cursor
+  // (the six-hour and the quarter-hour tick at 00:00 UTC) — the second to write finds the cursor moved and writes nothing,
+  // neither its differences nor its cursor. One batch, so the fence and the writes see the same row.
   if (diffs.length) statements.push(db.prepare(`INSERT INTO finance_recompute_diffs(run_id,order_id,figure,shown_iqd,recomputed_iqd,known_stage)
       SELECT ?1,json_extract(value,'$.order_id'),json_extract(value,'$.figure'),json_extract(value,'$.shown_iqd'),json_extract(value,'$.recomputed_iqd'),json_extract(value,'$.known_stage')
-      FROM json_each(?2) WHERE 1
+      FROM json_each(?2) WHERE EXISTS (SELECT 1 FROM finance_recompute_runs WHERE id=?1 AND cursor=?3 AND finished_at IS NULL)
       ON CONFLICT(run_id,order_id,figure) DO UPDATE SET shown_iqd=excluded.shown_iqd,recomputed_iqd=excluded.recomputed_iqd,known_stage=excluded.known_stage`)
-    .bind(run.id, JSON.stringify(diffs)));
+    .bind(run.id, JSON.stringify(diffs), run.cursor));
   statements.push(db.prepare(`UPDATE finance_recompute_runs SET cursor=?2,orders_checked=orders_checked+?3,
       differences=(SELECT COUNT(*) FROM finance_recompute_diffs WHERE run_id=?1 AND figure NOT LIKE 'unchecked%'),
       orders_unchecked=(SELECT COUNT(DISTINCT order_id) FROM finance_recompute_diffs WHERE run_id=?1 AND figure LIKE 'unchecked%'),
@@ -276,8 +279,14 @@ export async function continueNightlyRecompute(env: { DB: D1Database }, opts: { 
     WHERE id=?1 AND cursor=?6 AND finished_at IS NULL`)
     .bind(run.id, cursor, report.orders, report.done ? 1 : 0, (opts.now ?? new Date()).toISOString(), run.cursor));
   try {
-    await db.batch(statements);
+    const results = await db.batch(statements);
     report.statements += statements.length;
+    if (Number(results[results.length - 1]?.meta?.changes ?? 0) === 0) {
+      // Another continuation moved the cursor first: nothing of this tick was written; it counts nothing.
+      report.orders = 0;
+      report.done = false;
+      return report;
+    }
     report.diffs = diffs.filter((d) => !d.figure.startsWith(UNCHECKED)).length;
   } catch (error) {
     report.statements += statements.length;

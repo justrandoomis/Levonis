@@ -25,13 +25,14 @@ import { drainOrderFinanceRecovery } from '../worker/lib/financeOrderRecovery';
 import { planWorkspacePosting } from '../worker/lib/orderProfit';
 import { journalPlan } from '../worker/lib/operations';
 import { adminFinanceOperationsRoutes } from '../worker/routes/adminFinanceOperations';
-import { runFinanceChecks, settlement2990Statement, GINI_BANK_DAYS, PERSONAL_CASH_DAYS, PICKUP_CASH_DAYS, VIP_CASH_DAYS, type FinanceCheckKey } from '../worker/lib/financeChecks';
+import { runFinanceChecks, settlement2990Statement, UNRECORDED_CASH_SINCE, GINI_BANK_DAYS, PERSONAL_CASH_DAYS, PICKUP_CASH_DAYS, VIP_CASH_DAYS, type FinanceCheckKey } from '../worker/lib/financeChecks';
 import type { Env } from '../worker/lib/types';
 
 type Raw = ReturnType<typeof freshDb>;
 const NOW = new Date('2026-11-20T09:00:00.000Z');
 const check = async (db: D1Database, key: FinanceCheckKey) => {
-  const c = (await runFinanceChecks(db, NOW)).checks.find((x) => x.key === key)!;
+  // This file's world is older than the day the unrecorded-cash age checks start (UNRECORDED_CASH_SINCE).
+  const c = (await runFinanceChecks(db, NOW, { unrecordedSince: '2026-10-01' })).checks.find((x) => x.key === key)!;
   return { count: c.count, amount: c.amount_iqd, sample: c.sample };
 };
 
@@ -149,6 +150,31 @@ test('door cash and Gini’s bank money by their days: recorded, refunded or wit
   assert.deepEqual(await check(db, 'personal_cash_unrecorded'), { count: 1, amount: 9000, sample: ['ORD-DC00000005'] });
   assert.deepEqual(await check(db, 'vip_cash_unrecorded'), { count: 1, amount: 11000, sample: ['ORD-DC00000007'] });
   assert.deepEqual(await check(db, 'gini_bank_unrecorded'), { count: 1, amount: 25000, sample: ['ORD-DC0000000C'] });
+});
+
+test('the age checks start on the day they shipped and stop at a closed month; the rest is listed once, for review', async () => {
+  const raw = freshDb(), db = asD1(raw);
+  users(raw);
+  assert.equal(UNRECORDED_CASH_SINCE, '2026-12-14');
+  const now = new Date('2027-01-10T09:00:00.000Z');
+  const run = async () => new Map((await runFinanceChecks(db, now)).checks.map((c) => [c.key, c]));
+  // Before the start: pickup cash and Gini money never recorded — the opening position, whatever their age.
+  order(raw, 'ORD-ST00000001', { method: 'pickup', delivered: '2026-12-10T09:00:00.000Z', due: 7000 });
+  order(raw, 'ORD-ST00000002', { delivered: '2026-12-01T09:00:00.000Z', due: 0, gini: 30000, giniAt: '2026-12-01T09:00:00.000Z' });
+  // From the start, in an open month: the age checks'. Baghdad's midnight is the line (20:59Z the day before is before it).
+  order(raw, 'ORD-ST00000003', { method: 'pickup', delivered: '2026-12-13T20:59:00.000Z', due: 1000 });
+  order(raw, 'ORD-ST00000004', { method: 'pickup', delivered: '2026-12-13T21:00:00.000Z', due: 4000 });
+  order(raw, 'ORD-ST00000005', { delivered: '2026-12-15T09:00:00.000Z', due: 0, gini: 20000, giniAt: '2026-12-15T09:00:00.000Z' });
+  let c = await run();
+  assert.deepEqual([c.get('pickup_cash_unrecorded')!.count, c.get('pickup_cash_unrecorded')!.sample], [1, ['ORD-ST00000004']]);
+  assert.deepEqual([c.get('gini_bank_unrecorded')!.count, c.get('gini_bank_unrecorded')!.sample], [1, ['ORD-ST00000005']]);
+  const opening = c.get('unrecorded_cash_opening')!;
+  assert.deepEqual([opening.count, opening.amount_iqd, opening.sample, opening.review, opening.severity],
+    [3, 38000, ['ORD-ST00000001', 'ORD-ST00000002', 'ORD-ST00000003'], true, 'warning']);
+  // December closed: its cash can no longer be recorded there — out of the age checks, into the review list.
+  raw.exec("INSERT INTO accounting_periods(month,closed_at,closed_by) VALUES ('2026-12','2027-01-05T08:00:00.000Z','boss')");
+  c = await run();
+  assert.deepEqual([c.get('pickup_cash_unrecorded')!.count, c.get('gini_bank_unrecorded')!.count, c.get('unrecorded_cash_opening')!.count], [0, 0, 5]);
 });
 
 test('2990: corrections through the order-sheet writer and the reversal of one are explained by class; a hand entry is not', async () => {

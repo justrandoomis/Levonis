@@ -46,7 +46,9 @@ async function sale(raw: Raw, orderId: string, day: string, amount: number) {
 }
 /** The run's moment: the courier checks measure two weeks and a week from it, whatever today is. */
 const NOW = new Date('2026-11-12T09:00:00.000Z');
-const byKey = async (raw: Raw) => new Map((await runFinanceChecks(asD1(raw), NOW)).checks.map((c) => [c.key, c]));
+/** The age checks of unrecorded cash start on UNRECORDED_CASH_SINCE (the day they shipped); this file's world is older. */
+const SINCE = { unrecordedSince: '2026-10-01' };
+const byKey = async (raw: Raw) => new Map((await runFinanceChecks(asD1(raw), NOW, SINCE)).checks.map((c) => [c.key, c]));
 
 test('a clean database finds nothing, and is ok', async () => {
   const report = await runFinanceChecks(asD1(base()));
@@ -147,6 +149,9 @@ async function seeded(): Promise<Raw> {
   // collection recorded it; nothing was due at the door.
   order(raw, 'ORD-0D00000007', { status: 'delivered', delivered: '2026-10-20T09:00:00.000Z', total: 40000, due: 0 });
   raw.exec("UPDATE orders SET gini_paid_iqd=40000, gini_state='received', gini_received_at='2026-10-21T09:00:00.000Z' WHERE id='ORD-0D00000007'");
+  // unrecorded_cash_opening (review only): a pickup delivered before the age checks start, its cash never recorded.
+  order(raw, 'ORD-0D00000008', { status: 'delivered', delivered: '2026-09-20T09:00:00.000Z', total: 6000 });
+  raw.prepare("UPDATE orders SET delivery_method_id='pickup' WHERE id='ORD-0D00000008'").run();
   // costs_on_ended_orders: a material cost left on the order cancelled after delivery whose sale was reversed.
   raw.exec(`INSERT INTO finance_order_costs(id,order_id,rule_id,rule_version,rule_name,group_key,staff_id,category_id,milestone,qty,amount_iqd,cost_day,state,snapshot)
     VALUES ('cost-3','ORD-0A00000007','rule-2',1,'مواد','materials',NULL,'cat-x','delivered',1,2500,'2026-11-03','due','{}')`);
@@ -194,6 +199,7 @@ test('each check finds exactly the one thing seeded for it — its count, its mo
     settlement_2990_unexplained: [1, 4500, [hand2990]],
     costs_on_ended_orders: [1, 2500, ['ORD-0A00000007']],
     nightly_recompute_mismatch: [1, 1250, ['ORD-0A0000000A']],
+    unrecorded_cash_opening: [1, 6000, ['ORD-0D00000008']],
   };
   for (const [key, [count, amount, sample]] of Object.entries(want) as Array<[FinanceCheckKey, [number, number | null, string[]]]>) {
     const c = found.get(key)!;
@@ -249,11 +255,27 @@ test('the daily word: not before nine, once a day; a fault every day, a warning 
   assert.deepEqual(state(raw), { day: '2026-11-15', signature: '', errors: false });
 });
 
+test('the daily word leaves out a review-only check: an opening of unrecorded cash that cannot change is not re-sent', async () => {
+  const raw = base();
+  // Delivered before the age checks start (UNRECORDED_CASH_SINCE), its pickup cash never recorded: on the page, not in the word.
+  order(raw, 'ORD-0C00000009', { status: 'delivered', delivered: '2026-12-01T09:00:00.000Z', total: 8000 });
+  raw.prepare("UPDATE orders SET delivery_method_id='pickup' WHERE id='ORD-0C00000009'").run();
+  const e = env(raw);
+  const page = (await runFinanceChecks(asD1(raw), at('2026-12-20', 9))).checks.find((c) => c.key === 'unrecorded_cash_opening')!;
+  assert.deepEqual([page.count, page.review], [1, true]);
+  for (const day of ['2026-12-20', '2026-12-21']) assert.deepEqual(await dailyFinanceChecks(e, at(day, 9)), { ran: true, sent: null, signature: '' }, day);
+});
+
 test('the message names what and how many, never an amount; and links the owner’s page', async () => {
   const raw = await seeded();
-  const report = await runFinanceChecks(asD1(raw), NOW);
+  const report = await runFinanceChecks(asD1(raw), NOW, SINCE);
   const text = foundMessage(report, env(raw));
-  for (const c of report.checks) assert.ok(text.includes(`${CHECK_WORDS[c.key]}: ${c.count}`), c.key);
+  for (const c of report.checks) {
+    // A review-only check (the opening position of unrecorded cash) is the page's: the group's word leaves it out.
+    if (c.review) assert.ok(!text.includes(CHECK_WORDS[c.key]), `${c.key} is review only`);
+    else assert.ok(text.includes(`${CHECK_WORDS[c.key]}: ${c.count}`), c.key);
+  }
+  assert.ok(report.checks.some((c) => c.review && c.count > 0), 'the review check found its order');
   for (const amount of [41000, 27000, 22000, 18000, 12000, 9000, 7000, 6000, 4000, 3500, 1500, 1000, 500]) {
     assert.ok(!text.includes(String(amount)) && !text.includes(amount.toLocaleString('en-US')), `no amount (${amount}) in the group`);
   }

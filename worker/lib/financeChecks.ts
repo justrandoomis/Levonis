@@ -44,13 +44,35 @@ export const PERSONAL_CASH_DAYS = 7;
 export const VIP_CASH_DAYS = 7;
 export const GINI_BANK_DAYS = 14;
 
+/**
+ * WHERE THE AGE CHECKS START (DECISIONS row 401): the day these checks shipped, a Baghdad day. Orders delivered before it
+ * are the opening position — some of their cash was never recorded and, in a month the owner has closed, can no longer be
+ * recorded there — so the age checks would list them for ever and the daily word, whose signature holds the counts, would
+ * be sent again almost every day. The age checks count only orders delivered from this day on, in a month still open;
+ * the older or closed ones are listed once by `unrecorded_cash_opening`, a review-only check the daily word leaves out.
+ * `runFinanceChecks` takes another day (`unrecordedSince`) for tests.
+ */
+export const UNRECORDED_CASH_SINCE = '2026-12-14';
+/** In a check's SQL, the first instant the age checks count (Baghdad midnight of UNRECORDED_CASH_SINCE, as an ISO instant). */
+const SINCE_TOKEN = '{since}';
+const sinceInstant = (day: string) => new Date(`${day}T00:00:00+03:00`).toISOString();
+/** The order's delivery is the age checks': on or after the start, in a month not closed (accounting_periods, by Baghdad month). */
+const recordableSql = (o: string) => `${o}.delivered_at>='${SINCE_TOKEN}'
+        AND NOT EXISTS (SELECT 1 FROM accounting_periods ap WHERE ap.month=strftime('%Y-%m',julianday(${o}.delivered_at)+0.125))`;
+/** The door cash of a pickup, personal or VIP delivery not yet recorded (the courier's parcels have their own checks). */
+const DOOR_METHODS = "('pickup','personal','vip')";
+/** Gini's money not yet recorded at the bank: what Gini paid less its refunds less bank collections. */
+const giniUnrecordedSql = (o: string) => `(COALESCE(${o}.gini_paid_iqd,0)
+          -COALESCE((SELECT SUM(r.refund_iqd) FROM finance_refund_facts r WHERE r.order_id=${o}.id AND r.channel='gini'),0)
+          -COALESCE((SELECT SUM(fc.amount_iqd) FROM finance_collections fc WHERE fc.order_id=${o}.id AND fc.payer='bank'),0))`;
+
 /** A journal entry with the source it stands for: a reversal stands for the entry it reverses. */
 const entrySourcesSql = `SELECT e.id AS entry_id,COALESCE(o.source_type,e.source_type) AS st,COALESCE(o.source_id,e.source_id) AS sid,
     COALESCE(o.event_key,e.event_key) AS ek FROM accounting_entries e LEFT JOIN accounting_entries o ON o.id=e.reversal_of WHERE e.state='posted'`;
 /** An order's door cash not yet recorded by a collection, for one delivery method, older than `days`. */
 const doorCashSql = (method: string, days: number) => `SELECT o.id AS id, ${courierDueSql('o')} AS amount FROM orders o
       WHERE o.seller_type='levonis' AND o.status='delivered' AND o.delivery_method_id='${method}' AND ${courierDueSql('o')} > 0
-        AND julianday('{now}') - julianday(o.delivered_at) > ${days}`;
+        AND julianday('{now}') - julianday(o.delivered_at) > ${days} AND ${recordableSql('o')}`;
 /** The reason class of a 2990 posting, by the field of the order correction it carries (DECISIONS row 401). */
 export const SETTLEMENT_2990_CLASSES = {
   net_goods_iqd: 'price', cogs_iqd: 'goods_cost', shipping_iqd: 'delivery_income', cod_tax_iqd: 'delivery_income',
@@ -87,7 +109,8 @@ export type FinanceCheckKey =
   | 'gini_bank_unrecorded'
   | 'settlement_2990_unexplained'
   | 'costs_on_ended_orders'
-  | 'nightly_recompute_mismatch';
+  | 'nightly_recompute_mismatch'
+  | 'unrecorded_cash_opening';
 
 export type FinanceCheckSeverity = 'error' | 'warning';
 
@@ -100,6 +123,8 @@ interface FinanceCheckSpec {
   sql: string;
   /** A table a newer migration created: the check runs only once it exists. */
   needs?: string;
+  /** For the owner to review on the page only: the daily word leaves it out (money-fix F4, DECISIONS row 401). */
+  review?: true;
 }
 /** In a check's SQL, the moment the run is for (an ISO instant): the page, the morning word and a test agree on what is old. */
 const NOW_TOKEN = '{now}';
@@ -255,15 +280,19 @@ export const FINANCE_CHECKS: readonly FinanceCheckSpec[] = [
       jl AS (SELECT s.entry_id,s.st,s.sid,s.ek,
           SUM(CASE WHEN l.account_code='2100' THEN l.credit_iqd-l.debit_iqd ELSE 0 END)-SUM(CASE WHEN l.account_code='1400' THEN l.debit_iqd-l.credit_iqd ELSE 0 END) AS net
         FROM src s JOIN accounting_lines l ON l.entry_id=s.entry_id WHERE l.account_code IN ('2100','1400') GROUP BY s.entry_id),
-      att AS (
-        SELECT c.staff_id,j.net FROM jl j JOIN finance_order_costs c ON c.id=j.sid WHERE j.st IN ('order_cost','cost_reversal') AND c.staff_id IS NOT NULL
-        UNION ALL SELECT c.staff_id,j.net FROM jl j JOIN finance_cost_adjustments a ON a.id=j.sid JOIN finance_order_costs c ON c.id=a.cost_id
-          WHERE j.st='finance_cost_adjustment' AND c.staff_id IS NOT NULL
-        UNION ALL SELECT p.staff_id,j.net FROM jl j JOIN finance_staff_payments p ON p.id=j.sid WHERE j.st='staff_payment'
-        UNION ALL SELECT a.staff_id,j.net FROM jl j JOIN finance_advance_settlements a ON a.id=j.sid WHERE j.st='advance_settlement'
-        UNION ALL SELECT t.staff_id,j.net FROM jl j JOIN finance_staff_settlements t ON t.id=j.sid WHERE j.st='finance_staff_settlement'
-        UNION ALL SELECT p.staff_id,CASE WHEN j.net<0 THEN -p.amount_iqd ELSE p.amount_iqd END FROM jl j JOIN finance_staff_payments p
-          ON p.id='wd:'||substr(j.ek,21)||':'||p.staff_id WHERE j.st='finance_withdrawal' AND j.ek LIKE 'earnings-withdrawal:%'),
+      -- One join, one CASE per writer (live D1 refuses a compound SELECT of more than 5 terms): a line is put on the person of
+      -- the row its writer names; a withdrawal payout, on each wd: staff payment it made, a line per person.
+      att AS (SELECT staff_id,net FROM (SELECT COALESCE(c.staff_id,ac.staff_id,p.staff_id,s2.staff_id,t.staff_id,wp.staff_id) AS staff_id,
+          CASE WHEN wp.id IS NOT NULL THEN (CASE WHEN j.net<0 THEN -wp.amount_iqd ELSE wp.amount_iqd END) ELSE j.net END AS net
+        FROM jl j
+        LEFT JOIN finance_order_costs c ON j.st IN ('order_cost','cost_reversal') AND c.id=j.sid
+        LEFT JOIN finance_cost_adjustments a ON j.st='finance_cost_adjustment' AND a.id=j.sid
+        LEFT JOIN finance_order_costs ac ON ac.id=a.cost_id
+        LEFT JOIN finance_staff_payments p ON j.st='staff_payment' AND p.id=j.sid
+        LEFT JOIN finance_advance_settlements s2 ON j.st='advance_settlement' AND s2.id=j.sid
+        LEFT JOIN finance_staff_settlements t ON j.st='finance_staff_settlement' AND t.id=j.sid
+        LEFT JOIN finance_staff_payments wp ON j.st='finance_withdrawal' AND j.ek LIKE 'earnings-withdrawal:%' AND wp.id='wd:'||substr(j.ek,21)||':'||wp.staff_id)
+        WHERE staff_id IS NOT NULL),
       per AS (SELECT staff_id,SUM(net) AS j FROM att GROUP BY staff_id),
       led AS (SELECT s.id AS staff_id,
           COALESCE((SELECT SUM(${effectiveCostSql('c')}) FROM finance_order_costs c WHERE c.staff_id=s.id AND c.state<>'reversed'),0)
@@ -351,12 +380,24 @@ export const FINANCE_CHECKS: readonly FinanceCheckSpec[] = [
     key: 'gini_bank_unrecorded',
     severity: 'warning',
     money: true,
-    sql: `SELECT id,amount FROM (SELECT o.id AS id,COALESCE(o.gini_paid_iqd,0)
-          -COALESCE((SELECT SUM(r.refund_iqd) FROM finance_refund_facts r WHERE r.order_id=o.id AND r.channel='gini'),0)
-          -COALESCE((SELECT SUM(fc.amount_iqd) FROM finance_collections fc WHERE fc.order_id=o.id AND fc.payer='bank'),0) AS amount,
+    sql: `SELECT id,amount FROM (SELECT o.id AS id,${giniUnrecordedSql('o')} AS amount,
           julianday('{now}')-MAX(julianday(o.delivered_at),COALESCE(julianday(o.gini_received_at),0)) AS age
-        FROM orders o WHERE o.seller_type='levonis' AND o.status='delivered' AND COALESCE(o.gini_paid_iqd,0)>0)
+        FROM orders o WHERE o.seller_type='levonis' AND o.status='delivered' AND COALESCE(o.gini_paid_iqd,0)>0 AND ${recordableSql('o')})
       WHERE amount>0 AND age>${GINI_BANK_DAYS}`,
+  },
+  {
+    // The opening position of the four checks above (UNRECORDED_CASH_SINCE): door cash or Gini money still unrecorded on
+    // an order delivered before the start, or in a closed month — whatever its age. Listed for the owner to review once;
+    // `review`: the daily word leaves it out, so an opening that cannot change does not re-send it.
+    key: 'unrecorded_cash_opening',
+    severity: 'warning',
+    review: true,
+    money: true,
+    sql: `SELECT id,amount FROM (SELECT o.id AS id,
+          (CASE WHEN o.delivery_method_id IN ${DOOR_METHODS} THEN MAX(${courierDueSql('o')},0) ELSE 0 END)
+          +MAX(${giniUnrecordedSql('o')},0) AS amount
+        FROM orders o WHERE o.seller_type='levonis' AND o.status='delivered' AND COALESCE(o.delivered_at,'')<>'' AND NOT (${recordableSql('o')}))
+      WHERE amount>0`,
   },
   {
     // G98 (DECISIONS row 401): every 2990 line is the other side of an order correction, and its field is its reason
@@ -404,6 +445,8 @@ export interface FinanceCheckResult {
   amount_iqd: number | null;
   /** The first five ids found (orders, entries, payments, expenses, months), in id order. */
   sample: string[];
+  /** A review-only check: shown on the page, left out of the daily word. */
+  review?: boolean;
 }
 
 export interface FinanceChecksReport {
@@ -420,20 +463,21 @@ const wrapped = (sql: string) => `WITH q AS (${sql})
     (SELECT json_group_array(id) FROM (SELECT CAST(id AS TEXT) AS id FROM q ORDER BY id LIMIT ${SAMPLE_SIZE})) AS sample`;
 
 /** Every check, one batch of reads. */
-export async function runFinanceChecks(db: D1Database, now = new Date()): Promise<FinanceChecksReport> {
+export async function runFinanceChecks(db: D1Database, now = new Date(), opts: { unrecordedSince?: string } = {}): Promise<FinanceChecksReport> {
+  const since = sinceInstant(opts.unrecordedSince ?? UNRECORDED_CASH_SINCE);
   const needed = [...new Set(FINANCE_CHECKS.flatMap((c) => (c.needs ? [c.needs] : [])))];
   const present = new Set(needed.length
     ? ((await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN (SELECT value FROM json_each(?))")
       .bind(JSON.stringify(needed)).all<{ name: string }>()).results ?? []).map((r) => r.name)
     : []);
   const live = FINANCE_CHECKS.filter((c) => !c.needs || present.has(c.needs));
-  const answers = await db.batch(live.map((c) => db.prepare(wrapped(c.sql.replaceAll(NOW_TOKEN, now.toISOString())))));
+  const answers = await db.batch(live.map((c) => db.prepare(wrapped(c.sql.replaceAll(NOW_TOKEN, now.toISOString()).replaceAll(SINCE_TOKEN, since)))));
   const checks = live.map((c, i): FinanceCheckResult => {
     const r = (answers[i]?.results?.[0] ?? {}) as { n?: number; total?: number | null; sample?: string };
     let sample: string[] = [];
     try { sample = (JSON.parse(r.sample ?? '[]') as unknown[]).map(String); } catch { sample = []; }
     const count = Number(r.n ?? 0);
-    return { key: c.key, severity: c.severity, count, amount_iqd: c.money ? (count ? Number(r.total ?? 0) : 0) : null, sample };
+    return { key: c.key, severity: c.severity, count, amount_iqd: c.money ? (count ? Number(r.total ?? 0) : 0) : null, sample, ...(c.review ? { review: true } : {}) };
   });
   return { checked_at: now.toISOString(), ok: checks.every((c) => c.severity !== 'error' || c.count === 0), checks };
 }

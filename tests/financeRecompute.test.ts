@@ -192,6 +192,39 @@ test('a planted mismatch — a stored wage edited by hand — is reported agains
   assert.deepEqual([night2[0].shown_iqd, night2[0].recomputed_iqd], [0, 2500]);
 });
 
+test('two continuations from the same cursor (the six-hour and quarter-hour ticks at 00:00): the later write is dropped whole, differences included', async () => {
+  const w = await world(3);
+  // The third order's stored wage edited: a continuation that reaches it finds a difference.
+  const edited = w.wages[2];
+  w.raw.prepare('UPDATE finance_order_costs SET amount_iqd=3700 WHERE id=?').run(edited.id);
+  await startNightlyRecompute(w.db, new Date('2026-11-12T00:00:00.000Z'));
+  // One continuation reaches only the first order; the other all three but writes later (its batch held back), as when
+  // both ticks read the same cursor at 00:00.
+  const probe = counted(w.db);
+  await wageContext(probe.db);
+  const oneOrder = 1 + probe.n + 1 + 30 + RECOMPUTE_WRITE_RESERVE;
+  const late = new Proxy(w.db, {
+    get(target, prop) {
+      if (prop === 'batch') return async (list: D1PreparedStatement[]) => { await new Promise((r) => setTimeout(r, 50)); return target.batch(list); };
+      const v = (target as unknown as Record<PropertyKey, unknown>)[prop];
+      return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+    },
+  });
+  const [first, second] = await Promise.all([
+    continueNightlyRecompute({ DB: w.db }, { budget: oneOrder, fullShare: true }),
+    continueNightlyRecompute({ DB: late }, { budget: QUARTER_HOUR_TICK_LIMIT, fullShare: true }),
+  ]);
+  assert.equal(first.orders, 1, 'the first wrote its one order');
+  assert.deepEqual([second.orders, second.done, second.diffs], [0, false, 0], 'the second found the cursor moved and wrote nothing');
+  assert.equal(run(w.raw)!.cursor, w.ids[0]);
+  assert.deepEqual(diffs(w.raw), [], 'no difference past the cursor');
+  // The wage put right before the run reaches it again: the night ends with nothing to report.
+  w.raw.prepare('UPDATE finance_order_costs SET amount_iqd=2500 WHERE id=?').run(edited.id);
+  await ticks(w.db, FINANCE_RECOMPUTE_TICK_BUDGET);
+  assert.deepEqual([run(w.raw)!.orders_checked, run(w.raw)!.differences, !!run(w.raw)!.finished_at], [3, 0, true]);
+  assert.deepEqual(diffs(w.raw), []);
+});
+
 test('an order that never fits a whole share is written down as unchecked; a cut-short share waits without moving', async () => {
   const w = await world(2);
   await startNightlyRecompute(w.db, new Date('2026-11-12T00:00:00.000Z'));
