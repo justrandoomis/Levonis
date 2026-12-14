@@ -276,7 +276,7 @@ html[data-adm][data-theme='dark'] {
   border: 1px solid var(--adm-line); background: var(--color-surface);
   font-size: 13px; font-weight: 600; color: var(--color-text-secondary); white-space: nowrap;
 }
-.adm-tabs button { border-radius: 6px; border-color: transparent; background: transparent; min-block-size: 40px; }
+.adm-tabs button { border-radius: 6px; border-color: transparent; background: transparent; min-block-size: 44px; }
 .adm-chip:hover, .adm-tabs button:hover { color: var(--color-text-primary); }
 .adm-chip[aria-pressed='true'] { color: var(--color-text-primary); background: var(--color-surface-selected); border-color: color-mix(in oklab, var(--color-text-primary) 28%, transparent); }
 .adm-tabs button[aria-pressed='true'] { color: var(--color-text-primary); background: var(--color-surface); border-color: var(--adm-line); }
