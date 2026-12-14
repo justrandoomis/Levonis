@@ -1,6 +1,7 @@
 import { Fragment, lazy, Suspense, useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
 import { ArrowDownToLine, CalendarDays, RefreshCw } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
+import { refusalText } from '../../lib/refusalStrings';
 import OwnerCostVerifyCard from '../auth/OwnerCostVerifyCard';
 import { FreshOnReturnHold, useFreshOnReturn } from '../../lib/useFreshOnReturn';
 import { useLanguage } from '../../LanguageContext';
@@ -119,6 +120,9 @@ export default function FinanceWorkspace({ legacy }: { legacy?: ReactNode }) {
   const [mustVerify, setMustVerify] = useState(false);
   const [revision, setRevision] = useState(0);
   const summaryGeneration = useRef(0);
+  // The reader's language when a read fails (a refusal is said in it), without making a new language re-read the period.
+  const langNow = useRef(L);
+  langNow.current = L;
   const [orderId, setOrderId] = useState<string | null>(() => typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('order'));
   // The collections sheet: closed (null), every order (''), or one order's («لم يُسجَّل» on Reports → Orders).
   const [collections, setCollections] = useState<string | null>(null);
@@ -176,14 +180,17 @@ export default function FinanceWorkspace({ legacy }: { legacy?: ReactNode }) {
         if (controller.signal.aborted) return;
         // The owner before the address is verified: the whole workspace becomes the card that verifies it.
         if (e instanceof ApiError && e.code === 'OWNER_EMAIL_UNVERIFIED') setMustVerify(true);
-        else dispatch({ type: 'failed', key, error: e instanceof Error ? e.message : String(e) });
+        // A coded refusal (a period of more than 5,000 orders: RANGE_TOO_WIDE) in the reader's language; anything else as it came.
+        else dispatch({ type: 'failed', key, error: e instanceof ApiError ? refusalText(e.code, langNow.current, e.message) : e instanceof Error ? e.message : String(e) });
       });
     return () => { controller.abort(); summaryGeneration.current = generation + 1; };
   }, [range.from, range.to, revision, currency]);
-  // The comparison period, read once per period, comparison, currency and refresh — when the overview first needs it.
+  // The comparison period, read once per period, comparison, currency and refresh — when the overview first needs it, and
+  // only once the period's own figures have arrived (money-fix F3, DECISIONS row 400): the two whole-period reads never race
+  // each other for the database, so the figures the owner opened the page for come first.
   const compareKey = compared ? `${compared.from}|${compared.to}|${currency}|${revision}` : '';
   const comparison = comparisonFor(prev, compareKey);
-  const wantsComparison = main === 'overview' && comparison.wanted;
+  const wantsComparison = main === 'overview' && comparison.wanted && shown.current && !busy;
   useEffect(() => {
     if (!wantsComparison) return;
     const [from, to, money] = compareKey.split('|');

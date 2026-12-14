@@ -16,5 +16,7 @@
     "jsx": "react-jsx",
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["./**/*.ts", "../worker/**/*.ts", "../scripts/**/*.ts"]
+  "include": ["./**/*.ts", "../worker/**/*.ts", "../scripts/**/*.ts"],
+  // The Worker's own stand-in for `node:async_hooks` (its typecheck has no Node types); here the real ones apply.
+  "exclude": ["../worker/nodeAsyncHooks.d.ts"]
 }

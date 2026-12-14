@@ -28,6 +28,7 @@ import { xlsxResponse, xlsxWorkbook } from '../lib/xlsx';
 import { ordersReportHtml, ordersReportWorkbook, productsOf, type ReportLang } from '../lib/financeOrdersReport';
 import { staffPaymentStatement, staffStatementHtml, staffStatementSheet, withdrawalSheets, withdrawalStatement, withdrawalStatementHtml } from '../lib/financeStatements';
 import { asDocument } from '../lib/securityPolicy';
+import { financeOrderFields } from '../lib/financeOrderFields';
 import { courierInstalled, courierOverview, courierRemittance, MAX_REMITTANCE_PARCELS, reconcileRemittance, recordRemittance, undoRemittance } from '../lib/courierCollections';
 import { CLOSED_MONTHS_SQL, EXPENSE_ROW_LIMIT, EXPENSE_ROWS_SQL, isGeneralKind, periodExpenses, PROMOTION_HISTORY_LIMIT, PROMOTION_HISTORY_SQL } from '../lib/financeExpenseKinds';
 import { printerBreakdown, serviceClaimsSummary, serviceIncomeDays } from '../lib/printerFinance';
@@ -216,9 +217,11 @@ function knownAndMissing(bases:OrderProfitBase[],general:number,unallocated:numb
  * `unknown_refunds`: its lines with a refunded return whose amount nobody recorded. Their sales count that refund as 0
  * (orderProfit, as everywhere the period's sales are read), so the tables name it beside the figure instead of passing it
  * off as known (the independent review of step 4).
+ * Of the order itself it carries only the fields the screens and the files read (worker/lib/financeOrderFields.ts, money-fix
+ * F3, DECISIONS row 400), never the whole `orders` row with its address and snapshots.
  */
 const unknownRefunds=(lines:ProfitLine[])=>lines.filter((l)=>hasUnknownRefund(l)).length;
-function orderRow(base:OrderProfitBase,postingErrors:ReadonlySet<string>=new Set()){return {...base.order,...base.totals,id:base.order_id,order_id:base.order_id,version:base.version,
+function orderRow(base:OrderProfitBase,postingErrors:ReadonlySet<string>=new Set()){return {...financeOrderFields(base.order),...base.totals,id:base.order_id,order_id:base.order_id,version:base.version,
   has_financial_activity:base.has_financial_activity,projected_finance:base.projected_finance,
   review_reasons:[...base.lines.flatMap(l=>l.cost_review?.issues??[]),...base.costs.flatMap(c=>Array.isArray(c.review_reasons)?c.review_reasons:[])],
   cost_confidence:base.lines.every((l)=>isConfirmedOrderCost(l.cost_confidence))?'verified':base.lines.some((l)=>l.cogs_iqd===null)?'unknown':'snapshot',
@@ -548,6 +551,8 @@ async function summaryInUsd(db:D1Database,bases:OrderProfitBase[],r:{from:string
     chart:{...chartCents(totals,general,unallocated,truncated),daily,expense_composition:expenseCompositionCents(totals,general,unallocated,pendingCosts,truncated)},
     totals};
 }
+/** The most delivered orders a whole-period read (summary, missing costs, exports) answers for (money-fix F3). */
+export const MAX_PERIOD_ORDERS=5000;
 async function selectOrders(db:D1Database,r:{from:string;to:string},opts:{q?:string;offset?:number;summary?:boolean;kind?:string;promotions?:PromotionMemo}={}){
   const q=opts.q??'',kind=opts.kind??'';
   // Profit lists, counts, summaries and exports share realised deliveries.
@@ -563,6 +568,10 @@ async function selectOrders(db:D1Database,r:{from:string;to:string},opts:{q?:str
     wave.first<{total:number}>(db.prepare(`SELECT COUNT(*) total FROM orders o LEFT JOIN users u ON u.id=o.user_id WHERE ${condition}`).bind(...args))] as const;
   wave.send();
   const [rows,total]=await Promise.all(listed);
+  // A WHOLE PERIOD OF MORE THAN 5,000 ORDERS IS REFUSED, NEVER CUT (money-fix F3, DECISIONS row 400; finding G73): the summary,
+  // the missing costs and every export read each order's profit base in one request, and past this they would outgrow the
+  // Worker's time and D1's 1,000 statements. The count comes from the same batch as the ids: no extra wait.
+  if(opts.summary&&n(total?.total)>MAX_PERIOD_ORDERS)throw badRequest(serverMessage('RANGE_TOO_WIDE'),'RANGE_TOO_WIDE');
   const orderIds=(rows.results??[]).map((r)=>r.id);
   // The chunks are independent reads: side by side, joined in order (DECISIONS row 397).
   const chunks:string[][]=[];for(let i=0;i<orderIds.length;i+=250)chunks.push(orderIds.slice(i,i+250));

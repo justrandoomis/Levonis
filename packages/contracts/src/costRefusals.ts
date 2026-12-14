@@ -592,6 +592,13 @@ export const COST_REFUSALS = {
   // ---- P-A (owner brief 2026-10-09, "Accounting Currency"): accounting stays
   // ---- in the dinars actually paid. A promotion in another currency names the
   // ---- rate it was paid at; the wallet's rate never fills the gap (fix F3).
+  // ---- money-fix F3 (DECISIONS row 400): a whole-period finance read (the summary, the missing costs, the
+  // ---- exports) over a range of more than 5,000 delivered orders is refused, never cut.
+  RANGE_TOO_WIDE: {
+    ar: 'الفترة تضم طلبات كثيرة جدًا. اختر فترة أضيق',
+    en: 'This period holds too many orders. Choose a shorter period',
+    ckb: 'ئەم ماوەیە داواکاریی زۆر زۆری تێدایە. ماوەیەکی کورتتر هەڵبژێرە',
+  },
   PROMOTION_RATE_REQUIRED: {
     ar: 'أدخل سعر التحويل الذي دفعته فعلًا لهذا الترويج',
     en: 'Enter the exchange rate you actually paid for this promotion',

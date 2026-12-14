@@ -8,6 +8,7 @@ import { ANONYMOUS_LIFETIME, edgeMemo, noStoreUnlessSet, peekAnonymousCopy, prod
 import { openingLeadFromDetail } from './lib/productOpeningLead';
 import { securityEventsDoor } from './lib/securityEvents';
 import { exportAuditDoor } from './lib/exportAudit';
+import { FINANCE_METER_PREFIXES, financeMeterDoor } from './lib/financeMeter';
 import { HttpError, originCheck, requireMainHost, securityHeaders } from './lib/http';
 import { loadSessionUser, sessionFreePublicGet } from './lib/session';
 import { isAnonymousPublicMediaKey } from './lib/mediaStorage';
@@ -454,6 +455,10 @@ app.use('/api/admin/*', securityEventsDoor);
 // (security round 2026-12-02, worker/lib/exportAudit.ts). After the answer; changes nothing.
 app.use('/api/admin/*', exportAuditDoor);
 app.use('/api/finance-earnings/*', exportAuditDoor);
+// What every finance request costs D1 (money-fix F3, DECISIONS row 400; worker/lib/financeMeter.ts): its statements,
+// sequential waits, rows read and time, one line in Workers Logs per request. Counts only; changes no answer but its
+// Server-Timing header. Mounted before the finance routers; tests/financeRouteCeilings.test.ts checks every one is metered.
+for (const prefix of FINANCE_METER_PREFIXES) app.use(`${prefix}/*`, financeMeterDoor);
 app.use('/api/cart', noStoreUnlessSet);
 app.use('/api/cart/*', noStoreUnlessSet);
 // EVERY OTHER API ANSWER TOO, unless its route chose a policy (owner rule
