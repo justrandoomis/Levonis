@@ -4,7 +4,7 @@ import { hasUnknownRefund, isConfirmedOrderCost } from '../lib/financeLedger';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import type { AppContext } from '../lib/types';
-import { badRequest, conflict, notFound, requireAdmin, str, unavailable } from '../lib/http';
+import { badRequest, conflict, HttpError, notFound, requireAdmin, str, unavailable } from '../lib/http';
 import { canViewCost, isOwner } from '../lib/adminScope';
 import { requireCostRead } from '../lib/costAccess';
 import { limitByMethod, limitInstead } from '../lib/ratelimit';
@@ -35,7 +35,7 @@ import { PRINTER_PART_FROM_DAY, printerPartRuleApplies } from '../lib/printerPar
 import { isSchemaMissing } from '../lib/membershipBenefits';
 import { confirmDeliveryMark, pendingDeliveryMarks } from '../lib/deliveryMarks';
 import { ReadWave } from '../lib/readWave';
-import { closedSnapshots, freezeState, freezeView, frozenHeadline, HEADLINE_FIELDS, listSnapshots, monthRange, nextMonth, pick, runCloseSnapshots, setFreeze, writeBaseline, type BookLine, type ComputeMonth } from '../lib/closedBooks';
+import { freezeOn, freezeState, freezeView, frozenHeadline, HEADLINE_FIELDS, listSnapshots, missingClosedMonths, monthRange, nextMonth, ORDER_FIELDS, pick, runCloseSnapshots, setFreeze, snapshotFailures, sweepClosedLines, writeBaseline, type BookLine, type CloseRunResult, type ComputeMonth, type SweepResult } from '../lib/closedBooks';
 import { approveCorrections, declineCorrection, listCorrections, ownerInbox, profitEffect } from '../lib/correctionsDesk';
 import { moneyAuthority } from '../lib/moneyAuthority';
 import { peopleFinance } from '../lib/personFinance';
@@ -594,8 +594,9 @@ adminFinanceWorkspaceRoutes.get('/participant-report',async c=>{const r=range(c.
  * the orders and their state, the products and sections, the days, «known» and «waiting», the overheads.
  */
 async function periodFigures(db:D1Database,r:{from:string;to:string},opts:{freeze?:boolean}={}){
-  // F5 (DECISIONS row 402): the owner's freeze switch, read in ONE query beside the period's first reads (no round trip of its own).
-  const freezeRead=opts.freeze===undefined?freezeState(db).then((f)=>f.on,()=>false):Promise.resolve(opts.freeze);
+  // F5 (DECISIONS row 402): the owner's freeze switch, remembered a minute per binding (closedBooks.freezeOn): with it OFF a
+  // report reads nothing for it; the first report of a minute reads it beside its own first reads (no round trip of its own).
+  const freezeRead=opts.freeze===undefined?freezeOn(db):Promise.resolve(opts.freeze);
   // The period's promotions are read beside the orders (DECISIONS row 397): the orders' promotion shares and the
   // unallocated part below come from ONE memo, which knows from this read which months have an enabled promotion.
   const promotionsRead=db.prepare("SELECT *,CASE WHEN currency='IQD' THEN amount_minor ELSE amount_minor/100.0 END amount FROM finance_monthly_promotions WHERE month BETWEEN ? AND ? ORDER BY month,id").bind(r.from.slice(0,7),r.to.slice(0,7)).all<Row>();
@@ -642,11 +643,12 @@ async function periodFigures(db:D1Database,r:{from:string;to:string},opts:{freez
   totals.owner_period_net_after_report_adjustments_iqd=totals.owner_period_net_iqd===null||totals.net_after_report_adjustments_iqd===null?null:n(totals.net_after_report_adjustments_iqd)-n(totals.general_expenses_iqd)-unallocated+serviceIncome;
   if(truncated)totals.owner_net_iqd=null;
   // A CLOSED MONTH NEVER CHANGES (owner decision (b), 2026-12-14; FINANCE-DECISIONS §2; worker/lib/closedBooks.ts). With the
-  // switch on, a closed month's orders count at their stored figures and a later change of one lands as a dated line in
-  // the open month of its event; the detail tables below still show each order as it is today. Off: nothing here runs.
+  // switch on, a closed month's orders count at their stored figures and a later change of one counts as the dated line
+  // the sweep wrote for it (finance_closed_month_lines), in the open month of its day; nothing is computed from the day of
+  // the read. The detail tables below still show each order as it is today. Off: nothing here runs.
   let closedBooks:Row|undefined,bookLines:BookLine[]=[];
   if(await freezeRead){
-    const view=await freezeView(db,r,bases,await closedSnapshots(db),(ids)=>liveBases(db,ids),baghdadDay());
+    const view=await freezeView(db,r,bases);
     bookLines=view.lines;
     const live=pick(totals,HEADLINE_FIELDS);
     if(view.frozenMonths.length||view.lines.length)Object.assign(totals,frozenHeadline(view,totals,truncated));
@@ -1059,10 +1061,43 @@ export function monthComputer(db:D1Database):ComputeMonth{
     return {totals,bases,lines:bookLines.filter((l)=>l.day.slice(0,7)===month),dayOf:deliveredDay};
   };
 }
-/** The close-snapshot run (the close itself and the quarter-hour jobs call it): never throws into its caller. */
-export async function closeSnapshotRun(db:D1Database,actor:string,max=12){
-  try{return await runCloseSnapshots(db,actor,monthComputer(db),max);}
-  catch(e){console.error('close snapshot run failed',e instanceof Error?e.message:String(e));return {written:[] as string[],waiting:-1};}
+/** The close-snapshot run (the close, the owner's button and the quarter-hour jobs call it): never throws into its caller. */
+export async function closeSnapshotRun(db:D1Database,actor:string,opts:{max?:number;months?:string[];force?:boolean}={}):Promise<CloseRunResult>{
+  try{return await runCloseSnapshots(db,actor,monthComputer(db),opts);}
+  catch(e){console.error('close snapshot run failed',e instanceof Error?e.message:String(e));return {written:[],failed:[],backed_off:[],waiting:-1};}
+}
+/** THE SWEEP (closedBooks.sweepClosedLines) with the period's own reading of an order today. Never throws into its caller. */
+const SWEPT_KEY='ops:finance_closed_lines_swept';
+export async function closedLinesSweep(db:D1Database,actor:string,full:boolean):Promise<SweepResult|null>{
+  try{
+    const today=baghdadDay(),res=await sweepClosedLines(db,actor,(ids)=>liveBases(db,ids),{full,today});
+    if(full)await db.prepare('INSERT INTO admin_settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind(SWEPT_KEY,today).run();
+    return res;
+  }catch(e){console.error('closed lines sweep failed',e instanceof Error?e.message:String(e));return null;}
+}
+/**
+ * THE QUARTER-HOUR STEP (worker/lib/jobs.ts): with the switch ON, the sweep (every order of a stored month once a Baghdad
+ * day, the ones with a sign of an event every run), then the close-snapshot run (one month a run). OFF: the run only.
+ */
+export async function closedBooksTick(db:D1Database){
+  const freeze=await freezeState(db).catch(()=>({on:false}));
+  let sweep:SweepResult|null=null;
+  if(freeze.on){
+    const swept=await db.prepare('SELECT value FROM admin_settings WHERE key=?').bind(SWEPT_KEY).first<{value:string}>().catch(()=>null);
+    sweep=await closedLinesSweep(db,'system',swept?.value!==baghdadDay());
+  }
+  const run=await closeSnapshotRun(db,'system',{max:1});
+  return {written:run.written,failed:run.failed,backed_off:run.backed_off,waiting:run.waiting,lines:sweep?sweep.written.length:0};
+}
+/**
+ * THE CLOSE GATE (switch ON only): a month is not closed while one of its figures is still unknown — a goods cost not
+ * pinned, an investor's share not settled, a period cut short — or its stored figures would hold a hole for good.
+ */
+export async function monthUnknownFigures(db:D1Database,month:string):Promise<string[]>{
+  const {totals,truncated}=await periodFigures(db,monthRange(month),{freeze:true});
+  const out:string[]=ORDER_FIELDS.filter((f)=>totals[f]===null);
+  if(truncated)out.push('orders');
+  return out;
 }
 const MONTH_RE=/^\d{4}-(0[1-9]|1[0-2])$/;
 function monthsBetween(from:string,to:string,max=12){
@@ -1072,23 +1107,40 @@ function monthsBetween(from:string,to:string,max=12){
 }
 adminFinanceWorkspaceRoutes.get('/books',async(c)=>{
   const db=c.env.DB;
-  const [freeze,snapshots,periods]=await Promise.all([freezeState(db),listSnapshots(db),db.prepare('SELECT month,closed_at FROM accounting_periods ORDER BY month DESC LIMIT 24').all<Row>().then((r)=>r.results??[])]);
-  return c.json({success:true,freeze,snapshots,closed_months:periods});
+  const [freeze,snapshots,periods,missing,failures]=await Promise.all([freezeState(db),listSnapshots(db),db.prepare('SELECT month,closed_at FROM accounting_periods ORDER BY month DESC LIMIT 24').all<Row>().then((r)=>r.results??[]),
+    missingClosedMonths(db),snapshotFailures(db)]);
+  // A closed month still without stored figures, and how often storing it failed (the run moves on past it; the owner sees it here).
+  const unstored=missing.map((month)=>({month,attempts:failures[month]?.count??0,last_at:failures[month]?.last_at??null,error:failures[month]?.error??null}));
+  return c.json({success:true,freeze,snapshots,closed_months:periods,unstored});
 });
 adminFinanceWorkspaceRoutes.put('/books/freeze',async(c)=>{
   const user=c.get('user')!,grant=moneyAuthority(c.env,user,{act:'books_freeze'});
   const b=await c.req.json<Row>().catch(()=>({} as Row));
   if(typeof b.on!=='boolean')throw badRequest('on: true أو false','FREEZE_INVALID');
   if(!(await c.env.DB.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='finance_month_snapshots'").first()))throw unavailable('تحديث الأشهر المخزّنة لم يطبق بعد','BOOKS_NOT_CONFIGURED');
-  // Turning it on stores every closed month that has no figures yet first, so the first frozen read has them.
-  const run=b.on?await closeSnapshotRun(c.env.DB,user.id):null;
-  return c.json({success:true,freeze:await setFreeze(c.env.DB,user.id,b.on,grant.audit as unknown as Row),run});
+  // Turning it on stores every closed month that has no figures yet first, so the first frozen read has them; while one
+  // still has none (its store failed) the switch stays off and the owner is told which months. Then every stored month's
+  // sales are swept once, so what moved since their close is written as dated lines from today.
+  let run:CloseRunResult|null=null,sweep:SweepResult|null=null;
+  if(b.on){
+    run=await closeSnapshotRun(c.env.DB,user.id);
+    const missing=await missingClosedMonths(c.env.DB);
+    if(missing.length){
+      const months=missing.join(', ');
+      throw new HttpError(409,`لم تُخزَّن أرقام هذه الأشهر المغلقة بعد: ${months} / These closed months have no stored figures yet: ${months} / ژمارەکانی ئەم مانگە داخراوانە هێشتا پاشەکەوت نەکراون: ${months}`,'FREEZE_MONTHS_MISSING',{months:missing});
+    }
+    sweep=await closedLinesSweep(c.env.DB,user.id,true);
+  }
+  return c.json({success:true,freeze:await setFreeze(c.env.DB,user.id,b.on,grant.audit as unknown as Row),run,lines:sweep?sweep.written.length:null});
 });
 adminFinanceWorkspaceRoutes.post('/books/close-snapshots',async(c)=>{
   const user=c.get('user')!;moneyAuthority(c.env,user,{act:'books_freeze'});
-  const run=await closeSnapshotRun(c.env.DB,user.id);
+  // The owner's button: every month still without figures, a backed-off one too; with the switch on, then every stored
+  // sale checked now (what the quarter-hour jobs do once a day).
+  const run=await closeSnapshotRun(c.env.DB,user.id,{force:true});
   if(run.written.length)await audit(c.env.DB,user.id,'finance.month_snapshots_stored','closed',{months:run.written});
-  return c.json({success:true,...run});
+  const sweep=(await freezeState(c.env.DB)).on?await closedLinesSweep(c.env.DB,user.id,true):null;
+  return c.json({success:true,...run,lines:sweep?sweep.written.length:null});
 });
 /**
  * THE BASELINE (spec F5): every month from the first sale to this one, as the owner's screens show it now, stored once and

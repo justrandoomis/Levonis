@@ -7,14 +7,21 @@
  *   - approval and its journal pair succeed or fail together; approval into a closed month is MONTH_CLOSED;
  *   - the baseline is written once per month and never changes;
  *   - with the freeze switch ON, a refund after a month's close moves no closed-month figure and appears dated in the
- *     open month; with the switch OFF the reports are exactly today's.
+ *     open month; with the switch OFF the reports are exactly today's;
+ *   - any later change of a closed month's sale (a wage recalculated, a backdated refund) is WRITTEN once as a dated line
+ *     (finance_closed_month_lines, append-only) and stored with its open month when that month closes;
+ *   - a closed month whose store keeps failing is backed off after three tries and the next month is stored; the switch
+ *     is not turned on while a closed month has no stored figures; with the switch on a month with an unknown figure is
+ *     not closed.
  *
  * Every figure, name and id is invented. Run: node --import tsx --test tests/correctionsDeskF5.test.ts
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { asD1, freshDb, get, json, post, put, row, stubApp } from './fixtures/app';
-import { adminFinanceWorkspaceRoutes } from '../worker/routes/adminFinanceWorkspace';
+import { adminFinanceWorkspaceRoutes, closedBooksTick, closedLinesSweep } from '../worker/routes/adminFinanceWorkspace';
+import { adminFinanceOperationsRoutes } from '../worker/routes/adminFinanceOperations';
+import { FAILURES_KEY, runCloseSnapshots, SNAPSHOT_BACKOFF_MS, type ComputeMonth } from '../worker/lib/closedBooks';
 import { adminFinanceCorrectionsRoutes } from '../worker/routes/adminFinanceCorrections';
 import { approveCorrections } from '../worker/lib/correctionsDesk';
 import { baghdadDay } from '../worker/lib/operations';
@@ -33,14 +40,14 @@ function setup() {
     INSERT INTO catalogs(id,name_ar,name_en,slug) VALUES ('f5','تصحيحات','Corrections','f5-cat');
     INSERT INTO products(id,name,slug,price_iqd,product_cost_iqd,category_id) VALUES ('sold','Sold product','f5-sold',25000,10000,'f5');`);
   const db = asD1(raw);
-  const mount = (a: Parameters<Parameters<typeof stubApp>[2]>[0]) => { a.route('/f', adminFinanceWorkspaceRoutes); a.route('/c', adminFinanceCorrectionsRoutes); };
+  const mount = (a: Parameters<Parameters<typeof stubApp>[2]>[0]) => { a.route('/f', adminFinanceWorkspaceRoutes); a.route('/c', adminFinanceCorrectionsRoutes); a.route('/o', adminFinanceOperationsRoutes); };
   const owner = stubApp(db, OWNER, mount), fin = stubApp(db, FIN, mount), helper = stubApp(db, HELPER, mount);
   const env = { DB: db, INITIAL_ADMIN_EMAIL: 'boss@x.co' } as unknown as Env;
-  const add = (id: string, delivered: string, qty = 2) => {
+  const add = (id: string, delivered: string, qty = 2, cost: number | null = 10000) => {
     raw.prepare(`INSERT INTO orders(id,user_id,status,address_snapshot,delivery_method_id,delivery_method_snapshot,payment_method_id,subtotal_iqd,exchange_rate,total_iqd,due_on_delivery_iqd,shipping_iqd,created_at,delivered_at)
       VALUES (?,'buyer','delivered','{}','standard','{}','cash',?,1400,?,?,5000,?,?)`).run(id, qty * 25000, qty * 25000 + 5000, qty * 25000 + 5000, delivered, delivered);
     raw.prepare(`INSERT INTO order_items(id,order_id,product_id,name_snapshot,qty,unit_price_iqd,line_total_iqd,cost_iqd,cost_basis)
-      VALUES (?,?,'sold','Sold product',?,25000,?,10000,'snapshot')`).run(`${id}:item`, id, qty, qty * 25000);
+      VALUES (?,?,'sold','Sold product',?,25000,?,?,?)`).run(`${id}:item`, id, qty, qty * 25000, cost, cost === null ? 'unpriced' : 'snapshot');
   };
   const refund = (caseId: string, orderId: string, day: string) => {
     raw.prepare(`INSERT INTO return_cases(id,order_id,order_item_id,user_id,qty,reason,state,resolution,decided_at)
@@ -228,3 +235,153 @@ test('switch ON, sale month still open: a refund still reduces its sale’s own 
   assert.deepEqual(s.closed_books.lines, []);
   assert.equal(row(raw, 'SELECT COUNT(*) n FROM finance_month_snapshots')?.n, 0);
 });
+
+/** October closed and stored, the switch on: the common start of the tests below. */
+async function frozenOctober(x: ReturnType<typeof setup>, ...orders: string[]) {
+  for (const id of orders) x.add(id, `${SALE_MONTH}-03T10:00:00Z`);
+  x.raw.prepare("INSERT INTO accounting_periods(month,closed_at,closed_by) VALUES (?,?,'owner')").run(SALE_MONTH, new Date().toISOString());
+  assert.deepEqual((await ok(await post(x.owner, '/f/books/close-snapshots', {}), 'store october')).written, [SALE_MONTH]);
+  await ok(await put(x.owner, '/f/books/freeze', { on: true }), 'switch on');
+}
+const linesOf = (raw: ReturnType<typeof setup>['raw'], orderId: string) => raw.prepare('SELECT * FROM finance_closed_month_lines WHERE order_id=? ORDER BY event_key').all(orderId) as Array<Record<string, unknown>>;
+
+test('switch ON: a wage recalculated on a closed-month sale is written ONCE as a dated line in the open month, and stored with that month at its close', async () => {
+  const x = setup();
+  const today = baghdadDay(), thisMonth = today.slice(0, 7);
+  // October also had a promotion shared over its sales: reading one sale alone must give the same share (no false line).
+  x.raw.exec(`INSERT INTO expense_categories(id,slug,name_ar) VALUES ('f5_rent','f5-rent','إيجار');
+    INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,created_by) VALUES ('promo-exp','f5_rent',6001,'${SALE_MONTH}-01','Promotion','owner');
+    INSERT INTO finance_monthly_promotions(id,month,title,currency,amount_minor,exchange_rate,amount_iqd,enabled,expense_id,version,created_by,created_at,updated_at) VALUES ('promo','${SALE_MONTH}','ترويج','IQD',6001,1,6001,1,'promo-exp',1,'owner','now','now');`);
+  await frozenOctober(x, 'ORD-WAGE', 'ORD-PEER');
+  const octSnap = JSON.parse(String(row(x.raw, "SELECT figures_json FROM finance_month_snapshots WHERE kind='closed' AND month=?", SALE_MONTH)!.figures_json));
+  assert.ok(octSnap.orders['ORD-PEER'].f.promotion_iqd > 0, JSON.stringify(octSnap.orders['ORD-PEER'].f));
+  assert.equal(row(x.raw, 'SELECT COUNT(*) n FROM finance_closed_month_lines')?.n, 0, 'turning the switch on swept every stored sale: nothing moved');
+  const current = `from=${thisMonth}-01&to=${today}`;
+  const before = await ok(await get(x.owner, `/f/summary?${current}`), 'open month before');
+  assert.deepEqual(before.closed_books.lines, []);
+  // The wage of the October sale is recalculated after the close.
+  x.raw.exec(`INSERT INTO finance_staff(id,name,role,active) VALUES ('staff_f5','Packer','',1)`);
+  x.raw.prepare(`INSERT INTO finance_order_costs(id,order_id,order_item_id,rule_id,rule_version,rule_name,group_key,staff_id,category_id,milestone,base_iqd,qty,amount_iqd,cost_day,state,snapshot)
+    VALUES ('cost_f5_wage','ORD-WAGE',NULL,'rule:f5',1,'تجهيز','prep','staff_f5',(SELECT id FROM expense_categories LIMIT 1),'delivered',0,1,3000,?,'approved','{}')`).run(`${SALE_MONTH}-03`);
+  // Turning the switch on swept every stored sale today; the quarter-hour runs after it look only at refunds and cancels.
+  assert.equal((await closedBooksTick(x.db)).lines, 0);
+  // The first run of the next day checks every stored sale again and finds it; a second run, a full sweep and two reads
+  // later find nothing more: the line is written once and read as written.
+  x.raw.prepare("UPDATE admin_settings SET value='2026-01-01' WHERE key='ops:finance_closed_lines_swept'").run();
+  const tick = await closedBooksTick(x.db);
+  assert.equal(tick.lines, 1, JSON.stringify(tick));
+  assert.equal((await closedBooksTick(x.db)).lines, 0);
+  assert.equal((await closedLinesSweep(x.db, 'owner', true))?.written.length, 0);
+  const lines = linesOf(x.raw, 'ORD-WAGE');
+  assert.equal(lines.length, 1);
+  assert.equal(row(x.raw, 'SELECT COUNT(*) n FROM finance_closed_month_lines')?.n, 1, 'the other October sale did not move');
+  assert.deepEqual([lines[0].event_key, lines[0].day, lines[0].kind, lines[0].sale_month], ['ORD-WAGE#1', today, 'change', SALE_MONTH]);
+  assert.ok(String(lines[0].figures).split(',').includes('wages_iqd'), String(lines[0].figures));
+  assert.equal(JSON.parse(String(lines[0].delta_json)).wages_iqd, 3000);
+  for (let i = 0; i < 2; i++) {
+    const open = await ok(await get(x.owner, `/f/summary?${current}`), 'open month with the line');
+    assert.equal(open.closed_books.lines.length, 1);
+    assert.equal(open.closed_books.lines[0].event_key, 'ORD-WAGE#1');
+    assert.equal(open.totals.wages_iqd, before.totals.wages_iqd + 3000);
+    assert.equal(open.totals.owner_period_net_iqd, before.totals.owner_period_net_iqd + JSON.parse(String(lines[0].delta_json)).owner_net_iqd);
+  }
+  // October itself never moves.
+  const october = await ok(await get(x.owner, `/f/summary?from=${SALE_MONTH}-01&to=${SALE_MONTH}-31`), 'october');
+  assert.equal(october.totals.wages_iqd, 0);
+  // The line is append-only, and nothing is ever dated in a closed month.
+  assert.throws(() => x.raw.prepare("UPDATE finance_closed_month_lines SET day='2026-10-05'").run(), /CLOSED_LINE_APPEND_ONLY/);
+  assert.throws(() => x.raw.prepare('DELETE FROM finance_closed_month_lines').run(), /CLOSED_LINE_APPEND_ONLY/);
+  assert.throws(() => x.raw.prepare(`INSERT INTO finance_closed_month_lines(id,event_key,order_id,sale_month,kind,day,figures,delta_json,cases_json,created_at,created_by)
+    VALUES ('x','ORD-WAGE#9','ORD-WAGE','2026-09','change','2026-10-20','','{}','[]','now','t')`).run(), /MONTH_CLOSED/);
+  // The open month closes: its stored figures hold the line, and its headline counts it.
+  x.raw.prepare("INSERT INTO accounting_periods(month,closed_at,closed_by) VALUES (?,?,'owner')").run(thisMonth, new Date().toISOString());
+  assert.deepEqual((await ok(await post(x.owner, '/f/books/close-snapshots', {}), 'store this month')).written, [thisMonth]);
+  const stored = JSON.parse(String(row(x.raw, "SELECT figures_json FROM finance_month_snapshots WHERE kind='closed' AND month=?", thisMonth)!.figures_json));
+  assert.deepEqual(stored.lines.map((l: { event_key: string }) => l.event_key), ['ORD-WAGE#1']);
+  assert.equal(stored.headline.wages_iqd, before.totals.wages_iqd + 3000);
+});
+
+test('switch ON: a refund recorded after the close but dated inside the closed month appears exactly once, dated the day it was found', async () => {
+  const x = setup();
+  const today = baghdadDay(), thisMonth = today.slice(0, 7);
+  await frozenOctober(x, 'ORD-BACK');
+  x.refund('case-back', 'ORD-BACK', `${SALE_MONTH}-20`);
+  // Not posted to the journal either: still found, still once.
+  for (let i = 0; i < 3; i++) { await closedBooksTick(x.db); await closedLinesSweep(x.db, 'owner', i === 1); }
+  const lines = linesOf(x.raw, 'ORD-BACK');
+  assert.equal(lines.length, 1);
+  assert.deepEqual([lines[0].day, lines[0].kind, JSON.parse(String(lines[0].cases_json))], [today, 'refund', ['case-back']]);
+  const delta = JSON.parse(String(lines[0].delta_json));
+  assert.equal(delta.retained_revenue_iqd, -25000);
+  const october = await ok(await get(x.owner, `/f/summary?from=${SALE_MONTH}-01&to=${SALE_MONTH}-31`), 'october');
+  assert.equal(october.totals.retained_revenue_iqd, 50000, 'the closed month keeps its figure');
+  assert.deepEqual(october.closed_books.lines, []);
+  const open = await ok(await get(x.owner, `/f/summary?from=${thisMonth}-01&to=${today}`), 'open month');
+  assert.deepEqual(open.closed_books.lines.map((l: { day: string; kind: string }) => [l.day, l.kind]), [[today, 'refund']]);
+  assert.equal(open.totals.retained_revenue_iqd, -25000);
+});
+
+test('a closed month whose store keeps failing is backed off after three tries; the next month is stored; the owner sees it', async () => {
+  const x = setup();
+  x.raw.exec(`INSERT INTO accounting_periods(month,closed_at,closed_by) VALUES ('2026-08','2026-09-01T00:00:00Z','owner'),('2026-09','2026-10-01T00:00:00Z','owner')`);
+  const tried: string[] = [];
+  const compute: ComputeMonth = async (month) => {
+    tried.push(month);
+    if (month === '2026-08') throw new Error('D1 timeout');
+    return { totals: {}, bases: [], lines: [], dayOf: () => `${month}-01` };
+  };
+  const t0 = Date.parse('2026-12-14T00:00:00Z');
+  for (let i = 1; i <= 3; i++) {
+    const run = await runCloseSnapshots(x.db, 'system', compute, { max: 1, now: t0 + i * 1000 });
+    assert.deepEqual([run.written, run.failed], [[], ['2026-08']], `try ${i}`);
+  }
+  const fourth = await runCloseSnapshots(x.db, 'system', compute, { max: 1, now: t0 + 4000 });
+  assert.deepEqual([fourth.written, fourth.backed_off], [['2026-09'], ['2026-08']]);
+  assert.deepEqual(tried, ['2026-08', '2026-08', '2026-08', '2026-09']);
+  const failures = JSON.parse(String(row(x.raw, 'SELECT value FROM admin_settings WHERE key=?', FAILURES_KEY)!.value));
+  assert.equal(failures['2026-08'].count, 3);
+  assert.match(failures['2026-08'].error, /D1 timeout/);
+  // The owner's screen names the month and how often it failed.
+  const books = await ok(await get(x.owner, '/f/books'), 'books');
+  assert.deepEqual(books.unstored.map((u: { month: string; attempts: number }) => [u.month, u.attempts]), [['2026-08', 3]]);
+  // A day later it is tried again; stored, its failure is forgotten.
+  const later = await runCloseSnapshots(x.db, 'system', async (m) => ({ totals: {}, bases: [], lines: [], dayOf: () => `${m}-01` }), { now: t0 + SNAPSHOT_BACKOFF_MS + 5000 });
+  assert.deepEqual(later.written, ['2026-08']);
+  assert.equal(JSON.parse(String(row(x.raw, 'SELECT value FROM admin_settings WHERE key=?', FAILURES_KEY)!.value))['2026-08'], undefined);
+});
+
+test('the freeze is not turned on while a closed month has no stored figures (FREEZE_MONTHS_MISSING, naming the months)', async () => {
+  const x = setup();
+  x.raw.prepare("INSERT INTO accounting_periods(month,closed_at,closed_by) VALUES ('2026-09','2026-10-01T00:00:00Z','owner')").run();
+  // Its store failed three times just now: backed off, so the switch's own run does not store it either.
+  x.raw.prepare('INSERT INTO admin_settings(key,value) VALUES (?,?)').run(FAILURES_KEY, JSON.stringify({ '2026-09': { count: 3, last_at: new Date().toISOString(), error: 'D1 timeout' } }));
+  const res = await put(x.owner, '/f/books/freeze', { on: true });
+  const body = await json(res.clone());
+  assert.equal(res.status, 409, JSON.stringify(body));
+  assert.equal(body.code, 'FREEZE_MONTHS_MISSING');
+  assert.deepEqual(body.details.months, ['2026-09']);
+  assert.match(body.error, /2026-09/);
+  assert.equal((await ok(await get(x.owner, '/f/books'), 'books')).freeze.on, false);
+  // Turning it off is never refused.
+  await ok(await put(x.owner, '/f/books/freeze', { on: false }), 'switch off');
+});
+
+test('switch ON: a month with a figure still unknown is not closed (MONTH_FIGURES_UNKNOWN); switch OFF: closed as before, storing only that month', async () => {
+  const x = setup();
+  x.add('ORD-NOCOST', `${SALE_MONTH}-04T10:00:00Z`, 1, null);
+  x.raw.exec(`INSERT INTO accounting_periods(month,closed_at,closed_by) VALUES ('2026-08','2026-09-01T00:00:00Z','owner')`);
+  x.raw.prepare('INSERT INTO admin_settings(key,value) VALUES (?,?)').run(FAILURES_KEY, JSON.stringify({ '2026-08': { count: 3, last_at: new Date().toISOString(), error: 'x' } }));
+  x.raw.prepare('INSERT INTO admin_settings(key,value) VALUES (?,?)').run('ops:finance_freeze_closed_months', JSON.stringify({ on: true, at: new Date().toISOString(), by: 'owner' }));
+  const refusedClose = await post(x.owner, '/o/periods/close', { month: SALE_MONTH });
+  const body = await json(refusedClose.clone());
+  assert.equal(refusedClose.status, 409, JSON.stringify(body));
+  assert.equal(body.code, 'MONTH_FIGURES_UNKNOWN');
+  assert.ok(body.details.figures.includes('cogs_iqd'), JSON.stringify(body.details));
+  assert.equal(row(x.raw, 'SELECT COUNT(*) n FROM accounting_periods WHERE month=?', SALE_MONTH)?.n, 0);
+  // Off: the month closes as before, and the close stores that month only (August stays the jobs').
+  await ok(await put(x.owner, '/f/books/freeze', { on: false }), 'switch off');
+  const closed = await ok(await post(x.owner, '/o/periods/close', { month: SALE_MONTH }), 'close october');
+  assert.deepEqual(closed.stored, [SALE_MONTH]);
+  assert.equal(row(x.raw, "SELECT COUNT(*) n FROM finance_month_snapshots WHERE kind='closed' AND month='2026-08'")?.n, 0);
+});
+

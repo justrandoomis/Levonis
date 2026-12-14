@@ -20,8 +20,19 @@
 --                       the row of the month it was taken in, each person's balances). Written once per month.
 --      kind 'closed'    the month's figures at its close (headline, each order's own figures, and the dated lines of
 --                       older closed months that landed in it). With the owner's freeze switch on, the owner's period
---                       reports read a closed month from here; a later refund lands as a dated line in the open month.
+--                       reports read a closed month from here; a later change lands as a dated line in the open month.
 --    figures_json holds amounts of the live shop: owner-only rows, never copied into the repository.
+-- 4. finance_closed_month_lines  THE DATED LINES: what a closed month's sale moved after its month was stored (a refund,
+--    a cancel after delivery, a wage recalculation, a pinned goods cost, an investor settlement, a report deduction),
+--    written ONCE, when first found, and never changed. Each line names the sale's closed month (sale_month), the
+--    figures it moved (figures) and how much (delta_json); it counts in the open month of its day and is stored with
+--    that month when it closes. Its day is the event's own day when that falls after the close in a month still open,
+--    otherwise the day it was first found — never a closed month: a line dated in one is refused (MONTH_CLOSED).
+--      event_key  '<order id>#<n>': the order's n-th line. Two runs that read the same figures write the same key, so a
+--                 change lands exactly once (the second insert does nothing).
+--      cases_json the refund cases a refund line accounts for (so the next run knows they are counted).
+--    Append-only: CLOSED_LINE_APPEND_ONLY.
+-- 5. Failed close-snapshot runs are remembered in admin_settings (ops:finance_close_snapshot_failures), not here.
 --
 -- New tables, so their append-only triggers ship in the same file: nothing older writes to them. Every reader tolerates
 -- their absence. Single-statement trigger bodies; comments use `--` only.
@@ -93,3 +104,28 @@ CREATE TRIGGER IF NOT EXISTS finance_month_snapshots_no_update BEFORE UPDATE ON 
 BEGIN SELECT RAISE(ABORT, 'SNAPSHOT_APPEND_ONLY'); END;
 CREATE TRIGGER IF NOT EXISTS finance_month_snapshots_no_delete BEFORE DELETE ON finance_month_snapshots
 BEGIN SELECT RAISE(ABORT, 'SNAPSHOT_APPEND_ONLY'); END;
+
+CREATE TABLE IF NOT EXISTS finance_closed_month_lines (
+  id TEXT PRIMARY KEY,
+  event_key TEXT NOT NULL UNIQUE,
+  order_id TEXT NOT NULL,
+  sale_month TEXT NOT NULL CHECK (sale_month GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]'),
+  kind TEXT NOT NULL CHECK (kind IN ('refund','cancel','change')),
+  day TEXT NOT NULL CHECK (day GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]'),
+  figures TEXT NOT NULL DEFAULT '' CHECK (length(figures) <= 1000),
+  delta_json TEXT NOT NULL CHECK (json_valid(delta_json)),
+  cases_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(cases_json)),
+  created_at TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  CHECK (substr(day,1,7) > sale_month)
+);
+CREATE INDEX IF NOT EXISTS idx_finance_closed_month_lines_day ON finance_closed_month_lines(day);
+CREATE INDEX IF NOT EXISTS idx_finance_closed_month_lines_order ON finance_closed_month_lines(order_id);
+CREATE TRIGGER IF NOT EXISTS finance_closed_month_lines_no_update BEFORE UPDATE ON finance_closed_month_lines
+BEGIN SELECT RAISE(ABORT, 'CLOSED_LINE_APPEND_ONLY'); END;
+CREATE TRIGGER IF NOT EXISTS finance_closed_month_lines_no_delete BEFORE DELETE ON finance_closed_month_lines
+BEGIN SELECT RAISE(ABORT, 'CLOSED_LINE_APPEND_ONLY'); END;
+-- A closed month never changes: no line is dated in one.
+CREATE TRIGGER IF NOT EXISTS finance_closed_month_lines_open_month BEFORE INSERT ON finance_closed_month_lines
+WHEN EXISTS (SELECT 1 FROM accounting_periods WHERE month = substr(NEW.day,1,7))
+BEGIN SELECT RAISE(ABORT, 'MONTH_CLOSED'); END;

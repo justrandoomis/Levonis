@@ -275,7 +275,7 @@ export const TABLE_OWNER_ENTRIES: ReadonlyArray<readonly [string, Owner]> = [
     // 0266 (DECISIONS row 396): who marked an order delivered, and the owner's confirmation of a self-benefit mark.
     'order_delivery_marks',
     // 0269 (DECISIONS row 402): the corrections desk, its approval batches and the stored months (baseline, closed).
-    'finance_corrections', 'finance_correction_batches', 'finance_month_snapshots',
+    'finance_corrections', 'finance_correction_batches', 'finance_month_snapshots', 'finance_closed_month_lines',
     // Investor defaults are separate from immutable funded-purchase agreements.
     'investment_profiles', 'investment_profile_history', 'investment_legacy_links',
     'purchase_investor_agreements', 'purchase_investor_allocations', 'purchase_investor_receipts', 'purchase_investor_lot_capital',

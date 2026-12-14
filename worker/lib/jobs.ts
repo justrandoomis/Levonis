@@ -45,7 +45,7 @@ import { queueUnattachedAssistMedia } from './assist/attachments';
 import { convertLegacyProducts } from './catalog/legacy';
 import { checkSchemaDrift, type DriftAlarmReport } from './schemaDriftAlarm';
 import { dailyFinanceChecks, type FinanceChecksAlarmReport } from './financeChecksAlert';
-import { closeSnapshotRun } from '../routes/adminFinanceWorkspace';
+import { closedBooksTick } from '../routes/adminFinanceWorkspace';
 import { securityWatch, type SecurityWatchReport } from './securityWatch';
 import {
   backfillSearchIndex,
@@ -819,11 +819,13 @@ export async function runDurableJobs(env: Env, opts: DurableJobsOptions = {}): P
   });
 
   /*
-   * THE CLOSE-SNAPSHOT RUN (F5, DECISIONS row 402): a month closed before the deploy, or whose close-time run failed, is
-   * stored here — one month a tick, so a tick never spends more than one month's period read. Nothing to store: one read.
+   * THE CLOSED MONTHS (F5, DECISIONS row 402): with the owner's freeze switch on, the sweep writes what moved in a stored
+   * month's sales as dated lines (every such sale once a Baghdad day, the ones with a refund or a cancel every tick); then a
+   * month closed before the deploy, or whose close-time store failed, is stored — one month a tick, a failing month
+   * backed off after three tries so the next one is not held up. Switch off, nothing to store: two reads.
    */
   await step('close_snapshots', async () => {
-    report.close_snapshots = await closeSnapshotRun(env.DB, 'system', 1);
+    report.close_snapshots = await closedBooksTick(env.DB);
   });
 
   /*

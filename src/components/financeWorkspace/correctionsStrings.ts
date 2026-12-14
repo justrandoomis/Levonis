@@ -50,7 +50,7 @@ export const CDS = {
   kind_other: ['أخرى', 'Other', 'هی تر'],
   // the stored months
   booksTitle: ['الأشهر المغلقة والأرقام المخزّنة', 'Closed months and stored figures', 'مانگە داخراوەکان و ژمارە پاشەکەوتکراوەکان'],
-  booksSubtitle: ['إغلاق الشهر يخزّن أرقامه. مع التجميد لا يتغير شهر مغلق: استرجاع بيعٍ منه بعد الإغلاق يظهر سطرًا بتاريخه في الشهر المفتوح.', 'Closing a month stores its figures. With the freeze on, a closed month never changes: a later refund of one of its sales shows as a dated line in the open month.', 'داخستنی مانگ ژمارەکانی پاشەکەوت دەکات. لەگەڵ بەستن، مانگێکی داخراو هەرگیز ناگۆڕێت: گەڕاندنەوەی فرۆشێکی دوای داخستن وەک دێڕێکی بەرواردار لە مانگی کراوەدا دەردەکەوێت.'],
+  booksSubtitle: ['إغلاق الشهر يخزّن أرقامه. مع التجميد لا يتغير شهر مغلق: أي تغيّر لاحق في بيعٍ منه (استرجاع، إلغاء، أجر، تكلفة) يُكتب مرة واحدة سطرًا بتاريخه في الشهر المفتوح.', 'Closing a month stores its figures. With the freeze on, a closed month never changes: any later change to one of its sales (refund, cancel, wage, cost) is written once as a dated line in the open month.', 'داخستنی مانگ ژمارەکانی پاشەکەوت دەکات. لەگەڵ بەستن، مانگێکی داخراو هەرگیز ناگۆڕێت: هەر گۆڕانکارییەکی دواتر لە فرۆشێکیدا (گەڕاندنەوە، هەڵوەشاندنەوە، کرێ، تێچوو) یەکجار وەک دێڕێکی بەرواردار لە مانگی کراوەدا دەنووسرێت.'],
   freeze: ['تجميد الأشهر المغلقة', 'Freeze closed months', 'بەستنی مانگە داخراوەکان'],
   freezeOn: ['مفعّل', 'On', 'چالاک'],
   freezeOff: ['متوقف — تقارير اليوم كما هي', 'Off — today’s reports as they are', 'ڕاگیراو — ڕاپۆرتەکانی ئەمڕۆ وەک خۆیان'],
@@ -80,6 +80,12 @@ export const CDS = {
   f_investors: ['المستثمرون', 'Investors', 'وەبەرهێنەران'],
   f_expenses: ['المصروفات', 'Expenses', 'خەرجییەکان'],
   f_corrections: ['التصحيحات', 'Corrections', 'ڕاستکردنەوەکان'],
+  f_other: ['أرقام أخرى', 'Other figures', 'ژمارەکانی تر'],
+  unstored: ['أشهر مغلقة بلا أرقام مخزّنة', 'Closed months without stored figures', 'مانگە داخراوەکان بێ ژمارەی پاشەکەوتکراو'],
+  unstoredLine: ['تعذّر التخزين {count} مرة، آخرها {at}. يُعاد مرة في اليوم، أو اضغط «خزّن الآن».', 'Storing failed {count} times, last at {at}. It is retried once a day, or press «Store now».', 'پاشەکەوتکردن {count} جار سەرنەکەوت، دواجار {at}. ڕۆژێ جارێک دووبارە دەکرێتەوە، یان «ئێستا پاشەکەوتبکە» دابگرە.'],
+  unstoredWaiting: ['ينتظر التشغيل القادم.', 'Waiting for the next run.', 'چاوەڕوانی کارپێکردنی داهاتووە.'],
+  freezeMissing: ['لا يُشغَّل التجميد قبل تخزين أرقام هذه الأشهر المغلقة: {months}', 'The freeze cannot be turned on before these closed months’ figures are stored: {months}', 'بەستن چالاک ناکرێت پێش پاشەکەوتکردنی ژمارەکانی ئەم مانگە داخراوانە: {months}'],
+  moved: ['تغيّر: {figures}', 'Moved: {figures}', 'گۆڕا: {figures}'],
   // the dated lines in the period report
   linesTitle: ['أسطر من أشهر مغلقة', 'Lines from closed months', 'دێڕەکان لە مانگە داخراوەکانەوە'],
   linesSubtitle: ['الأشهر المغلقة مجمّدة: ما تغيّر في بيعٍ منها بعد إغلاقها يظهر هنا بتاريخه.', 'Closed months are frozen: what changed in one of their sales after the close shows here, on its date.', 'مانگە داخراوەکان بەستراون: ئەوەی لە فرۆشێکیان دوای داخستن گۆڕا، لێرە بە بەروارەکەیەوە دەردەکەوێت.'],

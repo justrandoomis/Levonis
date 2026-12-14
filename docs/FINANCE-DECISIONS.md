@@ -57,13 +57,21 @@ refunded amount is shown on its line in the order's sheet.
 row 402).** Closing a month stores its figures (`finance_month_snapshots`, kind
 'closed': the headline, each order's own figures, and the dated lines of older
 closed months that landed in it). A later refund of one of its sales, a cancel
-after its delivery, or any later change of it, does not restate the closed
-month: it shows as ONE DATED LINE in the open month of the event —
-«استرجاع لبيع من شهر مغلق» — worth exactly what that sale's figures moved since
-they were stored. The owner's period reports read a closed month's headline from
-the stored figures and add these lines to the open month's headline; the detail
-tables (orders, products, sections, days) still show each order as it is today.
-`worker/lib/closedBooks.ts` applies it.
+after its delivery, or any later change of it (a wage recalculated, a goods
+cost pinned, an investor settlement, a report deduction), does not restate the
+closed month: it shows as ONE DATED LINE in an open month —
+«استرجاع لبيع من شهر مغلق», «تغيّر في بيع من شهر مغلق» — worth exactly what that
+sale's figures moved since they were stored, less the lines already written for
+it. The line is WRITTEN, once, when the difference is first found
+(`finance_closed_month_lines`, append-only, one key per event), never computed
+from the day a report is read: it is dated the event's own day when that falls
+after the close in a month still open, otherwise the day it was found, and it
+names the sale's closed month and the figures it moved. It counts in the open
+month of its date and is stored with that month when it closes; no line is ever
+dated in a closed month. The owner's period reports read a closed month's
+orders from the stored figures and add the written lines to the month of their
+date; the detail tables (orders, products, sections, days) still show each
+order as it is today. `worker/lib/closedBooks.ts` applies it.
 
 - **Behind the owner's switch.** «تجميد الأشهر المغلقة» (المال والأرباح ←
   المحاسبة ← «الأشهر المغلقة والأرقام المخزّنة») is OFF by default: switched
@@ -72,7 +80,17 @@ tables (orders, products, sections, days) still show each order as it is today.
 - **Months closed before 2026-12-14** get their stored figures at the first
   close-snapshot run after that deploy (the close itself, the quarter-hour jobs,
   or the owner's «خزّن أرقام الأشهر المغلقة الآن»), as of that run's day — never
-  back-dated.
+  back-dated. A month whose store fails is tried three times, then once a day,
+  and the next month is stored meanwhile; the owner's screen names it, and the
+  switch is not turned on while a closed month has no stored figures
+  (FREEZE_MONTHS_MISSING).
+- **Finding the lines.** With the switch on, the quarter-hour jobs check every
+  stored sale once a Baghdad day (and the ones with a new refund or a cancel
+  every run); turning the switch on and the owner's «خزّن الآن» check them all at
+  once. A sale whose figure today is unknown waits; nothing is guessed.
+- **No month is closed with a figure unknown.** With the switch on, a month
+  whose goods cost, investor share or other figure is still unknown is not
+  closed (MONTH_FIGURES_UNKNOWN): its stored figures would hold the hole for good.
 - **Staff and investors follow their own rules** (§7; settled stays settled): the
   freeze changes no wage and no investor result, and nothing they may withdraw.
 - **The journal does not change.** `postStoredRefund`

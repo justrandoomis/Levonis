@@ -1,7 +1,8 @@
 import { Hono } from 'hono';
-import { closeSnapshotRun } from './adminFinanceWorkspace';
+import { closedLinesSweep, closeSnapshotRun, monthUnknownFigures } from './adminFinanceWorkspace';
+import { freezeState } from '../lib/closedBooks';
 import type { AppContext } from '../lib/types';
-import { requireAdmin, badRequest, conflict, forbidden, notFound, str } from '../lib/http';
+import { requireAdmin, badRequest, conflict, forbidden, HttpError, notFound, str } from '../lib/http';
 import { isOwner } from '../lib/adminScope';
 import { requireCostRead } from '../lib/costAccess';
 import { limitByMethod } from '../lib/ratelimit';
@@ -781,6 +782,20 @@ adminFinanceOperationsRoutes.post('/periods/close', async (c) => {
       .first()
   )
     throw conflict('راجع أخطاء الترحيل قبل إغلاق الشهر');
+  // F5 (DECISIONS row 402): with the owner's freeze switch on, closing stores the month's figures for good, so a month whose
+  // figures are not all known yet (a goods cost not pinned, an investor's share not settled) is not closed. The lines of
+  // older months' sales are swept first, so the ones dated in this month are stored with it. Switch off: as before.
+  if ((await freezeState(c.env.DB)).on) {
+    await closedLinesSweep(c.env.DB, user.id, false);
+    const unknown = await monthUnknownFigures(c.env.DB, month);
+    if (unknown.length)
+      throw new HttpError(
+        409,
+        `أرقام هذا الشهر غير مكتملة بعد (${unknown.join(', ')})؛ أكملها قبل الإغلاق / This month's figures are not all known yet (${unknown.join(', ')}); complete them before closing / ژمارەکانی ئەم مانگە هێشتا تەواو نین (${unknown.join(', ')})؛ پێش داخستن تەواویان بکە`,
+        'MONTH_FIGURES_UNKNOWN',
+        { month, figures: unknown },
+      );
+  }
   await c.env.DB.batch([
     ...fence(
       c.env.DB,
@@ -792,9 +807,9 @@ adminFinanceOperationsRoutes.post('/periods/close', async (c) => {
     ).bind(month, new Date().toISOString(), user.id),
   ]);
   await audit(c.env.DB, user.id, 'accounting.period_closed', month, {});
-  // F5 (DECISIONS row 402): closing a month stores its figures (worker/lib/closedBooks.ts). A run that fails here is
-  // retried by the quarter-hour jobs; the close itself has already happened.
-  const stored = await closeSnapshotRun(c.env.DB, user.id);
+  // F5 (DECISIONS row 402): closing a month stores its figures (worker/lib/closedBooks.ts) — this month only; any other
+  // month still without figures is the quarter-hour jobs'. A store that fails here is retried there; the close stands.
+  const stored = await closeSnapshotRun(c.env.DB, user.id, { months: [month], force: true });
   return c.json({ success: true, stored: stored.written });
 });
 adminFinanceOperationsRoutes.put('/permissions', async (c) => {

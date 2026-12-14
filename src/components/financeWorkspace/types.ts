@@ -227,9 +227,11 @@ export interface FinanceSummary {
   closed_books?: ClosedBooksBlock;
 }
 
-/** One dated line of a closed month's sale that landed in an open month (a later refund, a cancel after delivery). */
+/** One dated line of a closed month's sale, written once, counting in the open month of its day (a later refund, a cancel after delivery, any other change). */
 export interface ClosedBookLine {
-  day: string; order_id: string; sale_month: string; kind: 'refund' | 'cancel' | 'change'; stored?: boolean;
+  event_key: string; day: string; order_id: string; sale_month: string; kind: 'refund' | 'cancel' | 'change';
+  /** The figures it moved (order figure names, e.g. wages_iqd). */
+  figures: string[];
   delta: Record<string, number | null>;
 }
 export interface ClosedBooksBlock {

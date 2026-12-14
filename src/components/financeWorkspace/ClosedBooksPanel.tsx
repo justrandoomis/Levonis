@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api } from '../../lib/api';
+import { api, ApiError } from '../../lib/api';
 import { useLanguage } from '../../LanguageContext';
 import { Button, Field, Money, Status, Surface } from './ui';
 import { WORKSPACE_API } from './types';
@@ -14,7 +14,8 @@ import { cds, type CdsKey } from './correctionsStrings';
  * bridge: the journal against the workspace per month, with whether they agree.
  */
 interface Snapshot { month: string; kind: 'baseline' | 'closed'; created_at: string; headline: Record<string, number | null>; lines: number }
-interface Books { freeze: { on: boolean; changed_at: string | null }; snapshots: Snapshot[]; closed_months: Array<{ month: string; closed_at: string }> }
+interface Unstored { month: string; attempts: number; last_at: string | null }
+interface Books { freeze: { on: boolean; changed_at: string | null }; snapshots: Snapshot[]; closed_months: Array<{ month: string; closed_at: string }>; unstored?: Unstored[] }
 type BridgeKey = 'sale' | 'cogs' | 'wages' | 'investors' | 'expenses' | 'corrections';
 interface BridgeMonth { month: string; journal: Record<BridgeKey, number>; workspace: Record<BridgeKey, number | null>; difference: Record<BridgeKey, number | null>; parity: boolean }
 const BRIDGE_KEYS: BridgeKey[] = ['sale', 'cogs', 'wages', 'investors', 'expenses', 'corrections'];
@@ -34,7 +35,12 @@ export default function ClosedBooksPanel({ onChanged }: { onChanged?: () => void
   const act = async (key: string, run: () => Promise<string | null>) => {
     setBusy(key);
     setMessage(null);
-    try { setMessage(await run()); read(); onChanged?.(); } catch (e) { setMessage(e instanceof Error ? e.message : cds(loc, 'failed')); } finally { setBusy(null); }
+    try { setMessage(await run()); read(); onChanged?.(); } catch (e) {
+      // The switch stays off while a closed month has no stored figures: name the months in the reader's language.
+      if (e instanceof ApiError && e.code === 'FREEZE_MONTHS_MISSING' && Array.isArray(e.details?.months)) setMessage(cds(loc, 'freezeMissing', { months: (e.details.months as string[]).join('، ') }));
+      else setMessage(e instanceof Error ? e.message : cds(loc, 'failed'));
+      read();
+    } finally { setBusy(null); }
   };
   const saved = (months: string[]) => (months.length ? cds(loc, 'saved', { months: months.join('، ') }) : cds(loc, 'nothingNew'));
   const toggle = () => act('freeze', async () => { await api.put(`${WORKSPACE_API}/books/freeze`, { on: !books?.freeze.on }); return null; });
@@ -53,6 +59,11 @@ export default function ClosedBooksPanel({ onChanged }: { onChanged?: () => void
       </div>
       <p className="fw-note">{cds(loc, 'storedHint')} {cds(loc, 'baselineHint')}</p>
       {message && <p className="fw-note" role="status">{message}</p>}
+      {!!books?.unstored?.length && <div data-unstored-months><strong>{cds(loc, 'unstored')}</strong><ul className="fw-att">{books.unstored.map((u) => <li key={u.month}>
+        <small dir="ltr">{u.month}</small>
+        <div><small>{u.attempts && u.last_at ? cds(loc, 'unstoredLine', { count: u.attempts, at: u.last_at.slice(0, 16).replace('T', ' ') }) : cds(loc, 'unstoredWaiting')}</small></div>
+        <span><Status tone={u.attempts >= 3 ? 'warning' : 'neutral'}>{cds(loc, 'closedLabel')}</Status></span>
+      </li>)}</ul></div>}
       {!!books?.snapshots.length && <ul className="fw-att" data-snapshots>{books.snapshots.map((s) => <li key={`${s.month}:${s.kind}`}>
         <small dir="ltr">{s.month}</small>
         <div><strong>{cds(loc, s.kind === 'closed' ? 'closedLabel' : 'baselineLabel')}</strong><small>{cds(loc, 'storedAt')} <bdi dir="ltr">{s.created_at.slice(0, 16).replace('T', ' ')}</bdi></small></div>
