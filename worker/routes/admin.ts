@@ -3952,6 +3952,8 @@ adminRoutes.patch('/orders/:id/stage', async (c) => {
     defer: (work) => c.executionCtx.waitUntil(work),
     guardStatements: [...(mark?.statements ?? []), ...serialGate.statements],
     now: nowIso,
+    // The authority above was judged on `current`; the move must find the order as it was judged (security review).
+    ...(current ? { expect: { status: String(current.status ?? ''), delivered_at: String(current.delivered_at ?? '') } } : {}),
   });
   if (!res.moved) {
     if (res.reason === 'NOT_FOUND') throw notFound('Order not found');
@@ -4154,10 +4156,12 @@ adminRoutes.patch('/orders/:id', async (c) => {
            delivered_at = CASE WHEN seller_type = 'merchant' THEN strftime('%Y-%m-%dT%H:%M:%fZ','now')
                                ELSE COALESCE(NULLIF(delivered_at,''), strftime('%Y-%m-%dT%H:%M:%fZ','now')) END,
            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-          WHERE id = ? AND status = ?`
+          WHERE id = ? AND status = ? AND COALESCE(delivered_at,'') = ?`
       : `UPDATE orders SET status = ?, admin_note = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-          WHERE id = ? AND status = ?`
-  ).bind(next, adminNote, id, from);
+          WHERE id = ? AND status = ? AND COALESCE(delivered_at,'') = ?`
+    // The flip is fenced on the row the authority above was judged on — its status AND its delivery stamp (a walk-back
+    // keeps the stamp, so delivered → shipped → … can return to the same status with a cancel-after-delivery inside).
+  ).bind(next, adminNote, id, from, String(order.delivered_at ?? ''));
 
   // D39: who marked it delivered rides the flip, right after it (a lost race writes no mark). The click is the time.
   const mark = next === 'delivered' ? await deliveryMarkStatements(c.env, { orderId: id, actor: adminUser, at: new Date().toISOString() }) : null;

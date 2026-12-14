@@ -156,6 +156,16 @@ function isVerifiedOwner(env: Env, user: CostSubject): boolean {
 }
 
 /**
+ * The owner, proven, on an ADMIN row: the address of INITIAL_ADMIN_EMAIL with a real verification stamp. What a money
+ * exemption reads (a delivery mark that pays nobody because the owner clicked it, deliveryMarks.ts): the address alone
+ * is not the owner until the mailbox is proven (critique A10), so a row that took the address while it was free is
+ * treated like any other admin. Security review of the money F1 code, owner 2026-12-14.
+ */
+export function isProvenOwner(env: Env, user: CostSubject | null | undefined): boolean {
+  return !!user && user.role === 'admin' && isVerifiedOwner(env, user);
+}
+
+/**
  * The owner's address on an ADMIN row whose address is not verified yet — the
  * one caller who is told how to open cost (OWNER_EMAIL_UNVERIFIED) rather than
  * refused with COST_ACCESS_DENIED. Never true for a non-admin row holding the

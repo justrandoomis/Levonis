@@ -16,6 +16,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DatabaseSync } from 'node:sqlite';
 import { freshDb, asD1, stubApp, get, post, json, row, all, type StubUser } from './fixtures/app';
+import { legacyManualExpense } from './fixtures/legacyExpense';
 import { deviceRoutes } from '../worker/routes/devices';
 import { adminFinanceWorkspaceRoutes } from '../worker/routes/adminFinanceWorkspace';
 import { adminFinanceRoutes } from '../worker/routes/adminFinance';
@@ -251,8 +252,10 @@ test('a claim-held expense is never linked to an order (CLAIM_HELD_EXPENSE) and 
     assert.equal(res.success, true, JSON.stringify(res));
     const expenseId = row<{ expense_id: string }>(raw, 'SELECT expense_id FROM service_claim_costs WHERE claim_id = ?', id)!.expense_id;
     // An ordinary expense of the same day stays linkable, as before.
-    raw.prepare(`INSERT INTO operating_expenses (id, category_id, amount_iqd, expense_day, title, note, created_by, created_at, updated_at)
-                 VALUES ('rent-1', 'exp_warranty_claims', 50000, ?, 'Rent', '', 'boss', ?, ?)`).run(today, iso(Date.now()), iso(Date.now()));
+    // (Filed under the claims category by hand, before 0265 refused that: a legacy row, not a claim's cost.)
+    const at = iso(Date.now());
+    legacyManualExpense(raw, `INSERT INTO operating_expenses (id, category_id, amount_iqd, expense_day, title, note, created_by, created_at, updated_at)
+                 VALUES ('rent-1', 'exp_warranty_claims', 50000, '${today}', 'Rent', '', 'boss', '${at}', '${at}')`);
     const app = stubApp(asD1(raw), OWNER, (a) => { a.route('/o', adminFinanceOperationsRoutes); });
     const list = await json(await get(app, `/o/expenses?from=${today}&to=${today}`));
     assert.equal(list.success, true, JSON.stringify(list));

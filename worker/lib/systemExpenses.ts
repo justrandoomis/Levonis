@@ -51,9 +51,11 @@ export async function expenseSourceInstalled(db: D1Database): Promise<boolean> {
 }
 
 /**
- * The column and the value a system writer adds to its INSERT INTO operating_expenses: `,source` and `,'system'` on a
- * database with 0264, nothing on an older one (whose rows then read the column's default once it arrives).
+ * The column and the value a system writer adds to its INSERT INTO operating_expenses: always `,source` and `,'system'`.
+ * Since 0265 (expense_system_source_insert) an unstamped row in a system category aborts its whole batch — a wage rides
+ * the delivery flip — so the stamp no longer waits on the column probe, whose passing error would have dropped it. 0264
+ * is applied everywhere this code runs (migrations apply before the Worker). Kept async so the writers' calls stand.
  */
-export async function systemSourceSql(db: D1Database): Promise<{ col: string; val: string }> {
-  return (await expenseSourceInstalled(db)) ? { col: ',source', val: ",'system'" } : { col: '', val: '' };
+export async function systemSourceSql(_db: D1Database): Promise<{ col: string; val: string }> {
+  return { col: ',source', val: ",'system'" };
 }

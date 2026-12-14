@@ -18,6 +18,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { freshDb, asD1, stubApp, get, json } from './fixtures/app';
+import { legacyManualExpense } from './fixtures/legacyExpense';
 import { journalPlan } from '../worker/lib/operations';
 import { runFinanceChecks, FINANCE_CHECKS, type FinanceCheckKey } from '../worker/lib/financeChecks';
 import { dailyFinanceChecks, foundMessage, clearMessage, CHECK_WORDS, FINANCE_CHECKS_STATE_KEY } from '../worker/lib/financeChecksAlert';
@@ -111,12 +112,12 @@ async function seeded(): Promise<Raw> {
   raw.exec(`INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,created_by) VALUES ('exp-x','cat-x',7000,'2026-11-02','boss');
     INSERT INTO finance_expense_links(expense_id,order_id) VALUES ('exp-x','ORD-0A00000009');`);
   // promotion_linked_to_order: the month's promotion linked to a delivered order before the link door refused it (row 395).
-  raw.exec(`INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,created_by) VALUES ('exp-p','exp_owner_marketing',6000,'2026-11-01','boss');
+  raw.exec(`INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,created_by,source) VALUES ('exp-p','exp_owner_marketing',6000,'2026-11-01','boss','system');
     INSERT INTO finance_monthly_promotions(id,month,title,currency,amount_minor,exchange_rate,amount_iqd,enabled,expense_id,version,created_by,created_at,updated_at)
       VALUES ('promo-1','2026-11','ترويج','IQD',6000,1,6000,1,'exp-p',1,'boss','2026-11-01T08:00:00.000Z','2026-11-01T08:00:00.000Z');
     INSERT INTO finance_expense_links(expense_id,order_id) VALUES ('exp-p','ORD-0A0000000A');`);
   // manual_system_category_expenses: a claim cost typed by hand, held by no claim.
-  raw.exec("INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,created_by) VALUES ('exp-m','exp_care_claims',3500,'2026-11-03','boss')");
+  legacyManualExpense(raw, "INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,created_by) VALUES ('exp-m','exp_care_claims',3500,'2026-11-03','boss')");
   return raw;
 }
 

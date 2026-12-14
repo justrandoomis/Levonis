@@ -241,8 +241,8 @@ test('R3: a claim cost of the month changes no investor result, no participants�
   await syncInvestorOrder(s.db, 'nov');
   const before = await investorOrderSplit(s.db, 'nov'), stored = row(s.raw, "SELECT * FROM investor_allocation_results WHERE allocation_id='nov-a'");
   const events = count(s.raw, 'SELECT COUNT(*) n FROM investor_finance_events');
-  s.raw.exec(`INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,note) VALUES
-    ('claim-w','exp_warranty_claims',60000,'2026-11-26','مطالبة ضمان','x'),('claim-c','exp_care_claims',40000,'2026-11-27','مطالبة ليفو كير','x')`);
+  s.raw.exec(`INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,note,source) VALUES
+    ('claim-w','exp_warranty_claims',60000,'2026-11-26','مطالبة ضمان','x','system'),('claim-c','exp_care_claims',40000,'2026-11-27','مطالبة ليفو كير','x','system')`);
   const after = await investorOrderSplit(s.db, 'nov');
   assert.equal(after.source_fingerprint, before.source_fingerprint, 'the fingerprint does not see a claim cost');
   assert.deepEqual(after.allocations, before.allocations);
@@ -257,7 +257,9 @@ test('R3: a claim cost of the month changes no investor result, no participants�
   assert.equal(summary.totals.owner_period_net_iqd, summary.totals.owner_net_iqd - 100_000);
   assert.equal(summary.totals.investor_iqd, 74_200);
   // The control: an ordinary general expense of the month IS shared, as before.
-  s.raw.exec("INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,note) VALUES ('rent',(SELECT id FROM expense_categories WHERE id NOT IN ('exp_warranty_claims','exp_care_claims') LIMIT 1),10000,'2026-11-26','إيجار','x')");
+  // (Its own category: every category this world seeds is a system one, which 0265 keeps for the system writers.)
+  s.raw.exec("INSERT OR IGNORE INTO expense_categories(id,slug,name_ar,name_en) VALUES ('exp_rent_test','rent-test','إيجار','Rent')");
+  s.raw.exec("INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,note) VALUES ('rent','exp_rent_test',10000,'2026-11-26','إيجار','x')");
   const shared = await investorOrderSplit(s.db, 'nov');
   assert.notEqual(shared.source_fingerprint, before.source_fingerprint);
   assert.equal(shared.allocations[0].profit_iqd, share(OWN - C - 10_000));
@@ -268,7 +270,7 @@ test('R3 restates nothing: a claim cost dated before the first day stays where i
   await fundedContract(s);
   await sale(s, 'early', { unit: P, snapshot: null, deliveredAt: BEFORE });
   const clean = await investorOrderSplit(s.db, 'early');
-  s.raw.exec("INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,note) VALUES ('claim-old','exp_warranty_claims',20000,'2026-11-19','مطالبة ضمان','x')");
+  s.raw.exec("INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,note,source) VALUES ('claim-old','exp_warranty_claims',20000,'2026-11-19','مطالبة ضمان','x','system')");
   const counted = await investorOrderSplit(s.db, 'early');
   assert.notEqual(counted.source_fingerprint, clean.source_fingerprint, 'as before this phase: it is in the month’s fingerprint');
   assert.equal(counted.allocations[0].profit_iqd, share(P - C - 20_000), 'and in the month’s spread');
@@ -346,7 +348,7 @@ test('R3: a claim cost of the month does not move a staff profit-% wage', async 
   await x.order('o', 960_000, PACKAGES[1].snapshot);
   await x.drain();
   assert.equal(x.wage('o').amount, 21_200);
-  x.raw.exec("INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,note) VALUES ('claim','exp_care_claims',50000,'2026-11-26','مطالبة ليفو كير','x')");
+  x.raw.exec("INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,note,source) VALUES ('claim','exp_care_claims',50000,'2026-11-26','مطالبة ليفو كير','x','system')");
   await x.drain();
   assert.equal(x.wage('o').amount, 21_200);
   assert.equal(count(x.raw, 'SELECT COUNT(*) n FROM finance_cost_adjustments'), 0);

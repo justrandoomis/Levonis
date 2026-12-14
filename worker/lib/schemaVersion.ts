@@ -63,7 +63,7 @@ export const EXPECTED_MIGRATION = '0267_finance_lookup_indexes.sql';
  * the numbering has gaps, which is exactly why the count has to be its own
  * constant rather than something derived from the name.
  */
-export const EXPECTED_MIGRATION_COUNT = 243;
+export const EXPECTED_MIGRATION_COUNT = 244;
 
 /**
  * The leading number of a migration filename, or null when it has none.

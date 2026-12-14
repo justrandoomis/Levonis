@@ -26,6 +26,7 @@ import { Hono } from 'hono';
 import { asD1, dbThrough, freshDb, get, json, OWNER, patch, post, put, stubApp, type App } from './fixtures/app';
 import { month, order, previousMonth, world } from './fixtures/financeWorld';
 import { expenseWorld } from './fixtures/financeCosts';
+import { legacyManualExpense } from './fixtures/legacyExpense';
 import { adminFinanceRoutes } from '../worker/routes/adminFinance';
 import { adminFinanceWorkspaceRoutes } from '../worker/routes/adminFinanceWorkspace';
 import { adminFinanceOperationsRoutes } from '../worker/routes/adminFinanceOperations';
@@ -102,7 +103,7 @@ test('a hand entry or an edit in a system category is refused (SYSTEM_CATEGORY);
   assert.equal((await json(moved)).code, 'SYSTEM_CATEGORY');
   assert.equal(one<{ c: string }>(w, "SELECT category_id c FROM operating_expenses WHERE id='rent'").c, 'rent');
   // A row filed under one by hand before the guard: not edited in place, but moved out to an ordinary category.
-  w.raw.exec(`INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,created_by) VALUES ('old-hand','exp_service_commissions',4000,'${day}','Typed by hand','admin')`);
+  legacyManualExpense(w.raw, `INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,created_by) VALUES ('old-hand','exp_service_commissions',4000,'${day}','Typed by hand','admin')`);
   assert.equal((await patch(app, '/e/expenses/old-hand', { amount_iqd: 4500 })).status, 400);
   const out = await patch(app, '/e/expenses/old-hand', { category_id: 'rent' });
   assert.equal(out.status, 200, await out.clone().text());
@@ -173,7 +174,7 @@ test('0264 stamps every system-written row, keeps a hand row manual, and puts th
 
 test('a second enabled promotion in one month hits the unique index and the first stays; a disabled one may share it', async () => {
   const w = expenseWorld(), m = month();
-  w.raw.exec(`INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,created_by) VALUES ('promo-2','exp_owner_marketing',50000,'${m}-01','Again','admin'),('promo-3','exp_owner_marketing',50000,'${m}-01','Off','admin')`);
+  w.raw.exec(`INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,created_by,source) VALUES ('promo-2','exp_owner_marketing',50000,'${m}-01','Again','admin','system'),('promo-3','exp_owner_marketing',50000,'${m}-01','Off','admin','system')`);
   assert.throws(() => w.raw.exec(`INSERT INTO finance_monthly_promotions(id,month,title,currency,amount_minor,exchange_rate,amount_iqd,enabled,expense_id,version,created_by,created_at,updated_at) VALUES ('promo2','${m}','x','IQD',50000,1,50000,1,'promo-2',1,'admin','now','now')`), /UNIQUE constraint failed/);
   w.raw.exec(`INSERT INTO finance_monthly_promotions(id,month,title,currency,amount_minor,exchange_rate,amount_iqd,enabled,expense_id,version,created_by,created_at,updated_at) VALUES ('promo3','${m}','x','IQD',50000,1,50000,0,'promo-3',1,'admin','now','now')`);
   // Switching the disabled one on is refused too.
@@ -189,7 +190,7 @@ test('a second enabled promotion in one month hits the unique index and the firs
 
 test('a promotion expense is never linked to an order, by its row or its category; legacy links and hand rows are listed by the books checks', async () => {
   const w = expenseWorld(), app = ownerApp(w), day = one<{ d: string }>(w, "SELECT expense_day AS d FROM operating_expenses WHERE id='rent'").d;
-  w.raw.exec(`INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,created_by) VALUES ('mkt','exp_owner_marketing',8000,'${day}','Ad, typed','admin')`);
+  legacyManualExpense(w.raw, `INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title,created_by) VALUES ('mkt','exp_owner_marketing',8000,'${day}','Ad, typed','admin')`);
   for (const expense of ['promo-exp', 'mkt']) {
     const res = await post(app, '/o/expense-links', { expense_id: expense, order_id: 'shipped', allocation_basis: 'none', target_type: 'all' });
     assert.equal(res.status, 400, expense);
@@ -244,4 +245,40 @@ test('no Meta Purchase for an order on an admin, investor or payroll-linked acco
   assert.deepEqual(await purchaseFor({ id: 'emp', email: 'e@x.co' }, (raw) => raw.exec("UPDATE finance_staff SET user_id='emp' WHERE id='staff_sajjad'")), [], 'an employee on the payroll');
   // An employee who has left is a customer again.
   assert.deepEqual((await purchaseFor({ id: 'gone', email: 'g@x.co' }, (raw) => raw.exec("UPDATE finance_staff SET user_id='gone', active=0, archived_at='2026-01-01T00:00:00Z' WHERE id='staff_sajjad'"))).map((e) => e.event_name), ['Purchase']);
+});
+
+// ═══════════════════════════════════════════════ 0265: the database half of the system categories
+
+test('0265: a system category needs the system stamp — a bare insert is refused, a system row keeps its stamp, a legacy hand row may still be corrected', () => {
+  const w = expenseWorld(), raw = w.raw;
+  const day = one<{ d: string }>(w, "SELECT expense_day AS d FROM operating_expenses WHERE id='rent'").d;
+  const ins = (id: string, cat: string, source?: string) =>
+    raw.exec(`INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title${source ? ',source' : ''}) VALUES ('${id}','${cat}',1000,'${day}','x'${source ? `,'${source}'` : ''})`);
+  for (const cat of SYSTEM_EXPENSE_CATEGORIES) assert.throws(() => ins(`bare-${cat}`, cat), /SYSTEM_CATEGORY/, cat);
+  for (const cat of SYSTEM_EXPENSE_CATEGORIES) assert.throws(() => ins(`hand-${cat}`, cat, 'manual'), /SYSTEM_CATEGORY/, cat);
+  ins('sys', 'exp_care_claims', 'system');
+  // A system row is edited, voided and restored by its writer; it never loses the stamp.
+  raw.exec("UPDATE operating_expenses SET amount_iqd=1200, voided_at='2026-01-01' WHERE id='sys'");
+  raw.exec("UPDATE operating_expenses SET voided_at=NULL WHERE id='sys'");
+  assert.throws(() => raw.exec("UPDATE operating_expenses SET source='manual' WHERE id='sys'"), /SYSTEM_CATEGORY/);
+  // An ordinary row is not moved into one without the stamp; the writer's own move (with it) is allowed.
+  ins('plain', one<{ c: string }>(w, "SELECT category_id AS c FROM operating_expenses WHERE id='rent'").c);
+  assert.throws(() => raw.exec("UPDATE operating_expenses SET category_id='exp_care_claims' WHERE id='plain'"), /SYSTEM_CATEGORY/);
+  raw.exec("UPDATE operating_expenses SET category_id='exp_care_claims', source='system' WHERE id='plain'");
+  // A row filed under one by hand before 0264 stays correctable: void, restore, edit, move out.
+  legacyManualExpense(raw, `INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title) VALUES ('legacy','exp_owner_marketing',5000,'${day}','typed')`);
+  raw.exec("UPDATE operating_expenses SET voided_at='2026-01-01' WHERE id='legacy'");
+  raw.exec("UPDATE operating_expenses SET voided_at=NULL, amount_iqd=5100 WHERE id='legacy'");
+  raw.exec("UPDATE operating_expenses SET category_id=(SELECT category_id FROM operating_expenses WHERE id='rent') WHERE id='legacy'");
+  // The helper put the insert trigger back.
+  assert.throws(() => ins('after', 'exp_owner_marketing'), /SYSTEM_CATEGORY/);
+  // Ordinary categories are untouched.
+  ins('power-row', one<{ c: string }>(w, "SELECT category_id AS c FROM operating_expenses WHERE id='rent'").c);
+});
+
+test('0265 spells the same five categories as systemExpenses.ts, in both triggers', () => {
+  const sql = readFileSync(join(ROOT, 'migrations', '0265_system_expense_source.sql'), 'utf8').split('\n').filter((l) => !l.trim().startsWith('--')).join('\n');
+  const lists = [...sql.matchAll(/category_id IN \(([^)]*)\)/g)].map((m) => m[1].split(',').map((x) => x.trim().replace(/'/g, '')).sort());
+  assert.equal(lists.length, 2);
+  for (const list of lists) assert.deepEqual(list, [...SYSTEM_EXPENSE_CATEGORIES].sort());
 });

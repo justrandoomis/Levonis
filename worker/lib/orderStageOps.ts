@@ -187,6 +187,15 @@ export interface MoveOptions {
    */
   guardStatements?: D1PreparedStatement[];
   /**
+   * THE ROW THE CALLER JUDGED (security review of the money F1 code, owner 2026-12-14). The admin stage door decides
+   * who may make a move (D39: a walk-back, a cancel after delivery, a cancel that returns money — orderMoveAuthority)
+   * on its OWN read, before this function reads the order again. Without this, a mark «تم التوصيل» landing between the
+   * two reads turned a cancel that needed no authority into a cancel after delivery that needed the owner. When set,
+   * this read must still show the same status and delivery stamp, or the move is RACED; the flip is then fenced on that
+   * same status, so the judged row and the written row are one.
+   */
+  expect?: { status: string; delivered_at: string };
+  /**
    * 0235 — THE OWNER'S CORRECTION (owner ruling 2026-11-17 ~10:20): cancel an
    * order whose membership already started. Only the owner's door sets it
    * (POST /api/admin/orders/:id/membership-correction checks); the membership
@@ -382,6 +391,9 @@ export async function moveOrderStage(env: Env, opts: MoveOptions): Promise<MoveR
   const legacyFrom = order.status;
   const legacyTo = STAGE_LEGACY_STATUS[opts.to];
 
+  if (opts.expect && (String(row.status ?? '') !== opts.expect.status || String(row.delivered_at ?? '') !== opts.expect.delivered_at)) {
+    return { moved: false, from, to: opts.to, legacy_from: legacyFrom, legacy_to: legacyTo, next_stage: null, next_stage_at: null, notes: [], reason: 'RACED' };
+  }
   if (!opts.force && !canMoveStage(from, opts.to, order.shipping_type)) {
     return { moved: false, from, to: opts.to, legacy_from: legacyFrom, legacy_to: legacyTo, next_stage: null, next_stage_at: null, notes: [], reason: 'ILLEGAL_MOVE' };
   }
@@ -494,7 +506,7 @@ export async function moveOrderStage(env: Env, opts: MoveOptions): Promise<MoveR
                                 THEN CASE WHEN seller_type = 'merchant' THEN ? ELSE COALESCE(NULLIF(delivered_at,''), ?) END
                                 ELSE delivered_at END,
             updated_at = ?${dayPatch.sql}
-      WHERE id = ? AND stage = ? AND status = ?`
+      WHERE id = ? AND stage = ? AND status = ? AND COALESCE(delivered_at,'') = ?`
   ).bind(
     opts.to, nowIso, opts.source === 'system' ? 'manual' : opts.source,
     schedule.next_stage ?? '', schedule.next_stage_at, legacyTo,
@@ -502,7 +514,9 @@ export async function moveOrderStage(env: Env, opts: MoveOptions): Promise<MoveR
     ...dayPatch.binds,
     // The STORED stage, never the derived `from` — see the note where `from`
     // is computed.
-    order.id, storedStage, legacyFrom
+    // …and the delivery stamp this read saw: a deliver-then-walk-back between the read and the flip returns the same
+    // status with a stamp (a cancel after delivery), so the judged row and the written row must agree on it too.
+    order.id, storedStage, legacyFrom, String(row.delivered_at ?? '')
   );
 
   /**

@@ -28,6 +28,8 @@ import { investorFingerprintSql } from '../worker/lib/investorFinance';
 import { setStatusMapping, upsertRemoteStatuses } from '../worker/lib/delivery/statusMap';
 import { COURIER_CANCEL_AFTER_DELIVERY, syncOrderDelivery } from '../worker/lib/delivery/sync';
 import { moneyAuthority, OWNER_ONLY_ACTS } from '../worker/lib/moneyAuthority';
+import { moveOrderStage } from '../worker/lib/orderStageOps';
+import { isProvenOwner } from '../worker/lib/adminScope';
 import { ACTION_WORDS } from '../src/components/financeWorkspace/activityStrings';
 import { ACTIVITY_STOCK_ACTIONS } from '../worker/routes/adminFinanceWorkspace';
 import type { DeliveryDriver, DriverResult, RemoteShipmentStatus, RemoteStatus, CreatedShipment } from '../worker/lib/delivery/types';
@@ -285,4 +287,54 @@ test('the finance activity shows delivery, walk-back, cancel with refund, write-
   assert.deepEqual(by('delivery.status_map'), ['boss']);
   for (const a of ['finance.order_delivered', 'finance.order_walked_back', 'finance.order_cancel_refund', 'finance.order_cancel_after_delivery', 'finance.delivery_confirmed', ...ACTIVITY_STOCK_ACTIONS]) assert.ok(a in ACTION_WORDS, `${a} has words`);
   assert.ok(all(w.raw, "SELECT 1 FROM audit_log WHERE action='finance.order_cancel_after_delivery' AND json_extract(detail,'$.after_delivery')=1").length === 1);
+});
+
+// ═══════════════════════════════════════════════ security review of the F1 code (owner, 2026-12-14)
+
+test('the mark’s owner exemption is the PROVEN owner: the owner’s address on an unverified row is judged like anyone the order pays', async () => {
+  const w = world();
+  // For this test the owner's address also holds the wage profile, so the order pays whoever clicks as «boss».
+  w.raw.exec("UPDATE finance_staff SET user_id='boss' WHERE id='staff_hussein'");
+  const unproven = { ...BOSS, email_verified_at: null };
+  assert.equal(isProvenOwner(w.env, unproven), false);
+  assert.equal(isProvenOwner(w.env, { ...BOSS, email_verified_at: '2026-01-01T00:00:00.000Z' }), true);
+  assert.equal(isProvenOwner(w.env, { ...BOSS, role: 'customer' as never, email_verified_at: '2026-01-01T00:00:00.000Z' }), false, 'an admin row only');
+  assert.equal(isProvenOwner(w.env, { ...BOSS, email_verified_at: '   ' }), false, 'a blank stamp is no stamp');
+
+  const a = await w.confirmed();
+  await w.ok(await w.move(appAs(w.db, unproven), a, 'delivered'), 'the unproven row marks it delivered');
+  assert.deepEqual(row(w.raw, 'SELECT actor_id,self_benefit FROM order_delivery_marks WHERE order_id=?', a), { actor_id: 'boss', self_benefit: 1 }, 'held for the owner like any self-mark');
+
+  const b = await w.confirmed();
+  await w.ok(await w.move(w.owner, b, 'delivered'), 'the proven owner');
+  assert.deepEqual(row(w.raw, 'SELECT actor_id,self_benefit FROM order_delivery_marks WHERE order_id=?', b), { actor_id: 'boss', self_benefit: 0 }, 'the proven owner is the one who confirms');
+});
+
+test('the stage door moves only the row it judged: another status or delivery stamp found by the move is RACED, nothing written', async () => {
+  const w = world();
+  const id = await w.confirmed();
+  const before = row<Record<string, unknown>>(w.raw, 'SELECT status,stage,delivered_at,updated_at FROM orders WHERE id=?', id)!;
+  // Judged as «pending», found «confirmed» (a move landed between the door's read and this one).
+  const raced = await moveOrderStage(w.env, { orderId: id, to: 'cancelled', source: 'manual', changedBy: 'boss', expect: { status: 'pending', delivered_at: '' } });
+  assert.deepEqual([raced.moved, raced.reason], [false, 'RACED']);
+  // Same status, but a delivery stamp appeared (delivered and walked back in between): a cancel after delivery now.
+  const stamped = await moveOrderStage(w.env, { orderId: id, to: 'cancelled', source: 'manual', changedBy: 'boss', expect: { status: 'confirmed', delivered_at: '2026-01-02T00:00:00.000Z' } });
+  assert.deepEqual([stamped.moved, stamped.reason], [false, 'RACED']);
+  assert.deepEqual(row(w.raw, 'SELECT status,stage,delivered_at,updated_at FROM orders WHERE id=?', id), before, 'nothing written');
+  // The row as judged moves.
+  const moved = await moveOrderStage(w.env, { orderId: id, to: 'cancelled', source: 'manual', changedBy: 'boss', expect: { status: 'confirmed', delivered_at: String(before.delivered_at ?? '') } });
+  assert.equal(moved.moved, true, JSON.stringify(moved));
+});
+
+test('the status door’s flip is fenced on the delivery stamp it judged, not only the status', async () => {
+  const w = world();
+  const id = await w.confirmed();
+  // A stamp written behind the door's back after its read cannot be simulated inside one request here, so the fence's
+  // SQL is checked where it lives: both flips name the stamp.
+  const src = (await import('node:fs')).readFileSync(new URL('../worker/routes/admin.ts', import.meta.url), 'utf8');
+  const flips = src.match(/WHERE id = \? AND status = \? AND COALESCE\(delivered_at,''\) = \?`/g) ?? [];
+  assert.equal(flips.length, 2, 'delivered and every other status');
+  // And the ordinary path is unchanged.
+  await w.ok(await w.move(w.owner, id, 'cancelled'), 'a plain cancel');
+  assert.equal(w.status(id).status, 'cancelled');
 });

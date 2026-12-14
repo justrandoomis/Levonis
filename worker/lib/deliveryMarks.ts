@@ -19,7 +19,7 @@
  */
 import type { Context } from 'hono';
 import type { AppContext, Env, SessionUser } from './types';
-import { isOwner } from './adminScope';
+import { isProvenOwner } from './adminScope';
 import { newId } from './crypto';
 import { conflict, notFound } from './http';
 import { auditStatements } from './audit';
@@ -56,12 +56,13 @@ const SELF_BENEFIT_SQL = `(EXISTS(SELECT 1 FROM finance_staff bs WHERE bs.user_i
 /**
  * The mark, as one statement for the batch that flips the order into «تم التوصيل». It must come RIGHT AFTER the flip:
  * `changes()=1` makes a flip that lost its race write no mark. The owner's own mark is never a self-benefit one (the
- * owner is the one who confirms). Returns [] on a database without 0266.
+ * owner is the one who confirms; the proven owner — `isProvenOwner`). Returns [] on a database without 0266.
  */
-export async function deliveryMarkStatements(env: Env, input: { orderId: string; actor: Pick<SessionUser, 'id' | 'email'>; at: string; id?: string }): Promise<{ id: string; statements: D1PreparedStatement[] }> {
+export async function deliveryMarkStatements(env: Env, input: { orderId: string; actor: Pick<SessionUser, 'id' | 'email' | 'role' | 'email_verified_at'>; at: string; id?: string }): Promise<{ id: string; statements: D1PreparedStatement[] }> {
   const id = input.id ?? newId('dmk');
   if (!(await deliveryMarksInstalled(env.DB))) return { id, statements: [] };
-  const owner = isOwner(env, input.actor) ? 1 : 0;
+  // The proven owner only (admin row, verified address): the address alone is not the owner (critique A10).
+  const owner = isProvenOwner(env, input.actor) ? 1 : 0;
   return {
     id,
     statements: [env.DB.prepare(`INSERT INTO order_delivery_marks(id,order_id,actor_id,marked_at,self_benefit)
