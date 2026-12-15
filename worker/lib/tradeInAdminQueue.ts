@@ -15,6 +15,7 @@
  */
 import { normalizeSerial } from '@levonis/catalog/deviceSerials';
 import { stageOf, type TradeInStage, type TradeInStatus } from '@levonis/pricing/tradeIn';
+import { OWNER_REVIEW_DECIDING, OWNER_REVIEW_SERIALS, type OwnerReviewReason } from '@levonis/pricing/tradeInOwnerReview';
 import { safeParse } from './types';
 import { likePattern } from './sqlLike';
 
@@ -47,13 +48,19 @@ const OVERDUE_SQL = (soon: string, stale: string) =>
    OR ((${CHIP_SQL}) = 'inspecting' AND r.intake_at < ${stale})
    OR ${DELIVERED_NOT_COMPLETED}`;
 /**
- * «بانتظار المالك» (admin redesign 2026-12-14): what only the verified owner can move on — a
- * received device whose serial is unrecorded or did not match (approving its money is the owner's,
- * §16 D-5), or a credit whose order was delivered but whose completion did not happen (the owner
- * completes it). A work filter across the stages, like «متأخر».
+ * «بانتظار مراجعة المالك» (owner decision 2026-12-15): what only the verified owner can move on — the
+ * SAME definition as `ownerReviewOf` (packages/pricing/src/tradeInOwnerReview.ts, which says why each
+ * case is the owner's and what is deliberately left off). 'serial': a received device, value still to
+ * decide, whose serial did not match or is not on record; 'complete': a credit whose order was delivered
+ * but whose completion did not happen. NULL otherwise. The chip's filter, its count and the row flag all
+ * read this one expression; tests/tradeInOwnerReview.test.ts pins it to `ownerReviewOf`.
  */
-const NEEDS_OWNER_SQL = `((r.intake_at IS NOT NULL AND r.status IN ('submitted','under_review') AND r.intake_serial_match IN ('mismatch','unrecorded'))
-   OR ${DELIVERED_NOT_COMPLETED})`;
+export const OWNER_REVIEW_SQL = `CASE
+    WHEN r.intake_at IS NOT NULL AND r.status IN (${OWNER_REVIEW_DECIDING.map((s) => `'${s}'`).join(',')})
+         AND r.intake_serial_match IN (${OWNER_REVIEW_SERIALS.map((s) => `'${s}'`).join(',')}) THEN 'serial'
+    WHEN ${DELIVERED_NOT_COMPLETED} THEN 'complete'
+    ELSE NULL END`;
+const NEEDS_OWNER_SQL = `((${OWNER_REVIEW_SQL}) IS NOT NULL)`;
 const SORT_AT = `COALESCE(r.submitted_at, r.created_at)`;
 
 
@@ -90,7 +97,17 @@ export interface QueueRow {
   target_price_iqd: number | null;
   customer_name: string | null;
   customer_phone: string | null;
-  flags: { serial: 'match' | 'mismatch' | 'unrecorded' | null; hours: boolean; above_ceiling: boolean; overdue: boolean; cutover: boolean; needs_owner: boolean };
+  flags: {
+    serial: 'match' | 'mismatch' | 'unrecorded' | null;
+    hours: boolean;
+    above_ceiling: boolean;
+    overdue: boolean;
+    cutover: boolean;
+    /** «بانتظار مراجعة المالك»: `owner_review` is not null. */
+    needs_owner: boolean;
+    /** Why it waits for the owner (round 2; `ownerReviewOf`), or null. */
+    owner_review: OwnerReviewReason | null;
+  };
   created_at: string;
   submitted_at: string | null;
   /** When the device reached the shop (the age of an inspection); null before. */
@@ -167,7 +184,7 @@ export async function adminQueue(db: D1Database, query: QueueQuery): Promise<{ r
                 r.intake_serial_match, r.intake_json, r.valuation_version, r.cancel_reason, r.device_returned_at, r.offer_expires_at,
                 r.created_at, r.submitted_at, r.updated_at, ${SORT_AT} AS sort_at, (${CHIP_SQL}) AS chip,
                 CASE WHEN ${OVERDUE_SQL('?1', '?2')} THEN 1 ELSE 0 END AS overdue,
-                CASE WHEN ${NEEDS_OWNER_SQL} THEN 1 ELSE 0 END AS needs_owner,
+                (${OWNER_REVIEW_SQL}) AS owner_review,
                 ${LIVE_ORDER} AS live_order,
                 EXISTS (SELECT 1 FROM trade_in_credit_reissues x WHERE x.request_id = r.id AND x.ends_at > ?1) AS live_reissue,
                 u.name AS customer_name, u.phone_e164 AS customer_phone
@@ -259,7 +276,8 @@ function queueRow(r: Record<string, unknown>): QueueRow {
       overdue: Number(r.overdue) === 1,
       // A request opened before S-P2 (v1) that is still in flight: the desk sees it was valued on photos.
       cutover: Number(r.valuation_version ?? 1) < 2 && !['completed', 'cancelled', 'customer_rejected'].includes(status),
-      needs_owner: Number(r.needs_owner) === 1,
+      needs_owner: r.owner_review === 'serial' || r.owner_review === 'complete',
+      owner_review: r.owner_review === 'serial' || r.owner_review === 'complete' ? r.owner_review : null,
     },
     created_at: String(r.created_at),
     submitted_at: (r.submitted_at as string | null) ?? null,

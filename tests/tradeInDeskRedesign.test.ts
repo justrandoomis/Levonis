@@ -2,7 +2,8 @@
  * The trade-in desk redesign (admin redesign 2026-12-14, DECISIONS row 403) — the small server
  * additions behind the new desk, all backward compatible:
  *
- *   GET /requests?chip=needs_owner   «بانتظار المالك»: a received device whose serial is unrecorded or
+ *   GET /requests?chip=needs_owner   «بانتظار مراجعة المالك» (round 2: tests/tradeInOwnerReview.test.ts pins
+ *                                    the definition): a received device whose serial is unrecorded or
  *                                    did not match, or a delivered credit not completed — with its count
  *   GET /requests?sort=old           oldest first (the work tabs), keyset pages in that order
  *   row.intake_at, row.flags.needs_owner

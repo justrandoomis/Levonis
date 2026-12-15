@@ -16,7 +16,7 @@ import { Button } from '../ui/Button';
 import { Switch } from '../ui/Switch';
 import { toast } from '../ui/Toast';
 import { FormRow, Panel, StatusPill, type PillTone } from '../adminKit';
-import { dateText } from '../tradeIn/model';
+import { aiReasonText, dateText } from '../tradeIn/model';
 import { useA } from './useA';
 import type { AiAssessment } from './types';
 import type { AdminKey } from './copy';
@@ -73,8 +73,10 @@ export function AiAssessmentPanel({ list }: { list: AiAssessment[] | undefined }
                         {v.hours_seen !== null ? ` · ${a('ai.hours', { n: v.hours_seen })}` : ''}
                       </p>
                       {issues.length ? <p className="adm-small">{a('ai.issues', { x: issues.join(lang === 'en' ? ', ' : '، ') })}</p> : null}
-                      {/* The model writes Arabic and English only: a Sorani reader gets the Arabic. */}
-                      <p className="adm-muted adm-small">{lang === 'en' ? v.reason_en || v.reason_ar : v.reason_ar || v.reason_en}</p>
+                      {/* Sorani since 2026-12-15; an older look has none and a Sorani reader gets its Arabic. */}
+                      <p className="adm-muted adm-small" data-ai-reason>
+                        {aiReasonText(v, lang, 'arabic')}
+                      </p>
                       {v.staff_note ? (
                         <p className="adm-ti-note" dir="auto">
                           <strong>{a('ai.staff')}: </strong>

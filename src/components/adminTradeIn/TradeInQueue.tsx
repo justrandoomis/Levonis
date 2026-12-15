@@ -9,7 +9,7 @@
  * ceiling, final. The owner may take the loaded rows away as a CSV.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Download, RefreshCw } from 'lucide-react';
+import { AlertTriangle, Download, Info, RefreshCw } from 'lucide-react';
 import { api } from '../../lib/api';
 import VariantImg from '../ui/VariantImg';
 import { Button, IconButton } from '../ui/Button';
@@ -293,6 +293,12 @@ export default function TradeInQueue({ onOpen, openId, version, owner }: { onOpe
           </Button>
         ) : null}
       </Toolbar>
+      {chip === 'needs_owner' ? (
+        <p className="adm-ti-next" data-owner-review-note={owner ? 'owner' : 'staff'}>
+          <Info aria-hidden="true" />
+          <span>{a(owner ? 'ownerReview.ownerNote' : 'ownerReview.staffNote')}</span>
+        </p>
+      ) : null}
       <DataView
         label={a('view.requests')}
         rows={rows}

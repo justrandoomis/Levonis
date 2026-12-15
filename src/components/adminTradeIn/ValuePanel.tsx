@@ -28,7 +28,7 @@ import { toast } from '../ui/Toast';
 import { ConfirmAction, useBackClose } from '../adminKit';
 import { withFee } from '../tradeIn/model';
 import { useA } from './useA';
-import type { AdminRequestView } from './types';
+import { ownerReviewOfView, type AdminRequestView } from './types';
 
 /** What the customer's offer stands at now: an open counter-offer below the offer, else the offer. */
 export function referenceOf(req: Pick<AdminRequestView, 'status' | 'offer' | 'estimated_iqd' | 'value_proposal'>): number | null {
@@ -63,7 +63,8 @@ export default function ValuePanel({
   const serialNeedsOwner = req.intake?.serial_match === 'unrecorded' || req.intake?.serial_match === 'mismatch';
   const approveProposes = ceiling !== null && reference !== null && ceiling < reference;
   const canApprove = canValue && money0 && ceiling !== null && (!serialNeedsOwner || ownerScope);
-  const deliveredNotDone = req.status === 'awaiting_payment' && req.credit_order?.status === 'delivered';
+  // The owner's completion: the queue's «بانتظار مراجعة المالك» definition (ownerReviewOf), not a copy of it.
+  const deliveredNotDone = ownerReviewOfView(req) === 'complete';
 
   const post = async (path: string, body: Record<string, unknown>, done: string) => {
     const d = await api.post<{ request: AdminRequestView }>(`/api/admin/trade-in/requests/${encodeURIComponent(req.id)}/${path}`, body);

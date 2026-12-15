@@ -4,6 +4,7 @@
  * never a cost, a margin or a parameter; the owner's valuation record is its own door.
  */
 import type { PhotoView, RequestView, TradeInFamily, TradeInStage, TradeInStatus } from '../tradeIn/model';
+import { ownerReviewOf, type OwnerReviewReason } from '../../../packages/pricing/src/tradeInOwnerReview';
 
 export type QueueChip =
   | 'awaiting_device'
@@ -45,7 +46,17 @@ export interface QueueRow {
   final_value_iqd: number | null;
   customer_name: string | null;
   customer_phone: string | null;
-  flags: { serial: SerialMatch | null; hours: boolean; above_ceiling: boolean; overdue: boolean; cutover: boolean; needs_owner?: boolean };
+  flags: {
+    serial: SerialMatch | null;
+    hours: boolean;
+    above_ceiling: boolean;
+    overdue: boolean;
+    cutover: boolean;
+    /** «بانتظار مراجعة المالك» (server: the same definition as `ownerReviewOf`). */
+    needs_owner?: boolean;
+    /** Why it waits for the owner (round 2; absent from an older server). */
+    owner_review?: OwnerReviewReason | null;
+  };
   created_at: string;
   submitted_at: string | null;
   /** When the device reached the shop (redesign 2026-12-14; absent from an older server). */
@@ -109,6 +120,8 @@ export interface AiAssessment {
     adjust_bp: number;
     reason_ar: string;
     reason_en: string;
+    /** The Sorani reason (round 2, 2026-12-15); absent from a look made before it. */
+    reason_ckb?: string;
     staff_note: string;
     /** The issues in words (redesign 2026-12-14; absent from an older server). */
     issue_labels?: Array<{ code: string; ar: string; en: string; ckb: string }>;
@@ -120,4 +133,12 @@ export interface DetailResponse {
   customer: { id: string; name: string; email: string; phone_e164: string | null; username: string | null } | null;
   financial_scope: boolean;
   owner_scope?: boolean;
+}
+
+/**
+ * «بانتظار مراجعة المالك» for the open request — the queue's own definition (`ownerReviewOf`,
+ * packages/pricing/src/tradeInOwnerReview.ts), read from the detail's facts.
+ */
+export function ownerReviewOfView(r: Pick<AdminRequestView, 'status' | 'intake' | 'credit_order'>): OwnerReviewReason | null {
+  return ownerReviewOf({ status: r.status, intake_at: r.intake?.received_at ?? null, serial_match: r.intake?.serial_match ?? null, credit_order_status: r.credit_order?.status ?? null });
 }

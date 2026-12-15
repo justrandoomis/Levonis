@@ -37,7 +37,7 @@ import { chipTone, flagsOf } from './TradeInQueue';
 import { refreshServicesBadge } from './servicesBadge';
 import ValuePanel from './ValuePanel';
 import { AiAssessmentPanel } from './AiCheck';
-import type { AdminRequestView, DetailResponse, QueueChip } from './types';
+import { ownerReviewOfView, type AdminRequestView, type DetailResponse, type QueueChip } from './types';
 import { ADMIN_COPY, type AdminKey } from './copy';
 
 /** The owner's record of the computation: its own chunk, fetched by the owner only. */
@@ -238,7 +238,9 @@ export default function TradeInDetail({
             {photos.length ? <PhotoGallery photos={photos} /> : null}
             {r.ai_assessments?.length ? <AiAssessmentPanel list={r.ai_assessments} /> : null}
             {requestSection(r, data?.customer ?? null)}
-            <StaffNotes subjectType="trade_in" subjectId={r.id} />
+            <Panel>
+              <StaffNotes subjectType="trade_in" subjectId={r.id} />
+            </Panel>
             <Panel title={a('history')} as="h3">
               <Timeline
                 label={a('history')}
@@ -281,6 +283,7 @@ export default function TradeInDetail({
       above_ceiling: !!r.above_ceiling,
       overdue: false,
       cutover: !!r.cutover,
+      needs_owner: ownerReviewOfView(r) !== null,
     });
     return (
       <div className="adm-ti-head">
@@ -311,19 +314,19 @@ export default function TradeInDetail({
   }
 
   function nextStep(r: AdminRequestView) {
-    const serialNeedsOwner = r.intake?.serial_match === 'unrecorded' || r.intake?.serial_match === 'mismatch';
-    const deliveredNotDone = r.status === 'awaiting_payment' && r.credit_order?.status === 'delivered';
+    // «بانتظار مراجعة المالك»: the queue's own definition (ownerReviewOf), so the pane and the list agree.
+    const review = ownerReviewOfView(r);
     let key: AdminKey;
     let warn = false;
     if (canIntake) key = 'next.receive';
     else if (r.intake && ['submitted', 'under_review'].includes(r.status)) {
-      if (!money0) key = 'noMoneyScope';
-      else if (serialNeedsOwner && !ownerScope) {
-        key = 'next.ownerSerial';
+      if (review === 'serial') {
+        key = ownerScope ? 'next.ownerReviewSerial' : 'next.ownerSerial';
         warn = true;
-      } else key = 'next.decide';
+      } else if (!money0) key = 'noMoneyScope';
+      else key = 'next.decide';
     } else if (r.stage === 'decision') key = 'next.customer';
-    else if (deliveredNotDone) {
+    else if (review === 'complete') {
       key = ownerScope ? 'next.complete' : 'next.completeOwner';
       warn = true;
     } else if (r.stage === 'credit_ready') key = 'next.creditReady';

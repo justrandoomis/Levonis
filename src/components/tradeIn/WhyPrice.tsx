@@ -10,7 +10,7 @@ import { Sparkles } from 'lucide-react';
 import { useLanguage } from '../../LanguageContext';
 import { Money } from '../ui/Money';
 import { useT } from './useT';
-import type { OfferWhy, WhyLine } from './model';
+import { aiReasonText, type OfferWhy, type WhyLine } from './model';
 import type { CopyKey } from './copy';
 
 const LABEL: Record<WhyLine['group'], CopyKey> = {
@@ -28,7 +28,8 @@ export default function WhyPrice({ why }: { why: OfferWhy | null | undefined }) 
   const { lang } = useLanguage();
   if (!why) return null;
   const ai = why.ai;
-  const reason = ai ? (lang === 'en' ? ai.reason_en : lang === 'ar' ? ai.reason_ar : '') : '';
+  // The reader's own language only (a look before 2026-12-15 has no Sorani: a ckb reader sees none).
+  const reason = ai ? aiReasonText(ai, lang, 'none') : '';
   return (
     <details className="lv-surface group p-4" data-why-price>
       <summary className="cursor-pointer list-none text-[14px] font-bold text-text-primary">{t('why.title')}</summary>
