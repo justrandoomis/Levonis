@@ -90,6 +90,8 @@ export default {
         // The sidebar's count of new reports (admin redesign 2026-12-14): a count only.
         'GET /badge': 'op',
         'PATCH /:id': 'op',
+        // One decision over several reports (admin redesign round 2): PATCH's write, report by report.
+        'POST /bulk': 'op',
       },
     },
     {

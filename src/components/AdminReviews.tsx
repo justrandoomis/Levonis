@@ -33,6 +33,7 @@ import { CodePanel, ScoreField, canApproveScore, draftScore, initialDraft, type 
 import { reviewGiftText, reviewFactWord } from './adminReviews/reviewGiftStrings';
 import { MediaLightbox } from './adminReviews/MediaLightbox';
 import { ageWords, reviewRefusal, rw, type RWKey } from './adminReviews/reviewsWords';
+import { primeReviewsBadge } from './adminReviews/reviewsBadge';
 import type { ListAnswer, ListRow, PublicState, QueueAnswer, QueueRow, ReviewBase, RewardKind, RewardState } from './adminReviews/types';
 import { giftLevelsForScore } from '../../packages/contracts/src/giftScore';
 
@@ -235,6 +236,8 @@ export default function AdminReviews({ onOpenGifts }: { onOpenGifts?: (view: 'le
       const res = await api.get<QueueAnswer>(`/api/reviews/admin/queue?state=${stateFilter}`);
       setQueue(res.queue);
       setQueueCounts(res.counts);
+      // The sidebar's «waiting» badge is this very count: a decision here moves it at once.
+      primeReviewsBadge(res.counts?.submitted);
       setPointsConfigured(res.review_points_configured);
       setGiftLevels(res.gift_levels ?? []);
     } catch (e) {
@@ -904,7 +907,10 @@ export default function AdminReviews({ onOpenGifts }: { onOpenGifts?: (view: 'le
           </p>
         )}
 
-        <StaffNotes subjectType="review" subjectId={r.review_id} />
+        {/* Framed like the two decision cards above it (round 2: it sat unframed under them). */}
+        <Panel className="adm-rv-group adm-rv-notes">
+          <StaffNotes subjectType="review" subjectId={r.review_id} />
+        </Panel>
       </div>
     );
   };

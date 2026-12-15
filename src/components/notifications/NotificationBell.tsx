@@ -166,6 +166,9 @@ function kindIcon(kind: string) {
     // «صار السعر متوفراً» (DECISIONS row 240): the price tag a priced product now carries.
     case 'price_available':
       return Tag;
+    // «نتيجة بلاغك عن السعر»: the same tag as the «لكيتها بمكان أرخص» report it answers.
+    case 'price_report':
+      return Tag;
     default:
       return Bell;
   }

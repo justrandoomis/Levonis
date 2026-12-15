@@ -1186,6 +1186,20 @@ async function rewardStateCounts(db: D1Database): Promise<Record<string, number>
 }
 
 /**
+ * GET /api/reviews/admin/badge — the sidebar's count of reviews WAITING for a gift / reward decision
+ * (reward state `submitted`: the gift queue's «بانتظار القرار» tab; admin redesign round 2, 2026-12-15).
+ * Any admin, assistants too: a count only — no value, no code, no customer. It counts exactly what that tab
+ * counts (`rewardStateCounts`: a reward row joined to its review), on `idx_review_rewards_state` (0271).
+ */
+reviewRoutes.get('/admin/badge', async (c) => {
+  const row = await c.env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM review_rewards rr JOIN reviews r ON r.id = rr.review_id WHERE rr.state = 'submitted'"
+  ).first<{ n: number }>();
+  c.header('Cache-Control', 'private, no-store');
+  return c.json({ success: true, waiting: Number(row?.n) || 0 });
+});
+
+/**
  * GET /api/reviews/admin/queue — reward-only queue with the deterministic
  * recommendation, its reasons, anti-abuse flags and compatibility facts.
  * `?review=<id>`: that one review's reward row, whatever its state (the

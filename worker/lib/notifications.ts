@@ -120,6 +120,12 @@ export type NotificationKind =
    */
   | 'price_protection'
   /**
+   * «نتيجة بلاغك عن السعر» — staff decided a customer's «لكيتها بمكان أرخص» report: handled, reviewed, or
+   * declined with its reason in customer words (admin redesign round 2, 2026-12-15;
+   * worker/lib/priceReportNotify.ts). Never the team note, a cost or a staff name.
+   */
+  | 'price_report'
+  /**
    * THE MERCHANT'S KINDS (docs/MERCHANT_PLATFORM.md §4.8, stream W2-E). Each
    * is written by worker/lib/merchantNotify.ts from the real event it names,
    * links to its object's workspace address (packages/contracts/src/
@@ -252,6 +258,8 @@ export interface NotificationInput {
     | 'gift'
     // A price-protection claim ('price_protection').
     | 'price_protection'
+    // A customer's price report ('price_report', admin redesign round 2).
+    | 'price_report'
     // 0215 — a Print Cloud order, job, shipment, inventory balance or buyback ('print_cloud').
     | 'print_cloud_order' | 'print_cloud_job' | 'print_cloud_shipment' | 'print_cloud_inventory' | 'print_cloud_buyback'
     // 0220 — a reward coupon's grant, a competition ('reward').
