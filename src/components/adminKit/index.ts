@@ -17,3 +17,4 @@ export { Panel, Section, FieldGroup, FormRow, StickyActionBar, ConfirmAction } f
 export { useBackClose } from './useBackClose';
 export { StaffNotes, type StaffNotesProps, type StaffNoteSubject, type StaffNote } from './StaffNotes';
 export { K as KIT_WORDS, say } from './strings';
+export { adminDate, adminShortDate, adminDateLocales, type AdminDateLang } from './dates';

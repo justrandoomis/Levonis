@@ -19,6 +19,7 @@ import { toast } from '../../lib/toastStore';
 import { Button } from '../ui/Button';
 import { Avatar, EmptyState, Kbd } from './display';
 import { ConfirmAction } from './layout';
+import { adminDate } from './dates';
 import type { Words } from './strings';
 
 export type StaffNoteSubject = 'user' | 'ticket' | 'chat' | 'trade_in' | 'price_report' | 'review';
@@ -132,18 +133,15 @@ export function noteAgo(iso: string, lang: string, now = Date.now()): string {
     const mo = Math.floor(d / 30);
     return mo < 12 ? `پێش ${mo} مانگ` : `پێش ${Math.floor(mo / 12)} ساڵ`;
   }
-  const rtf = new Intl.RelativeTimeFormat(lang === 'en' ? 'en' : 'ar', { numeric: 'auto' });
+  // Latin digits, as every other admin date (adminKit/dates.ts).
+  const rtf = new Intl.RelativeTimeFormat(lang === 'en' ? 'en' : 'ar-u-nu-latn', { numeric: 'auto' });
   if (sec < 45) return rtf.format(0, 'second');
   const units: Array<[Intl.RelativeTimeFormatUnit, number]> = [['year', 31_536_000], ['month', 2_592_000], ['week', 604_800], ['day', 86_400], ['hour', 3_600], ['minute', 60]];
   for (const [unit, size] of units) if (sec >= size) return rtf.format(-Math.round(sec / size), unit);
   return rtf.format(-1, 'minute');
 }
 
-const fullDate = (iso: string, lang: string) => {
-  const t = Date.parse(iso);
-  if (!Number.isFinite(t)) return '';
-  return new Intl.DateTimeFormat(lang === 'en' ? 'en-GB' : lang === 'ckb' ? 'ckb-IQ' : 'ar-IQ', { dateStyle: 'medium', timeStyle: 'short' }).format(t);
-};
+const fullDate = (iso: string, lang: string) => adminDate(iso, lang, { time: true, none: '' });
 
 const length = (s: string) => [...s].length;
 const saveKey = (e: React.KeyboardEvent) => e.key === 'Enter' && (e.ctrlKey || e.metaKey);

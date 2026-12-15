@@ -3987,6 +3987,23 @@ async function productNames(db: D1Database, ids: readonly string[]): Promise<Arr
   }
 }
 
+/** Who holds a ticket now, by id and by the name the desk shows. */
+async function ticketHolder(db: D1Database, ticketId: string): Promise<{ assigned_staff: string | null; assigned_name: string | null }> {
+  const row = await db
+    .prepare(
+      "SELECT t.assigned_staff AS id, COALESCE(NULLIF(u.name, ''), NULLIF(u.username, ''), u.email) AS name FROM support_tickets t LEFT JOIN users u ON u.id = t.assigned_staff WHERE t.id = ?"
+    )
+    .bind(ticketId)
+    .first<{ id: string | null; name: string | null }>();
+  return { assigned_staff: row?.id ?? null, assigned_name: row?.id ? (row.name ?? null) : null };
+}
+
+/** A colleague's name as the desk shows it (name, else @user, else email). */
+async function staffName(db: D1Database, id: string): Promise<string | null> {
+  const row = await db.prepare("SELECT COALESCE(NULLIF(name, ''), NULLIF(username, ''), email) AS name FROM users WHERE id = ?").bind(id).first<{ name: string | null }>();
+  return row?.name ?? null;
+}
+
 supportRoutes.post('/admin/tickets/:id/messages', async (c) => {
   const admin = c.get('user')!;
   const ticket = await c.env.DB.prepare('SELECT * FROM support_tickets WHERE id = ?').bind(c.req.param('id')).first<TicketRow>();
@@ -4003,10 +4020,19 @@ supportRoutes.post('/admin/tickets/:id/messages', async (c) => {
   // instead of reloading the thread on top of itself.
   const msgId = newId('tkm');
   const clientId = clientIdFrom(body.client_id);
+  /**
+   * THE FIRST STAFF REPLY TAKES THE TICKET (owner, 2026-12-15). Whoever answers
+   * a ticket nobody holds becomes its holder — in the same batch as the line,
+   * so a reply that is refused (or a retried one) takes nothing. The update is
+   * conditional on the row still being free: two colleagues answering at once
+   * leave the ticket with the one whose batch ran first, and a ticket someone
+   * already holds is never moved by a reply.
+   */
+  let took = false;
   const repeat = await onceByClientId(
     clientId,
-    (withId) =>
-      c.env.DB.batch([
+    async (withId) => {
+      const res = await c.env.DB.batch([
         c.env.DB.prepare(
           `INSERT INTO support_ticket_messages (id, ticket_id, sender_id, is_staff, body, kind, file_key, created_at${withId ? ', client_id' : ''})
            VALUES (?, ?, ?, 1, ?, ?, ?, ?${withId ? ', ?' : ''})`
@@ -4016,13 +4042,21 @@ supportRoutes.post('/admin/tickets/:id/messages', async (c) => {
           now,
           ticket.id
         ),
-      ]),
+        c.env.DB.prepare('UPDATE support_tickets SET assigned_staff = ? WHERE id = ? AND assigned_staff IS NULL').bind(admin.id, ticket.id),
+      ]);
+      took = Number(res[2]?.meta?.changes ?? 0) > 0;
+      return res;
+    },
     () => storedTicketLine(c.env.DB, ticket.id, admin.id, clientId)
   );
   // A repeated send is answered and nothing else: no event, no announcement, no notice, no audit row.
-  if (repeat) return c.json(repeatedTicketLine(repeat, admin.id));
+  // It names the holder as the first answer did, so a retry whose answer was lost still updates the desk.
+  if (repeat) return c.json({ ...repeatedTicketLine(repeat, admin.id), ...(await ticketHolder(c.env.DB, ticket.id)) });
   await afterResponse(c, 'ticket event', () => publishTicket(c.env, 'ticket', ticket.id, ticket.user_id));
   await audit(c.env.DB, admin.id, 'support.ticket.reply', ticket.id, { chars: message.length, kind: input.kind });
+  // Audited exactly as the ⋯ menu's «خذ التذكرة» is, with how it happened.
+  if (took) await audit(c.env.DB, admin.id, 'support.ticket.assign', ticket.id, { from: null, to: admin.id, via: 'first_reply' });
+  const holder = took ? { assigned_staff: admin.id, assigned_name: await staffName(c.env.DB, admin.id) } : await ticketHolder(c.env.DB, ticket.id);
   /**
    * THE CUSTOMER IS TOLD THEIR TICKET WAS ANSWERED.
    *
@@ -4060,6 +4094,8 @@ supportRoutes.post('/admin/tickets/:id/messages', async (c) => {
     ),
     ticket_state: 'waiting_customer',
     updated_at: now,
+    // Who holds the ticket now (the desk tells its sender when the reply made it theirs).
+    ...holder,
   });
 });
 
@@ -4141,9 +4177,7 @@ supportRoutes.patch('/admin/tickets/:id', async (c) => {
   if (state || assigning) {
     await afterResponse(c, 'ticket event', () => publishTicket(c.env, 'ticket', ticket.id, state ? ticket.user_id : null));
   }
-  const named = assignee
-    ? await c.env.DB.prepare("SELECT COALESCE(NULLIF(name, ''), NULLIF(username, ''), email) AS name FROM users WHERE id = ?").bind(assignee).first<{ name: string | null }>()
-    : null;
+  const named = assignee ? { name: await staffName(c.env.DB, assignee) } : null;
   return c.json({
     success: true,
     ticket: { id: ticket.id, state: state ?? ticket.state, assigned_staff: assignee, assigned_name: named?.name ?? null, updated_at: state ? now : ticket.updated_at },

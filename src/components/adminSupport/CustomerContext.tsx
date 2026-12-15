@@ -20,7 +20,7 @@ import type React from 'react';
 import { useLanguage } from '../../LanguageContext';
 import { api } from '../../lib/api';
 import { statusLabel } from '../orders/format';
-import { Avatar, KeyValueList, Section, StatusPill, type KeyValue } from '../adminKit';
+import { Avatar, KeyValueList, Section, StatusPill, adminDate, type KeyValue } from '../adminKit';
 import { consoleStrings } from './strings';
 import { STRINGS, type S } from '../adminMemberships/strings';
 import { useSupportNav } from './supportNav';
@@ -79,15 +79,9 @@ const LOCALES: Record<string, Record<string, string>> = {
   ckb: { ar: 'عەرەبی', en: 'ئینگلیزی', ckb: 'کوردی' },
 };
 
+/** «14 كانون الأول 2026»: the admin kit's dates (Latin digits; Sorani never falls back to English). */
 export function dayOf(iso: string | null | undefined, lang: string): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '—';
-  try {
-    return d.toLocaleDateString(lang === 'en' ? 'en-GB' : lang === 'ckb' ? 'ckb-IQ' : 'ar-IQ', { year: 'numeric', month: 'short', day: 'numeric' });
-  } catch {
-    return iso.slice(0, 10);
-  }
+  return adminDate(iso, lang);
 }
 
 export function ticketStateWord(s: S, state: string): string {
