@@ -277,7 +277,7 @@ export interface WhyLine {
   value?: number;
 }
 
-/** What the AI look saw (row 369): fixed trilingual issue labels and its own short reasons (ar, en). */
+/** What the AI look saw (row 369): fixed trilingual issue labels and its own short reasons (ar, en, ckb). */
 export interface AiNote {
   applied_bp: number;
   grade: 'like_new' | 'good' | 'fair' | 'poor';
@@ -285,6 +285,24 @@ export interface AiNote {
   issues: Array<{ code: string; ar: string; en: string; ckb: string }>;
   reason_ar: string;
   reason_en: string;
+  /** Sorani (2026-12-15); '' or absent for a look made before it. */
+  reason_ckb?: string;
+}
+
+/**
+ * The AI look's reason in the reader's language. `fallback: 'arabic'` (the desk): a Sorani reader of a
+ * look without a Sorani reason (made before 2026-12-15) reads the Arabic, an English reader with no
+ * English the Arabic, an Arabic reader with no Arabic the English. `fallback: 'none'` (the customer):
+ * only the reader's own language, or nothing — a ckb slot never shows Arabic to a customer (row 183).
+ */
+export function aiReasonText(v: { reason_ar?: string; reason_en?: string; reason_ckb?: string }, lang: string, fallback: 'arabic' | 'none'): string {
+  const ar = v.reason_ar ?? '';
+  const en = v.reason_en ?? '';
+  const ckb = v.reason_ckb ?? '';
+  if (fallback === 'none') return lang === 'en' ? en : lang === 'ar' ? ar : lang === 'ckb' ? ckb : '';
+  if (lang === 'en') return en || ar;
+  if (lang === 'ckb') return ckb || ar || en;
+  return ar || en;
 }
 
 export interface OfferWhy {

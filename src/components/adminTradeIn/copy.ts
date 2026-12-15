@@ -365,7 +365,23 @@ export const ADMIN_COPY = {
   ],
 
   // ------------------------------------------------------------ redesign 2026-12-14: the queue
-  'chip.needs_owner': ['بانتظار المالك', 'Needs the owner', 'چاوەڕێی خاوەن'],
+  // Round 2 (owner decision 2026-12-15): the owner's to-do list — `ownerReviewOf` (packages/pricing/src/tradeInOwnerReview.ts).
+  'chip.needs_owner': ['بانتظار مراجعة المالك', 'Waiting for the owner’s review', 'چاوەڕێی پێداچوونەوەی خاوەن'],
+  'ownerReview.ownerNote': [
+    'هذه لا يحرّكها غيرك: رقم تسلسلي غير مطابق أو غير مسجّل بانتظار اعتمادك، أو جهاز جديد سُلّم وينتظر أن تُتمّ الاستبدال.',
+    'Only you can move these on: a serial that did not match or is not on record waits for your approval, or a delivered order waits for you to complete the trade-in.',
+    'تەنها تۆ دەتوانیت ئەمانە بجوڵێنیت: ژمارەیەکی زنجیرەیی نەگونجاو یان تۆمارنەکراو چاوەڕێی پەسەندکردنی تۆیە، یان ئامێرێکی نوێی گەیەندراو چاوەڕێیە تا گۆڕینەوەکە تەواو بکەیت.',
+  ],
+  'ownerReview.staffNote': [
+    'هذه بانتظار مراجعة المالك: القرار له وحده، وتظهر لك للعلم فقط.',
+    'These wait for the owner’s review: the owner decides, and they are shown to you for information only.',
+    'ئەمانە چاوەڕێی پێداچوونەوەی خاوەنن: بڕیار تەنها هی خاوەنە، و تەنها بۆ ئاگاداریی تۆ پیشان دەدرێن.',
+  ],
+  'next.ownerReviewSerial': [
+    'بانتظار مراجعتك: الرقم التسلسلي غير مطابق أو غير مسجّل، فالاعتماد لك وحدك وبسبب مكتوب.',
+    'Waiting for your review: the serial did not match or is not on record, so only you may approve, with a written reason.',
+    'چاوەڕێی پێداچوونەوەی تۆیە: ژمارە زنجیرەییەکە نەگونجاوە یان تۆمار نەکراوە، بۆیە تەنها تۆ دەتوانیت بە هۆکارێکی نووسراو پەسەندی بکەیت.',
+  ],
   filters: ['ما يحتاج انتباهاً', 'Needs attention', 'ئەوەی سەرنجی دەوێت'],
   'sort.label': ['الترتيب', 'Order', 'ڕیزبەندی'],
   'sort.new': ['الأحدث أولاً', 'Newest first', 'نوێترین سەرەتا'],
