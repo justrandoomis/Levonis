@@ -4,13 +4,15 @@
  *
  *   · Latin digits in every language (the admin's habit: «14 كانون الأول 2026»,
  *     never «١٤ كانون الأول ٢٠٢٦»);
- *   · Sorani month names where the browser has them, else the Iraqi Arabic
- *     calendar words a Sorani reader also uses — never English;
+ *   · Sorani month names (orders/format CKB_MONTHS, the ones the chat uses) —
+ *     never English, never the Arabic calendar words;
  *   · Baghdad's calendar, so a line written at 01:00 is not «yesterday».
  *
  * The same rules the Users desk (adminUsers/words.ts `localeOf`) and the price
  * reports (adminPriceReports/model.ts `dateText`) follow, in one generic place.
  */
+import { CKB_MONTHS } from '../orders/format';
+
 export type AdminDateLang = 'ar' | 'en' | 'ckb';
 
 const BAGHDAD = 'Asia/Baghdad';
@@ -23,12 +25,14 @@ export function adminDateLocales(lang: string): string[] {
 }
 
 const cache = new Map<string, Intl.DateTimeFormat>();
-function formatter(lang: string, kind: 'day' | 'short' | 'dayTime'): Intl.DateTimeFormat {
+function formatter(lang: string, kind: 'day' | 'short' | 'dayTime' | 'numbers'): Intl.DateTimeFormat {
   const key = `${lang}|${kind}`;
   let f = cache.get(key);
   if (!f) {
     const opts: Intl.DateTimeFormatOptions =
-      kind === 'short'
+      kind === 'numbers'
+        ? { day: 'numeric', month: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: BAGHDAD }
+        : kind === 'short'
         ? { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: BAGHDAD }
         : kind === 'dayTime'
           ? { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: BAGHDAD }
@@ -53,6 +57,16 @@ export function adminDate(iso: string | number | Date | null | undefined, lang: 
   const d = valid(iso);
   if (!d) return opts.none ?? '—';
   try {
+    if (lang === 'ckb') {
+      // Baghdad's day/month/year as numbers, then the Sorani month by name.
+      const parts = formatter('en', 'numbers').formatToParts(d);
+      const part = (t: string) => parts.find((x) => x.type === t)?.value ?? '';
+      const month = CKB_MONTHS[Number(part('month')) - 1];
+      if (month) {
+        const day = `${Number(part('day'))} ${month} ${part('year')}`;
+        return opts.time ? `${day}، ${part('hour')}:${part('minute')}` : day;
+      }
+    }
     return formatter(lang, opts.time ? 'dayTime' : 'day').format(d);
   } catch {
     return d.toISOString().slice(0, opts.time ? 16 : 10).replace('T', ' ');

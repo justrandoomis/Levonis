@@ -520,6 +520,8 @@ test('DATES — the desk’s dates are the admin kit’s: Latin digits in Arabic
   assert.doesNotMatch(ckb, /[٠-٩]/);
   assert.doesNotMatch(ckb, /Dec|December/, 'Sorani never falls back to English');
   assert.match(ckb, /14.* 2026$/);
+  assert.equal(ckb, '14 کانوونی یەکەم 2026', 'the Sorani month by name (orders/format CKB_MONTHS), not the Arabic calendar word');
+  assert.equal(adminDate(iso, 'ckb', { time: true }), '14 کانوونی یەکەم 2026، 12:30');
   assert.equal(dayOf(iso, 'en'), '14 Dec 2026');
   assert.equal(dayOf(null, 'ar'), '—');
   assert.equal(dayOf('not a date', 'en'), '—');
