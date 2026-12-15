@@ -133,7 +133,10 @@ function productNames(p: NoticeProduct | null): L3 {
   const ar = clip(p?.name_ar || p?.name || '');
   const ckb = clip(p?.name_ku || p?.name_ar || p?.name || '');
   const fallback: L3 = { ar: 'المنتج', en: 'the product', ckb: 'بەرهەمەکە' };
-  return { ar: ar || fallback.ar, en: en || fallback.en, ckb: ckb || fallback.ckb };
+  // A Latin name inside Arabic / Sorani («eSUN PLA+») is isolated (FSI … PDI), as the brand is elsewhere: without
+  // it a trailing «+» or digit jumps to the wrong side of the guillemets on an RTL lock screen.
+  const iso = (t: string) => `\u2068${t}\u2069`;
+  return { ar: ar ? iso(ar) : fallback.ar, en: en || fallback.en, ckb: ckb ? iso(ckb) : fallback.ckb };
 }
 
 /**
