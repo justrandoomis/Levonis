@@ -14,6 +14,7 @@ import { useLanguage } from '../../LanguageContext';
 import { apiRefusal } from '../../lib/refusalStrings';
 import { tierLabel } from '../subscription/tierMeta';
 import { benefitLabel } from '../adminMemberships/strings';
+import { adminDate, adminLongDate } from '../adminKit/dates';
 
 export type Lang = 'ar' | 'en' | 'ckb';
 type W = readonly [ar: string, en: string, ckb: string];
@@ -228,7 +229,9 @@ export function useMemberWords() {
       /** «12 Dec 2026» in the app's language, on Baghdad's calendar. */
       date: (iso: string | number | null | undefined, none: string) => {
         const d = valid(iso);
-        return d ? day.format(d) : none;
+        if (!d) return none;
+        // Sorani month names from the kit (a browser's own ckb data is not everywhere, and ar-IQ is Arabic).
+        return lang === 'ckb' ? adminDate(d, 'ckb') : day.format(d);
       },
       /** «23/01/2027» — for a table cell, where a month's name would wrap. */
       shortDate: (iso: string | number | null | undefined, none: string) => {
@@ -243,11 +246,13 @@ export function useMemberWords() {
       longDate: (iso: string | number | null | undefined, none: string) => {
         const d = valid(iso);
         // Direction marks out: they reorder the parts inside a mixed-direction sentence.
-        return d ? long.format(d).replace(/[\u200e\u200f\u061c]/g, '') : none;
+        if (!d) return none;
+        return lang === 'ckb' ? adminLongDate(d, 'ckb') : long.format(d).replace(/[\u200e\u200f\u061c]/g, '');
       },
       dateTime: (iso: string | number | null | undefined, none: string) => {
         const d = valid(iso);
-        return d ? dayTime.format(d) : none;
+        if (!d) return none;
+        return lang === 'ckb' ? adminDate(d, 'ckb', { time: true }) : dayTime.format(d);
       },
       role: (r: string) => word(ROLE[r], lang, loc('دور غير معروف', 'Unknown role', 'ڕۆڵی نەناسراو')),
       tier: (t: string | null | undefined) =>

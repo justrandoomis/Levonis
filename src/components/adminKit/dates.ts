@@ -8,8 +8,7 @@
  *     never English, never the Arabic calendar words;
  *   · Baghdad's calendar, so a line written at 01:00 is not «yesterday».
  *
- * The same rules the Users desk (adminUsers/words.ts `localeOf`) and the price
- * reports (adminPriceReports/model.ts `dateText`) follow, in one generic place.
+ * The Users desk (adminUsers/words.ts) takes its Sorani dates from here too.
  */
 import { CKB_MONTHS } from '../orders/format';
 
@@ -88,5 +87,32 @@ export function adminShortDate(iso: string | number | Date | null | undefined, l
   } catch {
     const [y, m, day] = d.toISOString().slice(0, 10).split('-');
     return `${day}/${m}/${y}`;
+  }
+}
+
+/** Sunday first, as Date#getDay counts (the chat's CKB_DAYS). */
+const CKB_WEEKDAYS = ['یەکشەممە', 'دووشەممە', 'سێشەممە', 'چوارشەممە', 'پێنجشەممە', 'هەینی', 'شەممە'];
+const WEEKDAY_INDEX: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+let weekdayOf: Intl.DateTimeFormat | null = null;
+
+/**
+ * «Saturday, 3 July 2027» said in words, for a confirm step. ar/en from Intl (direction
+ * marks out, they reorder the parts inside a mixed sentence); ckb with Sorani words.
+ */
+export function adminLongDate(iso: string | number | Date | null | undefined, lang: string, none = '—'): string {
+  const d = valid(iso);
+  if (!d) return none;
+  try {
+    if (lang === 'ckb') {
+      weekdayOf ??= new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: BAGHDAD });
+      const wd = CKB_WEEKDAYS[WEEKDAY_INDEX[weekdayOf.format(d)] ?? -1];
+      const day = adminDate(d, 'ckb');
+      return wd ? `${wd}، ${day}` : day;
+    }
+    return new Intl.DateTimeFormat(adminDateLocales(lang), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: BAGHDAD })
+      .format(d)
+      .replace(/[\u200e\u200f\u061c]/g, '');
+  } catch {
+    return d.toISOString().slice(0, 10);
   }
 }
