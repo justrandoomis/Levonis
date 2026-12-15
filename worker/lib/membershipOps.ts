@@ -22,6 +22,7 @@ import { allocateCoupon, type CouponAllocation, type CouponContext, type CouponL
 import { couponNamesDelivery, couponRuleOf, wholeOrderTarget } from './couponLines';
 import { poolFor, spentAsExtra } from './rewards/pool';
 import { isCareCouponId } from './carePartGrants';
+import { BAGHDAD_OFFSET_MS, baghdadDayOf, dayParts } from './baghdadTime';
 
 /**
  * Calendar-month addition with month-end clamping: the day-of-month is
@@ -38,6 +39,50 @@ export function addMonths(fromIso: string, months: number): string {
   const daysInTarget = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0)).getUTCDate();
   t.setUTCDate(Math.min(day, daysInTarget));
   return t.toISOString();
+}
+
+/**
+ * THE END OF A STAFF GRANT — the plan's term by default, or ANY Baghdad day the
+ * granter chooses (owner decision 2026-12-15, admin redesign round 2, row 403).
+ *
+ * - No `endsOn` (or the default's own day): `addMonths(now, planMonths)`, as
+ *   every grant before this — the row is byte-for-byte what it was.
+ * - `endsOn` = 'YYYY-MM-DD', a Baghdad calendar day: the membership runs to the
+ *   END of that day in Baghdad (23:59:59.999 +03:00). It must be after today
+ *   (a grant that ends today gives nothing) and no later than
+ *   GRANT_END_MAX_MONTHS after now: the membership code has no ceiling of its
+ *   own (plans top out at 12 months), so five years is the sane cap.
+ *
+ * `durationMonths` is what the row's `duration_months` says to its readers (the
+ * customer's ledger, the staff panes): for a custom end, the whole months it
+ * covers, rounded up (≥ 1). Nothing derives an end from it once the row is
+ * active — every reader takes `expires_at` (expiry, tier status, credit, PRO
+ * pause, the Winter freeze) — and a custom end is refused before launch, where
+ * the launch WOULD derive the end from it (launchActivation).
+ */
+export const GRANT_END_MAX_MONTHS = 60;
+
+export type GrantEndRefusal = 'MEMBERSHIP_END_INVALID' | 'MEMBERSHIP_END_PAST' | 'MEMBERSHIP_END_TOO_FAR';
+
+export function grantEnd(
+  nowIso: string,
+  planMonths: number,
+  endsOn: string | null
+): { ok: true; expiresAt: string; durationMonths: number; custom: boolean } | { ok: false; code: GrantEndRefusal } {
+  const planEnd = addMonths(nowIso, planMonths);
+  if (endsOn === null || endsOn === baghdadDayOf(planEnd)) {
+    return { ok: true, expiresAt: planEnd, durationMonths: planMonths, custom: false };
+  }
+  const p = dayParts(endsOn);
+  if (!p) return { ok: false, code: 'MEMBERSHIP_END_INVALID' };
+  const dayMs = Date.UTC(p.y, p.m - 1, p.d);
+  if (endsOn <= baghdadDayOf(nowIso)) return { ok: false, code: 'MEMBERSHIP_END_PAST' };
+  if (endsOn > baghdadDayOf(addMonths(nowIso, GRANT_END_MAX_MONTHS))) return { ok: false, code: 'MEMBERSHIP_END_TOO_FAR' };
+  // The end of that day in Baghdad (UTC+3, no DST): 20:59:59.999Z on the same date.
+  const expiresAt = new Date(dayMs + 86_400_000 - BAGHDAD_OFFSET_MS - 1).toISOString();
+  let months = 1;
+  while (months < GRANT_END_MAX_MONTHS + 1 && Date.parse(addMonths(nowIso, months)) < Date.parse(expiresAt)) months++;
+  return { ok: true, expiresAt, durationMonths: months, custom: true };
 }
 
 function isUniqueViolation(e: unknown): boolean {

@@ -209,6 +209,7 @@ export function useMemberWords() {
     const loc = (ar: string, en: string, ckb?: string) => (lang === 'en' ? en : lang === 'ckb' ? (ckb ?? ar) : ar);
     const day = new Intl.DateTimeFormat(localeOf(lang), { day: 'numeric', month: 'short', year: 'numeric', timeZone: BAGHDAD });
     const short = new Intl.DateTimeFormat(localeOf(lang), { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: BAGHDAD });
+    const long = new Intl.DateTimeFormat(localeOf(lang), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: BAGHDAD });
     const dayTime = new Intl.DateTimeFormat(localeOf(lang), { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: BAGHDAD });
     const valid = (iso: string | number | null | undefined): Date | null => {
       if (iso === null || iso === undefined || iso === '' || iso === 0) return null;
@@ -237,6 +238,12 @@ export function useMemberWords() {
         // marks that reorder «23/01/2027» inside an LTR cell.
         const part = (t: string) => short.formatToParts(d).find((x) => x.type === t)?.value ?? '';
         return `${part('day')}/${part('month')}/${part('year')}`;
+      },
+      /** «Monday 15 March 2027» — a date said in words (an end date on a confirm step). */
+      longDate: (iso: string | number | null | undefined, none: string) => {
+        const d = valid(iso);
+        // Direction marks out: they reorder the parts inside a mixed-direction sentence.
+        return d ? long.format(d).replace(/[\u200e\u200f\u061c]/g, '') : none;
       },
       dateTime: (iso: string | number | null | undefined, none: string) => {
         const d = valid(iso);

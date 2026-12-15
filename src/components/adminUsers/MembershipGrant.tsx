@@ -16,6 +16,13 @@
  * Before → after, the end date it will run to and the reason are on the
  * confirm step (ChangeConfirm). The key is made once per opened confirm, so a
  * double tap or a retry grants once.
+ *
+ * ANY END DAY (owner decision 2026-12-15, round 2): the plan's own term is the
+ * prefilled day; the granter may pick any other Baghdad day from tomorrow up to
+ * five years ahead (the server's cap, GRANT_END_MAX_MONTHS). Only a day that
+ * differs from the plan's is sent (`endsOn`), so an untouched form grants
+ * exactly what it did before. Before the launch the term starts with the
+ * launch, so no day is offered (the server refuses one: MEMBERSHIP_END_NEEDS_LAUNCH).
  */
 import React, { useEffect, useMemo, useState } from 'react';
 import { Gift } from 'lucide-react';
@@ -34,11 +41,52 @@ interface PlansAnswer {
   winter_event?: { memberships_paused?: boolean };
 }
 
-/** The membership's end, `months` after now — what the server writes on an active grant. */
+/**
+ * The membership's end, `months` after now — what the server writes on an
+ * active grant (worker/lib/membershipOps.ts addMonths: calendar months, the
+ * day clamped to a shorter month's last day, so 31 Jan + 1 = 28/29 Feb).
+ */
 export function grantEndsAt(nowMs: number, months: number): Date {
   const d = new Date(nowMs);
-  d.setUTCMonth(d.getUTCMonth() + months);
-  return d;
+  const day = d.getUTCDate();
+  const t = new Date(nowMs);
+  t.setUTCDate(1);
+  t.setUTCMonth(t.getUTCMonth() + months);
+  const last = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0)).getUTCDate();
+  t.setUTCDate(Math.min(day, last));
+  return t;
+}
+
+/** The server's ceiling for a chosen end (GRANT_END_MAX_MONTHS). */
+export const GRANT_END_MAX_MONTHS = 60;
+const BAGHDAD_MS = 3 * 3_600_000;
+
+/** 'YYYY-MM-DD' — the Baghdad calendar day an instant falls on (what a date input holds). */
+export function baghdadDayOf(ms: number): string {
+  return new Date(ms + BAGHDAD_MS).toISOString().slice(0, 10);
+}
+
+/** The last instant of a Baghdad day — where a chosen end runs to on the server. */
+export function endOfBaghdadDay(day: string): number {
+  return Date.parse(`${day}T00:00:00.000Z`) + 86_400_000 - BAGHDAD_MS - 1;
+}
+
+/** The days a date input may hold: tomorrow (Baghdad) … five years ahead. */
+export function grantEndBounds(nowMs: number): { min: string; max: string } {
+  return {
+    min: baghdadDayOf(nowMs + 86_400_000),
+    max: baghdadDayOf(grantEndsAt(nowMs, GRANT_END_MAX_MONTHS).getTime()),
+  };
+}
+
+/** Why a typed day cannot be sent, or null when it can. */
+export function grantEndProblem(day: string, nowMs: number): 'invalid' | 'past' | 'far' | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(`${day}T00:00:00.000Z`))) return 'invalid';
+  if (new Date(Date.parse(`${day}T00:00:00.000Z`)).toISOString().slice(0, 10) !== day) return 'invalid';
+  const { min, max } = grantEndBounds(nowMs);
+  if (day < min) return 'past';
+  if (day > max) return 'far';
+  return null;
 }
 
 export function MembershipGrant({
@@ -63,6 +111,11 @@ export function MembershipGrant({
   const [planId, setPlanId] = useState('');
   const [asking, setAsking] = useState(false);
   const [key, setKey] = useState('');
+  /** The chosen end day ('YYYY-MM-DD', Baghdad); '' = the plan's own term. */
+  const [endDay, setEndDay] = useState('');
+  // «Now» is taken once per opened form: the bounds and the default day must not
+  // drift under the granter while they type.
+  const [nowMs] = useState(() => Date.now());
 
   useEffect(() => {
     let off = false;
@@ -85,21 +138,42 @@ export function MembershipGrant({
   const months = (n: number) => loc(`${n} شهر`, n === 1 ? '1 month' : `${n} months`, `${n} مانگ`);
   const planWords = (p: MembershipPlan) => `${w.tier(p.tier)} · ${months(p.duration_months)}`;
   const activated = answer?.launch?.activated !== false;
-  const ends = useMemo(() => (plan ? grantEndsAt(Date.now(), plan.duration_months) : null), [plan]);
+  const planEnd = useMemo(() => (plan ? grantEndsAt(nowMs, plan.duration_months) : null), [plan, nowMs]);
+  const planDay = planEnd ? baghdadDayOf(planEnd.getTime()) : '';
+  const bounds = useMemo(() => grantEndBounds(nowMs), [nowMs]);
+  const day = endDay || planDay;
+  const custom = activated && !!plan && day !== planDay;
+  const problem = custom ? grantEndProblem(day, nowMs) : null;
+  const endMs = !plan ? null : custom ? endOfBaghdadDay(day) : planEnd!.getTime();
+  const daysLeft = endMs === null ? 0 : Math.max(1, Math.ceil((endMs - nowMs) / 86_400_000));
+  const inDays =
+    daysLeft === 1
+      ? loc('بعد يوم واحد', 'in 1 day', 'دوای 1 ڕۆژ')
+      : loc(`بعد ${daysLeft} يوم`, `in ${daysLeft} days`, `دوای ${daysLeft} ڕۆژ`);
+  /** The end in words: «Monday 15 March 2027 · in 455 days». */
   const endWords = !plan
     ? ''
     : activated
-      ? w.date(ends!.getTime(), '')
+      ? `${w.longDate(endMs, '')} · ${inDays}`
       : loc('تبدأ مع الإطلاق', 'Starts with the launch', 'لەگەڵ دەستپێکردن دەست پێدەکات');
   const paused = answer?.winter_event?.memberships_paused === true;
   const proPaused = answer?.pro_pause?.paused === true && plan?.tier === 'pro';
   const blocked = live || paused || proPaused;
+  const problemWords =
+    problem === 'invalid'
+      ? loc('اختر يومًا صحيحًا من التقويم.', 'Pick a valid day from the calendar.', 'ڕۆژێکی دروست لە ساڵنامەکە هەڵبژێرە.')
+      : problem === 'past'
+        ? loc('يجب أن ينتهي المنح بعد اليوم.', 'The grant must end after today.', 'بەخشینەکە دەبێت دوای ئەمڕۆ کۆتایی بێت.')
+        : problem === 'far'
+          ? loc('أبعد تاريخ خمس سنوات من اليوم.', 'At most five years from today.', 'دوورترین بەروار پێنج ساڵ لە ئەمڕۆوەیە.')
+          : null;
 
   if (failed) {
     return <p className="adm-users-note">{w.loadFailed}</p>;
   }
   if (!answer) return <p className="adm-users-note">{loc('جارٍ تحميل الخطط…', 'Loading plans…', 'پلانەکان باردەکرێن…')}</p>;
 
+  const endInputId = `grant-end-${userId}`;
   return (
     <div className="adm-stack" data-member-grant>
       <FormRow label={loc('الخطة', 'Plan', 'پلان')} htmlFor={`grant-plan-${userId}`}>
@@ -107,7 +181,11 @@ export function MembershipGrant({
           id={`grant-plan-${userId}`}
           className="lv-input"
           value={planId}
-          onChange={(e) => setPlanId(e.target.value)}
+          onChange={(e) => {
+            setPlanId(e.target.value);
+            // A new plan brings its own term back as the default end.
+            setEndDay('');
+          }}
         >
           {answer.plans.map((p) => (
             <option key={p.id} value={p.id}>
@@ -116,9 +194,48 @@ export function MembershipGrant({
           ))}
         </select>
       </FormRow>
+      {plan && activated && (
+        <FormRow
+          label={loc('تنتهي في', 'Ends on', 'کۆتایی دێت لە')}
+          htmlFor={endInputId}
+          error={problemWords}
+          hint={
+            custom
+              ? loc(
+                  `تاريخ مختار. مدة الخطة كانت تنتهي ${w.longDate(planEnd!.getTime(), '')}.`,
+                  `A chosen day. The plan's term would end ${w.longDate(planEnd!.getTime(), '')}.`,
+                  `ڕۆژێکی هەڵبژێردراو. ماوەی پلانەکە ${w.longDate(planEnd!.getTime(), '')} کۆتایی دەهات.`
+                )
+              : loc(
+                  'مدة الخطة. يمكنك اختيار أي يوم من الغد حتى خمس سنوات.',
+                  "The plan's term. You can pick any day from tomorrow up to five years ahead.",
+                  'ماوەی پلانەکە. دەتوانیت هەر ڕۆژێک لە سبەینێوە تا پێنج ساڵ هەڵبژێریت.'
+                )
+          }
+        >
+          <div className="adm-users-end">
+            <input
+              id={endInputId}
+              type="date"
+              className="lv-input adm-ltr"
+              dir="ltr"
+              value={day}
+              min={bounds.min}
+              max={bounds.max}
+              onChange={(e) => setEndDay(e.target.value)}
+              data-grant-end
+            />
+            {custom && (
+              <Button variant="ghost" size="sm" onClick={() => setEndDay('')} data-grant-end-reset>
+                {loc('مدة الخطة', "Plan's term", 'ماوەی پلان')}
+              </Button>
+            )}
+          </div>
+        </FormRow>
+      )}
       {plan && (
         <p className="adm-users-note">
-          {loc('تنتهي في', 'Ends on', 'کۆتایی دێت لە')} <strong>{endWords}</strong> ·{' '}
+          {loc('تنتهي', 'Ends', 'کۆتایی دێت')} <strong>{endWords}</strong> ·{' '}
           {loc('بلا دفع — لا تتحرك أي أموال في المحفظة.', 'No payment — no wallet money moves.', 'بێ پارەدان — هیچ پارەیەکی جزدان ناجووڵێت.')}
         </p>
       )}
@@ -145,7 +262,7 @@ export function MembershipGrant({
         <Button
           variant="secondary"
           icon={<Gift size={16} aria-hidden="true" />}
-          disabled={!plan || blocked}
+          disabled={!plan || blocked || problem !== null}
           onClick={() => {
             setKey(newIdempotencyKey());
             setAsking(true);
@@ -163,16 +280,27 @@ export function MembershipGrant({
           who={who}
           rows={[
             { label: loc('العضوية', 'Membership', 'ئەندامێتی'), before: current, after: planWords(plan) },
-            { label: loc('تنتهي', 'Ends', 'کۆتایی'), before: '—', after: endWords },
+            {
+              label: custom ? loc('تنتهي (يوم مختار)', 'Ends (chosen day)', 'کۆتایی (ڕۆژی هەڵبژێردراو)') : loc('تنتهي', 'Ends', 'کۆتایی'),
+              before: '—',
+              after: endWords,
+            },
           ]}
           consequence={loc(
-            'تُكتب عضوية حقيقية بسعر صفر. لا تتحرك أي أموال، والسبب يُحفظ في سجل التدقيق.',
-            'A real membership is written at a price of zero. No money moves, and the reason is kept in the audit log.',
-            'ئەندامێتییەکی ڕاستەقینە بە نرخی سفر دەنووسرێت. هیچ پارەیەک ناجووڵێت و هۆکارەکە لە تۆماری وردبینیدا دەمێنێتەوە.'
+            'تُكتب عضوية حقيقية بسعر صفر. لا تتحرك أي أموال، والسبب وتاريخ الانتهاء يُحفظان في سجل التدقيق.',
+            'A real membership is written at a price of zero. No money moves, and the reason and end date are kept in the audit log.',
+            'ئەندامێتییەکی ڕاستەقینە بە نرخی سفر دەنووسرێت. هیچ پارەیەک ناجووڵێت و هۆکار و بەرواری کۆتایی لە تۆماری وردبینیدا دەمێننەوە.'
           )}
           confirmLabel={loc('منح', 'Grant', 'ببەخشە')}
           onConfirm={async (reason) => {
-            await api.post('/api/memberships/admin/grant', { userId, planId: plan.id, reason, idempotencyKey: key });
+            await api.post('/api/memberships/admin/grant', {
+              userId,
+              planId: plan.id,
+              reason,
+              idempotencyKey: key,
+              // Only a day the granter changed is sent: an untouched form grants the plan's term.
+              ...(custom ? { endsOn: day } : {}),
+            });
             toast.success(loc('تم منح العضوية', 'Membership granted', 'ئەندامێتی بەخشرا'));
             onGranted();
           }}

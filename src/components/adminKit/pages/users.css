@@ -24,8 +24,20 @@
 
 /* the member pane */
 .adm-users-pane .adm-pane-b { display: flex; flex-direction: column; gap: 14px; }
-.adm-users-pane .adm-users-tabs { position: sticky; inset-block-start: -14px; z-index: 1; background: var(--color-surface); padding-block: 4px; }
+/* The sticky tab bar. It sticks at the top edge of the scrolling body (-14px undoes the body's
+   padding), and a solid ring in the pane's own colour (a flat paint, not a shadow) covers the 14px
+   gutters beside it, the corners its radius leaves open and a sub-pixel seam above it — so no
+   scrolled line ever shows around or above the bar (round 2, 2026-12-15). The ring's lower 14px
+   only covers the gap the pane's stack already leaves under the bar. */
+.adm-users-pane .adm-users-tabs {
+  position: sticky; inset-block-start: -14px; z-index: 2; background: var(--color-surface); padding-block: 4px;
+  box-shadow: 0 0 0 14px var(--color-surface);
+}
 .adm-full .adm-users-pane .adm-users-tabs { background: var(--color-canvas); }
+/* the grant's end day: the date field and «the plan's term» reset beside it */
+.adm-users-end { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.adm-users-end .lv-input { flex: 1 1 180px; min-inline-size: 0; min-block-size: 44px; }
+.adm-users-end > .lv-button { min-block-size: 44px; }
 .adm-users-pane .adm-pane-f > .lv-button { min-block-size: 44px; }
 .adm-users-pane select.lv-input { min-block-size: 44px; }
 .adm-users-note { margin: 0; font-size: 13px; line-height: 1.6; color: var(--color-text-secondary); }

@@ -28,11 +28,12 @@ import {
   isApprovedDefaultAddress,
 } from '../lib/entitlements';
 import { bnplEligibility, bnplOutstanding, bnplRepaymentStatement } from '../lib/bnpl';
-import { addMonths, attributeReferral, onProSubscriptionPurchased } from '../lib/membershipOps';
+import { addMonths, attributeReferral, grantEnd, onProSubscriptionPurchased } from '../lib/membershipOps';
 import { TIER_RANK } from '../lib/pricing';
 import { publicBenefitSummary } from '../lib/membershipBenefits';
 import { convertLaunchReservations, countLaunchReservations } from '../lib/launchActivation';
 import { audit } from '../lib/audit';
+import { serverMessage } from '@levonis/contracts/costRefusals';
 import { emitEvent, eventsEnabled } from '../lib/eventBus';
 import { SubscriptionChangedV1 } from '@levonis/contracts/events/v1/SubscriptionChanged';
 import { rateLimit } from '../lib/ratelimit';
@@ -2030,6 +2031,11 @@ membershipsRoutes.post('/admin/grant', async (c) => {
   assertMoneyAuthority(c, { act: 'membership_grant', beneficiaryUserId: userId, reason });
   // Deterministic on the caller's key, so a double-tapped button grants once.
   const idempotencyKey = str(body.idempotencyKey, 'idempotencyKey', { min: 8, max: 80 });
+  // Any end day the granter chooses (owner decision 2026-12-15); none = the plan's own term.
+  const endsOn = body.endsOn === undefined || body.endsOn === null || body.endsOn === '' ? null : body.endsOn;
+  if (endsOn !== null && typeof endsOn !== 'string') {
+    throw new HttpError(400, serverMessage('MEMBERSHIP_END_INVALID'), 'MEMBERSHIP_END_INVALID');
+  }
 
   const db = c.env.DB;
   const target = await db.prepare('SELECT id, email FROM users WHERE id = ?').bind(userId)
@@ -2047,6 +2053,13 @@ membershipsRoutes.post('/admin/grant', async (c) => {
   const launch = await getLaunchConfig(db);
   const nowIso = new Date().toISOString();
   const id = `mem_grant_${idempotencyKey}`.slice(0, 60);
+  // Before launch the term starts WITH the launch, which derives the end from duration_months
+  // (launchActivation) — a chosen day cannot be honoured there, so it is refused, not silently dropped.
+  if (endsOn !== null && !launch.activated) {
+    throw new HttpError(409, serverMessage('MEMBERSHIP_END_NEEDS_LAUNCH'), 'MEMBERSHIP_END_NEEDS_LAUNCH');
+  }
+  const end = grantEnd(nowIso, plan.duration_months, launch.activated ? endsOn : null);
+  if (!end.ok) throw new HttpError(400, serverMessage(end.code), end.code);
 
   const liveRowRefusal = (live: { id: string; tier: string; state: string } | null) =>
     new HttpError(
@@ -2072,13 +2085,13 @@ membershipsRoutes.post('/admin/grant', async (c) => {
       planId: plan.id,
       tier: plan.tier,
       state: launch.activated ? 'active' : 'prepaid_pending_launch',
-      durationMonths: plan.duration_months,
+      durationMonths: end.durationMonths,
       pricePaidIqd: 0,
       creditBasisIqd: 0,
       creditAppliedIqd: 0,
       purchasedAt: nowIso,
       startsAt: launch.activated ? nowIso : null,
-      expiresAt: launch.activated ? addMonths(nowIso, plan.duration_months) : null,
+      expiresAt: launch.activated ? end.expiresAt : null,
       source: 'admin',
       sourceRef: `admin:${admin.id}:${reason}`.slice(0, 200),
       walletTxId: null,
@@ -2103,6 +2116,10 @@ membershipsRoutes.post('/admin/grant', async (c) => {
   const tier = await getTierStatus(db, userId);
   await audit(c.env.DB, admin.id, 'admin.membership_granted', id, {
     user: userId, plan: plan.id, tier: plan.tier, reason,
+    // Owner decision 2026-12-15: the end it runs to, and whether the granter chose it.
+    plan_months: plan.duration_months,
+    ends_at: launch.activated ? end.expiresAt : null,
+    custom_end: end.custom,
   });
 
   return c.json({
@@ -2112,6 +2129,7 @@ membershipsRoutes.post('/admin/grant', async (c) => {
     tier: tier.tier,
     active: tier.active,
     expires_at: tier.expires_at,
+    custom_end: end.custom,
     note: launch.activated
       ? 'Granted and active now.'
       : 'Granted, and will activate with the launch — it is not active yet.',
