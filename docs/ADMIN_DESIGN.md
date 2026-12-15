@@ -78,6 +78,7 @@ uses it already; use it for any other sheet a page opens.
 | `FieldGroup`, `FormRow`, `StickyActionBar` | forms; save / revert stay in reach |
 | `KeyValueList`, `Timeline`, `Stat`, `StatusPill`, `Avatar`, `EmptyState`, `Kbd` | display |
 | `ConfirmAction` | a press that asks first (ui/ConfirmDialog), keeps the dialog on failure |
+| `adminDate`, `adminShortDate` | a date on an admin screen: Latin digits in every language, Sorani month names where the browser has them else the Iraqi Arabic ones (never English), Baghdad's day; `{ time: true }` adds 09:05; short form «23/01/2027» built from parts |
 
 Rules for every screen:
 

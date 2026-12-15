@@ -15,7 +15,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { asD1, count, freshDb, get, json, patch, post, stubApp, type StubUser } from './fixtures/app';
+import { asD1, count, failingD1, freshDb, get, json, patch, post, stubApp, type FailingD1, type StubUser } from './fixtures/app';
 import { supportRoutes } from '../worker/routes/support';
 import { adminChatRoutes } from '../worker/routes/adminChats';
 import { chatRoutes } from '../worker/routes/chats';
@@ -25,13 +25,16 @@ import { draftLangOf, draftTranscript } from '../worker/lib/assist/ai/staffDraft
 import { readFileSync } from 'node:fs';
 import { waitTone, waitWords } from '../src/components/adminSupport/waitTime';
 import { readDeskAddress } from '../src/components/adminSupport/supportNav';
+import { adminDate, adminShortDate } from '../src/components/adminKit/dates';
+import { dayOf } from '../src/components/adminSupport/CustomerContext';
+import { CONSOLE_STRINGS } from '../src/components/adminSupport/strings';
 
 const BOSS: StubUser = { id: 'boss', role: 'admin', email: 'boss@x.co' };
 const ZAID: StubUser = { id: 'boss2', role: 'admin', email: 'boss2@x.co' };
 const SARA: StubUser = { id: 'buyer', role: 'customer', email: 'b@x.co' };
 const KEY = 'test-worker-secret-key-0000000000-ABCDEFGHIJ-xx';
 
-function world() {
+function world(opts: { failing?: boolean } = {}) {
   const raw = freshDb();
   raw.exec(`
     INSERT INTO users (id,name,email,password_hash,role,phone_e164) VALUES
@@ -65,9 +68,13 @@ function world() {
       ('m4','t_new','other',0,'Where is ORD-O?','2026-12-09T00:00:00.000Z');
   `);
   const env = { ANTHROPIC_API_KEY: KEY };
+  // `failing`: the real adapter with a hook before each batch (a colleague writing at the same moment).
+  const hooked = opts.failing ? failingD1(raw) : null;
+  const failing: FailingD1 | null = hooked?.failing ?? null;
+  const db = hooked?.db ?? asD1(raw);
   const app = (user: StubUser | null) =>
     stubApp(
-      asD1(raw),
+      db,
       user,
       (a) => {
         a.route('/api/support', supportRoutes);
@@ -76,7 +83,7 @@ function world() {
       },
       { env }
     );
-  return { raw, app };
+  return { raw, app, failing };
 }
 
 const ids = async (res: Response) => ((await json(res)).tickets as Array<{ id: string }>).map((t) => t.id);
@@ -172,6 +179,95 @@ test('ASSIGN — state and holder in one press; a body naming neither is refused
   assert.equal((await patch(w.app(BOSS), '/api/support/admin/tickets/t_pro', {})).status, 400);
   assert.equal((await patch(w.app(SARA), '/api/support/admin/tickets/t_pro', { assigned_staff: 'me' })).status, 403);
   assert.equal((await patch(w.app(BOSS), '/api/support/admin/tickets/nope', { assigned_staff: 'me' })).status, 404);
+});
+
+// ---------------------------------------------- the first staff reply takes it
+
+const reply = (a: ReturnType<ReturnType<typeof world>['app']>, id: string, body: string, client_id?: string) =>
+  post(a, `/api/support/admin/tickets/${id}/messages`, { body, ...(client_id ? { client_id } : {}) });
+const holderOf = (w: ReturnType<typeof world>, id: string) =>
+  (w.raw.prepare('SELECT assigned_staff FROM support_tickets WHERE id = ?').get(id) as { assigned_staff: string | null }).assigned_staff;
+const assignAudits = (w: ReturnType<typeof world>) =>
+  (w.raw.prepare("SELECT actor_id, target, detail FROM audit_log WHERE action = 'support.ticket.assign' ORDER BY rowid").all() as Array<Record<string, string>>).map(
+    (r) => ({ actor: r.actor_id, target: r.target, ...JSON.parse(r.detail) })
+  );
+
+test('FIRST REPLY — a staff reply on a ticket nobody holds makes the sender its holder, audited like «خذ التذكرة»; «Mine» follows', async () => {
+  const w = world();
+  const boss = w.app(BOSS);
+  const res = await reply(boss, 't_new', 'Your order left Baghdad today');
+  assert.equal(res.status, 200);
+  const out = await json(res);
+  assert.equal(out.assigned_staff, 'boss');
+  assert.equal(out.assigned_name, 'Ali');
+  assert.equal(out.ticket_state, 'waiting_customer', 'the reply answers as before');
+  assert.equal(out.message.body, 'Your order left Baghdad today');
+  assert.equal(holderOf(w, 't_new'), 'boss');
+  assert.deepEqual(assignAudits(w), [{ actor: 'boss', target: 't_new', from: null, to: 'boss', via: 'first_reply' }]);
+  assert.equal(count(w.raw, "SELECT COUNT(*) AS n FROM audit_log WHERE action = 'support.ticket.reply'"), 1, 'the reply is audited as before');
+  const mine = await json(await get(boss, '/api/support/admin/tickets?assigned=me'));
+  assert.deepEqual(mine.tickets.map((t: { id: string }) => t.id), ['t_new']);
+  assert.equal(mine.counts.mine, 1);
+  assert.equal(mine.tickets[0].assigned_name, 'Ali');
+
+  // A second reply by the holder is not a new assignment.
+  const again = await json(await reply(boss, 't_new', 'Tracking: 123'));
+  assert.equal(again.assigned_staff, 'boss');
+  assert.equal(assignAudits(w).length, 1);
+});
+
+test('FIRST REPLY — a ticket someone already holds is never moved by a colleague’s reply', async () => {
+  const w = world();
+  assert.equal((await patch(w.app(BOSS), '/api/support/admin/tickets/t_pro', { assigned_staff: 'me' })).status, 200);
+  const out = await json(await reply(w.app(ZAID), 't_pro', 'I can help with the bed noise'));
+  assert.equal(out.assigned_staff, 'boss', 'the answer names the real holder');
+  assert.equal(out.assigned_name, 'Ali');
+  assert.equal(holderOf(w, 't_pro'), 'boss');
+  assert.equal(assignAudits(w).length, 1, 'only the manual assignment');
+  // Released on purpose, then answered: the one who answers takes it.
+  assert.equal((await patch(w.app(BOSS), '/api/support/admin/tickets/t_pro', { assigned_staff: null })).status, 200);
+  assert.equal((await json(await reply(w.app(ZAID), 't_pro', 'Following up'))).assigned_staff, 'boss2');
+  assert.equal(holderOf(w, 't_pro'), 'boss2');
+});
+
+test('FIRST REPLY — race-safe: the take is a conditional write in the reply’s own batch; a colleague who got there first keeps it', async () => {
+  const w = world({ failing: true });
+  const failing = w.failing!;
+  let raced = false;
+  // Zaid's take lands after Ali's request read the ticket as free, before Ali's batch runs.
+  failing.beforeBatch = (stmts) => {
+    if (raced || !stmts.some((s) => /INSERT INTO support_ticket_messages/.test(s.sql))) return;
+    raced = true;
+    w.raw.prepare("UPDATE support_tickets SET assigned_staff = 'boss2' WHERE id = 't_new'").run();
+  };
+  const out = await json(await reply(w.app(BOSS), 't_new', 'On it'));
+  assert.equal(raced, true);
+  assert.equal(out.assigned_staff, 'boss2');
+  assert.equal(out.assigned_name, 'Zaid');
+  assert.equal(holderOf(w, 't_new'), 'boss2', 'the first one stays');
+  assert.equal(assignAudits(w).length, 0, 'nothing taken, nothing audited');
+  // The write itself: line, state and the conditional take are ONE batch.
+  const batch = failing.batches.find((b) => b.some((sql) => sql.startsWith('INSERT INTO support_ticket_messages')))!;
+  assert.equal(batch.length, 3);
+  assert.match(batch[2], /^UPDATE support_tickets SET assigned_staff = \? WHERE id = \? AND assigned_staff IS NULL/);
+});
+
+test('FIRST REPLY — a refused or repeated send takes nothing', async () => {
+  const w = world({ failing: true });
+  w.failing!.failWhen = (stmts) => stmts.some((s) => /INSERT INTO support_ticket_messages/.test(s.sql));
+  assert.equal((await reply(w.app(BOSS), 't_new', 'lost')).status, 500);
+  assert.equal(holderOf(w, 't_new'), null, 'the batch rolled back the take with the line');
+  w.failing!.failWhen = null;
+  const first = await json(await reply(w.app(BOSS), 't_new', 'hello', 'cid-first-1'));
+  assert.equal(first.assigned_staff, 'boss');
+  const replay = await json(await reply(w.app(BOSS), 't_new', 'hello', 'cid-first-1'));
+  assert.equal(replay.replayed, true);
+  assert.deepEqual([replay.assigned_staff, replay.assigned_name], ['boss', 'Ali'], 'a retry names the holder as the first answer did');
+  await patch(w.app(BOSS), '/api/support/admin/tickets/t_new', { assigned_staff: null });
+  const repeat = await reply(w.app(BOSS), 't_new', 'hello', 'cid-first-1');
+  assert.equal(repeat.status, 200);
+  assert.equal(holderOf(w, 't_new'), null, 'a retried send is answered and nothing else');
+  assert.equal(assignAudits(w).filter((a) => a.via === 'first_reply').length, 1);
 });
 
 test('STAFF — the colleague picker lists the team by name, and only the team', async () => {
@@ -402,4 +498,40 @@ test('SCREEN — one gold resolve with undo, the customer beside the thread, ord
   const split = src('src/components/adminSupport/DeskSplit.tsx');
   assert.match(split, /openLayerCount\(\) > 0/, 'a letter never acts under a dialog');
   assert.match(split, /editable\(e\.target\)/, 'nor while typing');
+});
+
+test('FIRST REPLY (screen) — the row, «Mine» and its count follow the reply at once, with a line in three languages', () => {
+  const tickets = readFileSync('src/components/adminSupport/TicketsDesk.tsx', 'utf8');
+  assert.match(tickets, /const took = !before && typeof r\.assigned_staff === 'string' && r\.assigned_staff === userId;/, 'taken by this reply: free before, mine after');
+  assert.match(tickets, /typeof r\.assigned_staff === 'string' \? \{ assigned_staff: r\.assigned_staff/);
+  assert.match(tickets, /onChanged\(id, patch, took\);/, 'a take re-reads the queue (its «Mine» count) without a reload');
+  assert.match(tickets, /if \(took\) toast\.success\(cs\.tookOnReply\);/);
+  const words = [CONSOLE_STRINGS.ar.tookOnReply, CONSOLE_STRINGS.en.tookOnReply, CONSOLE_STRINGS.ckb.tookOnReply];
+  for (const w of words) assert.ok(w && w.length > 5);
+  assert.notEqual(CONSOLE_STRINGS.ckb.tookOnReply, CONSOLE_STRINGS.ar.tookOnReply, 'real Sorani');
+});
+
+test('DATES — the desk’s dates are the admin kit’s: Latin digits in Arabic, never English month names on a Sorani page, Baghdad’s day', () => {
+  const iso = '2026-12-14T09:30:00.000Z';
+  const ar = dayOf(iso, 'ar');
+  assert.doesNotMatch(ar, /[٠-٩]/, 'no Arabic-Indic digits');
+  assert.match(ar, /^14 .+ 2026$/);
+  const ckb = dayOf(iso, 'ckb');
+  assert.doesNotMatch(ckb, /[٠-٩]/);
+  assert.doesNotMatch(ckb, /Dec|December/, 'Sorani never falls back to English');
+  assert.match(ckb, /14.* 2026$/);
+  assert.equal(dayOf(iso, 'en'), '14 Dec 2026');
+  assert.equal(dayOf(null, 'ar'), '—');
+  assert.equal(dayOf('not a date', 'en'), '—');
+  assert.equal(adminDate('2026-12-14T22:30:00.000Z', 'en'), '15 Dec 2026', 'Baghdad is UTC+3');
+  assert.equal(adminShortDate(iso, 'ar'), '14/12/2026');
+  assert.equal(adminShortDate(iso, 'ckb'), '14/12/2026');
+  assert.match(adminDate(iso, 'ar', { time: true }), /12:30/);
+  assert.doesNotMatch(adminDate(iso, 'ar', { time: true }), /[٠-٩]/);
+  // Counts in the desk's own words are Latin too.
+  assert.equal(CONSOLE_STRINGS.ar.unreadBadge(12), '12 غير مقروءة');
+  for (const f of ['src/components/adminSupport/CustomerContext.tsx', 'src/components/adminKit/StaffNotes.tsx', 'src/components/adminSupport/strings.ts']) {
+    const text = readFileSync(f, 'utf8');
+    assert.doesNotMatch(text, /'ckb-IQ'|'ar-IQ'|toLocaleString\('ar'\)/, `${f}: one date rule, in adminKit/dates.ts`);
+  }
 });

@@ -238,17 +238,26 @@ function TicketThread({
     pollMs: THREAD_POLL_MS,
     loadError: s.loadError,
     onStored: (r: Reply) => {
-      const patch = {
+      // The first staff reply on a free ticket makes the sender its holder
+      // (server, 2026-12-15): the row and «تذاكري» follow without a reload.
+      const before = holderRef.current;
+      const took = !before && typeof r.assigned_staff === 'string' && r.assigned_staff === userId;
+      const patch: Partial<AdminTicket> = {
         state: (r.ticket_state as AdminTicket['state'] | undefined) ?? ('waiting_customer' as const),
         ...(typeof r.updated_at === 'string' ? { updated_at: r.updated_at } : {}),
+        ...(typeof r.assigned_staff === 'string' ? { assigned_staff: r.assigned_staff, assigned_name: typeof r.assigned_name === 'string' ? r.assigned_name : null } : {}),
       };
       thread.setData((d) => d && { ...d, ticket: { ...d.ticket, ...patch } });
-      onChanged(id, patch, false);
+      onChanged(id, patch, took);
       void refreshSupportCounts();
+      if (took) toast.success(cs.tookOnReply);
     },
   });
   const ticket = thread.data?.ticket ?? null;
   const shown = ticket ?? row;
+  // The holder as this screen last knew it, for the send's answer (which arrives later).
+  const holderRef = useRef<string | null>(null);
+  holderRef.current = shown?.assigned_staff ?? null;
   const handoff = thread.data?.handoff ?? null;
   const attachments = thread.data?.attachments ?? [];
 

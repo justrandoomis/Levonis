@@ -90,6 +90,8 @@ export interface ConsoleStrings {
   unassigned: string;
   assignedToast: (name: string) => string;
   unassignedToast: string;
+  /** The first staff reply on a free ticket made it the sender's. */
+  tookOnReply: string;
   copyTicketId: string;
   copyOrderId: string;
   copied: string;
@@ -173,7 +175,7 @@ export const CONSOLE_STRINGS: Record<'ar' | 'en' | 'ckb', ConsoleStrings> = {
     unreadOnly: 'غير المقروءة',
     allThreads: 'الكل',
     messagesEmpty: 'لا توجد رسائل من الزبائن بعد.',
-    unreadBadge: (n: number) => `${n.toLocaleString('ar')} غير مقروءة`,
+    unreadBadge: (n: number) => `${n} غير مقروءة`,
     image: 'صورة',
     video: 'فيديو',
     audio: 'رسالة صوتية',
@@ -226,6 +228,7 @@ export const CONSOLE_STRINGS: Record<'ar' | 'en' | 'ckb', ConsoleStrings> = {
     unassigned: 'غير مُسندة',
     assignedToast: (name: string) => `أُسندت إلى ${name}`,
     unassignedToast: 'أُلغي الإسناد',
+    tookOnReply: 'رددت أولاً، فصارت التذكرة عندك',
     copyTicketId: 'نسخ رقم التذكرة',
     copyOrderId: 'نسخ رقم الطلب',
     copied: 'نُسخ',
@@ -246,7 +249,7 @@ export const CONSOLE_STRINGS: Record<'ar' | 'en' | 'ckb', ConsoleStrings> = {
     ctxNoOrders: 'لا طلبات من المتجر بعد',
     ctxTickets: 'تذاكر الزبون',
     ctxNoOtherTickets: 'لا تذاكر أخرى',
-    ctxRestrictions: (n: number) => `${n.toLocaleString('ar')} قيد فعّال على الحساب`,
+    ctxRestrictions: (n: number) => `${n} قيد فعّال على الحساب`,
     ctxWallet: 'الرصيد',
     ctxPoints: 'النقاط',
     ctxTicket: 'التذكرة',
@@ -352,6 +355,7 @@ export const CONSOLE_STRINGS: Record<'ar' | 'en' | 'ckb', ConsoleStrings> = {
     unassigned: 'Unassigned',
     assignedToast: (name: string) => `Assigned to ${name}`,
     unassignedToast: 'Unassigned',
+    tookOnReply: 'You answered first, so this ticket is now yours',
     copyTicketId: 'Copy ticket id',
     copyOrderId: 'Copy order id',
     copied: 'Copied',
@@ -478,6 +482,7 @@ export const CONSOLE_STRINGS: Record<'ar' | 'en' | 'ckb', ConsoleStrings> = {
     unassigned: 'نەسپێردراوە',
     assignedToast: (name: string) => `سپێردرا بە ${name}`,
     unassignedToast: 'سپاردنەکە لابرا',
+    tookOnReply: 'یەکەم کەس تۆ وەڵامت دایەوە، ئەم تیکێتە ئێستا لای تۆیە',
     copyTicketId: 'کۆپیکردنی ژمارەی تیکێت',
     copyOrderId: 'کۆپیکردنی ژمارەی داواکاری',
     copied: 'کۆپی کرا',
