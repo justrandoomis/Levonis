@@ -1341,7 +1341,8 @@ adminRoutes.patch('/users/:id', limitRoute('admin-user-patch', 60), async (c) =>
  */
 const ACTIVITY_DETAIL_KEYS: Record<string, readonly string[]> = {
   'admin.user_update': ['fields', 'role', 'admin_scope', 'is_investor', 'reason'],
-  'admin.membership_granted': ['tier', 'reason'],
+  // ends_at / custom_end: the end the granter chose (owner decision 2026-12-15, round 2).
+  'admin.membership_granted': ['tier', 'reason', 'ends_at', 'custom_end'],
   'membership.cancel': ['prev_state', 'refund_requested'],
   'restriction.open': ['case_type', 'decision', 'flags', 'reason'],
   'restriction.update': ['decision', 'reason'],

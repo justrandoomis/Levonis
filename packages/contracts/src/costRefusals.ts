@@ -137,6 +137,27 @@ export const COST_REFUSALS = {
     en: 'Making an account a merchant, or taking it away, needs full access. An assistant sends it through the merchant-applications desk.',
     ckb: 'کردنی هەژمار بە بازرگان یان لابردنی پێویستی بە دەسەڵاتی تەواو هەیە. یاریدەدەر لە ڕێگەی مێزی داواکاریی بازرگانانەوە دەینێرێت.',
   },
+  // Owner decision 2026-12-15 (admin redesign round 2): a staff membership grant may end on any day.
+  MEMBERSHIP_END_INVALID: {
+    ar: 'تاريخ انتهاء العضوية غير صالح. اختر يومًا من التقويم.',
+    en: 'The membership end date is not a valid date. Pick a day from the calendar.',
+    ckb: 'بەرواری کۆتایی ئەندامێتی دروست نییە. ڕۆژێک لە ساڵنامەکە هەڵبژێرە.',
+  },
+  MEMBERSHIP_END_PAST: {
+    ar: 'يجب أن ينتهي المنح بعد اليوم. اختر يوم الغد أو ما بعده.',
+    en: 'The grant must end after today. Pick tomorrow or a later day.',
+    ckb: 'بەخشینەکە دەبێت دوای ئەمڕۆ کۆتایی بێت. سبەینێ یان ڕۆژێکی دواتر هەڵبژێرە.',
+  },
+  MEMBERSHIP_END_TOO_FAR: {
+    ar: 'أبعد تاريخ انتهاء للمنح خمس سنوات من اليوم.',
+    en: 'A grant can end at most five years from today.',
+    ckb: 'دوورترین بەرواری کۆتایی بەخشین پێنج ساڵ لە ئەمڕۆوەیە.',
+  },
+  MEMBERSHIP_END_NEEDS_LAUNCH: {
+    ar: 'قبل الإطلاق تبدأ العضوية مع الإطلاق، فلا يُختار لها تاريخ انتهاء. امنحها بمدة الخطة.',
+    en: 'Before the launch a membership starts with the launch, so no end date can be chosen. Grant it with the plan’s term.',
+    ckb: 'پێش دەستپێکردن ئەندامێتی لەگەڵ دەستپێکردن دەست پێدەکات، بۆیە ناتوانرێت بەرواری کۆتایی هەڵبژێردرێت. بە ماوەی پلانەکە بیبەخشە.',
+  },
   SELF_DEMOTE: {
     ar: 'لا يمكنك سحب دور الأدمن من حسابك أنت.',
     en: 'You cannot remove the admin role from your own account.',

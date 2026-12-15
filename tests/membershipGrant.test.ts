@@ -239,3 +239,160 @@ test('an unknown user or plan is refused rather than half-written', async () => 
   const n = raw.prepare('SELECT COUNT(*) AS n FROM memberships').get() as { n: number };
   assert.equal(Number(n.n), 0);
 });
+
+// ------------------------------------------- any end day (owner decision 2026-12-15, round 2)
+//
+// The granter may pick ANY Baghdad day instead of the plan's term: after today, at most five
+// years ahead. Untouched (no `endsOn`), the grant is exactly what it was. The chosen day is in
+// the audit row, with whether it was chosen.
+
+const bagDay = (ms: number) => new Date(ms + 3 * 3_600_000).toISOString().slice(0, 10);
+const DAY_MS = 86_400_000;
+const auditOf = (raw: DatabaseSync) =>
+  JSON.parse(
+    (raw.prepare("SELECT detail FROM audit_log WHERE action = 'admin.membership_granted' ORDER BY id DESC LIMIT 1").get() as { detail: string }).detail
+  ) as Record<string, unknown>;
+
+test('a chosen end day is accepted, stored as the end of that Baghdad day, and audited as custom', async () => {
+  const { db, raw } = setup();
+  const day = bagDay(Date.now() + 200 * DAY_MS);
+  const res = await grant(app(db), { ...ok, endsOn: day });
+  assert.equal(res.status, 200, JSON.stringify(await res.clone().json()));
+  const body = (await res.json()) as Record<string, unknown>;
+  assert.equal(body.custom_end, true);
+  assert.equal(body.active, true);
+
+  const m = raw.prepare('SELECT state, expires_at, duration_months, plan_id, price_paid_iqd FROM memberships WHERE user_id = ?').get('u1') as
+    { state: string; expires_at: string; duration_months: number; plan_id: string; price_paid_iqd: number };
+  assert.equal(m.state, 'active');
+  // 23:59:59.999 in Baghdad (UTC+3) = 20:59:59.999Z on the same date.
+  assert.equal(m.expires_at, `${day}T20:59:59.999Z`);
+  assert.equal(m.plan_id, 'plus_1mo', 'the plan stays the one chosen');
+  // duration_months says the whole months the term covers, rounded up: 200 days → 7.
+  assert.equal(Number(m.duration_months), 7);
+  assert.equal(Number(m.price_paid_iqd), 0, 'still no money');
+  assert.equal(body.expires_at, m.expires_at, 'tier status reads the chosen end');
+
+  const a = auditOf(raw);
+  assert.equal(a.custom_end, true);
+  assert.equal(a.ends_at, m.expires_at);
+  assert.equal(a.plan_months, 1);
+  assert.equal(a.reason, ok.reason);
+});
+
+test('no end day → the plan term, byte-for-byte as before, audited as not custom', async () => {
+  const { db, raw } = setup();
+  const before = Date.now();
+  const res = await grant(app(db), { ...ok, planId: 'plus_3mo' });
+  assert.equal(res.status, 200);
+  assert.equal(((await res.json()) as Record<string, unknown>).custom_end, false);
+  const m = raw.prepare('SELECT starts_at, expires_at, duration_months FROM memberships WHERE user_id = ?').get('u1') as
+    { starts_at: string; expires_at: string; duration_months: number };
+  assert.equal(Number(m.duration_months), 3);
+  // expires = addMonths(starts, 3): same time of day, three calendar months on.
+  assert.equal(m.expires_at.slice(10), m.starts_at.slice(10));
+  const s = new Date(m.starts_at), e = new Date(m.expires_at);
+  assert.equal((e.getUTCFullYear() - s.getUTCFullYear()) * 12 + e.getUTCMonth() - s.getUTCMonth(), 3);
+  assert.ok(Date.parse(m.starts_at) >= before - 1000);
+  const a = auditOf(raw);
+  assert.equal(a.custom_end, false);
+  assert.equal(a.ends_at, m.expires_at);
+});
+
+test('the plan term’s own day sent back is not a custom end (an untouched date field)', async () => {
+  const { db, raw } = setup();
+  // plus_1mo from now: the Baghdad day one calendar month on (a client that sends the prefilled day).
+  const d = new Date();
+  const day = d.getUTCDate();
+  const t = new Date(d.getTime()); t.setUTCDate(1); t.setUTCMonth(t.getUTCMonth() + 1);
+  t.setUTCDate(Math.min(day, new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0)).getUTCDate()));
+  const res = await grant(app(db), { ...ok, endsOn: bagDay(t.getTime()) });
+  assert.equal(res.status, 200);
+  assert.equal(((await res.json()) as Record<string, unknown>).custom_end, false);
+  const m = raw.prepare('SELECT duration_months FROM memberships WHERE user_id = ?').get('u1') as { duration_months: number };
+  assert.equal(Number(m.duration_months), 1);
+});
+
+test('an end day today or in the past is refused, and nothing is written', async () => {
+  const { db, raw } = setup();
+  const a = app(db);
+  for (const [i, day] of [bagDay(Date.now()), bagDay(Date.now() - DAY_MS), '2020-01-01'].entries()) {
+    const res = await grant(a, { ...ok, idempotencyKey: `pastkey${i}x`, endsOn: day });
+    assert.equal(res.status, 400, day);
+    assert.equal(((await res.json()) as Record<string, unknown>).code, 'MEMBERSHIP_END_PAST', day);
+  }
+  // Tomorrow is the first day allowed.
+  assert.equal((await grant(a, { ...ok, idempotencyKey: 'tomorrowkey', endsOn: bagDay(Date.now() + DAY_MS) })).status, 200);
+  assert.equal(Number((raw.prepare('SELECT COUNT(*) AS n FROM memberships').get() as { n: number }).n), 1);
+});
+
+test('an end day over five years ahead is refused; five years is allowed', async () => {
+  const { db, raw } = setup();
+  const a = app(db);
+  const far = await grant(a, { ...ok, idempotencyKey: 'farkey001', endsOn: bagDay(Date.now() + (5 * 366 + 2) * DAY_MS) });
+  assert.equal(far.status, 400);
+  assert.equal(((await far.json()) as Record<string, unknown>).code, 'MEMBERSHIP_END_TOO_FAR');
+  assert.equal(Number((raw.prepare('SELECT COUNT(*) AS n FROM memberships').get() as { n: number }).n), 0);
+
+  const edge = await grant(a, { ...ok, idempotencyKey: 'edgekey01', endsOn: bagDay(Date.now() + (5 * 365 - 3) * DAY_MS) });
+  assert.equal(edge.status, 200);
+  const m = raw.prepare('SELECT duration_months FROM memberships WHERE user_id = ?').get('u1') as { duration_months: number };
+  assert.ok(Number(m.duration_months) >= 59 && Number(m.duration_months) <= 60);
+});
+
+test('a malformed end day is refused by code, never half-written', async () => {
+  const { db, raw } = setup();
+  const a = app(db);
+  for (const [i, endsOn] of (['2027-02-30', '15/03/2027', '2027-3-1', 20270301, { d: 1 }] as unknown[]).entries()) {
+    const res = await grant(a, { ...ok, idempotencyKey: `badkey00${i}`, endsOn });
+    assert.equal(res.status, 400, String(endsOn));
+    assert.equal(((await res.json()) as Record<string, unknown>).code, 'MEMBERSHIP_END_INVALID', String(endsOn));
+  }
+  assert.equal(Number((raw.prepare('SELECT COUNT(*) AS n FROM memberships').get() as { n: number }).n), 0);
+});
+
+test('before launch a chosen end day is refused (the term starts with the launch); the plan term still grants', async () => {
+  const { db, raw } = setup(false);
+  const a = app(db);
+  const res = await grant(a, { ...ok, endsOn: bagDay(Date.now() + 90 * DAY_MS) });
+  assert.equal(res.status, 409);
+  assert.equal(((await res.json()) as Record<string, unknown>).code, 'MEMBERSHIP_END_NEEDS_LAUNCH');
+  assert.equal(Number((raw.prepare('SELECT COUNT(*) AS n FROM memberships').get() as { n: number }).n), 0);
+  assert.equal((await grant(a, { ...ok, idempotencyKey: 'prelaunch2' })).status, 200);
+});
+
+test('a chosen end day does not open the door to an assistant', async () => {
+  const { db, raw } = setup();
+  const asst = new Hono<AppContext>();
+  asst.use('*', async (c, next) => {
+    c.set('user', { id: 'boss', role: 'admin', admin_scope: 'assistant' } as never);
+    c.set('host', classifyHost('levonis-iq.com', 'levonis-iq.com'));
+    c.env = { DB: db } as never;
+    await next();
+  });
+  asst.route('/api/memberships', membershipsRoutes);
+  asst.onError((err, c) => (err instanceof HttpError ? c.json({ code: err.code }, err.status as 400) : c.json({}, 500)));
+  for (const endsOn of [bagDay(Date.now() + 40 * DAY_MS), '2020-01-01']) {
+    const res = await asst.request('/api/memberships/admin/grant', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...ok, endsOn }),
+    });
+    assert.equal(res.status, 403, endsOn);
+    assert.equal(((await res.json()) as Record<string, unknown>).code, 'FINANCIAL_SCOPE_REQUIRED', 'the money check comes before the date');
+  }
+  assert.equal(Number((raw.prepare('SELECT COUNT(*) AS n FROM memberships').get() as { n: number }).n), 0);
+});
+
+test('a custom-end grant expires on its own day: tier status and the expiry sweep read expires_at', async () => {
+  const { db, raw } = setup();
+  const day = bagDay(Date.now() + 10 * DAY_MS);
+  assert.equal((await grant(app(db), { ...ok, planId: 'plus_12mo', endsOn: day })).status, 200);
+  const { getTierStatus } = await import('../worker/lib/entitlements');
+  const live = await getTierStatus(db, 'u1');
+  assert.equal(live.active, true);
+  assert.equal(live.expires_at, `${day}T20:59:59.999Z`, 'not twelve months on');
+  // Move the clock past the chosen day by moving the row: it lapses like any other.
+  raw.exec(`UPDATE memberships SET expires_at = '${new Date(Date.now() - 1000).toISOString()}' WHERE user_id = 'u1'`);
+  const lapsed = await getTierStatus(db, 'u1');
+  assert.equal(lapsed.active, false);
+  assert.equal((raw.prepare("SELECT state FROM memberships WHERE user_id = 'u1'").get() as { state: string }).state, 'expired');
+});

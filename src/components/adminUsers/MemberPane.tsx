@@ -742,8 +742,15 @@ export function activityTitle(e: MemberActivityEvent, w: MemberWords): string {
     case 'wallet.manual_credit':
     case 'wallet.rounding_drift':
       return loc('تصحيح في المحفظة', 'Wallet corrected', 'جزدان ڕاستکرایەوە');
-    case 'admin.membership_granted':
-      return loc(`مُنحت عضوية ${w.tier(String(d.tier ?? ''))}`, `Membership granted: ${w.tier(String(d.tier ?? ''))}`, `ئەندامێتی ${w.tier(String(d.tier ?? ''))} بەخشرا`);
+    case 'admin.membership_granted': {
+      const base = loc(`مُنحت عضوية ${w.tier(String(d.tier ?? ''))}`, `Membership granted: ${w.tier(String(d.tier ?? ''))}`, `ئەندامێتی ${w.tier(String(d.tier ?? ''))} بەخشرا`);
+      if (typeof d.ends_at !== 'string' || !d.ends_at) return base;
+      const until = w.date(d.ends_at, '');
+      if (!until) return base;
+      return d.custom_end === true
+        ? `${base} · ${loc(`حتى ${until} (يوم مختار)`, `until ${until} (chosen day)`, `تا ${until} (ڕۆژی هەڵبژێردراو)`)}`
+        : `${base} · ${loc(`حتى ${until}`, `until ${until}`, `تا ${until}`)}`;
+    }
     case 'membership.cancel':
       return loc('أُلغيت عضوية', 'Membership cancelled', 'ئەندامێتی هەڵوەشێنرایەوە');
     case 'restriction.open':
