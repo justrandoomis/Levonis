@@ -76,7 +76,9 @@ const DAY_STEPS = [7, 30, 90] as const;
 /** A sentence for a failed request — in the reader's language, never the server's raw text. */
 function errText(e: unknown, loc: DetailContext['loc'], fallback: WordKey = 'errSave'): string {
   const status = e instanceof ApiError ? e.status : 0;
-  const k: WordKey = status === 404 ? 'errGone' : status === 403 ? 'errForbidden' : status === 429 ? 'errBusy' : fallback;
+  const code = e instanceof ApiError ? e.code : '';
+  const k: WordKey =
+    code === 'REPORT_CHANGED' ? 'errChanged' : status === 404 ? 'errGone' : status === 403 ? 'errForbidden' : status === 429 ? 'errBusy' : fallback;
   return say(loc, W[k]);
 }
 
@@ -258,17 +260,40 @@ export default function PriceReportsPanel() {
     }
   }
 
-  /** Reject (one or several) or bulk «روجعت»: one PATCH per report, in turn; the failed ones stay selected. */
+  /**
+   * Reject (one or several) or bulk «روجعت». One report: its PATCH. Several: ONE request
+   * (POST /api/admin/price-reports/bulk, round 2), so each customer hears once however many of their reports
+   * are in it; the answer says per report whether it saved, and the failed ones stay selected.
+   */
   async function runBulk(kind: BulkKind, reports: AdminPriceReport[], reason: RejectReason | null, text: string, onProgress: (done: number) => void) {
     const done: AdminPriceReport[] = [];
     const failed: string[] = [];
-    for (const report of reports) {
+    const adminNote = composeNote(kind === 'rejected' ? reason : null, text);
+    if (reports.length === 1) {
       try {
-        done.push(await send(report, kind, composeNote(kind === 'rejected' ? reason : null, text)));
+        done.push(await send(reports[0], kind, adminNote));
       } catch {
-        failed.push(report.id);
+        failed.push(reports[0].id);
       }
-      onProgress(done.length + failed.length);
+      onProgress(1);
+    } else {
+      try {
+        const res = await api.post<{ results: Array<{ id: string; ok: boolean }> }>('/api/admin/price-reports/bulk', {
+          ids: reports.map((r) => r.id),
+          state: kind,
+          adminNote,
+        });
+        const ok = new Set((res.results ?? []).filter((r) => r.ok).map((r) => r.id));
+        const at = new Date().toISOString();
+        for (const report of reports) {
+          if (ok.has(report.id)) {
+            done.push({ ...report, state: kind, admin_note: adminNote, reviewed_at: at, reviewed_by_name: say(loc, ['أنت', 'You', 'تۆ']) });
+          } else failed.push(report.id);
+        }
+      } catch {
+        failed.push(...reports.map((r) => r.id));
+      }
+      onProgress(reports.length);
     }
     if (done.length) {
       afterWrite(done);
@@ -402,7 +427,7 @@ export default function PriceReportsPanel() {
     <ConfirmAction
       key={next}
       title={w(qk)}
-      consequence={`${w(whyK)} ${w('customerNotTold')}`}
+      consequence={`${w(whyK)} ${next === 'new' ? w('customerNotToldReopen') : w('customerTold')}`}
       confirmLabel={w(labelK)}
       onConfirm={() => decide(report, next)}
       errorText={(e) => (e instanceof Error ? e.message : w('errSave'))}

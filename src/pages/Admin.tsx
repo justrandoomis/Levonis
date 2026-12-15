@@ -6,6 +6,7 @@ import AdminShell from '../components/adminShell/AdminShell';
 import { supportTotal, useSupportCounts } from '../components/adminSupport/supportCounts';
 import { useServicesBadge } from '../components/adminTradeIn/servicesBadge';
 import { usePriceReportsBadge } from '../components/adminPriceReports/reportsBadge';
+import { useReviewsBadge } from '../components/adminReviews/reviewsBadge';
 import { useAuth } from '../AuthContext';
 // The shared toast stack (src/components/ui/Toast.tsx), mounted once for the admin console.
 import { Toaster } from '../components/ui/Toast';
@@ -332,6 +333,8 @@ export default function Admin() {
   const servicesWaiting = useServicesBadge();
   /** New price reports nobody has looked at (GET /api/admin/price-reports/badge: a count only). */
   const priceReportsWaiting = usePriceReportsBadge();
+  /** Reviews waiting for a gift decision (GET /api/reviews/admin/badge: a count only). */
+  const reviewsWaiting = useReviewsBadge();
 
   // Every label and section name carries its Sorani (DECISIONS row 183; GAP-MAP conflict 3):
   // `ckb` is required here, so a new group cannot fall back to the Arabic.
@@ -399,7 +402,7 @@ export default function Admin() {
     ...(canReviewMerchants
       ? [{ id: 'merchant_applications', icon: Store, label: loc('طلبات اعتماد التجار', 'Merchant applications', 'داواکارییەکانی پەسەندکردنی بازرگان'), ...section('administration', 'الإدارة', 'Administration', 'بەڕێوەبەرایەتی') }]
       : []),
-    { id: 'reviews', icon: Star, label: loc('المراجعات', 'Reviews', 'هەڵسەنگاندنەکان'), ...section('administration', 'الإدارة', 'Administration', 'بەڕێوەبەرایەتی') },
+    { id: 'reviews', icon: Star, label: loc('المراجعات', 'Reviews', 'هەڵسەنگاندنەکان'), badge: reviewsWaiting, ...section('administration', 'الإدارة', 'Administration', 'بەڕێوەبەرایەتی') },
     // «الهدايا» (0175): five levels of real store products, grants to
     // customers and their journey to delivery — beside the reviews whose
     // approval grants one.

@@ -4,6 +4,7 @@
  * POST   /api/price-reports          the customer's report
  * GET    /api/admin/price-reports    the owner's list
  * PATCH  /api/admin/price-reports/:id
+ * POST   /api/admin/price-reports/bulk   one decision over several reports (admin redesign round 2)
  *
  * ---------------------------------------------------------------------------
  * A REPORT IS A RECORD, NOT A CONVERSATION.
@@ -56,13 +57,14 @@
 import { pricingV2Installed } from '../lib/engineInstalled';
 import { listing, refuseIfOnlyCatalog } from '../lib/listing';
 import { Hono } from 'hono';
-import type { AppContext } from '../lib/types';
+import type { AppContext, Env } from '../lib/types';
 import { badRequest, conflict, int, notFound, oneOf, pickFrom, requireAdmin, requireAuth, str } from '../lib/http';
 import { likePattern } from '../lib/sqlLike';
 import { rateLimit } from '../lib/ratelimit';
 import { newId } from '../lib/crypto';
 import { audit } from '../lib/audit';
 import { announceAfterResponse } from '../lib/adminTopicRouting';
+import { isDecidedState, notifyPriceReportDecisions, type DecidedReport } from '../lib/priceReportNotify';
 
 export const priceReportRoutes = new Hono<AppContext>();
 /**
@@ -536,6 +538,82 @@ adminPriceReportRoutes.get('/badge', async (c) => {
 });
 
 /**
+ * «نتيجة بلاغك عن السعر» — tell the customer, AFTER the response (owner decision 2026-12-15). The staff action
+ * has committed; `notifyPriceReportDecisions` cannot throw, and with no ExecutionContext (a test harness) the
+ * promise still runs — it is simply not kept alive by anything.
+ */
+function tellCustomersAfterResponse(c: { env: Env }, decided: DecidedReport[]): void {
+  if (!decided.length) return;
+  const work = notifyPriceReportDecisions(c.env, decided);
+  try {
+    const ctx = (c as { executionCtx?: ExecutionContext }).executionCtx;
+    if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(work);
+  } catch {
+    // No ExecutionContext on this path: the notice is already in flight and cannot reject.
+  }
+}
+
+interface ReportStamp {
+  id: string;
+  state: string;
+  admin_note: string;
+  reviewed_by: string;
+  reviewed_at: string;
+}
+
+const refusedChanged = () =>
+  conflict(
+    'هذا البلاغ تغيّر للتو من شخص آخر. حدّث الصفحة. / Someone else just changed this report. Refresh and look again.',
+    'REPORT_CHANGED'
+  );
+
+/**
+ * ONE DECISION, WON ONCE. The UPDATE is conditional on the state this request read, so of two taps (or two
+ * staff) racing the same report exactly one moves it; the other finds the state already moved. That winner —
+ * and only a winner that really CHANGED the state to a decision — is what the customer hears about
+ * (`decided`). A same-state save (re-wording a reject) re-signs the decision as before but is not news.
+ */
+async function decideOne(
+  db: D1Database,
+  adminId: string,
+  existing: ReportStamp,
+  state: ReportState,
+  adminNote: string,
+  at: string
+): Promise<{ report: { id: string; state: string; admin_note: string; reviewed_by: string | null; reviewed_at: string | null }; decided: DecidedReport | null }> {
+  /**
+   * Moving BACK to 'new' clears the review stamp rather than leaving a name
+   * and a date on a report nobody has looked at. The alternative is a queue
+   * whose «الجديدة» filter shows rows that claim to have been reviewed.
+   */
+  const reviewed = state === 'new' ? { by: '', at: '' } : { by: adminId, at };
+  const res = await db
+    .prepare('UPDATE price_reports SET state = ?, admin_note = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ? AND state = ?')
+    .bind(state, adminNote, reviewed.by, reviewed.at, existing.id, existing.state)
+    .run();
+  if (!res.meta.changes) {
+    // Lost the race. When the winner made the very same decision this is a double tap: answer with the row as
+    // it stands, and tell nobody again. A different decision is refused — never silently overwritten.
+    const now = await db
+      .prepare('SELECT id, state, admin_note, reviewed_by, reviewed_at FROM price_reports WHERE id = ?')
+      .bind(existing.id)
+      .first<ReportStamp>();
+    if (!now) throw notFound('Price report not found');
+    if (now.state !== state) throw refusedChanged();
+    return {
+      report: { id: now.id, state: now.state, admin_note: now.admin_note, reviewed_by: now.reviewed_by || null, reviewed_at: now.reviewed_at || null },
+      decided: null,
+    };
+  }
+  await audit(db, adminId, 'price_report.update', existing.id, { from: existing.state, to: state });
+  const changed = existing.state !== state && isDecidedState(state);
+  return {
+    report: { id: existing.id, state, admin_note: adminNote, reviewed_by: reviewed.by || null, reviewed_at: reviewed.at || null },
+    decided: changed ? { id: existing.id, state: state as DecidedReport['state'], at } : null,
+  };
+}
+
+/**
  * PATCH /api/admin/price-reports/:id — the owner's decision.
  *
  * `reviewed_by` and `reviewed_at` come from the SESSION and the clock, never
@@ -543,6 +621,9 @@ adminPriceReportRoutes.get('/badge', async (c) => {
  * set is not a record of anything. Audited for the same reason — «rejected» on
  * a report claiming we are 40% over is a judgement somebody should be able to
  * ask about later.
+ *
+ * A decision (reviewed / actioned / rejected) that changed the state tells the customer, once, after the
+ * response (worker/lib/priceReportNotify.ts). Reopening («new») and saving a note tell nobody.
  */
 adminPriceReportRoutes.patch('/:id', async (c) => {
   const admin = c.get('user')!;
@@ -554,9 +635,9 @@ adminPriceReportRoutes.patch('/:id', async (c) => {
   const state = noteOnly ? null : oneOf(body.state, 'state', REPORT_STATES);
   const adminNote = str(body.adminNote, 'adminNote', { max: MAX_NOTE, required: false });
 
-  const existing = await c.env.DB.prepare('SELECT id, state, reviewed_by, reviewed_at FROM price_reports WHERE id = ?')
+  const existing = await c.env.DB.prepare('SELECT id, state, admin_note, reviewed_by, reviewed_at FROM price_reports WHERE id = ?')
     .bind(id)
-    .first<{ id: string; state: string; reviewed_by: string; reviewed_at: string }>();
+    .first<ReportStamp>();
   if (!existing) throw notFound('Price report not found');
 
   if (state === null) {
@@ -574,23 +655,58 @@ adminPriceReportRoutes.patch('/:id', async (c) => {
     });
   }
 
-  /**
-   * Moving BACK to 'new' clears the review stamp rather than leaving a name
-   * and a date on a report nobody has looked at. The alternative is a queue
-   * whose «الجديدة» filter shows rows that claim to have been reviewed.
-   */
-  const reviewed = state === 'new' ? { by: '', at: '' } : { by: admin.id, at: nowIso() };
+  const { report, decided } = await decideOne(c.env.DB, admin.id, existing, state, adminNote, nowIso());
+  if (decided) tellCustomersAfterResponse(c, [decided]);
+  return c.json({ success: true, report });
+});
 
-  await c.env.DB.prepare(
-    'UPDATE price_reports SET state = ?, admin_note = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?'
+/** The most reports one bulk decision may carry (the screen selects from a list of at most 200). */
+const MAX_BULK = 100;
+
+/**
+ * POST /api/admin/price-reports/bulk — `{ ids, state, adminNote }`: one decision over several reports
+ * (admin redesign round 2). Each report is decided exactly as PATCH decides it (the same conditional
+ * write, audited one by one); the answer says, per report, whether it was saved. The customers are told
+ * once each: several reports of one customer in one bulk decision are ONE notice.
+ */
+adminPriceReportRoutes.post('/bulk', async (c) => {
+  const admin = c.get('user')!;
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!Array.isArray(body.ids) || body.ids.length === 0 || body.ids.length > MAX_BULK) {
+    throw badRequest(`ids must list 1 to ${MAX_BULK} reports`, 'REPORT_BULK_IDS');
+  }
+  const ids = [...new Set(body.ids.map((v) => str(v, 'id', { min: 1, max: 60 })))];
+  const state = oneOf(body.state, 'state', REPORT_STATES);
+  const adminNote = str(body.adminNote, 'adminNote', { max: MAX_NOTE, required: false });
+
+  const { results } = await c.env.DB.prepare(
+    'SELECT id, state, admin_note, reviewed_by, reviewed_at FROM price_reports WHERE id IN (SELECT value FROM json_each(?))'
   )
-    .bind(state, adminNote, reviewed.by, reviewed.at, id)
-    .run();
+    .bind(JSON.stringify(ids))
+    .all<ReportStamp>();
+  const found = new Map((results ?? []).map((r) => [r.id, r]));
 
-  await audit(c.env.DB, admin.id, 'price_report.update', id, { from: existing.state, to: state });
-
-  return c.json({
-    success: true,
-    report: { id, state, admin_note: adminNote, reviewed_by: reviewed.by || null, reviewed_at: reviewed.at || null },
-  });
+  const at = nowIso();
+  const decided: DecidedReport[] = [];
+  const out: Array<
+    | { id: string; ok: true; report: Awaited<ReturnType<typeof decideOne>>['report'] }
+    | { id: string; ok: false; code: string }
+  > = [];
+  for (const id of ids) {
+    const existing = found.get(id);
+    if (!existing) {
+      out.push({ id, ok: false, code: 'NOT_FOUND' });
+      continue;
+    }
+    try {
+      const r = await decideOne(c.env.DB, admin.id, existing, state, adminNote, at);
+      if (r.decided) decided.push(r.decided);
+      out.push({ id, ok: true, report: r.report });
+    } catch (e) {
+      const code = e && typeof e === 'object' && 'code' in e ? String((e as { code: unknown }).code) : 'FAILED';
+      out.push({ id, ok: false, code });
+    }
+  }
+  tellCustomersAfterResponse(c, decided);
+  return c.json({ success: true, results: out, saved: out.filter((r) => r.ok).length });
 });

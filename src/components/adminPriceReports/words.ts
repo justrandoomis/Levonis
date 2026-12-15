@@ -114,11 +114,24 @@ export const W = {
   noteSaved: ['حُفظت الملاحظة', 'Note saved', 'تێبینییەکە پاشەکەوت کرا'],
   unsaved: ['ملاحظة غير محفوظة', 'Unsaved note', 'تێبینیی پاشەکەوت نەکراو'],
   reason: ['السبب', 'Reason', 'هۆکار'],
-  customerNotTold: [
-    'لا يُبلَّغ الزبون بالقرار.',
-    'The customer is not told about the decision.',
-    'کڕیار لە بڕیارەکە ئاگادار ناکرێتەوە.',
+  // What the customer hears (round 2, owner decision 2026-12-15: worker/lib/priceReportNotify.ts).
+  noteNeverShown: ['لا يرى الزبون هذه الملاحظة أبدًا.', 'The customer never sees this note.', 'کڕیار هەرگیز ئەم تێبینییە نابینێت.'],
+  customerTold: [
+    'يصل الزبون إشعار قصير بالنتيجة بلغته، بلا ملاحظة الفريق.',
+    'The customer gets a short notice of the outcome in their language, never the team note.',
+    'کڕیار ئاگادارییەکی کورت لە ئەنجامەکە بە زمانی خۆی وەردەگرێت، بێ تێبینیی تیم.',
   ],
+  customerToldReason: [
+    'يصل الزبون إشعار قصير بلغته مع السبب بكلمات بسيطة، بلا ملاحظة الفريق.',
+    'The customer gets a short notice in their language with the reason in plain words, never the team note.',
+    'کڕیار ئاگادارییەکی کورت بە زمانی خۆی لەگەڵ هۆکارەکە بە وشەی سادە وەردەگرێت، بێ تێبینیی تیم.',
+  ],
+  customerToldOnce: [
+    'كل زبون يصله إشعار واحد فقط مهما كان عدد بلاغاته هنا.',
+    'Each customer gets one notice, however many of their reports are here.',
+    'هەر کڕیارێک تەنها یەک ئاگاداری وەردەگرێت، هەرچەند سکاڵای لێرە هەبێت.',
+  ],
+  customerNotToldReopen: ['لا يُبلَّغ الزبون بإعادة الفتح.', 'The customer is not told about reopening.', 'کڕیار لە دووبارە کردنەوەکە ئاگادار ناکرێتەوە.'],
 
   // actions
   markActioned: ['تمت المعالجة', 'Mark actioned', 'وەک چارەسەرکراو دیاری بکە'],
@@ -178,6 +191,11 @@ export const W = {
   // errors (never the server's raw text)
   errLoad: ['تعذّر تحميل البلاغات. حاول مجددًا.', 'Could not load the reports. Try again.', 'نەتوانرا سکاڵاکان باربکرێن. دووبارە هەوڵ بدەرەوە.'],
   errSave: ['تعذّر الحفظ. حاول مجددًا.', 'Could not save. Try again.', 'پاشەکەوت نەکرا. دووبارە هەوڵ بدەرەوە.'],
+  errChanged: [
+    'غيّر شخص آخر هذا البلاغ للتو. حدّث الصفحة وانظر مجددًا.',
+    'Someone else just changed this report. Refresh and look again.',
+    'کەسێکی تر ئێستا ئەم سکاڵایەی گۆڕی. پەڕەکە نوێ بکەرەوە و دووبارە سەیری بکە.',
+  ],
   errGone: ['هذا البلاغ لم يعد موجودًا.', 'This report no longer exists.', 'ئەم سکاڵایە ئیتر نەماوە.'],
   errForbidden: ['ليست لديك صلاحية لهذا.', 'You do not have permission for this.', 'دەسەڵاتی ئەمەت نییە.'],
   errBusy: ['طلبات كثيرة — انتظر قليلًا ثم حاول.', 'Too many requests — wait a moment and try again.', 'داواکاری زۆرە — کەمێک چاوەڕێ بکە و دووبارە هەوڵ بدەرەوە.'],

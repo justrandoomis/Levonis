@@ -188,3 +188,35 @@ test('where the author can edit, «request changes» hides the review, the autho
   assert.equal(edit.status, 200, JSON.stringify(await json(edit.clone())));
   assert.equal(row(w.raw, 'SELECT status FROM reviews WHERE id = ?', 'rev_gift')?.status, 'published');
 });
+
+test('the sidebar badge counts the reviews waiting for a gift decision — a count only, any admin, on an index', async () => {
+  const w = world();
+  // One more waiting, one waiting on the CUSTOMER (needs changes): only `submitted` waits on staff.
+  w.raw.exec(`
+    INSERT INTO users (id,name,email,password_hash,role,username) VALUES ('fourth','Dara','dara@x.co','h','customer','dara');
+    INSERT INTO reviews (id,user_id,product_id,stars,body,media,status,source,quality_score,created_at) VALUES
+      ('rev_w2','third','p_a',4,'Works well','[]','published','user',60,'2026-12-06T10:00:00.000Z'),
+      ('rev_fix','fourth','p_b',3,'ok','[]','pending','user',30,'2026-12-07T10:00:00.000Z');
+    INSERT INTO review_rewards (id,review_id,user_id,kind,instagram_evidence,eligibility,state,reason,quality_snapshot) VALUES
+      ('rr_w2','rev_w2','third','points','','{}','submitted','','{}'),
+      ('rr_fix','rev_fix','fourth','points','','{}','revision_needed','add a photo','{}');
+  `);
+  const res = await get(w.helper, '/api/reviews/admin/badge');
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('cache-control'), 'private, no-store');
+  const body = await json(res);
+  assert.deepEqual(body, { success: true, waiting: 2 });
+  // The very number the gift queue's «waiting» tab shows.
+  const queue = await json(await get(w.admin, '/api/reviews/admin/queue'));
+  assert.equal(queue.counts.submitted, body.waiting);
+  // A decision moves it.
+  w.raw.exec("UPDATE review_rewards SET state = 'approved' WHERE id = 'rr_w2'");
+  assert.equal((await json(await get(w.admin, '/api/reviews/admin/badge'))).waiting, 1);
+  // Staff only.
+  assert.equal((await get(w.buyer, '/api/reviews/admin/badge')).status, 403);
+  // Index-backed (0271): the count reads idx_review_rewards_state, not the whole table.
+  const plan = w.raw
+    .prepare("EXPLAIN QUERY PLAN SELECT COUNT(*) AS n FROM review_rewards rr JOIN reviews r ON r.id = rr.review_id WHERE rr.state = 'submitted'")
+    .all() as Array<{ detail: string }>;
+  assert.ok(plan.some((p) => /idx_review_rewards_state/.test(p.detail)), JSON.stringify(plan));
+});

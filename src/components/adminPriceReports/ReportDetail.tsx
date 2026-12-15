@@ -226,7 +226,7 @@ export function ReportDetail({ report, ctx }: { report: AdminPriceReport; ctx: D
           />
           <div className="adm-row">
             <span className="adm-grow adm-small adm-muted" aria-live="polite">
-              {dirty ? w('unsaved') : w('customerNotTold')}
+              {dirty ? w('unsaved') : w('noteNeverShown')}
             </span>
             <Button variant="secondary" size="sm" disabled={!dirty} onClick={() => ctx.saveNote(report)} data-save-note>
               {w('saveNote')}
@@ -337,7 +337,8 @@ export function BulkSheet({
         <form className="adm-pr-sheet" onSubmit={submit} data-price-report-sheet={request.kind}>
           <h2 id={titleId}>{title}</h2>
           <p className="adm-small adm-muted">
-            {rejecting && n === 1 ? w('rejectWhy') : w('bulkWhy')} {w('customerNotTold')}
+            {rejecting && n === 1 ? w('rejectWhy') : w('bulkWhy')} {rejecting ? w('customerToldReason') : w('customerTold')}
+            {n > 1 && ` ${w('customerToldOnce')}`}
           </p>
           {rejecting && (
             <FilterChips
