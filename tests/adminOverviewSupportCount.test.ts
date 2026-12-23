@@ -21,6 +21,7 @@ import { join } from 'node:path';
 import { asD1, freshDb, stubApp } from './fixtures/app';
 import { ROOT } from './fixtures/d1';
 import { adminRoutes } from '../worker/routes/admin';
+import { baghdadDay } from '../worker/lib/baghdadTime';
 
 const ADMIN = { id: 'boss', role: 'admin' as const, email: 'boss@x.co' };
 const read = (p: string) => readFileSync(join(ROOT, p), 'utf8');
@@ -62,6 +63,53 @@ test('the overview counts only the tickets waiting on the shop', async () => {
     2,
     'open + waiting_staff; waiting_customer and resolved are not a queue'
   );
+});
+
+test('the overview counts the full wallet queue, groups by Baghdad day and keeps money private', async () => {
+  const { raw, db } = seed();
+  const today = baghdadDay(Date.now());
+  const yesterday = baghdadDay(Date.now(), -1);
+  const insert = raw.prepare(`INSERT INTO orders
+    (id, user_id, status, address_snapshot, delivery_method_id, delivery_method_snapshot, payment_method_id,
+     subtotal_iqd, exchange_rate, total_iqd, due_on_delivery_iqd, created_at)
+    VALUES (?, 'c1', ?, '{}', 'd', '{}', 'p', 50000, 1400, 50000, 50000, ?)`);
+  insert.run('previous', 'delivered', yesterday + 'T20:59:59.999Z');
+  insert.run('midnight', 'pending', yesterday + 'T21:00:00.000Z');
+  insert.run('cancelled', 'cancelled', yesterday + 'T21:00:01.000Z');
+  insert.run('old', 'delivered', baghdadDay(Date.now(), -32) + 'T12:00:00.000Z');
+  for (let i = 0; i < 13; i++) {
+    raw.prepare("INSERT INTO wallet_transactions(id, user_id, type, amount, status) VALUES (?, 'c1', 'deposit', 100, ?)").run('tx' + i, i === 12 ? 'approved' : 'pending');
+  }
+  type Overview = {
+    stats: Record<string, number>;
+    daily_orders: { day: string; orders: number; revenue_iqd?: number; sales_orders?: number }[];
+    previous_daily_orders: Overview['daily_orders'];
+    recent_orders: { total_iqd?: number }[];
+    pending_wallet_requests: unknown[];
+  };
+  const full = await (await app(db).request('/api/admin/overview')).json() as Overview;
+  assert.equal(full.stats.pending_wallet_requests, 12);
+  assert.equal(full.pending_wallet_requests.length, 10);
+  assert.equal(full.stats.orders_total, 4);
+  assert.equal(full.stats.revenue_iqd, 150000);
+  assert.equal(full.daily_orders.length, 30);
+  assert.deepEqual(full.daily_orders.slice(-2), [
+    { day: yesterday, orders: 1, revenue_iqd: 50000, sales_orders: 1 },
+    { day: today, orders: 2, revenue_iqd: 50000, sales_orders: 1 },
+  ]);
+  assert.equal(full.previous_daily_orders.length, 30);
+  assert.deepEqual(full.previous_daily_orders.at(-3), {
+    day: baghdadDay(Date.now(), -32), orders: 1, revenue_iqd: 50000, sales_orders: 1,
+  });
+  assert.ok(full.daily_orders.slice(0, -2).every((d) => d.orders === 0 && d.revenue_iqd === 0));
+
+  const assistant = stubApp(db, { id: 'staff', email: 'staff@x.co', role: 'admin', admin_scope: 'assistant' }, (a) => a.route('/api/admin', adminRoutes));
+  const limited = await (await assistant.request('/api/admin/overview')).json() as Overview;
+  assert.deepEqual(limited.daily_orders.at(-1), { day: today, orders: 2 });
+  assert.ok([...limited.daily_orders, ...limited.previous_daily_orders].every((d) => !('revenue_iqd' in d) && !('sales_orders' in d)));
+  assert.ok(limited.recent_orders.every((o) => !('total_iqd' in o)));
+  assert.equal(limited.stats.pending_wallet_requests, 12);
+  assert.deepEqual(limited.pending_wallet_requests, []);
 });
 
 test('an empty queue reads zero rather than missing', async () => {

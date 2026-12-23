@@ -257,14 +257,12 @@ export default function AdminShell({ title = 'ADMIN', sidebarItems, activeTab, o
   );
 
   return (
-    <div className="adm" dir={dir} data-layout={isPhone ? 'phone' : isDesktop ? 'desktop' : 'tablet'}>
+    <div className="adm" dir={dir} data-overview={activeTab === 'overview' || undefined} data-layout={isPhone ? 'phone' : isDesktop ? 'desktop' : 'tablet'}>
       {!isPhone && (
         <aside className="adm-side" data-rail={rail || undefined} aria-label={say(W.mainMenu)}>
           <div className="adm-brand">
             <button type="button" className="adm-logo" onClick={() => go('/')} title={say(W.home)} aria-label={say(W.home)}>
-              <span className="adm-logo-mark" aria-hidden="true">
-                L
-              </span>
+              <img className="adm-logo-icon" src="/icons/icon-192.bc80fc2b.png" width="32" height="32" alt="" />
               {!rail && <span>{title}</span>}
             </button>
             {isDesktop && !collapsed && (

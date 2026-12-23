@@ -236,6 +236,7 @@ export default function Admin() {
   const { t, dir, loc } = useLanguage();
   const { user } = useAuth();
   const [activeTab, setActiveTab] = useState<AdminTab>(initialAdminTab);
+  const [pendingOrders, setPendingOrders] = useState(false);
   /** Which gifts screen the «الهدايا» tab opens on — the reviews panel's entry points pick it. */
   const [giftsView, setGiftsView] = useState<'levels' | 'grants'>('levels');
 
@@ -432,11 +433,14 @@ export default function Admin() {
 
   return (
     <AdminShell
-      title="ADMIN"
+      title="Levonis"
       topbarSlot
       sidebarItems={sidebarItems}
       activeTab={activeTab}
-      onTabChange={(id) => setActiveTab(id as AdminTab)}
+      onTabChange={(id) => {
+        setPendingOrders(false);
+        setActiveTab(id as AdminTab);
+      }}
     >
       <Toaster />
       {/* EVERY TAB SITS ON THE CANVAS: its own panels are the bordered
@@ -445,11 +449,14 @@ export default function Admin() {
         <React.Suspense fallback={<PanelFallback dir={dir} />}>
 
         {activeTab === 'overview' && (
-          <AdminOverview onNavigateTab={(tab) => setActiveTab(tab as AdminTab)} />
+          <AdminOverview onNavigateTab={(tab, filter) => {
+            setPendingOrders(filter === 'pending');
+            setActiveTab(tab as AdminTab);
+          }} />
         )}
 
         {activeTab === 'orders' && (
-          <OrdersBoard />
+          <OrdersBoard pendingOnly={pendingOrders} />
         )}
 
         {activeTab === 'trade_in' && <AdminTradeIn />}

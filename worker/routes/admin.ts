@@ -312,7 +312,8 @@ adminRoutes.get('/providers', async (c) => {
 
 adminRoutes.get('/overview', async (c) => {
   const db = c.env.DB;
-  const [orders, users, wallet, pendingWallet, pendingCommunity, waitingTickets, recentOrders] = await Promise.all([
+  const now = Date.now();
+  const [orders, dailyOrders, users, wallet, pendingWallet, pendingCommunity, waitingTickets, recentOrders] = await Promise.all([
     db.prepare(
       `SELECT COUNT(*) AS total,
               SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
@@ -320,6 +321,15 @@ adminRoutes.get('/overview', async (c) => {
               SUM(CASE WHEN status <> 'cancelled' THEN total_iqd ELSE 0 END) AS revenue_iqd
          FROM orders`
     ).first<Record<string, number>>(),
+    // Same definitions as the lifetime figures. The preview below only holds ten rows.
+    db.prepare(
+      `SELECT date(created_at, ?) AS day, COUNT(*) AS orders,
+              COUNT(CASE WHEN status <> 'cancelled' THEN 1 END) AS sales_orders,
+              SUM(CASE WHEN status <> 'cancelled' THEN total_iqd ELSE 0 END) AS revenue_iqd
+         FROM orders WHERE created_at >= ? AND created_at < ?
+         GROUP BY day`
+    ).bind(`+${BAGHDAD_OFFSET_MS / 60000} minutes`, baghdadDayStartIso(baghdadDay(now, -59)), baghdadDayStartIso(baghdadDay(now, 1)))
+      .all<{ day: string; orders: number; sales_orders: number; revenue_iqd: number }>(),
     db.prepare(
       `SELECT COUNT(*) AS total,
               SUM(CASE WHEN membership_tier = 'pro' THEN 1 ELSE 0 END) AS pro,
@@ -331,7 +341,8 @@ adminRoutes.get('/overview', async (c) => {
     db.prepare(
       `SELECT
          COALESCE(SUM(CASE WHEN currency='USD' AND type='deposit' AND status='approved' THEN amount ELSE 0 END),0) AS incoming_usd_cents,
-         COALESCE(SUM(CASE WHEN currency='USD' AND type='withdrawal' AND status='approved' THEN amount ELSE 0 END),0) AS outgoing_usd_cents
+         COALESCE(SUM(CASE WHEN currency='USD' AND type='withdrawal' AND status='approved' THEN amount ELSE 0 END),0) AS outgoing_usd_cents,
+         COUNT(CASE WHEN status='pending' THEN 1 END) AS pending
        FROM wallet_transactions`
     ).first<Record<string, number>>(),
     withWithdrawalPayoutColumns((payout) =>
@@ -379,10 +390,23 @@ adminRoutes.get('/overview', async (c) => {
   // operational counts only. `can_view_financials` here stays an alias of
   // MONEY for the overview's money tiles; the cost hint lives on publicUser.
   const money = canMoveMoney(c.env, c.get('user'));
+  const byDay = new Map(dailyOrders.results.map((row) => [row.day, row]));
+  // Both windows include quiet days. The average uses the same non-cancelled
+  // orders as the IQD value, while the operational count covers every order.
+  const windowEnding = (offset: number) => Array.from({ length: 30 }, (_, index) => {
+    const day = baghdadDay(now, offset + index - 29);
+    const row = byDay.get(day);
+    return {
+      day, orders: row?.orders ?? 0,
+      ...(money ? { revenue_iqd: row?.revenue_iqd ?? 0, sales_orders: row?.sales_orders ?? 0 } : {}),
+    };
+  });
   return c.json({
     success: true,
     can_view_financials: money,
     can_move_money: money,
+    daily_orders: windowEnding(0),
+    previous_daily_orders: windowEnding(-30),
     stats: {
       orders_total: orders?.total ?? 0,
       orders_pending: orders?.pending ?? 0,
@@ -398,7 +422,7 @@ adminRoutes.get('/overview', async (c) => {
             outgoing_usd_cents: wallet?.outgoing_usd_cents ?? 0,
           }
         : {}),
-      pending_wallet_requests: pendingWallet.results.length,
+      pending_wallet_requests: wallet?.pending ?? 0,
       open_community_requests: pendingCommunity?.n ?? 0,
       support_tickets_waiting: waitingTickets.tickets_waiting,
       support_chats_unread: waitingTickets.chats_unread,

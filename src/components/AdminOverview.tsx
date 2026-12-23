@@ -1,39 +1,33 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useLanguage } from '../LanguageContext';
-import { api, ApiError, WalletTx, formatIqd, formatUsdCents, formatWalletIqd } from '../lib/api';
+import { api, ApiError, type WalletTx, formatIqd, formatUsdCents, formatWalletIqd } from '../lib/api';
 import { useWallet } from '../WalletContext';
 import { useAuth } from '../AuthContext';
-import { KpiTile } from './ui/KpiTile';
-import { StatusChip, type Tone } from './ui/Badge';
+import { adminDate, EmptyState, PageHeader, Panel, StatusPill, useBackClose } from './adminKit';
+import { OverviewTrend } from './admin/OverviewTrend';
+import type { OrderDay } from './admin/overviewSeries';
+import { ErrorState } from './ui/AsyncStates';
+import { Button } from './ui/Button';
+import { ConfirmDialog } from './ui/ConfirmDialog';
+import { Skeleton, SkeletonGroup } from './ui/Skeleton';
+import type { Tone } from './ui/Badge';
 import { statusLabel } from './orders/format';
 import {
-  Users,
-  ShoppingCart,
-  Wallet,
-  Check,
-  X,
-  MessageSquare,
-  ArrowUpRight,
-  ArrowDownRight,
-  Clock,
-  Zap,
-  CheckCircle2,
-  Crown,
-  TrendingUp,
-  LifeBuoy,
+  ArrowLeft, ArrowRight, Check, CheckCircle2, ChevronLeft, ChevronRight, Clock, LifeBuoy, MessageSquare,
+  RefreshCw, ShoppingCart, Wallet, X, type LucideIcon,
 } from 'lucide-react';
 
 interface OverviewStats {
   orders_total: number;
   orders_pending: number;
   orders_delivered: number;
-  revenue_iqd: number;
+  revenue_iqd?: number;
   users_total: number;
   pro_subscribers: number;
   plus_subscribers: number;
   investors: number;
-  incoming_usd_cents: number;
-  outgoing_usd_cents: number;
+  incoming_usd_cents?: number;
+  outgoing_usd_cents?: number;
   pending_wallet_requests: number;
   open_community_requests: number;
   /** Tickets whose ball is on THIS side of the desk: `open` + `waiting_staff`
@@ -49,7 +43,7 @@ interface OverviewStats {
 interface RecentOrder {
   id: string;
   status: string;
-  total_iqd: number;
+  total_iqd?: number;
   created_at: string;
   user_id?: string;
 }
@@ -88,83 +82,124 @@ const ORDER_STATUS_TONES: Record<string, Tone> = {
   delivered: 'success',
   cancelled: 'danger',
 };
+interface Overview {
+  stats: OverviewStats;
+  can_move_money: boolean;
+  pending_wallet_requests: PendingWalletRequest[];
+  recent_orders: RecentOrder[];
+  daily_orders?: OrderDay[];
+  previous_daily_orders?: OrderDay[];
+}
 
-export default function AdminOverview({ onNavigateTab }: { onNavigateTab?: (tab: string) => void }) {
-  // `loc(ar, en, ckb)`, never `dir === 'rtl' ? ar : en`: Kurdish is right-to-left too,
-  // and the direction test served it Arabic.
+type Decision = { req: PendingWalletRequest; status: 'approved' | 'rejected' };
+
+const count = (n: number) => <bdi dir="ltr" className="adm-num">{n.toLocaleString('en')}</bdi>;
+
+// A recorded amount takes precedence over converting the ledger at today's rate.
+function walletAmount(req: PendingWalletRequest, exchangeRate: number) {
+  const iqd = req.withdrawal?.declared_amount_iqd ?? req.deposit?.declared_amount_iqd ?? req.amount_iqd;
+  return iqd != null ? formatIqd(iqd) : formatWalletIqd(req.amount, exchangeRate);
+}
+
+function Queue({ label, value, icon: Icon, onClick }: {
+  label: string;
+  value: number;
+  icon: LucideIcon;
+  onClick?: () => void;
+}) {
+  const { dir } = useLanguage();
+  const Arrow = dir === 'rtl' ? ChevronLeft : ChevronRight;
+  const tile = (
+    <span className={onClick ? 'h-full' : 'h-full shadow-xs'}>
+      <span className="adm-ov-queue" data-waiting={value > 0 || undefined}>
+        <span className="adm-ov-symbol"><Icon aria-hidden="true" size={20} /></span>
+        <span className="adm-grow">{label}</span>
+        <strong>{count(value)}</strong>
+        {onClick && <Arrow aria-hidden="true" size={16} />}
+      </span>
+    </span>
+  );
+  return onClick ? (
+    <button
+      type="button"
+      onClick={onClick}
+      className="min-w-0 text-start rounded-xl no-press focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+    >
+      {tile}
+    </button>
+  ) : <div>{tile}</div>;
+}
+
+export default function AdminOverview({ onNavigateTab }: { onNavigateTab?: (tab: string, filter?: 'pending') => void }) {
   const { dir, lang, loc } = useLanguage();
-  /**
-   * THE ADMIN READS DINARS — «اجعله يكون العملة هي العملة العراقية بالافتراضي».
-   *
-   * `exchangeRate` is the admin's own setting (IQD per 1 USD, default 1400,
-   * edited in Wallet settings) and it is already public and already on this
-   * context, because the customer's wallet page has been converting with it
-   * all along. These cards were the only place left printing the ledger's raw
-   * cents.
-   */
   const { exchangeRate } = useWallet();
   const { user } = useAuth();
   const canSeeRates = user?.can_write_cost === true;
-
+  const [data, setData] = useState<Overview | null>(null);
+  const [updated, setUpdated] = useState<Date | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [stats, setStats] = useState<OverviewStats>(EMPTY_STATS);
-  const [pendingWalletRequests, setPendingWalletRequests] = useState<PendingWalletRequest[]>([]);
-  const [recentOrders, setRecentOrders] = useState<RecentOrder[]>([]);
-  const [loadingActionId, setLoadingActionId] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<{ id: string; message: string } | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [decision, setDecision] = useState<Decision | null>(null);
+  const [note, setNote] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [completed, setCompleted] = useState<Decision['status'] | null>(null);
+  const stats = data?.stats ?? EMPTY_STATS;
+  const money = data?.can_move_money === true && user?.can_move_money !== false;
+  const Arrow = dir === 'rtl' ? ArrowLeft : ArrowRight;
+  const support = (stats.support_tickets_waiting || 0) +
+    (stats.support_chats_unread || 0) +
+    (stats.support_complaints_open || 0);
 
-  const fetchOverviewData = useCallback(async () => {
+  const fetchOverviewData = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     setError(null);
     try {
-      const data = await api.get<{
-        stats: OverviewStats;
-        pending_wallet_requests: PendingWalletRequest[];
-        recent_orders: RecentOrder[];
-      }>('/api/admin/overview');
-      setStats(data.stats);
-      setPendingWalletRequests(data.pending_wallet_requests);
-      setRecentOrders(data.recent_orders);
+      const result = await api.get<Overview>('/api/admin/overview', { signal });
+      if (signal?.aborted) return;
+      setData(result);
+      setUpdated(new Date());
     } catch (e) {
-      // '' = failed without a server sentence; the words are chosen at render, in the reader's language.
-      setError(e instanceof ApiError ? e.message : '');
+      if (signal?.aborted) return;
+      if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+        setData(null);
+        setUpdated(null);
+      }
+      setError(e);
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    fetchOverviewData();
+    const controller = new AbortController();
+    void fetchOverviewData(controller.signal);
+    return () => controller.abort();
   }, [fetchOverviewData]);
 
-  const decideWallet = async (req: PendingWalletRequest, status: 'approved' | 'rejected') => {
-    if (loadingActionId) return;
-    // A hold-backed withdrawal is decided by its own workflow: the quick
-    // button here APPROVES FOR PROCESSING (no money moves); paying it out,
-    // with the payout reference, happens in Wallet Requests. A deposit goes
-    // through the guarded deposit decision (amount-mismatch refusal, dedup
-    // release, Telegram close), whose rejection needs a written reason. The
-    // legacy decision stays only for withdrawals filed before the holds
-    // engine, which have no workflow row.
+  function review(req: PendingWalletRequest, status: Decision['status']) {
+    setNote('');
+    setCompleted(null);
+    setActionError(null);
+    setDecision({ req, status });
+  }
+
+  useBackClose(!!decision, () => { if (!saving) setDecision(null); });
+  const rejecting = decision?.status === 'rejected';
+  const reasonRequired = rejecting && (decision.req.type === 'deposit' || !!decision.req.withdrawal);
+  const approve = loc('موافقة', 'Approve', 'پەسەندکردن');
+  const reject = loc('رفض', 'Reject', 'ڕەتکردنەوە');
+  const deposit = loc('إيداع', 'Deposit', 'دانان');
+  const withdrawal = loc('سحب', 'Withdrawal', 'کێشانەوە');
+
+  async function decideWallet() {
+    if (!decision || saving || !money || loading || error != null) return;
+    const { req, status } = decision;
     const wd = req.type === 'withdrawal' ? req.withdrawal : null;
     const isDeposit = req.type === 'deposit';
-    let adminNote: string | undefined;
-    if (status === 'rejected') {
-      const required = !!wd || isDeposit;
-      const note = window.prompt(
-        required
-          ? loc('سبب الرفض (مطلوب):', 'Rejection reason (required):', 'هۆکاری ڕەتکردنەوە (پێویستە):')
-          : loc('سبب الرفض (اختياري):', 'Rejection reason (optional):', 'هۆکاری ڕەتکردنەوە (ئارەزوومەندانە):')
-      );
-      if (note === null) return; // cancelled
-      if (required && note.trim().length < 3) {
-        setActionError({ id: req.id, message: loc('اكتب سبب الرفض (3 أحرف على الأقل)', 'Write the rejection reason (at least 3 characters)', 'هۆکاری ڕەتکردنەوە بنووسە (لانیکەم 3 پیت)') });
-        return;
-      }
-      adminNote = note || undefined;
-    }
-    setLoadingActionId(`${status}-${req.id}`);
+    const adminNote = rejecting ? note.trim() || undefined : undefined;
+    if (reasonRequired && (!adminNote || adminNote.length < 3)) return;
+    setSaving(true);
     setActionError(null);
     try {
       if (wd) {
@@ -178,337 +213,228 @@ export default function AdminOverview({ onNavigateTab }: { onNavigateTab?: (tab:
       } else {
         await api.post(`/api/admin/wallet-requests/${req.id}/decide`, { status, adminNote });
       }
+      setDecision(null);
+      setCompleted(status);
+      // Never offer a second decision from stale data if the follow-up read fails.
+      setData((old) => old && ({
+        ...old,
+        pending_wallet_requests: old.pending_wallet_requests.filter((row) => row.id !== req.id),
+      }));
       await fetchOverviewData();
     } catch (e) {
-      setActionError({ id: req.id, message: e instanceof ApiError ? e.message : loc('تعذّر تنفيذ الإجراء', 'Action failed', 'کردارەکە سەرنەکەوت') });
+      setActionError(e instanceof ApiError ? e.message : loc('تعذّر تنفيذ الإجراء', 'Action failed', 'کردارەکە سەرنەکەوت'));
     } finally {
-      setLoadingActionId(null);
+      setSaving(false);
     }
-  };
+  }
 
-  // KPI TILES (build plan §5): a neutral surface on the canvas, a quiet
-  // label, the figure as the one loud thing — no per-tile tint.
-  // RAISED MEANS PRESSABLE (clay): only a tile that opens a queue is resting
-  // clay, and it is a real <button> — reachable by keyboard, announced as a
-  // control, dented while pressed. A tile that only informs sits flush (the
-  // rim alone), so the four doors are the raised things on the screen.
-  const statCard = (
-    label: string,
-    value: React.ReactNode,
-    icon: React.ReactNode,
-    onClick?: () => void
-  ) => {
-    const tile = (
-      <KpiTile
-        // The tile truncates its label; an Arabic label here is a sentence
-        // («تعبئة المحفظة (الموافق عليها)»), so it wraps instead of losing words.
-        label={<span className="whitespace-normal">{label}</span>}
-        value={value}
-        icon={icon}
-        loading={loading}
-        className={onClick ? 'h-full transition-colors hover:bg-surface-raised active:shadow-press' : 'h-full shadow-xs'}
-      />
-    );
-    return onClick ? (
-      <button
-        type="button"
-        onClick={onClick}
-        className="min-w-0 text-start rounded-xl no-press focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-      >
-        {tile}
-      </button>
-    ) : (
-      <div className="min-w-0">{tile}</div>
-    );
-  };
+  const delivered = stats.orders_total ? stats.orders_delivered / stats.orders_total : null;
+  const walletTitle = loc('طلبات المحفظة', 'Wallet requests', 'داواکارییەکانی جزدان');
+  const ordersTitle = loc('أحدث الطلبات', 'Recent orders', 'دوایین داواکارییەکان');
+  const viewAll = (tab: string, title: string) => onNavigateTab && (
+    <Button variant="ghost" size="sm" onClick={() => onNavigateTab(tab)} iconEnd={<Arrow size={15} />}
+      aria-label={loc('عرض الكل', 'View all', 'هەموو ببینە') + ' · ' + title}>
+      {loc('عرض الكل', 'View all', 'هەموو ببینە')}
+    </Button>
+  );
 
   return (
-    <div className="space-y-4 text-text-primary pb-10 font-sans" dir={dir}>
+    <div className="adm-ov" dir={dir}>
+      <PageHeader
+        title={loc('لوحة القيادة والإحصائيات', 'Dashboard and statistics', 'داشبۆرد و ئامارەکان')}
+        subtitle={updated && <span role="status" className="adm-ov-updated">
+          {loc('آخر تحديث', 'Last updated', 'دوایین نوێکردنەوە')} · {adminDate(updated, lang, { time: true })}
+        </span>}
+        primary={{
+          label: loc('تحديث', 'Refresh', 'نوێکردنەوە'),
+          icon: <RefreshCw size={16} />, loading, disabled: saving || !!decision,
+          onClick: () => { setCompleted(null); return fetchOverviewData(); },
+        }}
+      />
 
-      {/* Top Bar */}
-      <div className="flex flex-col lg:flex-row items-center justify-between gap-3">
-        <div className="flex items-center gap-3 w-full lg:w-auto">
-          <div className="w-9 h-9 rounded-lg bg-surface-raised border border-border-subtle flex items-center justify-center shrink-0 font-black text-sm text-text-primary">
-            L
-          </div>
-          <div>
-            <h1 className="text-base font-black text-text-primary flex items-center gap-2">
-              {loc('لوحة القيادة والإحصائيات', 'Executive Overview Dashboard', 'داشبۆرد و ئامارەکان')}
-            </h1>
-            <p className="text-[11px] text-text-secondary font-medium">
-              {loc('إحصائيات حقيقية من قاعدة البيانات', 'Live figures straight from the database', 'ئاماری ڕاستەقینە ڕاستەوخۆ لە بنکەدراوەوە')}
-            </p>
-          </div>
+      {error != null && (!data ? <ErrorState error={error} onRetry={() => fetchOverviewData()} /> : (
+        <div role="alert" className="lv-alert lv-alert-danger">
+          {loc('تعذّر التحديث. تظهر آخر بيانات متاحة. حدّث الصفحة قبل مراجعة المحفظة.',
+            'Refresh failed. Showing the last available data. Refresh before reviewing wallet requests.',
+            'نوێکردنەوە سەرنەکەوت. دوایین داتاکان پیشان دەدرێن. پێش پشکنینی جزدان نوێی بکەرەوە.')}
         </div>
-
-        <div className="flex items-center gap-3 w-full lg:w-auto justify-end">
-          <button
-            onClick={fetchOverviewData}
-            disabled={loading}
-            className="lv-button lv-button-secondary lv-button-sm"
-            title={loc('تحديث البيانات', 'Refresh data', 'نوێکردنەوەی داتاکان')}
-          >
-            <Zap className="w-4 h-4" />
-            {loading ? loc('جارٍ التحديث...', 'Refreshing...', 'نوێ دەکرێتەوە...') : loc('تحديث', 'Refresh', 'نوێکردنەوە')}
-          </button>
-        </div>
-      </div>
-
-      {error !== null && (
-        <div className="lv-alert lv-alert-danger text-[13px] font-medium text-text-primary">
-          {error || loc('تعذّر تحميل النظرة العامة', 'Failed to load the overview', 'نەتوانرا پوختەکە بار بکرێت')}
-        </div>
+      ))}
+      {!data && loading && (
+        <SkeletonGroup>
+          <div className="adm-ov-skeleton">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="adm-ov-loading" />)}</div>
+          <Skeleton className="adm-ov-loading" />
+        </SkeletonGroup>
       )}
-
-      {/* Stat cards — all values come from GET /api/admin/overview.
-          iPad portrait (768-1024) gets 3 columns and landscape 4: the old
-          2-column xl-gated grid stacked 11 cards into six huge rows there. */}
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3">
-        {statCard(
-          loc('إجمالي الإيرادات', 'Total revenue', 'کۆی داهات'),
-          formatIqd(stats.revenue_iqd),
-          <TrendingUp className="w-4 h-4" />
-        )}
-        {statCard(
-          loc('إجمالي الطلبات', 'Total orders', 'کۆی داواکارییەکان'),
-          stats.orders_total.toLocaleString(),
-          <ShoppingCart className="w-4 h-4" />,
-          onNavigateTab ? () => onNavigateTab('orders') : undefined
-        )}
-        {statCard(
-          loc('طلبات قيد الانتظار', 'Pending orders', 'داواکارییە چاوەڕوانەکان'),
-          stats.orders_pending.toLocaleString(),
-          <Clock className="w-4 h-4" />,
-          onNavigateTab ? () => onNavigateTab('orders') : undefined
-        )}
-        {statCard(
-          loc('طلبات مكتملة', 'Delivered orders', 'داواکارییە گەیەندراوەکان'),
-          stats.orders_delivered.toLocaleString(),
-          <CheckCircle2 className="w-4 h-4" />
-        )}
-        {statCard(
-          loc('المستخدمون', 'Users', 'بەکارهێنەران'),
-          stats.users_total.toLocaleString(),
-          <Users className="w-4 h-4" />,
-          onNavigateTab ? () => onNavigateTab('users') : undefined
-        )}
-        {statCard(
-          loc('مشتركو Pro / Plus', 'Pro / Plus subscribers', 'بەشداربووانی Pro / Plus'),
-          `${stats.pro_subscribers.toLocaleString()} / ${stats.plus_subscribers.toLocaleString()}`,
-          <Crown className="w-4 h-4" />
-        )}
-        {statCard(
-          loc('تعبئة المحفظة (الموافق عليها)', 'Wallet top-ups (approved)', 'پڕکردنەوەی جزدان (پەسەندکراو)'),
-          formatWalletIqd(stats.incoming_usd_cents, exchangeRate),
-          <ArrowUpRight className="w-4 h-4" />
-        )}
-        {statCard(
-          loc('السحوبات (الموافق عليها)', 'Wallet payouts (approved)', 'کێشانەوەکان (پەسەندکراو)'),
-          formatWalletIqd(stats.outgoing_usd_cents, exchangeRate),
-          <ArrowDownRight className="w-4 h-4" />
-        )}
-        {statCard(
-          loc('طلبات المحفظة المعلقة', 'Pending wallet requests', 'داواکارییە هەڵپەسێردراوەکانی جزدان'),
-          stats.pending_wallet_requests.toLocaleString(),
-          <Wallet className="w-4 h-4" />,
-          onNavigateTab ? () => onNavigateTab('wallet_requests') : undefined
-        )}
-        {/* THE SUPPORT QUEUE, on the first screen. «الدعم والتذاكر» shipped as a
-            tab with no count anywhere on the dashboard, so a waiting customer
-            was invisible until somebody thought to open the tab. It is also a
-            DOOR: the card navigates straight into the queue it counts. */}
-        {/* Tickets, order-chat messages and complaints — the console has
-            three queues now, and a tile counting one of them would call a
-            waiting customer "nothing waiting". The number is the SUM of the
-            same three counts the sidebar badge shows. */}
-        {statCard(
-          loc('بانتظار رد الدعم', 'Awaiting a support reply', 'چاوەڕێی وەڵامی پشتگیری'),
-          (
-            (stats.support_tickets_waiting || 0) +
-            (stats.support_chats_unread || 0) +
-            (stats.support_complaints_open || 0)
-          ).toLocaleString(),
-          <LifeBuoy className="w-4 h-4" />,
-          onNavigateTab ? () => onNavigateTab('support') : undefined
-        )}
-        {statCard(
-          loc('طلبات المجتمع المفتوحة', 'Open community requests', 'داواکارییە کراوەکانی کۆمەڵگە'),
-          stats.open_community_requests.toLocaleString(),
-          <MessageSquare className="w-4 h-4" />
-        )}
-        {statCard(
-          loc('المستثمرون', 'Investors', 'وەبەرهێنەران'),
-          stats.investors.toLocaleString(),
-          <Users className="w-4 h-4" />
-        )}
-      </div>
-
-      {/* The owner's exchange rates (FX-1): owner only, its own chunk. */}
-      {canSeeRates && (
-        <React.Suspense fallback={null}>
-          <OwnerRatesCard onOpen={onNavigateTab ? () => onNavigateTab('pricing') : undefined} />
-        </React.Suspense>
-      )}
-
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
-
-        {/* Pending wallet requests — real list with working actions */}
-        <div className="lv-surface p-4">
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="text-[13px] font-bold text-text-secondary">
-              {loc('طلبات المحفظة المعلقة', 'Pending wallet requests', 'داواکارییە هەڵپەسێردراوەکانی جزدان')}
-            </h3>
-            {onNavigateTab && (
-              <button
-                onClick={() => onNavigateTab('wallet_requests')}
-                className="text-[11px] font-bold text-gold hover:text-wheat transition-colors"
-              >
-                {loc('عرض الكل', 'View all', 'هەموو ببینە')}
-              </button>
+      {data && (
+        <>
+          <div className="adm-ov-pair">
+            {!!data.daily_orders?.length && (
+              <OverviewTrend days={data.daily_orders} previous={data.previous_daily_orders} showMoney={money} />
             )}
+            <Panel as="h3" className="adm-ov-queues" title={loc('بحاجة إلى متابعة', 'Needs attention', 'پێویستی بە بەدواداچوونە')}>
+              <Queue label={loc('طلبات قيد الانتظار', 'Pending orders', 'داواکارییە چاوەڕوانەکان')}
+                icon={Clock} value={stats.orders_pending} onClick={onNavigateTab && (() => onNavigateTab('orders', 'pending'))} />
+              <Queue label={loc('طلبات المحفظة المعلّقة', 'Pending wallet requests', 'داواکارییە هەڵپەسێردراوەکانی جزدان')}
+                icon={Wallet} value={stats.pending_wallet_requests} onClick={money && onNavigateTab ? () => onNavigateTab('wallet_requests') : undefined} />
+              <Queue label={loc('بانتظار رد الدعم', 'Awaiting support', 'چاوەڕێی وەڵامی پشتگیری')}
+                icon={LifeBuoy} value={support} onClick={onNavigateTab && (() => onNavigateTab('support'))} />
+              <Queue label={loc('طلبات المجتمع المفتوحة', 'Open community requests', 'داواکارییە کراوەکانی کۆمەڵگە')}
+                icon={MessageSquare} value={stats.open_community_requests} onClick={onNavigateTab && (() => onNavigateTab('community'))} />
+            </Panel>
           </div>
 
-          {loading && pendingWalletRequests.length === 0 ? (
-            <div className="text-center text-text-muted py-10 text-sm">{loc('جارٍ التحميل...', 'Loading...', 'بارکردن...')}</div>
-          ) : pendingWalletRequests.length === 0 ? (
-            <div className="text-center text-text-muted py-10 text-sm border border-dashed border-border-subtle rounded-lg">
-              {loc('لا توجد طلبات معلقة', 'No pending requests', 'هیچ داواکارییەکی هەڵپەسێردراو نییە')}
+          <section className="adm-ov-summary adm-panel" aria-label={loc('إجماليات المتجر', 'Store totals', 'کۆی گشتیی فرۆشگا')}>
+            {money && stats.revenue_iqd != null && (
+              <div>
+                {loc('إجمالي الإيرادات', 'Lifetime revenue', 'کۆی داهات')}
+                <strong><bdi dir="ltr">{formatIqd(stats.revenue_iqd)}</bdi></strong>
+                <small>{loc('باستثناء الطلبات الملغاة', 'Excludes cancellations', 'بەبێ داواکارییە هەڵوەشاوەکان')}</small>
+              </div>
+            )}
+            <button type="button" disabled={!onNavigateTab} onClick={() => onNavigateTab?.('orders')}>
+              {loc('إجمالي الطلبات', 'Total orders', 'کۆی داواکارییەکان')}
+              <strong>{count(stats.orders_total)}</strong>
+              <small>{loc('عرض الطلبات', 'View orders', 'داواکارییەکان ببینە')} <Arrow size={14} aria-hidden="true" /></small>
+            </button>
+            <div className="adm-ov-delivery">
+              {loc('نسبة التوصيل', 'Delivery rate', 'ڕێژەی گەیاندن')}
+              <strong><bdi dir="ltr">{delivered == null ? '—' : (delivered * 100).toFixed(1) + '%'}</bdi></strong>
+              <small>{loc('تم توصيلها', 'Delivered', 'گەیەندراو')} {count(stats.orders_delivered)}</small>
+              {delivered != null && (
+                <svg viewBox="0 0 40 40" aria-hidden="true">
+                  <circle cx="20" cy="20" r="16" />
+                  <circle cx="20" cy="20" r="16" pathLength="100" strokeDasharray={`${delivered * 100} 100`} />
+                </svg>
+              )}
             </div>
-          ) : (
-            <div className="divide-y divide-border-subtle">
-              {pendingWalletRequests.map((req) => (
-                <div key={req.id} className="py-2.5">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="font-bold text-text-primary text-sm truncate flex items-center gap-2">
-                        {/* The wallet's own words (Wallet.tsx filters), not the API's type code. */}
-                        <span>{req.type === 'deposit' ? loc('إيداع', 'Deposit', 'دانان') : req.type === 'withdrawal' ? loc('سحب', 'Withdrawal', 'کێشانەوە') : req.type}</span>
-                        {/* EITHER KIND PRINTS WHAT THE CUSTOMER TYPED — a
-                        withdrawal from its own row (migration 0106), a deposit
-                        from `wallet_deposit_meta` (0105), both joined by this
-                        route. The owner's rule is «في المحفظة», not «in
-                        withdrawals», and the approve/reject buttons for this
-                        request are on this same row: a reviewer must not read
-                        50,008 د.ع here and 50,000 د.ع on the Wallet Requests
-                        screen for one transaction.
+            <button type="button" disabled={!onNavigateTab} onClick={() => onNavigateTab?.('users')}>
+              {loc('المستخدمون', 'Users', 'بەکارهێنەران')} <Arrow size={14} aria-hidden="true" />
+              <strong>{count(stats.users_total)}</strong>
+              <small>
+                <bdi dir="ltr">Pro {count(stats.pro_subscribers)}</bdi> · <bdi dir="ltr">Plus {count(stats.plus_subscribers)}</bdi> ·
+                <span>{loc('المستثمرون', 'Investors', 'وەبەرهێنەران')} {count(stats.investors)}</span>
+              </small>
+            </button>
+          </section>
 
-                        THE TWO STAT CARDS ABOVE KEEP CONVERTING, on purpose.
-                        They are aggregates, and a sum of many deposits has no
-                        typed figure — none may be invented for it. */}
-                        <span className="text-gold">
-                          {req.withdrawal?.declared_amount_iqd
-                            ? formatIqd(req.withdrawal.declared_amount_iqd)
-                            : req.deposit?.declared_amount_iqd
-                              ? formatIqd(req.deposit.declared_amount_iqd)
-                              : formatWalletIqd(req.amount, exchangeRate)}
-                        </span>
-                        {/* THE LEDGER'S OWN VALUE, kept small and named. The stored unit
-                        really is USD cents (migrations/0001_init.sql), so hiding it
-                        entirely would make the dinars look like the stored number and
-                        a reconciliation against the ledger impossible. This is the
-                        shape the Telegram review card already uses. */}
-                        <span className="text-[10px] font-normal text-text-muted" dir="ltr">
-                          {formatUsdCents(req.amount)}
-                        </span>
+          <div className="adm-ov-pair adm-ov-lists">
+            <Panel as="h3" flush title={ordersTitle} actions={viewAll('orders', ordersTitle)}>
+              {data.recent_orders.length === 0 ? (
+                <EmptyState icon={<ShoppingCart />} title={loc('لا توجد طلبات بعد', 'No orders yet', 'هێشتا هیچ داواکارییەک نییە')} />
+              ) : data.recent_orders.map((o) => (
+                <a key={o.id} className="adm-ov-order" href={`/admin?tab=orders&order=${encodeURIComponent(o.id)}`}>
+                  <span>
+                    <bdi dir="ltr">{o.id}</bdi>
+                    <small>{adminDate(o.created_at, lang, { time: true })}</small>
+                  </span>
+                  {money && o.total_iqd != null && <strong><bdi dir="ltr">{formatIqd(o.total_iqd)}</bdi></strong>}
+                  <StatusPill tone={ORDER_STATUS_TONES[o.status] ?? 'neutral'}>{statusLabel(lang, o.status)}</StatusPill>
+                  <Arrow size={15} aria-hidden="true" />
+                </a>
+              ))}
+            </Panel>
+
+            {(money || canSeeRates) && (
+              <div className="adm-ov-wallet">
+                {canSeeRates && (
+                  <React.Suspense fallback={null}>
+                    <OwnerRatesCard key={updated?.getTime()} onOpen={onNavigateTab ? () => onNavigateTab('pricing') : undefined} />
+                  </React.Suspense>
+                )}
+                {money && <Panel as="h3" flush title={walletTitle} actions={viewAll('wallet_requests', walletTitle)}>
+                  {stats.incoming_usd_cents != null && stats.outgoing_usd_cents != null && (
+                    <div className="adm-ov-totals">
+                      <div>
+                        {loc('الإيداعات المعتمدة', 'Approved deposits', 'دانانە پەسەندکراوەکان')}
+                        <strong><bdi dir="ltr">{formatWalletIqd(stats.incoming_usd_cents, exchangeRate)}</bdi></strong>
                       </div>
-                      <div className="text-[11px] text-text-muted truncate">
-                        {req.email || req.username || '—'}
-                        {req.paymentMethod ? ` • ${req.paymentMethod}` : ''}
+                      <div>
+                        {loc('السحوبات المعتمدة', 'Approved withdrawals', 'کێشانەوە پەسەندکراوەکان')}
+                        <strong><bdi dir="ltr">{formatWalletIqd(stats.outgoing_usd_cents, exchangeRate)}</bdi></strong>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                  )}
+                  {completed && <div className="lv-alert lv-alert-success" role="status">
+                    {completed === 'approved'
+                      ? loc('تمت الموافقة على الطلب', 'Request approved', 'داواکارییەکە پەسەند کرا')
+                      : loc('تم رفض الطلب', 'Request rejected', 'داواکارییەکە ڕەت کرایەوە')}
+                  </div>}
+                  {!data.pending_wallet_requests.length && !loading && error == null && (
+                    <EmptyState icon={<CheckCircle2 />} title={loc('لا توجد طلبات معلّقة', 'No pending requests', 'هیچ داواکارییەکی هەڵپەسێردراو نییە')} />
+                  )}
+                  {data.pending_wallet_requests.map((req) => (
+                    <div key={req.id} className="adm-ov-request">
+                      <div className="adm-grow">
+                        <div className="adm-row" data-wrap="">
+                          {req.type === 'deposit' ? deposit : withdrawal}
+                          <strong><bdi dir="ltr">{walletAmount(req, exchangeRate)}</bdi></strong>
+                          <bdi dir="ltr" className="adm-muted adm-small">{formatUsdCents(req.amount)}</bdi>
+                        </div>
+                        <small>
+                          <bdi>{req.email || req.username || '—'}</bdi>
+                          {req.paymentMethod && <> · <bdi>{req.paymentMethod}</bdi></>}
+                        </small>
+                      </div>
                       {req.type === 'withdrawal' && req.withdrawal && req.withdrawal.state !== 'requested' ? (
-                        // Already in the workflow (approved / processing): the
-                        // next step needs a payout reference — Wallet Requests.
-                        <button
-                          onClick={() => onNavigateTab?.('wallet_requests')}
-                          className="text-[11px] font-bold text-gold hover:text-wheat transition-colors"
-                          title={req.withdrawal.state}
-                        >
-                          {/* The customer wallet's own state words (Wallet.tsx `stateLabel`). */}
+                        <Button size="sm" variant="ghost" iconEnd={<Arrow size={15} />}
+                          onClick={() => onNavigateTab?.('wallet_requests')} disabled={!onNavigateTab}>
                           {req.withdrawal.state === 'approved'
                             ? loc('موافق على المعالجة', 'Approved for processing', 'پەسەندکراو بۆ پرۆسە')
                             : req.withdrawal.state === 'processing'
                               ? loc('قيد المعالجة', 'Processing', 'لە پرۆسەدا')
-                              : req.withdrawal.state}{' '}
-                          →
-                        </button>
+                              : walletTitle}
+                        </Button>
                       ) : (
-                      <>
-                      <button
-                        onClick={() => decideWallet(req, 'approved')}
-                        disabled={!!loadingActionId}
-                        className="lv-button lv-button-primary w-11 px-0"
-                        title={req.type === 'withdrawal' && req.withdrawal
-                          ? loc('موافقة للمعالجة (لا يُدفع هنا)', 'Approve for processing (no payout here)', 'پەسەندکردن بۆ پرۆسە (لێرە پارە نادرێت)')
-                          : loc('موافقة', 'Approve', 'پەسەندکردن')}
-                      >
-                        <Check className="w-4 h-4 stroke-[3]" />
-                      </button>
-                      <button
-                        onClick={() => decideWallet(req, 'rejected')}
-                        disabled={!!loadingActionId}
-                        className="lv-button lv-button-secondary w-11 px-0 hover:text-danger"
-                        title={loc('رفض', 'Reject', 'ڕەتکردنەوە')}
-                      >
-                        <X className="w-4 h-4 stroke-[3]" />
-                      </button>
-                      </>
+                        <div className="adm-row">
+                          <Button size="sm" variant="secondary" icon={<Check size={15} />}
+                            onClick={() => review(req, 'approved')} disabled={loading || saving || error != null}>{approve}</Button>
+                          <Button size="sm" variant="ghost" icon={<X size={15} />}
+                            onClick={() => review(req, 'rejected')} disabled={loading || saving || error != null}>{reject}</Button>
+                        </div>
                       )}
                     </div>
-                  </div>
-                  {actionError?.id === req.id && (
-                    <div className="text-[11px] text-danger mt-2">{actionError.message}</div>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Recent orders — real list */}
-        <div className="lv-surface p-4">
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="text-[13px] font-bold text-text-secondary">
-              {loc('أحدث الطلبات', 'Recent orders', 'دوایین داواکارییەکان')}
-            </h3>
-            {onNavigateTab && (
-              <button
-                onClick={() => onNavigateTab('orders')}
-                className="text-[11px] font-bold text-gold hover:text-wheat transition-colors"
-              >
-                {loc('عرض الكل', 'View all', 'هەموو ببینە')}
-              </button>
+                  ))}
+                </Panel>}
+              </div>
             )}
           </div>
-
-          {loading && recentOrders.length === 0 ? (
-            <div className="text-center text-text-muted py-10 text-sm">{loc('جارٍ التحميل...', 'Loading...', 'بارکردن...')}</div>
-          ) : recentOrders.length === 0 ? (
-            <div className="text-center text-text-muted py-10 text-sm border border-dashed border-border-subtle rounded-lg">
-              {loc('لا توجد طلبات بعد', 'No orders yet', 'هێشتا هیچ داواکارییەک نییە')}
-            </div>
-          ) : (
-            <div className="divide-y divide-border-subtle">
-              {recentOrders.map((o) => (
-                <div
-                  key={o.id}
-                  className="flex items-center justify-between gap-3 py-2.5"
-                >
-                  <div className="min-w-0">
-                    <div className="font-mono text-xs text-text-secondary truncate">{o.id}</div>
-                    <div className="text-[11px] text-text-muted">{new Date(o.created_at).toLocaleString()}</div>
-                  </div>
-                  <div className="flex items-center gap-3 shrink-0">
-                    <span className="text-sm font-bold text-text-primary whitespace-nowrap tabular-nums">{formatIqd(o.total_iqd)}</span>
-                    <StatusChip tone={ORDER_STATUS_TONES[o.status] ?? 'neutral'}>{statusLabel(lang, o.status)}</StatusChip>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
+        </>
+      )}
+      {decision && (
+        <ConfirmDialog
+          open
+          title={rejecting
+            ? loc('رفض طلب المحفظة؟', 'Reject wallet request?', 'داواکاریی جزدان ڕەت دەکەیتەوە؟')
+            : loc('تأكيد الموافقة على الطلب', 'Confirm approval', 'پەسەندکردن پشتڕاست بکەرەوە')}
+          consequence={
+            <span className="adm-ov-confirm">
+              <strong>{decision.req.type === 'deposit' ? deposit : withdrawal} · <bdi dir="ltr">{walletAmount(decision.req, exchangeRate)}</bdi></strong>
+              <bdi>{decision.req.email || decision.req.username || decision.req.id}</bdi>
+              {!rejecting && decision.req.withdrawal && (
+                <span>{loc('الموافقة للمعالجة فقط. يتم الدفع من طلبات المحفظة.',
+                  'This approves processing only. Complete the payout in Wallet requests.',
+                  'تەنها بۆ پرۆسەکردن پەسەند دەکرێت. پارەدان لە داواکارییەکانی جزدان تەواو بکە.')}</span>
+              )}
+              {rejecting && (
+                <label>
+                  {reasonRequired
+                    ? loc('سبب الرفض (3 أحرف على الأقل)', 'Reason for rejection (at least 3 characters)', 'هۆکاری ڕەتکردنەوە (لانیکەم 3 پیت)')
+                    : loc('سبب الرفض (اختياري)', 'Reason for rejection (optional)', 'هۆکاری ڕەتکردنەوە (ئارەزوومەندانە)')}
+                  <textarea className="lv-input" rows={2} required={reasonRequired} value={note} disabled={saving}
+                    onChange={(e) => { setNote(e.target.value); setActionError(null); }} />
+                </label>
+              )}
+            </span>
+          }
+          destructive={rejecting}
+          confirmLabel={rejecting ? reject : approve}
+          confirmDisabled={reasonRequired && note.trim().length < 3}
+          busy={saving}
+          error={actionError}
+          onCancel={() => setDecision(null)}
+          onConfirm={decideWallet}
+        />
+      )}
     </div>
   );
 }

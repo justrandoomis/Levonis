@@ -171,7 +171,7 @@ type BoardResponse = AdminOrdersResponse & {
   price_estimate_count?: number;
 };
 
-export default function OrdersBoard() {
+export default function OrdersBoard({ pendingOnly = false }: { pendingOnly?: boolean }) {
   const { loc, lang } = useLanguage();
   const latin = lang === 'en';
 
@@ -189,7 +189,8 @@ export default function OrdersBoard() {
    * first thing an owner sees every morning. The number beside «الكل» says
    * how much is behind it, which is what makes one tap enough.
    */
-  const [journey, setJourney] = useState<Journey>('direct');
+  // The overview's pending count covers direct orders and pre-orders together.
+  const [journey, setJourney] = useState<Journey>(pendingOnly ? 'all' : 'direct');
   /** The one-tap move in flight, so the row can spin and nothing double-fires. */
   /**
    * THE ORDERS BEING MOVED RIGHT NOW (owner, 2026-12-01: «do confirm on
@@ -204,7 +205,7 @@ export default function OrdersBoard() {
   const orderQueue = useRef(createKeyedQueue());
   /** Only the newest board read may draw: an older, slower answer is dropped. */
   const loadSeq = useRef(0);
-  const [status, setStatus] = useState<'' | OrderStatus>('');
+  const [status, setStatus] = useState<'' | OrderStatus>(pendingOnly ? 'pending' : '');
   const [archive, setArchive] = useState(false);
   /** «بانتظار موافقة الزبون على السعر» (0140) — narrows whatever else is chosen. */
   const [priceHold, setPriceHold] = useState(false);
