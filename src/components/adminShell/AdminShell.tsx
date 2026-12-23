@@ -38,11 +38,13 @@ import { useLanguage } from '../../LanguageContext';
 import { useAuth } from '../../AuthContext';
 import { api } from '../../lib/api';
 import { mayLeave } from '../../lib/leaveGuard';
+import { PLATFORM_APP_ICON } from '../../lib/siteLogo';
 import { useMediaQuery } from '../../lib/useMediaQuery';
 import { useCommunityAccess } from '../../pages/community/access';
 import LangThemeButton from '../LangThemeSheet';
 import { CommandPalette, isPaletteShortcut, type CommandGroup } from '../ui/CommandPalette';
 import { Menu, type MenuEntry } from '../ui/Menu';
+import VariantImg from '../ui/VariantImg';
 import { Avatar, Kbd } from '../adminKit/display';
 import { useBackClose } from '../adminKit/useBackClose';
 import { countText, PHONE_TABS, readCollapsed, sidebarSections, W, writeCollapsed, type SidebarItem } from './nav';
@@ -262,7 +264,7 @@ export default function AdminShell({ title = 'ADMIN', sidebarItems, activeTab, o
         <aside className="adm-side" data-rail={rail || undefined} aria-label={say(W.mainMenu)}>
           <div className="adm-brand">
             <button type="button" className="adm-logo" onClick={() => go('/')} title={say(W.home)} aria-label={say(W.home)}>
-              <img className="adm-logo-icon" src="/icons/icon-192.bc80fc2b.png" width="32" height="32" alt="" />
+              <VariantImg className="adm-logo-icon" src={PLATFORM_APP_ICON} sizes="32px" width={32} height={32} alt="" />
               {!rail && <span>{title}</span>}
             </button>
             {isDesktop && !collapsed && (
