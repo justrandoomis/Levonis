@@ -22,11 +22,11 @@ export function Thumbnail({ url }: { url?: string }) {
 }
 
 export function Swatch({ hex }: { hex: string }) {
-  return <span className="vm-swatch" style={{ backgroundColor: hex }} aria-hidden />;
+  return <span className="vm-swatch flex-none rounded-full" style={{ backgroundColor: hex }} aria-hidden />;
 }
 
 export function SearchBox({ value, set, label }: { value: string; set: (value: string) => void; label: string }) {
-  return <div className="vm-search">
+  return <div className="vm-search relative">
     <Search size={16} aria-hidden />
     <TextInput dir="auto" type="search" aria-label={label} placeholder={label} value={value} onChange={e => set(e.target.value)} />
   </div>;
@@ -60,16 +60,16 @@ export function Drawer({ title, name, children, onClose, onDone, action }: {
       document.body.style.overflow = previous;
     };
   }, []);
-  return <dialog className="vm-drawer" ref={ref} aria-labelledby={heading}
+  return <dialog className="vm-drawer fixed inset-0 m-0 ms-auto h-dvh max-w-none border-0 bg-surface p-0" ref={ref} aria-labelledby={heading}
     onCancel={e => { e.preventDefault(); onClose(); }}
     onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
-    <div className="vm-sheet">
-      <header>
-        <h3 id={heading}>{title}{name && <bdi>{name}</bdi>}</h3>
+    <div className="vm-sheet grid h-full">
+      <header className="flex items-center justify-between">
+        <h3 id={heading}>{title}{name && <bdi className="block overflow-auto">{name}</bdi>}</h3>
         <button type="button" className="vm-icon" aria-label={t('إغلاق','Close','داخستن')} onClick={onClose}><X size={20} /></button>
       </header>
-      <div className="vm-body">{children}</div>
-      <footer>
+      <div className="vm-body overflow-y-auto overscroll-contain">{children}</div>
+      <footer className="flex items-center justify-between">
         {onDone ? <button type="button" onClick={onClose} className={btnGhost}>{t('إلغاء','Cancel','هەڵوەشاندنەوە')}</button>
           : <small>{t('تُحفظ التغييرات عند حفظ المنتج','Changes are saved with the product','گۆڕانکارییەکان لەگەڵ بەرهەمەکە پاشەکەوت دەکرێن')}</small>}
         <button type="button" className="vm-primary" onClick={onDone ?? onClose}>
@@ -111,7 +111,7 @@ export function LinkPicker({ groups, selected, set }: {
         <button type="button" className="vm-text" onClick={() => set([])}>{t('مسح التحديد','Clear selection','سڕینەوەی دیاریکراوەکان')}</button>
       </div>
       {!shown.length && <p>{t('لا توجد نتائج','No results','هیچ ئەنجامێک نییە')}</p>}
-      <div className="vm-picks">
+      <div className="vm-picks overflow-auto">
         {results.map(g => <div key={g.id}>
           <strong dir="auto">{g.name_en}</strong>
           {g.values.map(v => <label key={v.id}>

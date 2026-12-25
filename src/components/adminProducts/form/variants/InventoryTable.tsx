@@ -54,7 +54,7 @@ export function InventoryTable({ rel, product, rows, filters, setFilters, edit, 
   // A single product total is meaningful for independent shelves only.
   const independent = rows.length > 0 && rows.every(row => row.level === rows[0].level) &&
     (rows[0].level !== 'option' || rel.groups.length === 1);
-  return <div className="vm-stock">
+  return <div className="vm-stock grid">
     <div className="vm-bar">
       <strong>{hasExact ? t('مخزون التركيبات','Combination stock','کۆگای پێکهاتەکان')
         : rel.inventory_mode === 'COLOR' ? t('مخزون الألوان القديم','Legacy colour stock','کۆگای کۆنی ڕەنگەکان')
@@ -71,7 +71,7 @@ export function InventoryTable({ rel, product, rows, filters, setFilters, edit, 
     {rows.some(r => r.source.reserved > 0) && <small>{t('أدخل الكمية الكلية بما فيها المحجوز. يظهر المتاح تحتها بعد خصم الحجوزات.',
       'Enter on-hand quantities including holds. Available units appear below after reservations.',
       'کۆی بڕ بنووسە لەگەڵ گیراوەکان. بڕی بەردەست لە خوارەوە دەردەکەوێت.')}</small>}
-    {((hasExact && legacy.length > 0) || unused.length > 0 || otherOptions.length > 0) && <details className="vm-history">
+    {((hasExact && legacy.length > 0) || unused.length > 0 || otherOptions.length > 0) && <details className="vm-notice">
       <summary>{t('كميات محفوظة خارج المجموع','Saved quantities excluded from totals','بڕە پاشەکەوتکراوەکانی دەرەوەی کۆ')}</summary>
       {otherOptions.map(v => <p key={v.id}><bdi>{v.name_en}</bdi> · {v.stock}</p>)}
       {hasExact && legacy.map(c => <p key={c.id}><bdi>{c.name_en}</bdi> · {c.stock}</p>)}
@@ -80,7 +80,7 @@ export function InventoryTable({ rel, product, rows, filters, setFilters, edit, 
     {Object.entries(errors).filter(([k]) => /^(inventory_mode|stock|low_stock_threshold|variant:|color_stock:|option_stock:)/.test(k))
       .map(([key, message]) => <p className="vm-error" key={key}>{message}</p>)}
     {rows.length ? <>
-      <div className="vm-filters">
+      <div className="vm-filters grid">
         <SearchBox value={query} label={t('بحث في المخزون','Search inventory','گەڕان لە کۆگا')} set={query => setFilters({ ...filters, query })} />
         {!!models.size && <Select aria-label={modelLabel} value={model} onChange={e => setFilters({ ...filters, model: e.target.value })}>
           <option value="">{t('كل الموديلات','All models','هەموو مۆدێلەکان')}</option>
@@ -93,13 +93,13 @@ export function InventoryTable({ rel, product, rows, filters, setFilters, edit, 
           {rel.colors.filter(c => colors.has(c.id)).map(c => <option key={c.id} value={c.id}>{c.name_en || c.id}</option>)}
         </Select>}
       </div>
-      <div className="vm-quick">
+      <div className="vm-quick flex flex-wrap">
         {(['all','in','low','out'] as const).map(key => <button type="button" key={key} aria-pressed={status === key}
           onClick={() => setFilters({ ...filters, status: key })}>{labels[key]}</button>)}
       </div>
       {!shown.length ? <div className="vm-empty">{t('لا توجد نتائج','No matches','هیچ ئەنجامێک نییە')}
         <button type="button" className="vm-text" onClick={() => setFilters(allRows)}>{t('مسح الفلاتر','Clear filters','پاککردنەوەی پاڵاوتن')}</button></div> :
-        <table aria-label={t('المخزون','Inventory','کۆگا')}>
+        <table className="w-full table-fixed border-collapse" aria-label={t('المخزون','Inventory','کۆگا')}>
           <thead><tr><th>{modelLabel}</th><th>{colorLabel}</th><th>{rows.some(r => r.source.reserved) ? t('الكمية الكلية','On hand','کۆی گشتی') : qty}</th><th>{low}</th><th colSpan={2}>{t('الحالة','Status','دۆخ')}</th></tr></thead>
           <tbody>{shown.map(row => {
             const { key, combo, source, level, variant } = row;

@@ -499,7 +499,7 @@ export function OptionsSection({
         </div>
       </div>
       {alert(error)}
-      {menu === v.id && <div className="vm-actions vm-more">
+      {menu === v.id && <div className="vm-actions vm-more flex-wrap justify-end">
         <button type="button" onClick={() => duplicate(g, v)}><Copy size={15} />{t('تكرار','Duplicate','دووبارەکردنەوە')}</button>
         <button type="button" disabled={!i} onClick={() => move(g, i, -1)}><ArrowUp size={15} />{t('لأعلى','Move up','بۆ سەرەوە')}</button>
         <button type="button" disabled={i === g.values.length - 1} onClick={() => move(g, i, 1)}><ArrowDown size={15} />{t('لأسفل','Move down','بۆ خوارەوە')}</button>
@@ -584,7 +584,7 @@ export function OptionsSection({
         <div className="vm-row">
           <div className="vm-line">
             <input type="checkbox" checked={selected.includes(c.id)} aria-label={name(c)} onChange={() => toggle(c.id)} data-v2-select-colour={c.id} />
-            <span className="vm-sample"><Thumbnail url={boundImage('color', c.id)?.url} /><Swatch hex={c.hex} /></span>
+            <span className="vm-sample relative flex-none"><Thumbnail url={boundImage('color', c.id)?.url} /><Swatch hex={c.hex} /></span>
             <button type="button" className="vm-name" onClick={() => setEditor({ kind: 'color', id: c.id })}><bdi>{name(c)}</bdi></button>
           </div>
           <div className="vm-meta">
@@ -608,7 +608,7 @@ export function OptionsSection({
     const label = t('الاسم بالإنجليزية','Name in English','ناو بە ئینگلیزی');
     return <>
       <h4>{t('المعلومات الأساسية','Basic information','زانیارییە سەرەکییەکان')}</h4>
-      <div className="vm-basic">
+      <div className="vm-basic grid items-end">
         <ImgSlot url={boundImage(kind, item.id)?.url ?? ''} label={`${t('صورة','Image','وێنە')} ${name(item)}`}
           onChange={url => { if (!url && window.confirm(t('فصل الصورة؟ ستبقى في المعرض.','Unlink image? It will stay in the gallery.','وێنە جیا بکرێتەوە؟ لە گەلەریدا دەمێنێت.'))) setBoundImage(kind, item.id, null); }}
           onUploaded={asset => setBoundImage(kind, item.id, asset)} />
@@ -767,14 +767,14 @@ function FulfillmentEditor({
     { method: 'sea' as const, label: t('بحري','Sea','دەریایی') },
     { method: 'air' as const, label: t('جوي','Air','ئاسمانی') },
   ];
-  return <div className="vm-sale" data-option-availability={value.id} data-vm-focus={error ? '' : undefined} tabIndex={-1}>
-    <div className="vm-pair">
+  return <div className="vm-sale grid" data-option-availability={value.id} data-vm-focus={error ? '' : undefined} tabIndex={-1}>
+    <div className="vm-pair grid grid-cols-2 items-center">
       <Toggle checked={direct.enabled} onChange={(enabled) => replaceCell({ ...direct, enabled })} label={t('بيع مباشر','Direct sale','فرۆشتنی ڕاستەوخۆ')} />
       <Toggle checked={preorder.enabled} onChange={(enabled) => replaceCell({ ...preorder, enabled })} label={t('طلب مسبق','Pre-order','پێش‌داواکاری')} />
     </div>
     {preorder.enabled && <>
       <small>{t('الطلب المسبق بلا مخزون. اختر طرق الشحن.','Pre-orders have no stock. Select shipping methods.','پێش‌داواکاری کۆگای نییە. شێوازی گواستنەوە هەڵبژێرە.')}</small>
-      <div className="vm-routes">
+      <div className="vm-routes flex-wrap">
         {routes.map(({ method, label }) => {
           const current = route(method);
           return <label key={method} data-preorder-route={method}>
@@ -785,7 +785,7 @@ function FulfillmentEditor({
       <Field ar="مدة التجهيز" en="Lead time" ckb="ماوەی ئامادەکردن">
         <TextInput dir="auto" value={preorder.lead_time_text} onChange={e => replaceCell({ ...preorder, lead_time_text: e.target.value })} />
       </Field>
-      <div className="vm-pair">
+      <div className="vm-pair grid grid-cols-2 items-center">
         <Field ar="أقل عدد أيام" en="Min days" ckb="کەمترین ڕۆژ">
           <Qty value={preorder.lead_time_min_days} onChange={lead_time_min_days => replaceCell({ ...preorder, lead_time_min_days })} placeholder="21" />
         </Field>
