@@ -535,7 +535,11 @@ export function measurePendingOf(base: PriceDraft | null, shown: PriceDraft | nu
 }
 
 /** The heading of an option's dimensions block as the form shows it (OptionsSection): hints quote it exactly. */
-export const optionDimsHeading = (nameEn: string | null | undefined): string => `أبعاد ${nameEn || 'الخيار'} / Option dimensions`;
+export function optionDimsHeading(nameEn: string | null | undefined, lang?: V2Lang): string {
+  if (lang === 'en') return `${nameEn || 'Option'} dimensions`;
+  if (lang === 'ckb') return `ڕەهەندەکانی ${nameEn || 'هەڵبژاردە'}`;
+  return `أبعاد ${nameEn || 'الخيار'}${lang ? '' : ' / Option dimensions'}`;
+}
 
 /** The ids each scope may name on the product as the form holds it (the server's `scopeIdsOf`). */
 export interface V2LiveIds {

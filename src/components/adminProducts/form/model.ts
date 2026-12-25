@@ -541,7 +541,7 @@ interface WireImage {
 
 export interface RelationsResponse {
   success: boolean;
-  product?: { inventory_mode?: string };
+  product?: { inventory_mode?: string; stock_reserved?: number };
   groups?: WireGroup[];
   values?: WireValue[];
   colors?: WireColor[];

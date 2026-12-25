@@ -18,7 +18,9 @@
  *   Its weight and box are the colour's packaged dimensions, never fields here.
  * The default is «كل الألوان بسعر واحد»: colours follow their model.
  */
+import { useState } from 'react';
 import {
+  cleanUsd,
   COST_CURRENCIES,
   FOLLOW_COLOUR,
   colourLines,
@@ -96,7 +98,6 @@ export default function ColourPriceSelector({ id, table }: { id: string; table: 
     return result ? <div className="mt-2 border-t border-border-subtle pt-2 min-w-0" data-v2-colour={id}>{result}</div> : null;
   }
   const set = (patch: Partial<ColourDraft>) => v2.setDraft((x) => ({ ...x, colours: { ...x.colours, [id]: { ...(x.colours[id] ?? FOLLOW_COLOUR), ...patch } } }));
-  const selected = v2.selectedColours.has(id);
   // Row 254: the colour's own cost — the owner's alone, in both methods.
   const ownCost = owner && c.cost === 'own';
   const followCost = (): Partial<ColourDraft> => ({ cost: 'follow', supplier_amount: '', supplier_currency: '' });
@@ -106,7 +107,7 @@ export default function ColourPriceSelector({ id, table }: { id: string; table: 
   const currencyMissing = !c.supplier_currency && !d.cost.supplier_currency && c.supplier_amount.trim() !== '';
   return (
     <div className="mt-2 border-t border-border-subtle pt-2 min-w-0 grid gap-2" data-v2-colour={id}>
-      <div className="grid min-w-0 gap-2 [grid-template-columns:minmax(0,1fr)] sm:[grid-template-columns:minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
+      <div className="grid min-w-0 gap-2 [grid-template-columns:minmax(0,1fr)] sm:[grid-template-columns:minmax(0,1fr)_minmax(0,1fr)] sm:items-end">
         <V2Field label={s.price}>
           {(fid) => (
             <Select id={fid} value={c.price} onChange={(e) => set({ price: e.target.value === 'delta' ? 'delta' : 'follow' })} data-v2-field={`colour-price:${id}`}>
@@ -122,10 +123,6 @@ export default function ColourPriceSelector({ id, table }: { id: string; table: 
         ) : (
           <span />
         )}
-        <label className="flex h-10 items-center gap-2 text-[12px] font-bold text-text-secondary">
-          <input type="checkbox" className="h-4 w-4" checked={selected} onChange={() => v2.toggleColour(id)} data-v2-select-colour={id} />
-          {s.selectColour}
-        </label>
       </div>
       {owner ? (
         <V2Field label={s.costLabel} hint={ownCost ? (d.method === 'cost' ? s.colourCostHint : s.colourCostPriceFirstHint) : undefined}>
@@ -190,46 +187,35 @@ export default function ColourPriceSelector({ id, table }: { id: string; table: 
   );
 }
 
-/**
- * «طبّق على الألوان المحددة» / «كل الألوان بسعر واحد» — above the colours of
- * section ٥: one dollar difference for every ticked colour, or every colour
- * back to its model's price.
- */
+// Only visible, selected scopes can be sent by draftWire. Preserve every other
+// draft entry and every colour's independent cost settings.
 export function ColourBulkBar({ colourIds }: { colourIds: readonly string[] }) {
   const v2 = useV2();
   const s = useV2Strings();
-  if (!v2 || !v2.mode || !v2.money || !v2.draft || colourIds.length === 0) return null;
-  const draft = v2.draft;
-  const ticked = colourIds.filter((id) => v2.selectedColours.has(id));
-  const anyOwn = colourIds.some((id) => (draft.colours[id] ?? FOLLOW_COLOUR).price === 'delta');
-  const first = ticked.length ? (draft.colours[ticked[0]!] ?? FOLLOW_COLOUR) : FOLLOW_COLOUR;
-  // The price only: each colour keeps its own cost (row 254).
-  const apply = (usd: string) =>
-    v2.setDraft((x) => ({ ...x, colours: { ...x.colours, ...Object.fromEntries(ticked.map((id) => [id, { ...(x.colours[id] ?? FOLLOW_COLOUR), price: 'delta' as const, usd }])) } }));
-  return (
-    <div className="lv-well mb-2 grid min-w-0 gap-2 rounded-lg p-2.5" data-v2-colour-bulk>
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-        <span className="text-[12px] font-bold text-text-secondary">{s.allColoursOne}</span>
-        {anyOwn ? (
-          <button
-            type="button"
-            className="inline-flex min-h-11 items-center px-2 text-[11px] font-bold underline underline-offset-2 text-text-secondary"
-            onClick={() => {
-              v2.setDraft((x) => ({ ...x, colours: Object.fromEntries(colourIds.map((id) => [id, { ...(x.colours[id] ?? FOLLOW_COLOUR), price: 'follow' as const, usd: '' }])) }));
-              v2.clearColours();
-            }}
-            data-v2-colours-follow
-          >
-            {s.backToInherited}
-          </button>
-        ) : null}
-      </div>
-      {ticked.length ? (
-        <div className="grid min-w-0 gap-1.5">
-          <span className="text-[11px] text-text-muted">{s.applySelected} ({ticked.length})</span>
-          <UsdInput signed value={first.price === 'delta' ? first.usd : ''} onChange={apply} label={s.applySelected} data="colour-bulk-usd" />
-        </div>
-      ) : null}
-    </div>
-  );
+  const lang = useV2Lang();
+  const [amount, setAmount] = useState('');
+  if (!v2?.mode || !v2.money || !v2.draft) return null;
+  const ticked = colourIds.filter(id => v2.selectedColours.has(id));
+  if (!ticked.length) return null;
+  const usd = cleanUsd(amount, { signed: true });
+  const apply = (restore: boolean) => {
+    if (!restore && !usd) return;
+    if (restore && !window.confirm(lang === 'ar' ? `إزالة فروق الأسعار والعودة إلى سعر الموديل لـ ${ticked.length} من الألوان؟`
+      : lang === 'ckb' ? `جیاوازی نرخ بۆ ${ticked.length} ڕەنگ بسڕدرێتەوە و نرخ بگەڕێتەوە بۆ مۆدێل؟`
+      : `Remove adjustments and restore the model price for ${ticked.length} colours?`)) return;
+    v2.setDraft(x => ({
+      ...x, colours: { ...x.colours, ...Object.fromEntries(ticked.map(id => [id, restore
+        ? { ...(x.colours[id] ?? FOLLOW_COLOUR), price: 'follow' as const, usd: '' }
+        : { ...(x.colours[id] ?? FOLLOW_COLOUR), price: 'delta' as const, usd: usd! }])) },
+    }));
+    setAmount('');
+    v2.clearColours();
+  };
+  return <div className="vm-bar" data-v2-colour-bulk>
+    <div className="vm-amount"><UsdInput signed value={amount} onChange={setAmount} label={s.overModel} placeholder="± 0.00" data="colour-bulk-usd" /></div>
+    <button type="button" className="vm-text" disabled={!usd} onClick={() => apply(false)}>{s.applySelected} ({ticked.length})</button>
+    <button type="button" className="vm-text" onClick={() => apply(true)} data-v2-colours-follow>{s.backToInherited}</button>
+    {v2.selectedColours.size > ticked.length && <small>{lang === 'ar' ? 'تُطبّق الأسعار على الألوان المعروضة فقط' :
+      lang === 'ckb' ? 'نرخ تەنها بۆ ڕەنگە دیارەکانە' : 'Pricing applies only to visible colours'}</small>}
+  </div>;
 }

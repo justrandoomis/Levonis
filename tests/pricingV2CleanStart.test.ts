@@ -151,7 +151,7 @@ test('4. the archive: one clean_start row per product present at 0190, every leg
   assert.equal(payload.product.original_price_iqd, 140000);
   assert.equal(payload.product.product_cost_iqd, 654321);
   // The archive statement again (a re-run of 0190 — its ALTERs are guarded by migrate-check --twice).
-  const archive = /INSERT INTO pricing_legacy_snapshots[\s\S]*?;\n/.exec(migration0190())![0];
+  const archive = /INSERT INTO pricing_legacy_snapshots[\s\S]*?;\r?\n/.exec(migration0190())![0];
   raw.exec(archive);
   assert.equal((raw.prepare("SELECT COUNT(*) AS n FROM pricing_legacy_snapshots WHERE reason = 'clean_start'").get() as { n: number }).n, 2);
   assert.throws(() => raw.exec("UPDATE pricing_legacy_snapshots SET reason = 'clean_start' WHERE product_id = 'p_a'"));
