@@ -1,54 +1,23 @@
-/**
- * Section 5 — options, colours and their links (mandate §7), reorganized on
- * the owner's review («غير مرتبه ومخربطه وهوسه» — busy and confusing):
- *
- *  - THE INVENTORY SOURCE IS AUTOMATIC. The four-button "مصدر المخزون"
- *    picker is gone: stock inputs are simply always there — on the product
- *    (section 4), on every option value and on every colour — and the most
- *    specific level that carries numbers wins (deriveInventoryMode). The
- *    strip at the top STATES which level is in force instead of asking the
- *    admin to choose it. The server model is untouched: one authoritative
- *    level, levels never summed.
- *  - Every option value and colour can carry ITS OWN IMAGE (a compact
- *    upload slot) — the storefront shows it when the customer taps that
- *    choice.
- *  - The colour row uses a REAL colour picker next to the hex text, not a
- *    bare text field.
- *
- * The link matrix keeps its wording («اربط اللون بخيارات محددة…») — the §12
- * evidence screenshots anchor on it.
- *
- * NO DINAR PRICE IS TYPED HERE ANY MORE (Pricing V2, the clean start: DECISIONS
- * row 222, implementation spec §5.4, §5.5 and addendum A.6). The option and
- * colour price / subscriber / cost cells, the direct cell's extra, the
- * route's surcharge and the colour spread warning are gone:
- * a model's and a colour's price is ONE selector in dollars, mounted by the
- * form through `pricingV2` (form/v2/ModelPriceSelector, ColourPriceSelector),
- * and the price shown beside it is the server's. The structure — models,
- * colours, links, «يُباع» with its routes and lead times, stock — stays here
- * for everyone. The stored price columns of each row travel back unchanged
- * and unseen (the V2 writer owns the published prices).
- */
-
-import React from 'react';
-import { Trash2, GripVertical } from 'lucide-react';
+/** Section 5 edits the product's live relation and Pricing V2 drafts.
+ * Only navigation, filters and the pending bulk-link choice live here. */
+import React, { useEffect, useId, useRef, useState } from 'react';
+import { ArrowDown, ArrowUp, ChevronDown, Copy, Ellipsis, GripVertical, Pencil, Plus, Trash2, TriangleAlert } from 'lucide-react';
+import { Field, ImgSlot, Grid, Qty, TextInput, Toggle } from './formUi';
+import { useV2 } from './v2/useV2Pricing';
+import { signedUsd, usdText, iqdText, lowestPrice, optionDimsHeading } from './v2/v2Model';
+import { useV2Lang, useV2Strings } from './v2/v2Ui';
+import { ModelDiscount } from './v2/ModelPriceSelector';
+import { Drawer, LinkPicker, matches, SearchBox, Swatch, Thumbnail, useText, Visibility } from './variants/Controls';
+import { InventoryTable, allRows } from './variants/InventoryTable';
 import {
-  Field,
-  ImgSlot,
-  Grid,
-  Qty,
-  Repeater,
-  TextInput,
-  Toggle,
-  btnGhost,
-  iconBtn,
-  field as fieldCls,
-} from './formUi';
+  copyOption, directEnabled, inventoryRows, linkColors, newVariant, statusOf, tabFor,
+  type InventoryRow, type Jump, type ProductStock, type Tab,
+} from './variants/variantState';
+import './variants/variants.css';
 import {
   deriveInventoryMode,
   cleanDanglingImageBindings,
   combinationKey,
-  directStockCombinations,
   emptyFulfillment,
   emptyPrices,
   localId,
@@ -63,7 +32,6 @@ import {
 } from './model';
 import { emptyDimensions, type ProductDimensionsV2 } from '../../../lib/productTypes';
 import { DimensionsSection } from './DimensionsSection';
-import { optionDimsHeading } from './v2/v2Model';
 
 /**
  * The dollar price selectors the form mounts in section ٥ (Pricing V2, spec
@@ -81,12 +49,14 @@ export interface OptionsPricingV2 {
   colourBar?: React.ReactNode;
 }
 
+type Editor = { kind: 'option' | 'color' | 'variant'; id: string } | { kind: 'bulk'; ids: string[] };
+
 export function OptionsSection({
   rel,
   setRel,
   baseDimensions,
   errors,
-  pricingV2,
+  pricingV2, product, jump, onJumpHandled,
 }: {
   rel: RelationsState;
   setRel: (fn: (r: RelationsState) => RelationsState) => void;
@@ -95,6 +65,9 @@ export function OptionsSection({
   errors: Record<string, string>;
   /** The dollar price selectors (Pricing V2); absent, the section edits structure only. */
   pricingV2?: OptionsPricingV2;
+  product: ProductStock;
+  jump?: Jump | null;
+  onJumpHandled?: () => void;
 }) {
   // Every mutation re-derives the inventory source, so the explainer strip,
   // the section summary and the saved wire all tell the same story.
@@ -104,11 +77,96 @@ export function OptionsSection({
       return { ...next, inventory_mode: deriveInventoryMode(next) };
     });
 
-  const addGroup = () =>
-    setRelAuto((r) => ({
-      ...r,
-      groups: [...r.groups, { id: localId('og'), name_en: '', sort: r.groups.length, active: true, values: [] }],
-    }));
+  const t = useText();
+  const lang = useV2Lang();
+  const v2 = useV2();
+  const s = useV2Strings();
+  const prefix = useId();
+  const container = useRef<HTMLDivElement>(null);
+  const [tab, setTab] = useState<Tab>('options');
+  const [editor, setEditor] = useState<Editor | null>(null);
+  const [collapsed, setCollapsed] = useState<string[]>([]);
+  const [menu, setMenu] = useState('');
+  const [query, setQuery] = useState('');
+  const [filters, setFilters] = useState(allRows);
+  const [bulkLinks, setBulkLinks] = useState<string[]>([]);
+  const [fallbackSelection, setFallbackSelection] = useState<string[]>([]);
+  const [serverError, setServerError] = useState<Jump | null>(null);
+  const selected = rel.colors.filter(c => v2 ? v2.selectedColours.has(c.id) : fallbackSelection.includes(c.id)).map(c => c.id);
+  const toggle = (id: string) => v2 ? v2.toggleColour(id) : setFallbackSelection(ids =>
+    ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id]);
+  const clear = () => v2 ? v2.clearColours() : setFallbackSelection([]);
+  const visible = rel.colors.filter(c => matches(c, query));
+  const all = visible.length > 0 && visible.every(c => selected.includes(c.id));
+  const rows = React.useMemo(() => inventoryRows(rel, product), [rel, product]);
+  const values = rel.groups.flatMap(g => g.values);
+  const optionById = new Map(values.map(v => [v.id, v]));
+  const colorById = new Map(rel.colors.map(c => [c.id, c]));
+  const name = (v: FormValue | FormColor) => v.name_en || v.name_ar || v.name_ckb || t('بدون اسم','Unnamed','بێ ناو');
+  const inventory = t('المخزون','Inventory','کۆگا');
+  const edit = t('تعديل','Edit','دەستکاری');
+  const addGroupLabel = t('إضافة مجموعة','Add group','زیادکردنی گرووپ');
+  const addColorLabel = t('إضافة لون','Add colour','زیادکردنی ڕەنگ');
+  const addValueLabel = t('إضافة خيار','Add option','زیادکردنی هەڵبژاردە');
+  const directText = t('مباشر','Direct','ڕاستەوخۆ');
+  const preText = t('طلب مسبق','Pre-order','پێش‌داواکاری');
+  const tabs = [
+    ['options', t('الخيارات والموديلات','Options & models','هەڵبژاردە و مۆدێلەکان'), values.length],
+    ['colors', t('الألوان','Colours','ڕەنگەکان'), rel.colors.length],
+    ['inventory', inventory, rows.length],
+  ] as const;
+  const switchTab = (next: Tab) => { setTab(next); setMenu(''); };
+  const openStock = (model = '', color = '') => {
+    setFilters({ ...allRows, model, color });
+    switchTab('inventory');
+    requestAnimationFrame(() => container.current?.scrollIntoView({ block: 'start' }));
+  };
+  const focusGroup = React.useCallback((id: string) => {
+    setCollapsed(prev => prev.filter(x => x !== id));
+    requestAnimationFrame(() => document.getElementById(`${prefix}-group-${id}`)?.focus());
+  }, [prefix]);
+
+  // A fresh jump is issued on each save attempt, even for the same field.
+  // Do not keep changing tabs as validateForm runs on each keystroke.
+  useEffect(() => {
+    if (!jump) return;
+    const next = tabFor(jump.key);
+    if (!next) return;
+    setServerError(jump.message ? jump : null);
+    setQuery('');
+    setFilters(allRows);
+    switchTab(next);
+    const id = jump.key.slice(jump.key.indexOf(':') + 1);
+    if (jump.key.startsWith('group:')) focusGroup(id);
+    else if (next === 'colors') setEditor({ kind: 'color', id });
+    else if (jump.key.startsWith('value')) setEditor({ kind: 'option', id });
+    else if (next === 'inventory') {
+      const invalidVariant = jump.key.startsWith('variant:') && rows.find(row => row.variant?.id === id);
+      if (invalidVariant && !/stock|reserved/.test(jump.message ?? '')) {
+        setEditor({ kind: 'variant', id: invalidVariant.key });
+      }
+      requestAnimationFrame(() => {
+        const first = container.current?.querySelector<HTMLTableRowElement>('tr[data-invalid]');
+        const input = first?.querySelectorAll<HTMLInputElement>('input')[jump.key === 'low_stock_threshold' ? 1 : 0];
+        input?.focus();
+        input?.scrollIntoView({ block: 'center' });
+      });
+    }
+    onJumpHandled?.();
+  }, [jump, onJumpHandled, focusGroup, rows]);
+
+  const fieldErrors = serverError?.message ? { ...errors, [serverError.key]: serverError.message } : errors;
+  const tabError = (next: Tab) => Object.keys(fieldErrors).some(key => tabFor(key) === next);
+  const close = () => { setEditor(null); setMenu(''); };
+  const confirmRemoval = (label: string, count: number) => window.confirm(t(
+    `حذف «${label}»؟ ستُزال الروابط و${count} من صفوف المخزون المرتبطة وكمياتها. تبقى الصور في المعرض. قد تصبح الألوان بلا روابط متاحة للجميع.`,
+    `Delete “${label}”? Links and ${count} related inventory rows including their quantities will be removed. Images stay in the gallery. Colours without links become global.`,
+    `«${label}» بسڕدرێتەوە؟ بەستەرەکان و ${count} ڕیزی کۆگا لەگەڵ بڕەکانیان دەسڕدرێنەوە. وێنەکان دەمێننەوە. ڕەنگی بێ بەستەر بۆ هەمووان بەردەست دەبێت.`));
+  const addGroup = () => {
+    const id = localId('og');
+    setRelAuto(r => ({ ...r, groups: [...r.groups, { id, name_en: '', sort: r.groups.length, active: true, values: [] }] }));
+    focusGroup(id);
+  };
 
   const patchGroup = (id: string, patch: Partial<FormGroup>) =>
     setRelAuto((r) => ({ ...r, groups: r.groups.map((g) => (g.id === id ? { ...g, ...patch } : g)) }));
@@ -129,7 +187,8 @@ export function OptionsSection({
       };
     });
 
-  const addValue = (groupId: string) =>
+  const addValue = (groupId: string) => {
+    const id = localId('ov');
     setRelAuto((r) => {
       const current = r.groups.flatMap((g) => g.values).flatMap((v) => v.fulfillments).filter((f) => f.enabled);
       const direct = current.length === 0 || current.some((f) => f.fulfillment_type === 'direct_sale');
@@ -143,7 +202,7 @@ export function OptionsSection({
                 values: [
                   ...g.values,
                   {
-                    id: localId('ov'),
+                    id,
                     name_en: '',
                     sku_part: '',
                     image: '',
@@ -172,6 +231,9 @@ export function OptionsSection({
       };
     });
 
+    setEditor({ kind: 'option', id });
+    setCollapsed(prev => prev.filter(x => x !== groupId));
+  };
   const patchValue = (groupId: string, id: string, patch: Partial<FormValue>) =>
     setRelAuto((r) => ({
       ...r,
@@ -204,13 +266,14 @@ export function OptionsSection({
       variants: r.variants.filter((v) => !v.option_value_ids.includes(id)),
     }));
 
-  const addColor = () =>
+  const addColor = () => {
+    const id = localId('pc');
     setRelAuto((r) => ({
       ...r,
       colors: [
         ...r.colors,
         {
-          id: localId('pc'),
+          id,
           name_en: '',
           hex: '#000000',
           image: '',
@@ -227,21 +290,13 @@ export function OptionsSection({
       ],
     }));
 
+    setQuery('');
+    setEditor({ kind: 'color', id });
+  };
+
   const patchColor = (id: string, patch: Partial<FormColor>) =>
     setRelAuto((r) => ({ ...r, colors: r.colors.map((c) => (c.id === id ? { ...c, ...patch } : c)) }));
 
-  /**
-   * HIDDEN IS A STATE THE ADMIN CAN SEE, AND UNDO IN ONE TAP.
-   *
-   * A colour with `active = 0` is invisible on the product page and, until the
-   * hydration was corrected, invisible HERE too — the toggle read «معروض» for
-   * every one of them. A live product reached twenty-five hidden colours that
-   * way, and the only cure the form offered was twenty-five taps.
-   *
-   * The banner states the count and the consequence in the same sentence, and
-   * «إظهار الكل» is the whole repair. Shown only when something IS hidden, so
-   * an ordinary product carries no extra furniture.
-   */
   const hiddenColors = rel.colors.filter((c) => !c.active).length;
   const showAllColors = () =>
     setRelAuto((r) => ({ ...r, colors: r.colors.map((c) => ({ ...c, active: true })) }));
@@ -329,51 +384,25 @@ export function OptionsSection({
       images: r.images.map((i) => (i.color_id === id ? { ...i, color_id: null } : i)),
     }));
 
-  const optionById = new Map(rel.groups.flatMap((g) => g.values.map((v) => [v.id, v] as const)));
 
-  const toggleLink = (colorId: string, valueId: string) =>
-    setRelAuto((r) => {
-      const next: RelationsState = {
-        ...r,
-        colors: r.colors.map((c) =>
-          c.id === colorId
-            ? {
-                ...c,
-                option_value_ids: c.option_value_ids.includes(valueId)
-                  ? c.option_value_ids.filter((x) => x !== valueId)
-                  : [...c.option_value_ids, valueId],
-              }
-            : c
-        ),
-      };
-      const wanted = directStockCombinations(next);
-      const existing = new Map(r.variants.map((v) => [combinationKey(v), v] as const));
-      const retained = r.variants.filter((v) => v.color_id !== colorId);
-      const retainedKeys = new Set(retained.map(combinationKey));
-      return {
-        ...next,
-        variants: [
-          ...retained,
-          ...wanted.filter((combo) => !retainedKeys.has(combinationKey(combo))).map((combo) => {
-            const optionStock = combo.color_id === null && combo.option_value_ids.length === 1
-              ? r.groups.flatMap((g) => g.values).find((v) => v.id === combo.option_value_ids[0])?.stock ?? null
-              : null;
-            return existing.get(combinationKey(combo)) ?? {
-              id: localId('pv'),
-              option_value_ids: combo.option_value_ids,
-              color_id: combo.color_id,
-              sku: '',
-              active: true,
-              stock: optionStock,
-              reserved: 0,
-              low_stock_threshold: null,
-              dimensions: emptyDimensions(),
-              ...emptyPrices(),
-            };
-          }),
-        ],
-      };
-    });
+  const duplicate = (g: FormGroup, source: FormValue) => {
+    const id = localId('ov');
+    const copy = copyOption(source, id);
+    const next = [...g.values];
+    next.splice(g.values.indexOf(source) + 1, 0, copy);
+    patchGroup(g.id, { values: next });
+    if (v2?.money && v2.draft?.models[source.id]) {
+      v2.setDraft(d => ({ ...d, models: { ...d.models, [id]: { ...d.models[source.id] } } }));
+    }
+    setMenu('');
+    setEditor({ kind: 'option', id });
+  };
+  const move = (g: FormGroup, index: number, step: number) => {
+    const next = [...g.values];
+    next.splice(index + step, 0, ...next.splice(index, 1));
+    patchGroup(g.id, { values: next });
+    setMenu('');
+  };
 
   const patchCombination = (
     combo: { option_value_ids: string[]; color_id: string | null },
@@ -385,19 +414,7 @@ export function OptionsSection({
       if (found) {
         return { ...r, variants: r.variants.map((v) => (v.id === found.id ? { ...v, ...patch } : v)) };
       }
-      const made: FormVariant = {
-        id: localId('pv'),
-        option_value_ids: combo.option_value_ids,
-        color_id: combo.color_id,
-        sku: '',
-        active: true,
-        stock: null,
-        reserved: 0,
-        low_stock_threshold: null,
-        dimensions: emptyDimensions(),
-        ...emptyPrices(),
-        ...patch,
-      };
+      const made = { ...newVariant(combo), ...patch };
       return { ...r, variants: [...r.variants, made] };
     });
 
@@ -411,401 +428,314 @@ export function OptionsSection({
       low_stock_threshold === undefined ? { stock } : { stock, low_stock_threshold }
     );
 
-  const directCombos = directStockCombinations(rel);
-  const variantByKey = new Map(rel.variants.map((v) => [combinationKey(v), v] as const));
-  const combosForOption = (optionId: string) => directCombos.filter((x) => x.option_value_ids.includes(optionId));
-  const directEnabled = (value: FormValue) =>
-    value.fulfillments.some((f) => f.fulfillment_type === 'direct_sale' && f.enabled);
-  const optionStockTotal = (optionId: string) =>
-    combosForOption(optionId).reduce((sum, combo) => {
-      const row = variantByKey.get(combinationKey(combo));
-      return sum + (row?.stock ?? 0);
-    }, 0);
 
-  return (
-    <div className="min-w-0 space-y-4">
-      <AutoStockNote rel={rel} />
-
-      {/* ---------------------------------------------------- option groups */}
-      <Repeater
-        title="مجموعات الخيارات / Option groups"
-        addLabel="مجموعة"
-        onAdd={addGroup}
-        empty="لا توجد مجموعات. أضف مجموعة مثل «المقاس» أو «السعة»."
-      >
-        {rel.groups.map((g, groupIndex) => (
-          <div key={g.id} className="min-w-0 rounded-lg bg-surface-raised p-2.5">
-            <div className="flex items-center gap-2 min-w-0">
-              <TextInput
-                value={g.name_en}
-                onChange={(e) => patchGroup(g.id, { name_en: e.target.value })}
-                placeholder="Group name (English)"
-                aria-label="Option group name"
-              />
-              <button type="button" onClick={() => removeGroup(g.id)} className={iconBtn} aria-label="حذف المجموعة">
-                <Trash2 className="w-4 h-4" />
-              </button>
-            </div>
-            {errors[`group:${g.id}`] && <p className="mt-1 text-[11px] text-danger">{errors[`group:${g.id}`]}</p>}
-
-            <div className="mt-2.5 space-y-2">
-              {g.values.map((v) => (
-                <div key={v.id} className="min-w-0 rounded-lg border border-border-subtle p-2.5">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <ImgSlot
-                      url={boundImage('option', v.id)?.url ?? ''}
-                      label={`صورة الخيار ${v.name_en || ''}`}
-                      onChange={(url) => {
-                        if (url === null) setBoundImage('option', v.id, null);
-                      }}
-                      onUploaded={(asset) => setBoundImage('option', v.id, asset)}
-                    />
-                    <div className="min-w-0 flex-1">
-                      <TextInput
-                        value={v.name_en}
-                        onChange={(e) => patchValue(g.id, v.id, { name_en: e.target.value })}
-                        placeholder="Value (English)"
-                        aria-label="Option value"
-                      />
-                      {(v.name_ar || v.name_ckb) && (
-                        <p className="text-[10px] text-text-muted mt-0.5 truncate" dir="auto" data-form="value-imported-name" title="اسم محفوظ من القالب النصي">
-                          {[v.name_ar, v.name_ckb].filter(Boolean).join(' · ')}
-                        </p>
-                      )}
-                    </div>
-                    <TextInput
-                      value={v.sku_part}
-                      onChange={(e) => patchValue(g.id, v.id, { sku_part: e.target.value })}
-                      placeholder="SKU part"
-                      className="max-w-[100px]"
-                      aria-label="SKU part"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => removeValue(g.id, v.id)}
-                      className={iconBtn}
-                      aria-label="حذف الخيار"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                  {errors[`value:${v.id}`] && <p className="mt-1 text-[11px] text-danger">{errors[`value:${v.id}`]}</p>}
-                  {/* The model's price — one dollar selector (Pricing V2, spec §5.4). */}
-                  {pricingV2?.model(v, groupIndex === 0, (dimensions) => patchValue(g.id, v.id, { dimensions }))}
-                  <FulfillmentEditor
-                    value={v}
-                    onChange={(fulfillments) => patchValue(g.id, v.id, { fulfillments })}
-                    onValueChange={(patch) => patchValue(g.id, v.id, patch)}
-                    error={errors[`value_availability:${v.id}`]}
-                  />
-                  <div className="mt-2">
-                    <Grid cols={3}>
-                      {directEnabled(v) && (
-                        <>
-                          <Field
-                            ar="مخزون البيع المباشر"
-                            en="Direct stock"
-                            hint={
-                              combosForOption(v.id).length > 0
-                                ? 'محسوب تلقائيًا من مخزون الألوان المرتبطة بهذا الخيار'
-                                : 'أدخل كمية البيع المباشر لهذا الخيار. الطلب المسبق لا يستخدم هذا الرقم.'
-                            }
-                          >
-                            {combosForOption(v.id).length > 0 ? (
-                              <div className="flex h-10 w-full min-w-0 items-center justify-between rounded-lg lv-well px-2.5 text-[13px] text-text-secondary" data-option-stock-total={v.id}>
-                                <span>{optionStockTotal(v.id).toLocaleString('en-US')}</span>
-                                <span className="text-[10px] text-text-muted">مجموع الألوان</span>
-                              </div>
-                            ) : (
-                              <Qty value={v.stock} onChange={(n) => patchValue(g.id, v.id, { stock: n })} placeholder="مطلوب: 0 = نفد" />
-                            )}
-                          </Field>
-                          {errors[`option_stock:${v.id}`] && (
-                            <p className="text-[11px] text-danger sm:col-span-2">
-                              {errors[`option_stock:${v.id}`]}
-                            </p>
-                          )}
-                          {combosForOption(v.id).length === 0 && (
-                            <Field ar="حد تنبيه الخيار" en="Option low-stock">
-                              <Qty
-                                value={v.low_stock_threshold}
-                                onChange={(n) => patchValue(g.id, v.id, { low_stock_threshold: n })}
-                                placeholder="بدون / none"
-                              />
-                            </Field>
-                          )}
-                        </>
-                      )}
-                      <Field ar="مفعّل" en="Active">
-                        <Toggle
-                          checked={v.active}
-                          onChange={(b) => patchValue(g.id, v.id, { active: b })}
-                          label={v.active ? 'معروض' : 'مخفي'}
-                        />
-                      </Field>
-                    </Grid>
-                  </div>
-                  <DimensionsSection
-                    dimensions={v.dimensions ?? emptyDimensions()}
-                    inherited={baseDimensions}
-                    collapsible
-                    label={optionDimsHeading(v.name_en)}
-                    onChange={(dimensions) => patchValue(g.id, v.id, { dimensions })}
-                  />
-                </div>
-              ))}
-              <button type="button" onClick={() => addValue(g.id)} className={`${btnGhost} h-8 px-2.5 text-[12px]`}>
-                + قيمة / value
-              </button>
-            </div>
-          </div>
-        ))}
-      </Repeater>
-
-      {/* ---------------------------------------------------------- colours */}
-      {hiddenColors > 0 ? (
-        <div
-          data-colors-hidden-notice
-          className="lv-alert lv-alert-warning mb-2 flex flex-wrap items-center justify-between gap-2"
-        >
-          <span className="text-[13px] leading-snug text-text-primary">
-            {hiddenColors === rel.colors.length
-              ? `كل الألوان (${hiddenColors}) مخفية — لا يظهر أي لون في صفحة المنتج.`
-              : `${hiddenColors} من ${rel.colors.length} ألوان مخفية — لا تظهر في صفحة المنتج.`}
-          </span>
-          <button
-            type="button"
-            onClick={showAllColors}
-            className="lv-button lv-button-secondary lv-button-sm shrink-0"
-          >
-            إظهار الكل
+  const setStock = (row: InventoryRow, patch: Partial<Pick<FormVariant, 'stock' | 'low_stock_threshold'>>) => {
+    const { combo, level } = row;
+    if (level === 'base') product.update(patch);
+    if (level === 'color') patchColor(combo.color_id!, patch);
+    if (level === 'option') {
+      const id = combo.option_value_ids[0];
+      const group = rel.groups.find(g => g.values.some(v => v.id === id))!;
+      patchValue(group.id, id, patch);
+    }
+    if (level === 'variant') patchCombination(combo, patch);
+  };
+  const quantity = (row: InventoryRow) => {
+    const { level, combo, source } = row;
+    if (level === 'option') {
+      const v = optionById.get(combo.option_value_ids[0])!;
+      return <Qty value={v.stock} onChange={stock => setStock(row, { stock })} placeholder="—" />;
+    }
+    return <Qty value={source.stock} placeholder={level === 'variant' ? '0' : '—'}
+      onChange={stock => level === 'variant' ? setCombinationStock(combo, stock) : setStock(row, { stock })} />;
+  };
+  const stockSummary = (id: string, color: boolean) => {
+    const owned = rows.filter(r => color ? r.combo.color_id === id : r.combo.option_value_ids.includes(id));
+    if (!owned.length) return <span className="vm-muted">—</span>;
+    const total = owned.reduce((n, row) => row.variant?.active === false ? n : n + Math.max(0, statusOf(row.source).available ?? 0), 0);
+    const label = owned.length > 1 && !color && owned.every(r => !!r.combo.color_id) ? t('مجموع الألوان','Colour total','کۆی ڕەنگەکان') : inventory;
+    return <button type="button" className="vm-stock-link" onClick={() => openStock(color ? '' : id, color ? id : '')}>
+      <small>{label}</small> <b>{owned.every(r => r.level === 'option' && r.source.stock === null) ? '—' : total.toLocaleString('en-US')}</b>
+    </button>;
+  };
+  const price = (id: string, color: boolean) => {
+    if (!v2?.draft || !v2.money) {
+      const low = lowestPrice((v2?.answer?.table ?? []).filter(row => color ? row.color_id === id : row.option_value_ids.includes(id)));
+      return low === null ? <span>—</span> : <small>{t('من','From','لە')} <bdi>{iqdText(low)}</bdi></small>;
+    }
+    const draft = color ? v2.draft.colours[id] : v2.draft.models[id];
+    const inherited = !draft || draft.price === 'follow';
+    return inherited ? <small>{v2.owner && draft?.cost === 'own' && v2.draft.method === 'cost'
+      ? s.ownCost : color ? s.followsModel : s.followsProduct}</small>
+      : <strong dir="ltr">{!draft.usd ? '—' : draft.price === 'delta' ? signedUsd(draft.usd) : usdText(draft.usd)}</strong>;
+  };
+  const alert = (message?: string) => message ? <p role="alert" className="vm-error">{message}</p> : null;
+  const editButton = (item: FormColor | FormValue, kind: 'color' | 'option') =>
+    <button type="button" className="vm-edit" aria-label={`${edit} ${name(item)}`} onClick={() => setEditor({ kind, id: item.id })}>
+      <Pencil size={15} /><span>{edit}</span>
+    </button>;
+  const optionRow = (g: FormGroup, v: FormValue, i: number) => {
+    const direct = directEnabled(v);
+    const preorder = v.fulfillments.some(f => f.fulfillment_type === 'pre_order' && f.enabled);
+    const error = fieldErrors[`value:${v.id}`] ?? fieldErrors[`value_availability:${v.id}`];
+    return <div key={v.id} className="vm-item" data-hidden={!v.active || undefined}>
+      <div className="vm-row">
+        <div className="vm-line">
+          <Thumbnail url={boundImage('option', v.id)?.url} />
+          <button type="button" className="vm-name" onClick={() => setEditor({ kind: 'option', id: v.id })}>
+            <bdi>{name(v)}</bdi>{v.sku_part && <small dir="auto">{v.sku_part}</small>}
           </button>
         </div>
-      ) : null}
-      {pricingV2?.colourBar}
-      <Repeater title="الألوان / Colours" addLabel="لون" onAdd={addColor} empty="لا توجد ألوان.">
-        {rel.colors.map((c) => (
-          <div key={c.id} className="min-w-0 rounded-lg bg-surface-raised p-2.5">
-            <div className="flex items-center gap-2 min-w-0">
-              {/* A real colour picker: the swatch IS the input. The hex text
-                  beside it stays for paste-in exact values. */}
-              <input
-                type="color"
-                dir="ltr"
-                value={/^#[0-9a-fA-F]{6}$/.test(c.hex) ? c.hex : '#000000'}
-                onChange={(e) => patchColor(c.id, { hex: e.target.value })}
-                aria-label="اختيار اللون"
-                className="w-10 h-10 rounded-lg border border-border-subtle bg-surface p-1 shrink-0 cursor-pointer"
-              />
-              <div className="min-w-0 flex-1">
-                <TextInput
-                  value={c.name_en}
-                  onChange={(e) => patchColor(c.id, { name_en: e.target.value })}
-                  placeholder="Colour name (English)"
-                  aria-label="Colour name"
-                />
-                {(c.name_ar || c.name_ckb) && (
-                  <p className="text-[10px] text-text-muted mt-0.5 truncate" dir="auto" data-form="color-imported-name" title="اسم محفوظ من القالب النصي">
-                    {[c.name_ar, c.name_ckb].filter(Boolean).join(' · ')}
-                  </p>
-                )}
-              </div>
-              <input
-                type="text"
-                dir="ltr"
-                value={c.hex}
-                onChange={(e) => patchColor(c.id, { hex: e.target.value })}
-                placeholder="#000000"
-                aria-label="HEX"
-                className={`${fieldCls} max-w-[100px]`}
-              />
-              <ImgSlot
-                url={boundImage('color', c.id)?.url ?? ''}
-                label={`صورة اللون ${c.name_en || ''}`}
-                onChange={(url) => {
-                  if (url === null) setBoundImage('color', c.id, null);
-                }}
-                onUploaded={(asset) => setBoundImage('color', c.id, asset)}
-              />
-              <button type="button" onClick={() => removeColor(c.id)} className={iconBtn} aria-label="حذف اللون">
-                <Trash2 className="w-4 h-4" />
-              </button>
-            </div>
-            {(errors[`color:${c.id}`] || errors[`color_hex:${c.id}`]) && (
-              <p className="mt-1 text-[11px] text-danger">{errors[`color:${c.id}`] ?? errors[`color_hex:${c.id}`]}</p>
-            )}
-            {/* The colour's price — «يتبع الموديل | ± $ فوق الموديل» (Pricing V2, decision C1). */}
-            {pricingV2?.colour(c)}
+        <div className="vm-meta">
+          <span>{price(v.id, false)}</span>
+          <small>{[direct && directText, preorder && preText].filter(Boolean).join(' + ') || '—'}</small>
+          <div data-option-stock-total={v.id}>{direct ? stockSummary(v.id, false) : '—'}</div>
+        </div>
+        <div className="vm-actions">
+          <Visibility item={v} set={active => patchValue(g.id, v.id, { active })} />
+          {editButton(v, 'option')}
+          <button type="button" className="vm-icon" aria-expanded={menu === v.id}
+            aria-label={`${t('إجراءات','Actions','کردارەکان')} ${name(v)}`} onClick={() => setMenu(menu === v.id ? '' : v.id)}><Ellipsis size={18} /></button>
+        </div>
+      </div>
+      {alert(error)}
+      {menu === v.id && <div className="vm-actions vm-more">
+        <button type="button" onClick={() => duplicate(g, v)}><Copy size={15} />{t('تكرار','Duplicate','دووبارەکردنەوە')}</button>
+        <button type="button" disabled={!i} onClick={() => move(g, i, -1)}><ArrowUp size={15} />{t('لأعلى','Move up','بۆ سەرەوە')}</button>
+        <button type="button" disabled={i === g.values.length - 1} onClick={() => move(g, i, 1)}><ArrowDown size={15} />{t('لأسفل','Move down','بۆ خوارەوە')}</button>
+        <button type="button" className="vm-danger" onClick={() => {
+          if (confirmRemoval(name(v), rel.variants.filter(r => r.option_value_ids.includes(v.id)).length)) removeValue(g.id, v.id);
+        }}><Trash2 size={15} />{t('حذف الخيار','Delete option','سڕینەوەی هەڵبژاردە')}</button>
+      </div>}
+    </div>;
+  };
 
-            <div className="mt-2">
-              <Grid cols={3}>
-                <Field ar="مفعّل" en="Active">
-                  <Toggle
-                    checked={c.active}
-                    onChange={(b) => patchColor(c.id, { active: b })}
-                    label={c.active ? 'معروض' : 'مخفي'}
-                  />
-                </Field>
-              </Grid>
-            </div>
-            <DimensionsSection
-              dimensions={c.dimensions ?? emptyDimensions()}
-              inherited={inheritedDimensionsForSelection(rel, baseDimensions, {
-                option_value_ids: c.option_value_ids,
-              })}
-              collapsible
-              label={`أبعاد ${c.name_en || 'اللون'} / Colour dimensions`}
-              onChange={(dimensions) => patchColor(c.id, { dimensions })}
-            />
+  const options = () => <>
+    <div className="vm-bar">
+      <strong>{t('مجموعات الخيارات','Option groups','گرووپەکانی هەڵبژاردە')}</strong>
+      <button type="button" className="vm-primary" onClick={addGroup}><Plus size={16} />{addGroupLabel}</button>
+    </div>
+    {alert(fieldErrors.sale_types)}
+    {!rel.groups.length && <div className="vm-empty">{t('منتج بلا خيارات. أضف مجموعة مثل الموديل أو المقاس.',
+      'No options yet. Add a group such as Model or Size.','هێشتا هەڵبژاردە نییە. گرووپێک وەک مۆدێل یان قەبارە زیاد بکە.')}</div>}
+    {rel.groups.map(g => {
+      const open = !collapsed.includes(g.id);
+      return <div key={g.id} className="vm-group">
+        <div className="vm-group-head">
+          <button type="button" className="vm-icon" aria-expanded={open} aria-label={g.name_en || addGroupLabel}
+            onClick={() => setCollapsed(open ? [...collapsed, g.id] : collapsed.filter(x => x !== g.id))}><ChevronDown size={16} /></button>
+          {open ? <TextInput id={`${prefix}-group-${g.id}`} value={g.name_en} dir="auto"
+            aria-invalid={!!fieldErrors[`group:${g.id}`]} placeholder={t('اسم المجموعة بالإنجليزية','Group name in English','ناوی گرووپ بە ئینگلیزی')}
+            aria-label={t('اسم المجموعة','Group name','ناوی گرووپ')} onChange={e => patchGroup(g.id, { name_en: e.target.value })} />
+            : <button type="button" className="vm-name" onClick={() => setCollapsed(collapsed.filter(x => x !== g.id))}>{g.name_en || '—'}</button>}
+          <span className="vm-count">{g.values.length}</span>
+          <button type="button" className="vm-text" onClick={() => addValue(g.id)}><Plus size={15} />{addValueLabel}</button>
+          <button type="button" className="vm-icon vm-danger" aria-label={t('حذف المجموعة','Delete group','سڕینەوەی گرووپ')} onClick={() => {
+            const ids = new Set(g.values.map(v => v.id));
+            if (confirmRemoval(`${g.name_en} (${ids.size})`, rel.variants.filter(r => r.option_value_ids.some(id => ids.has(id))).length)) removeGroup(g.id);
+          }}><Trash2 size={15} /></button>
+        </div>
+        {alert(fieldErrors[`group:${g.id}`])}
+        {open && (g.values.length ? g.values.map((v, i) => optionRow(g, v, i))
+          : <div className="vm-empty">{t('أضف أول خيار لهذه المجموعة','Add the first option to this group','یەکەم هەڵبژاردەی گرووپ زیاد بکە')}</div>)}
+      </div>;
+    })}
+  </>;
 
-            {/* ----------------------------------------------- link matrix */}
-            {rel.groups.some((g) => g.values.length > 0) && (
-              <div className="mt-2.5 rounded-lg border border-border-subtle p-2.5 min-w-0">
-                <p className="text-[11px] text-text-secondary mb-2">
-                  اربط اللون بخيارات محددة — داخل المجموعة «أو»، وبين المجموعات «و». بلا تحديد يظهر مع الجميع.
-                  <span className="text-text-muted"> OR within a group, AND across groups.</span>
-                </p>
-                <div className="space-y-2">
-                  {rel.groups
-                    .filter((g) => g.values.length > 0)
-                    .map((g) => (
-                      <div key={g.id} className="min-w-0">
-                        <div className="text-[11px] font-bold text-text-muted mb-1 truncate">
-                          {g.name_en || 'Group'}
-                        </div>
-                        <div className="flex flex-wrap gap-1.5 min-w-0">
-                          {g.values.map((v) => {
-                            const on = c.option_value_ids.includes(v.id);
-                            return (
-                              <button
-                                key={v.id}
-                                type="button"
-                                role="checkbox"
-                                aria-checked={on}
-                                onClick={() => toggleLink(c.id, v.id)}
-                                className={`h-8 px-3 rounded-full border text-[12px] font-medium transition-colors max-w-full truncate ${
-                                  on
-                                    ? 'border-transparent bg-[var(--clay-well-bg)] text-text-primary shadow-press'
-                                    : 'border-border-subtle text-text-secondary hover:text-text-primary'
-                                }`}
-                              >
-                                {v.name_en || v.id}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    ))}
-                </div>
-                <p className="mt-2 text-[11px] text-text-muted">
-                  {c.option_value_ids.length === 0
-                    ? 'يظهر مع كل الخيارات / shown with every option'
-                    : `مرتبط بـ ${c.option_value_ids.length} قيمة`}
-                </p>
-              </div>
-            )}
-
-            {directCombos.some((combo) => combo.color_id === c.id) && (
-              <div className="mt-2.5 rounded-lg border border-success/30 p-2.5" data-color-direct-stock={c.id}>
-                <div className="mb-2">
-                  <p className="text-[12px] font-bold text-text-primary">مخزون البيع المباشر حسب الخيار</p>
-                  <p className="text-[10px] text-text-muted">
-                    لكل خيار مرتبط عدّاد مستقل. مخزون الخيار في الأعلى هو مجموع هذه الصفوف تلقائيًا.
-                  </p>
-                </div>
-                {errors[`color_stock:${c.id}`] && (
-                  <p className="mb-2 text-[11px] text-danger">{errors[`color_stock:${c.id}`]}</p>
-                )}
-                {c.stock !== null && (
-                  <p className="mb-2 text-[10px] text-warning">
-                    يوجد مخزون لون قديم ({c.stock.toLocaleString('en-US')}) محفوظ للتوافق؛ لا يُنسخ على الخيارات كي لا يتضاعف.
-                  </p>
-                )}
-                <div className="space-y-2">
-                  {directCombos
-                    .filter((combo) => combo.color_id === c.id)
-                    .map((combo) => {
-                      const row = variantByKey.get(combinationKey(combo));
-                      const label = combo.option_value_ids.map((id) => optionById.get(id)?.name_en || id).join(' / ');
-                      return (
-                        <div key={combinationKey(combo)} className="min-w-0 rounded-lg border border-border-subtle p-2">
-                          <div className="grid grid-cols-[minmax(0,1fr)_7rem_7rem] gap-2 items-end">
-                            <div className="min-w-0 pb-2 text-[12px] text-text-secondary truncate" title={label}>{label}</div>
-                            <Field ar="المخزون" en="Stock">
-                              <Qty
-                                value={row?.stock ?? null}
-                                onChange={(stock) => setCombinationStock(combo, stock)}
-                                placeholder="0 = نفد"
-                              />
-                            </Field>
-                            <Field ar="حد التنبيه" en="Low-stock">
-                              <Qty
-                                value={row?.low_stock_threshold ?? null}
-                                onChange={(low) => setCombinationStock(combo, row?.stock ?? null, low)}
-                                placeholder="بدون"
-                              />
-                            </Field>
-                          </div>
-                          <DimensionsSection
-                            dimensions={row?.dimensions ?? emptyDimensions()}
-                            inherited={inheritedDimensionsForSelection(rel, baseDimensions, combo)}
-                            collapsible
-                            label={`أبعاد ${label || 'التركيبة'} / Variant dimensions`}
-                            onChange={(dimensions) => patchCombination(combo, { dimensions })}
-                          />
-                          {pricingV2?.combo?.(combo)}
-                        </div>
-                      );
-                    })}
-                </div>
-              </div>
-            )}
+  const bulkVisibility = (active: boolean) => {
+    setRelAuto(r => ({ ...r, colors: r.colors.map(c => selected.includes(c.id) ? { ...c, active } : c) }));
+    clear();
+  };
+  const colors = () => <>
+    <div className="vm-bar">
+      <SearchBox value={query} set={setQuery} label={t('اسم أو رمز اللون','Name or HEX','ناو یان کۆدی ڕەنگ')} />
+      <button type="button" className="vm-primary" onClick={addColor}><Plus size={16} />{addColorLabel}</button>
+    </div>
+    {hiddenColors > 0 ? (
+      <div className="vm-bar vm-notice" data-colors-hidden-notice>
+        <span>{hiddenColors === rel.colors.length
+          ? t(`كل الألوان (${hiddenColors}) مخفية — لا يظهر أي لون في صفحة المنتج.`, 'All colours are hidden on the product page.', 'هەموو ڕەنگەکان لە پەڕەی بەرهەم شاراونەتەوە.')
+          : t(`${hiddenColors} من ${rel.colors.length} ألوان مخفية عن الزبائن`, `${hiddenColors} of ${rel.colors.length} hidden from customers`, `${hiddenColors} لە ${rel.colors.length} ڕەنگ شاراوەن`)}</span>
+        <button type="button" className="vm-text" onClick={showAllColors}> {t('إظهار الكل','Show all','پیشاندانی هەموو')}</button>
+      </div>
+    ) : null}
+    {!!rel.colors.length && <div className="vm-selection" data-selected={!!selected.length}>
+      <div className="vm-bar">
+        <label><input type="checkbox" checked={all} disabled={!visible.length} onChange={() => visible.forEach(c => {
+          if (selected.includes(c.id) === all) toggle(c.id);
+        })} />{query ? t('تحديد النتائج','Select results','دیاریکردنی ئەنجامەکان') : t('تحديد الكل','Select all','دیاریکردنی هەموو')} ({visible.length})</label>
+        {!!selected.length && <>
+          <strong>{selected.length} {t('محدد','selected','دیاریکراو')}</strong>
+          <button type="button" className="vm-text" onClick={() => bulkVisibility(true)}>{t('إظهار','Show','پیشاندان')}</button>
+          <button type="button" className="vm-text" onClick={() => bulkVisibility(false)}>{t('إخفاء','Hide','شاردنەوە')}</button>
+          {!!values.length && <button type="button" className="vm-text" onClick={() => {
+            setBulkLinks([]); setEditor({ kind: 'bulk', ids: selected });
+          }}>{t('ربط بالخيارات','Link options','بەستنی هەڵبژاردەکان')}</button>}
+          <button type="button" className="vm-text" onClick={clear}>{t('مسح التحديد','Clear selection','پاککردنەوە')}</button>
+        </>}
+      </div>
+      {!!selected.length && pricingV2?.colourBar}
+    </div>}
+    {!visible.length && <div className="vm-empty">{query ? t('لا توجد ألوان مطابقة','No matching colours','ڕەنگی گونجاو نییە')
+      : t('لا توجد ألوان بعد. أضف لونًا لربطه بالخيارات.','Add a colour to link it to options.','ڕەنگێک زیاد بکە بۆ بەستنی بە هەڵبژاردەکان.')}</div>}
+    {visible.map(c => {
+      const links = c.option_value_ids.map(id => optionById.get(id)?.name_en || id);
+      return <div key={c.id} className="vm-item" data-color-direct-stock={c.id} data-hidden={!c.active || undefined}>
+        <div className="vm-row">
+          <div className="vm-line">
+            <input type="checkbox" checked={selected.includes(c.id)} aria-label={name(c)} onChange={() => toggle(c.id)} data-v2-select-colour={c.id} />
+            <span className="vm-sample"><Thumbnail url={boundImage('color', c.id)?.url} /><Swatch hex={c.hex} /></span>
+            <button type="button" className="vm-name" onClick={() => setEditor({ kind: 'color', id: c.id })}><bdi>{name(c)}</bdi></button>
           </div>
-        ))}
-      </Repeater>
+          <div className="vm-meta">
+            <span>{price(c.id, true)}</span>
+            <small className="vm-linked" title={links.join(' · ')}>{!links.length ? t('كل الخيارات','All options','هەموو هەڵبژاردەکان')
+              : <><bdi>{links[0]}</bdi>{links.length > 1 && <bdi> +{links.length - 1}</bdi>}</>}</small>
+            {stockSummary(c.id, true)}
+          </div>
+          <div className="vm-actions">
+            <Visibility item={c} set={active => patchColor(c.id, { active })} />
+            {editButton(c, 'color')}
+          </div>
+        </div>
+        {alert(fieldErrors[`color:${c.id}`] ?? fieldErrors[`color_hex:${c.id}`])}
+      </div>;
+    })}
+  </>;
 
-    </div>
-  );
-}
+  const basic = (item: FormValue | FormColor, kind: 'option' | 'color', patch: (p: Partial<Pick<FormValue, 'name_en' | 'sku_part'>>) => void) => {
+    const error = fieldErrors[`${kind === 'option' ? 'value' : 'color'}:${item.id}`];
+    const label = t('الاسم بالإنجليزية','Name in English','ناو بە ئینگلیزی');
+    return <>
+      <h4>{t('المعلومات الأساسية','Basic information','زانیارییە سەرەکییەکان')}</h4>
+      <div className="vm-basic">
+        <ImgSlot url={boundImage(kind, item.id)?.url ?? ''} label={`${t('صورة','Image','وێنە')} ${name(item)}`}
+          onChange={url => { if (!url && window.confirm(t('فصل الصورة؟ ستبقى في المعرض.','Unlink image? It will stay in the gallery.','وێنە جیا بکرێتەوە؟ لە گەلەریدا دەمێنێت.'))) setBoundImage(kind, item.id, null); }}
+          onUploaded={asset => setBoundImage(kind, item.id, asset)} />
+        <Field ar={label} en={label} required error={error}>
+          <TextInput value={item.name_en} aria-invalid={!!error} onChange={e => patch({ name_en: e.target.value })} />
+        </Field>
+        <Field ar="SKU" en="SKU"><TextInput value={item.sku_part} onChange={e => patch({ sku_part: e.target.value })} /></Field>
+      </div>
+      {(item.name_ar || item.name_ckb) && <small dir="auto" data-form={kind === 'option' ? 'value-imported-name' : 'color-imported-name'}>
+        {[item.name_ar, item.name_ckb].filter(Boolean).join(' · ')}
+      </small>}
+    </>;
+  };
+  const drawer = () => {
+    if (!editor) return null;
+    if (editor.kind === 'bulk') return <Drawer title={`${t('ربط الألوان','Link colours','بەستنی ڕەنگەکان')} (${editor.ids.length})`}
+      onClose={close} action={t('تطبيق','Apply','جێبەجێکردن')} onDone={() => {
+        if (!window.confirm(t('استبدال روابط الألوان المحددة؟ تبقى الكميات السابقة محفوظة ولا تُنسخ إلى الروابط الجديدة.',
+          'Replace links for the selected colours? Existing quantities stay on their original combinations.',
+          'بەستەرەکانی ڕەنگە دیاریکراوەکان بگۆڕدرێن؟ بڕەکان لە پێکهاتە سەرەتاییەکان دەمێننەوە.'))) return;
+        setRelAuto(r => linkColors(r, new Set(editor.ids), bulkLinks));
+        clear(); close();
+      }}>
+      <LinkPicker groups={rel.groups} selected={bulkLinks} set={setBulkLinks} />
+    </Drawer>;
+    if (editor.kind === 'variant') {
+      const row = rows.find(r => r.key === editor.id);
+      if (!row) return null;
+      const combo = row.combo;
+      const label = [...combo.option_value_ids.map(id => optionById.get(id)?.name_en), colorById.get(combo.color_id ?? '')?.name_en].filter(Boolean).join(' / ');
+      return <Drawer title={t('تفاصيل التركيبة','Combination details','وردەکاری پێکهاتە')} name={label} onClose={close}>
+        {alert(fieldErrors[`variant:${row.variant?.id}`])}
+        {pricingV2?.combo?.(combo)}
+        <DimensionsSection dimensions={row.variant?.dimensions ?? emptyDimensions()} inherited={inheritedDimensionsForSelection(rel, baseDimensions, combo)}
+          collapsible label={t('أبعاد التركيبة','Combination dimensions','ڕەهەندەکانی پێکهاتە')} onChange={dimensions => patchCombination(combo, { dimensions })} />
+      </Drawer>;
+    }
+    if (editor.kind === 'color') {
+      const c = colorById.get(editor.id);
+      if (!c) return null;
+      const hexError = fieldErrors[`color_hex:${c.id}`];
+      return <Drawer title={t('تعديل اللون','Edit colour','دەستکاری ڕەنگ')} name={name(c)} onClose={close}>
+        {basic(c, 'color', p => patchColor(c.id, p))}
+        <div className="vm-line">
+          <input type="color" value={/^#[\da-f]{6}$/i.test(c.hex) ? c.hex : '#000000'} aria-label={t('اختيار اللون','Pick colour','ڕەنگ هەڵبژێرە')}
+            onChange={e => patchColor(c.id, { hex: e.target.value })} />
+          <TextInput aria-label="HEX" aria-invalid={!!hexError} value={c.hex} placeholder="#000000" onChange={e => patchColor(c.id, { hex: e.target.value })} />
+        </div>
+        {alert(hexError)}
+        <h4>{s.price}</h4>
+        {pricingV2?.colour(c)}
+        {!!values.length && <LinkPicker groups={rel.groups} selected={c.option_value_ids} set={ids => setRelAuto(r => linkColors(r, new Set([c.id]), ids))} />}
+        <DimensionsSection dimensions={c.dimensions ?? emptyDimensions()}
+          inherited={inheritedDimensionsForSelection(rel, baseDimensions, { option_value_ids: c.option_value_ids })}
+          collapsible label={t('أبعاد اللون','Colour dimensions','ڕەهەندەکانی ڕەنگ')} onChange={dimensions => patchColor(c.id, { dimensions })} />
+        <button type="button" className="vm-danger vm-text" onClick={() => {
+          if (confirmRemoval(name(c), rel.variants.filter(r => r.color_id === c.id).length)) {
+            if (selected.includes(c.id)) toggle(c.id);
+            removeColor(c.id); close();
+          }
+        }}><Trash2 size={15} />{t('حذف اللون','Delete colour','سڕینەوەی ڕەنگ')}</button>
+      </Drawer>;
+    }
+    const v = optionById.get(editor.id);
+    if (!v) return null;
+    const groupIndex = rel.groups.findIndex(g => g.values.includes(v));
+    const g = rel.groups[groupIndex];
+    return <Drawer title={t('تعديل الخيار','Edit option','دەستکاری هەڵبژاردە')} name={name(v)} onClose={close}>
+      {basic(v, 'option', p => patchValue(g.id, v.id, p))}
+      <h4>{s.price}</h4>
+      {pricingV2?.model(v, groupIndex === 0, (dimensions) => patchValue(g.id, v.id, { dimensions }))}
+      <h4>{t('طرق البيع','Sales methods','شێوازەکانی فرۆشتن')}</h4>
+      <FulfillmentEditor value={v} onChange={fulfillments => patchValue(g.id, v.id, { fulfillments })}
+        error={fieldErrors[`value_availability:${v.id}`]} />
+      <details className="vm-advanced">
+        <summary>{t('إعدادات متقدمة','Advanced settings','ڕێکخستنە پێشکەوتووەکان')}</summary>
+        <Grid cols={2}>
+          <Field ar="اسم النسخة" en="Model label" ckb="ناوی مۆدێل">
+            <TextInput value={v.variant_label} onChange={e => patchValue(g.id, v.id, { variant_label: e.target.value })} />
+          </Field>
+          <Field ar="مفتاح النسخة" en="Model key" ckb="کلیلی مۆدێل">
+            <TextInput value={v.variant_key} onChange={e => patchValue(g.id, v.id, { variant_key: e.target.value })} />
+          </Field>
+        </Grid>
+        {groupIndex === 0 && <ModelDiscount id={v.id} />}
+        <DimensionsSection dimensions={v.dimensions ?? emptyDimensions()} inherited={baseDimensions}
+          collapsible label={optionDimsHeading(v.name_en, lang)} onChange={dimensions => patchValue(g.id, v.id, { dimensions })} />
+      </details>
+    </Drawer>;
+  };
 
-/**
- * States which stock level is in force — the admin no longer picks one.
- * Wording mirrors what the customer experiences: three stocks (product,
- * option, colour) and the most specific one that has numbers answers.
- */
-function AutoStockNote({ rel }: { rel: RelationsState }) {
-  const mode = rel.inventory_mode;
-  const text =
-    mode === 'VARIANT_COMBINATION'
-      ? 'البيع المباشر يعتمد مخزون كل خيار × لون، ومخزون الخيار هو مجموع ألوانه المرتبطة.'
-      : mode === 'COLOR'
-        ? 'هذا المنتج ما زال يحمل مخزون ألوان قديمًا. اربط الألوان بالخيارات وأدخل مخزون كل صف للانتقال الآمن.'
-        : mode === 'OPTION'
-          ? 'البيع المباشر يعتمد مخزون كل خيار. عند ربط ألوان به يُعطّل حقله ويصبح المجموع من الألوان.'
-          : 'لا يوجد مخزون بيع مباشر على الخيارات بعد. الطلب المسبق يبقى متاحًا/غير متاح فقط ولا يملك مخزونًا.';
-  return (
-    <div className="min-w-0 rounded-lg lv-well px-2.5 py-2">
-      <p className="text-[12px] text-text-secondary font-bold mb-0.5">
-        المخزون تلقائي <span className="text-[10px] font-medium text-text-muted">Automatic inventory source</span>
-      </p>
-      <p className="text-[11px] text-text-secondary leading-snug">{text}</p>
-      <p className="text-[10px] text-text-muted mt-0.5">
-        الطلب المسبق لا يستهلك هذا المخزون. Pre-order has no stock counter.
-      </p>
+  return <div ref={container} className="vm" onChange={() => { if (serverError) setServerError(null); }}>
+    <div className="vm-tabs" role="tablist" aria-label={t('الخيارات والألوان','Options and colours','هەڵبژاردە و ڕەنگەکان')}>
+      {tabs.map(([key, label, count], index) => <button type="button" role="tab" key={key} aria-selected={tab === key} tabIndex={tab === key ? 0 : -1}
+        id={`${prefix}-${key}`} aria-controls={`${prefix}-panel`} onClick={() => switchTab(key)}
+        onKeyDown={e => {
+          const rtl = getComputedStyle(e.currentTarget).direction === 'rtl';
+          const step = e.key === 'ArrowRight' ? (rtl ? -1 : 1) : e.key === 'ArrowLeft' ? (rtl ? 1 : -1) : 0;
+          const next = e.key === 'Home' ? 0 : e.key === 'End' ? 2 : step ? (index + step + 3) % 3 : -1;
+          if (next < 0) return;
+          e.preventDefault();
+          switchTab(tabs[next][0]);
+          document.getElementById(`${prefix}-${tabs[next][0]}`)?.focus();
+        }}>
+        {label}<span className="vm-count">{count}</span>
+        {tabError(key) && <TriangleAlert size={15} className="vm-error" aria-label={t('خطأ','Error','هەڵە')} />}
+      </button>)}
     </div>
-  );
+    <div role="tabpanel" id={`${prefix}-panel`} aria-labelledby={`${prefix}-${tab}`}>
+      {tab === 'options' ? options() : tab === 'colors' ? colors() :
+        <InventoryTable rel={rel} product={product} rows={rows} filters={filters} setFilters={setFilters} errors={fieldErrors}
+          quantity={quantity} threshold={row => <Qty value={row.source.low_stock_threshold} placeholder="—"
+            onChange={low_stock_threshold => setStock(row, { low_stock_threshold })} />}
+          edit={row => setEditor({ kind: 'variant', id: row.key })} />}
+    </div>
+    {drawer()}
+  </div>;
 }
 
 /** Independent order-type switches for one real model. */
 function FulfillmentEditor({
   value,
   onChange,
-  onValueChange,
   error,
 }: {
   value: FormValue;
   onChange: (next: FormFulfillment[]) => void;
-  onValueChange: (patch: Partial<FormValue>) => void;
   error?: string;
 }) {
   const cell = (type: 'direct_sale' | 'pre_order') =>
@@ -830,96 +760,42 @@ function FulfillmentEditor({
       ].sort((a, b) => a.sort - b.sort),
     });
 
-  const ROUTES = [
-    { method: 'land' as const, ar: 'بري', en: 'Land' },
-    { method: 'sea' as const, ar: 'بحري', en: 'Sea' },
-    { method: 'air' as const, ar: 'جوي', en: 'Air' },
+
+  const t = useText();
+  const routes = [
+    { method: 'land' as const, label: t('بري','Land','وشکانی') },
+    { method: 'sea' as const, label: t('بحري','Sea','دەریایی') },
+    { method: 'air' as const, label: t('جوي','Air','ئاسمانی') },
   ];
-
-  return (
-    <div className="mt-2.5 border-t border-border-subtle pt-2.5" data-option-availability={value.id}>
-      <div className="grid gap-2 sm:grid-cols-2">
-        <div className={`rounded-lg border p-2.5 ${direct.enabled ? 'border-success/30 bg-success/10' : 'border-border-subtle'}`}>
-          <Toggle
-            checked={direct.enabled}
-            onChange={(enabled) => replaceCell({ ...direct, enabled })}
-            label="بيع مباشر"
-            sub="Direct sale"
-          />
-        </div>
-
-        <div className={`rounded-lg border p-2.5 ${preorder.enabled ? 'border-info/30 bg-info/10' : 'border-border-subtle'}`}>
-          <Toggle
-            checked={preorder.enabled}
-            onChange={(enabled) => replaceCell({ ...preorder, enabled })}
-            label="طلب مسبق"
-            sub="Pre-order — بلا مخزون"
-          />
-          {preorder.enabled && (
-            <div className="mt-2 space-y-2">
-              <div className="grid gap-2 sm:grid-cols-3">
-                {ROUTES.map((meta) => {
-                  const current = route(meta.method);
-                  return (
-                    <div key={meta.method} className="rounded-md border border-border-subtle bg-surface p-2" data-preorder-route={meta.method}>
-                      <Toggle
-                        checked={current.enabled}
-                        onChange={(enabled) => replaceRoute({ ...current, enabled })}
-                        label={meta.ar}
-                        sub={meta.en}
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-              <Grid cols={3}>
-                <Field ar="مدة التجهيز" en="Lead time" hint="مثال: 3-4 أسابيع">
-                  <TextInput
-                    value={preorder.lead_time_text}
-                    onChange={(e) => replaceCell({ ...preorder, lead_time_text: e.target.value })}
-                    placeholder="3-4 weeks"
-                  />
-                </Field>
-                <Field ar="أقل عدد أيام" en="Min days">
-                  <Qty
-                    value={preorder.lead_time_min_days}
-                    onChange={(lead_time_min_days) => replaceCell({ ...preorder, lead_time_min_days })}
-                    placeholder="21"
-                  />
-                </Field>
-                <Field ar="أكثر عدد أيام" en="Max days">
-                  <Qty
-                    value={preorder.lead_time_max_days}
-                    onChange={(lead_time_max_days) => replaceCell({ ...preorder, lead_time_max_days })}
-                    placeholder="28"
-                  />
-                </Field>
-              </Grid>
-            </div>
-          )}
-        </div>
-      </div>
-      {error && <p className="mt-2 text-[11px] text-danger">{error}</p>}
-      <div className="mt-2">
-        <Grid cols={2}>
-          <Field ar="اسم النسخة" en="Model" hint="مثل التعبئة أو البكرة الكاملة">
-            <TextInput
-              value={value.variant_label}
-              onChange={(e) => onValueChange({ variant_label: e.target.value })}
-              placeholder="Full spool"
-            />
-          </Field>
-          <Field ar="مفتاح النسخة" en="Model key" hint="فارغ = يُشتق من الاسم">
-            <TextInput
-              value={value.variant_key}
-              onChange={(e) => onValueChange({ variant_key: e.target.value })}
-              placeholder="full-spool"
-            />
-          </Field>
-        </Grid>
-      </div>
+  return <div className="vm-sale" data-option-availability={value.id} data-vm-focus={error ? '' : undefined} tabIndex={-1}>
+    <div className="vm-pair">
+      <Toggle checked={direct.enabled} onChange={(enabled) => replaceCell({ ...direct, enabled })} label={t('بيع مباشر','Direct sale','فرۆشتنی ڕاستەوخۆ')} />
+      <Toggle checked={preorder.enabled} onChange={(enabled) => replaceCell({ ...preorder, enabled })} label={t('طلب مسبق','Pre-order','پێش‌داواکاری')} />
     </div>
-  );
+    {preorder.enabled && <>
+      <small>{t('الطلب المسبق بلا مخزون. اختر طرق الشحن.','Pre-orders have no stock. Select shipping methods.','پێش‌داواکاری کۆگای نییە. شێوازی گواستنەوە هەڵبژێرە.')}</small>
+      <div className="vm-routes">
+        {routes.map(({ method, label }) => {
+          const current = route(method);
+          return <label key={method} data-preorder-route={method}>
+            <input type="checkbox" checked={current.enabled} onChange={e => replaceRoute({ ...current, enabled: e.target.checked })} />{label}
+          </label>;
+        })}
+      </div>
+      <Field ar="مدة التجهيز" en="Lead time" ckb="ماوەی ئامادەکردن">
+        <TextInput dir="auto" value={preorder.lead_time_text} onChange={e => replaceCell({ ...preorder, lead_time_text: e.target.value })} />
+      </Field>
+      <div className="vm-pair">
+        <Field ar="أقل عدد أيام" en="Min days" ckb="کەمترین ڕۆژ">
+          <Qty value={preorder.lead_time_min_days} onChange={lead_time_min_days => replaceCell({ ...preorder, lead_time_min_days })} placeholder="21" />
+        </Field>
+        <Field ar="أكثر عدد أيام" en="Max days" ckb="زۆرترین ڕۆژ">
+          <Qty value={preorder.lead_time_max_days} onChange={lead_time_max_days => replaceCell({ ...preorder, lead_time_max_days })} placeholder="28" />
+        </Field>
+      </div>
+    </>}
+    {error && <p className="vm-error" role="alert">{error}</p>}
+  </div>;
 }
 
 export { GripVertical };

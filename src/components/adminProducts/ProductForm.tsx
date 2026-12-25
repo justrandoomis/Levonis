@@ -108,6 +108,7 @@ import {
   type SaleType,
 } from './form/model';
 import { OptionsSection } from './form/OptionsSection';
+import { refusalKey, tabFor, variantMessage, type Jump } from './form/variants/variantState';
 import { UsageGuideSection } from './form/UsageGuideSection';
 import { WarrantySection } from './form/WarrantySection';
 import { ConditionSection, nearestSectionSerial } from './form/ConditionSection';
@@ -308,6 +309,9 @@ export default function ProductForm({
   };
 
   const [open, setOpen] = useState(initialSection ?? 1);
+  const [variantJump, setVariantJump] = useState<Jump | null>(null);
+  const clearVariantJump = useCallback(() => setVariantJump(null), []);
+  const [baseReserved, setBaseReserved] = useState(0);
   const [saving, setSaving] = useState(false);
   const [saveErr, setSaveErr] = useState<string | null>(null);
   const [saveNote, setSaveNote] = useState<string | null>(null);
@@ -399,6 +403,7 @@ export default function ProductForm({
     // media — the precedence the storefront sells by. A product whose
     // structure lives only in the document is shown, and told so.
     const rs = hydrateRelations(r, p.product);
+    setBaseReserved(r.product?.stock_reserved ?? 0);
     baselineGeneration.current += 1;
     setDoc(d);
     setRel(rs);
@@ -844,7 +849,9 @@ export default function ProductForm({
       }),
     [doc, rel, warrantyInput, validationTarget]
   );
-  const errorList = Object.values(errors);
+  const translatedErrors = Object.fromEntries(Object.entries(errors).map(([key, message]) =>
+    [key, variantMessage(key, message, lang)]));
+  const errorList = Object.values(translatedErrors);
   const err = (k: string) => (showErrors ? (errors[k] ?? null) : null);
 
   /** Product sale types are the union of the enabled per-model checkboxes. */
@@ -913,7 +920,8 @@ export default function ProductForm({
       warranty: warrantyInput,
     });
     if (Object.keys(check).length > 0) {
-      setSaveErr(saveOutcomeText('checkFields', lang));
+      setSaveErr(null);
+      focusError(Object.keys(check)[0]);
       return;
     }
 
@@ -984,6 +992,7 @@ export default function ProductForm({
       const fresh = await api.get<RelationsResponse>(`/api/admin/products/${savedId}/relations`);
       const savedRel = relationsFromWire(fresh);
       setRel(savedRel);
+      setBaseReserved(fresh.product?.stock_reserved ?? 0);
       const notes = [...(res.warnings ?? [])];
       if (res.pricing_v2) notes.push(res.pricing_v2.priced ? v2s.savedPriced : v2s.savedDataOnly);
       if (notes.length) setSaveNote(notes.join(' · '));
@@ -1054,11 +1063,15 @@ export default function ProductForm({
       }
       // A refusal that names its section opens it (٣ the prices, ٥ a model or a colour).
       const section = e instanceof ApiError ? refusalSection(e.details) : null;
-      if (section) {
+      const lines = e instanceof ApiError ? refusalIssues((e.body ?? e.details ?? {}) as Parameters<typeof refusalIssues>[0]) : [];
+      const key = e instanceof ApiError ? refusalKey(rel, e.details, [...lines, text]) : undefined;
+      if (key && section !== 3) {
+        v2.closeReview();
+        focusError(key, lines[0] ?? text);
+      } else if (section) {
         v2.closeReview();
         showPricing(section);
       }
-      const lines = e instanceof ApiError ? refusalIssues((e.body ?? e.details ?? {}) as Parameters<typeof refusalIssues>[0]) : [];
       // A refusal of the programme contract (OWNER_ONLY: the product's serial
       // answer is the owner's) in the reader's language, Sorani included; any
       // other failure reads exactly as before.
@@ -1153,6 +1166,11 @@ export default function ProductForm({
       if (!toggle) button?.focus({ preventScroll: true });
       if (!toggle || (open > 0 && open < n)) button?.scrollIntoView({ block: 'start' });
     });
+  };
+  const focusError = (key: string, message?: string) => {
+    if (tabFor(key)) setVariantJump({ key, message });
+    navigateSection(key === 'name_en' ? 2 : key === 'category_id' ? 1
+      : key === 'images' ? 6 : key.startsWith('warranty') || key === 'serialized' ? 4 : 5);
   };
   const section = (n: number) => ({
     open: open === n,
@@ -1937,31 +1955,36 @@ export default function ProductForm({
         en="Options & colours"
         count={valueCount + rel.colors.length}
         summary={summarize([
-          `${rel.groups.length} مجموعة`,
-          `${valueCount} قيمة`,
-          `${rel.colors.length} لون`,
-          rel.inventory_mode,
+          loc(`${rel.groups.length} مجموعة`, `${rel.groups.length} groups`, `${rel.groups.length} گرووپ`),
+          loc(`${valueCount} خيار`, `${valueCount} options`, `${valueCount} هەڵبژاردە`),
+          loc(`${rel.colors.length} لون`, `${rel.colors.length} colours`, `${rel.colors.length} ڕەنگ`),
         ])}
         error={showErrors && Object.keys(errors).some((k) => k.startsWith('group') || k.startsWith('value') || k.startsWith('option_stock') || k.startsWith('color') || k.startsWith('variant') || k === 'inventory_mode' || k === 'sale_types')}
         {...section(5)}
       >
-        {showErrors && errors.sale_types && <Banner kind="error">{errors.sale_types}</Banner>}
         <OptionsSection
+          jump={variantJump}
+          onJumpHandled={clearVariantJump}
+          product={{
+            name: doc.name_en, direct: doc.sale_types.includes('direct_sale'),
+            stock: doc.stock, reserved: baseReserved, low_stock_threshold: doc.low_stock_threshold,
+            update: patch => setDoc(d => ({ ...d, ...patch })),
+          }}
           rel={rel}
           setRel={setRel}
           baseDimensions={doc.dimensions ?? emptyDimensions()}
-          errors={showErrors ? errors : {}}
+          errors={showErrors ? translatedErrors : {}}
           // «الخيارات والألوان» on Pricing V2 (spec §5.4): the only money on these cards is one dollar
           // selector per model and per colour; the price beside it is the server's answer.
           pricingV2={
             v2.mode
               ? {
                   model: (v, isModel, onDims) => (
-                    <ModelPriceSelector
+                    <ModelPriceSelector separateDiscount
                       id={v.id}
                       isModel={isModel}
                       line={lineWithOption(v2.answer?.table ?? [], v.id, v2.draft?.colours)}
-                      measure={{ dims: v.dimensions ?? null, onDims, heading: optionDimsHeading(v.name_en) }}
+                      measure={{ dims: v.dimensions ?? null, onDims, heading: optionDimsHeading(v.name_en, v2Lang) }}
                     />
                   ),
                   colour: (c) => <ColourPriceSelector id={c.id} table={v2.answer?.table ?? []} />,
@@ -2259,9 +2282,7 @@ export default function ProductForm({
               </span>
             ) : showErrors && errorList.length > 0 ? (
               <button type="button" className="adm-pe-invalid" onClick={() => {
-                const key = Object.keys(errors)[0];
-                navigateSection(key === 'name_en' ? 2 : key === 'category_id' ? 1
-                  : key === 'images' ? 6 : key.startsWith('warranty') || key === 'serialized' ? 4 : 5);
+                focusError(Object.keys(errors)[0]);
               }}>
                 <AlertTriangle size={16} aria-hidden />
                 <span>{errorList[0]}{errorList.length > 1 && ` (+${errorList.length - 1})`}</span>

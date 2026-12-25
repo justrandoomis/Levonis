@@ -115,7 +115,7 @@ export interface ModelMeasure {
   heading: string;
 }
 
-export default function ModelPriceSelector({ id, isModel, line, measure }: { id: string; isModel: boolean; line: SkuLine | null; measure: ModelMeasure }) {
+export default function ModelPriceSelector({ id, isModel, line, measure, separateDiscount = false }: { separateDiscount?: boolean; id: string; isModel: boolean; line: SkuLine | null; measure: ModelMeasure }) {
   const v2 = useV2();
   const s = useV2Strings();
   const lang = useV2Lang();
@@ -199,7 +199,6 @@ export default function ModelPriceSelector({ id, isModel, line, measure }: { id:
   const ownCost = costChoice && m.cost === 'own';
   const ownCostHint = !costFirst ? s.ownCostPriceFirstHint : price === 'delta' ? s.ownCostDeltaHint : price === 'fixed' ? s.ownCostFixedHint : s.ownCostFollowHint;
 
-  const productDiscount = d.discount_usd ? usdText(d.discount_usd) : s.discountNone;
   // The stored rule as it is (the stored draft's, so switching away and back finds it again).
   const storedModel = v2.storedDraft?.models[id];
   const keptProfit = storedModel?.profit === 'kept' ? (storedModel.profit_iqd !== null ? s.profitKeptIqd(iqdText(storedModel.profit_iqd)) : s.profitBlocked) : null;
@@ -351,24 +350,7 @@ export default function ModelPriceSelector({ id, isModel, line, measure }: { id:
           {(packWeight && packBox ? s.optionDimsPricing : packWeight ? s.optionWeightPricing : s.optionBoxPricing)(measure.heading)}
         </p>
       ) : null}
-      {isModel ? (
-        <div className="grid min-w-0 gap-2 [grid-template-columns:minmax(0,1fr)] sm:[grid-template-columns:minmax(0,1fr)_minmax(0,1fr)]">
-          <V2Field label={s.preorderDiscount}>
-            {(fid) => (
-              <Select id={fid} value={m.discount} onChange={(e) => set({ discount: e.target.value === 'exception' ? 'exception' : 'follow' })} data-v2-field={`model-discount:${id}`}>
-                <option value="follow">{`${s.followsProduct}: ${productDiscount}`}</option>
-                <option value="exception">{s.exception}</option>
-              </Select>
-            )}
-          </V2Field>
-          {m.discount === 'exception' ? (
-            // §2.1 rule 2: the inherited value stays visible beside the exception («المنتج: $40.00»).
-            <V2Field label={s.discount} hint={s.inheritedProduct(productDiscount)}>
-              {(fid) => <UsdInput id={fid} value={m.discount_usd} placeholder={d.discount_usd ? d.discount_usd : '0'} onChange={(discount_usd) => set({ discount_usd })} data={`model-discount-usd:${id}`} />}
-            </V2Field>
-          ) : null}
-        </div>
-      ) : null}
+      {isModel ? (separateDiscount ? null : <ModelDiscount id={id} />) : null}
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
         {result}
         {price !== 'follow' || m.discount === 'exception' || ownCost ? (
@@ -397,5 +379,36 @@ export default function ModelPriceSelector({ id, isModel, line, measure }: { id:
         ) : null}
       </div>
     </div>
+  );
+}
+
+/** Section 5 puts this same V2 control inside the model's advanced disclosure. */
+export function ModelDiscount({ id }: { id: string }) {
+  const v2 = useV2();
+  const s = useV2Strings();
+  if (!v2?.mode || !v2.money || !v2.draft) return null;
+  const d = v2.draft;
+  const m = d.models[id] ?? FOLLOW_MODEL;
+  const productDiscount = d.discount_usd ? usdText(d.discount_usd) : s.discountNone;
+  const set = (patch: Partial<ModelDraft>) => v2.setDraft(x => ({
+    ...x, models: { ...x.models, [id]: { ...(x.models[id] ?? FOLLOW_MODEL), ...patch } },
+  }));
+  return (
+        <div className="grid min-w-0 gap-2 [grid-template-columns:minmax(0,1fr)] sm:[grid-template-columns:minmax(0,1fr)_minmax(0,1fr)]">
+          <V2Field label={s.preorderDiscount}>
+            {(fid) => (
+              <Select id={fid} value={m.discount} onChange={(e) => set({ discount: e.target.value === 'exception' ? 'exception' : 'follow' })} data-v2-field={`model-discount:${id}`}>
+                <option value="follow">{`${s.followsProduct}: ${productDiscount}`}</option>
+                <option value="exception">{s.exception}</option>
+              </Select>
+            )}
+          </V2Field>
+          {m.discount === 'exception' ? (
+            // §2.1 rule 2: the inherited value stays visible beside the exception («المنتج: $40.00»).
+            <V2Field label={s.discount} hint={s.inheritedProduct(productDiscount)}>
+              {(fid) => <UsdInput id={fid} value={m.discount_usd} placeholder={d.discount_usd ? d.discount_usd : '0'} onChange={(discount_usd) => set({ discount_usd })} data={`model-discount-usd:${id}`} />}
+            </V2Field>
+          ) : null}
+        </div>
   );
 }

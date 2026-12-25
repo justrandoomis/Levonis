@@ -53,12 +53,14 @@ export const centimetresToMillimetres = (centimetres: string): number | null =>
  */
 export function inheritedMeasurementPlaceholder(
   value: number | null | undefined,
-  scale: 10 | 1000
+  scale: 10 | 1000,
+  lang?: string
 ): string {
   const formatted = formatScaledInteger(value ?? null, scale);
   if (!formatted) return '';
   const unit = scale === 1000 ? 'kg' : 'cm';
-  return `Inherited / من الأعلى · ${formatted} ${unit}`;
+  const label = lang === 'ckb' ? 'بۆماوە' : lang === 'en' ? 'Inherited' : lang === 'ar' ? 'موروث' : 'Inherited / من الأعلى';
+  return `${label} · ${formatted} ${unit}`;
 }
 
 /** Under a measurement whose text cannot be read: never a silent drop (the value stays the last one read). */
@@ -71,11 +73,13 @@ const UNREADABLE: Readonly<Record<'ar' | 'en' | 'ckb', (example: string) => stri
 export function MeasurementInput({
   value,
   inherited,
+  id,
   scale,
   onChange,
 }: {
   value: number | null;
   inherited?: number | null;
+  id?: string;
   scale: 10 | 1000;
   onChange: (value: number | null) => void;
 }) {
@@ -87,11 +91,12 @@ export function MeasurementInput({
   }, [value, focused, scale]);
 
   const lang = useOptionalLanguage();
-  const inheritedText = inheritedMeasurementPlaceholder(inherited, scale);
+  const inheritedText = inheritedMeasurementPlaceholder(inherited, scale, lang);
   const unreadable = focused && text.trim() !== '' && parseScaledInteger(text, scale) === null;
   return (
     <>
     <input
+      id={id}
       className="lv-input text-sm"
       dir="ltr"
       inputMode="decimal"
@@ -146,6 +151,8 @@ export function DimensionsSection({
    */
   flags?: boolean;
 }) {
+  const lang = useOptionalLanguage();
+  const t = (ar: string, en: string, ckb: string) => lang === 'en' ? en : lang === 'ckb' ? ckb : ar;
   const customCount = DIMENSION_KEYS.filter((key) => dimensions[key] !== null).length;
   // Selection-level editors stay compact on first render even when they
   // already contain overrides; the badge still makes that state visible.
@@ -162,26 +169,26 @@ export function DimensionsSection({
   const body = (
     <div className="grid gap-5">
       <div>
-        <h4 className="mb-2.5 text-[13px] font-bold text-white">
-          المنتج نفسه <span className="text-text-muted font-medium">/ The product itself</span>
+        <h4 className="mb-2.5 text-[13px] font-bold text-text-primary">
+          {t('المنتج نفسه','Product','بەرهەم')}
         </h4>
         {!collapsible && (
           <p className="mb-3 text-[11.5px] leading-[1.6] text-text-secondary">
-            ما يراه الزبون — «هل يدخل على الطاولة؟». ليست أبعاد الصندوق.
+            {t('أبعاد المنتج من دون التغليف','Product dimensions without packaging','ڕەهەندەکانی بەرهەم بەبێ پێچانەوە')}
           </p>
         )}
         <Grid cols={2}>
-          <Field ar="الوزن الصافي" en="Net weight" hint="كيلوغرام / kg">
+          <Field ar="الوزن الصافي" en="Net weight" ckb="کێشی پوخت" hint={t('كيلوغرام','kg','کیلۆگرام')}>
             <MeasurementInput value={dimensions.net_weight_g} inherited={inherited?.net_weight_g} scale={1000} onChange={(value) => set('net_weight_g', value)} />
           </Field>
           <div />
-          <Field ar="العرض" en="Width" hint="سنتيمتر / cm">
+          <Field ar="العرض" en="Width" ckb="پانی" hint={t('سنتيمتر','cm','سانتیمەتر')}>
             <MeasurementInput value={dimensions.width_mm} inherited={inherited?.width_mm} scale={10} onChange={(value) => set('width_mm', value)} />
           </Field>
-          <Field ar="العمق" en="Depth" hint="سنتيمتر / cm">
+          <Field ar="العمق" en="Depth" ckb="قووڵایی" hint={t('سنتيمتر','cm','سانتیمەتر')}>
             <MeasurementInput value={dimensions.depth_mm} inherited={inherited?.depth_mm} scale={10} onChange={(value) => set('depth_mm', value)} />
           </Field>
-          <Field ar="الارتفاع" en="Height" hint="سنتيمتر / cm">
+          <Field ar="الارتفاع" en="Height" ckb="بەرزی" hint={t('سنتيمتر','cm','سانتیمەتر')}>
             <MeasurementInput value={dimensions.height_mm} inherited={inherited?.height_mm} scale={10} onChange={(value) => set('height_mm', value)} />
           </Field>
         </Grid>
@@ -189,26 +196,26 @@ export function DimensionsSection({
 
       {/* The product's own box (not a model's override) is where the estimate confirmation sends the owner (§4.9). */}
       <div data-package-measures={collapsible ? undefined : ''}>
-        <h4 className="mb-2.5 text-[13px] font-bold text-white">
-          صندوق الشحن <span className="text-text-muted font-medium">/ The shipping box</span>
+        <h4 className="mb-2.5 text-[13px] font-bold text-text-primary">
+          {t('صندوق الشحن','Shipping box','سندووقی گواستنەوە')}
         </h4>
         {!collapsible && (
           <p className="mb-3 text-[11.5px] leading-[1.6] text-text-secondary">
-            ما يحسب عليه الناقل. عادةً أكبر وأثقل من المنتج نفسه.
+            {t('يستخدم الناقل أبعاد الصندوق ووزنه مع التغليف','The carrier uses the packed weight and box dimensions.','گواستەرەوە کێشی پێچراو و ڕەهەندەکانی سندووق بەکاردەهێنێت.')}
           </p>
         )}
         <Grid cols={2}>
-          <Field ar="الوزن مع التغليف" en="Packaged weight" hint="كيلوغرام / kg" need={flags ? 'PACKAGE_WEIGHT' : undefined} error={impossible ? 'الصندوق أخف من محتواه — راجع أحد الرقمين' : null}>
+          <Field ar="الوزن مع التغليف" en="Packaged weight" ckb="کێش لەگەڵ پێچانەوە" hint={t('كيلوغرام','kg','کیلۆگرام')} need={flags ? 'PACKAGE_WEIGHT' : undefined} error={impossible ? t('الصندوق أخف من محتواه — راجع أحد الرقمين','Packed weight is below net weight','کێشی سندووق لە کێشی ناوەڕۆکەکەی کەمترە') : null}>
             <MeasurementInput value={dimensions.package_weight_g} inherited={inherited?.package_weight_g} scale={1000} onChange={(value) => set('package_weight_g', value)} />
           </Field>
           <div />
-          <Field ar="عرض الصندوق" en="Box width" hint="سنتيمتر / cm" need={flags && !dimensions.package_width_mm ? 'PACKAGE_BOX' : undefined}>
+          <Field ar="عرض الصندوق" en="Box width" ckb="پانی سندووق" hint={t('سنتيمتر','cm','سانتیمەتر')} need={flags && !dimensions.package_width_mm ? 'PACKAGE_BOX' : undefined}>
             <MeasurementInput value={dimensions.package_width_mm} inherited={inherited?.package_width_mm} scale={10} onChange={(value) => set('package_width_mm', value)} />
           </Field>
-          <Field ar="عمق الصندوق" en="Box depth" hint="سنتيمتر / cm" need={flags && !dimensions.package_depth_mm ? 'PACKAGE_BOX' : undefined}>
+          <Field ar="عمق الصندوق" en="Box depth" ckb="قووڵایی سندووق" hint={t('سنتيمتر','cm','سانتیمەتر')} need={flags && !dimensions.package_depth_mm ? 'PACKAGE_BOX' : undefined}>
             <MeasurementInput value={dimensions.package_depth_mm} inherited={inherited?.package_depth_mm} scale={10} onChange={(value) => set('package_depth_mm', value)} />
           </Field>
-          <Field ar="ارتفاع الصندوق" en="Box height" hint="سنتيمتر / cm" need={flags && !dimensions.package_height_mm ? 'PACKAGE_BOX' : undefined}>
+          <Field ar="ارتفاع الصندوق" en="Box height" ckb="بەرزی سندووق" hint={t('سنتيمتر','cm','سانتیمەتر')} need={flags && !dimensions.package_height_mm ? 'PACKAGE_BOX' : undefined}>
             <MeasurementInput value={dimensions.package_height_mm} inherited={inherited?.package_height_mm} scale={10} onChange={(value) => set('package_height_mm', value)} />
           </Field>
         </Grid>
@@ -216,8 +223,10 @@ export function DimensionsSection({
       </div>
 
       {customCount > 0 && collapsible && (
-        <button type="button" className={`${btnGhost} justify-self-start`} onClick={() => onChange(emptyDimensions())} data-dimensions-clear>
-          <RotateCcw className="h-3.5 w-3.5" /> مسح التخصيص / inherit all
+        <button type="button" className={`${btnGhost} justify-self-start`} onClick={() => {
+            if (window.confirm(t('مسح الأبعاد المخصصة والرجوع للقيم الموروثة؟','Clear custom measurements and inherit all dimensions?','پێوانە تایبەتەکان بسڕدرێنەوە و نرخە بۆماوەکان بەکاربهێنرێن؟'))) onChange(emptyDimensions());
+          }} data-dimensions-clear>
+          <RotateCcw className="h-3.5 w-3.5" /> {t('مسح التخصيص','Inherit all','سڕینەوەی تایبەتمەندی')}
         </button>
       )}
     </div>
@@ -242,14 +251,14 @@ export function DimensionsSection({
           className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${customCount > 0 ? 'lv-chip [--chip:var(--color-info)]' : 'bg-surface-selected text-text-muted'}`}
           data-dimensions-mode={customCount > 0 ? 'custom' : 'inherit'}
         >
-          {customCount > 0 ? `مخصص ${customCount} / custom` : 'موروث / inherit'}
+          {customCount > 0 ? `${t('مخصص','Custom','تایبەت')} ${customCount}` : t('موروث','Inherited','بۆماوە')}
         </span>
       </button>
-      <div id={panelId} className={`grid min-w-0 transition-[grid-template-rows] duration-200 ${open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}>
+      <div id={panelId} inert={!open} className={`grid min-w-0 transition-[grid-template-rows] duration-200 ${open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}>
         <div className="min-h-0 min-w-0 overflow-hidden">
           <div className="border-t border-border-subtle p-2.5">
             <p className="mb-3 text-[10px] leading-relaxed text-text-muted">
-              اترك الحقل فارغًا ليرث الرقم الظاهر من المستوى السابق. Leave blank to inherit the placeholder value.
+              {t('اترك الحقل فارغًا ليرث الرقم الظاهر من المستوى السابق.','Leave blank to inherit the value shown.','بەتاڵی بهێڵەوە بۆ بەکارهێنانی بەهای پیشاندراو.')}
             </p>
             {body}
           </div>
@@ -260,13 +269,13 @@ export function DimensionsSection({
 }
 
 function BoxVolume({ d }: { d: ProductDimensionsV2 }) {
+  const lang = useOptionalLanguage();
   const { package_width_mm: width, package_depth_mm: depth, package_height_mm: height } = d;
   if (width === null || depth === null || height === null) return null;
   const litres = Math.round((width * depth * height) / 100_000) / 10;
   return (
     <p className="mt-3 text-[11.5px] leading-[1.6] text-text-secondary">
-      حجم الصندوق: <span className="font-semibold text-white tabular-nums">{litres}</span> لتر
-      <span className="text-text-muted"> — محسوب من الأبعاد أعلاه، غير مخزّن.</span>
+      {lang === 'en' ? 'Calculated volume' : lang === 'ckb' ? 'قەبارەی هەژمارکراو' : 'حجم الصندوق المحسوب'} <span className="font-semibold text-text-primary tabular-nums">{litres}</span> {lang === 'en' ? 'L' : 'لتر'}
     </p>
   );
 }

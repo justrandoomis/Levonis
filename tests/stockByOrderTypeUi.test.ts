@@ -52,7 +52,10 @@ test('direct sale and pre-order are independent checkboxes on an option', () => 
 test('pre-order exposes route availability but no inventory control (and, since V2-4, no dinar surcharge)', () => {
   const options = read(OPTIONS);
   const editor = options.slice(options.indexOf('function FulfillmentEditor'));
-  assert.match(editor, /Pre-order — بلا مخزون/);
+  assert.match(editor, /الطلب المسبق بلا مخزون/);
+  assert.match(editor, /Pre-orders have no stock/);
+  assert.match(editor, /پێش‌داواکاری کۆگای نییە/);
+  assert.match(editor, /preorder\.enabled &&/);
   for (const method of ['land', 'sea', 'air']) assert.match(editor, new RegExp(`method: '${method}'`));
   // Pricing V2-4: a route carries its availability and lead time; its dinar surcharge is no longer typed.
   assert.doesNotMatch(editor, /زيادة هذا المسار/);

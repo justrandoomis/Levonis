@@ -62,7 +62,7 @@ test('row 254: the cost is its own choice — the owner’s, on every model and 
   const c = v2('ColourPriceSelector');
   // The colour's cost: the owner's alone (never shown to a price editor), amount and currency only.
   assert.match(c, /const ownCost = owner && c\.cost === 'own';/);
-  assert.match(c, /\{owner \? \(\n\s+<V2Field label=\{s\.costLabel\}/);
+  assert.match(c, /\{owner \? \(\r?\n\s+<V2Field label=\{s\.costLabel\}/);
   assert.match(c, /<option value="follow">\{s\.costFollowsModel\}<\/option>/);
   assert.match(c, /data-v2-field=\{`colour-supplier:\$\{id\}`\}/);
   assert.match(c, /data-v2-field=\{`colour-currency:\$\{id\}`\}/);
@@ -94,9 +94,9 @@ test('the own-cost weight and box ARE the option dimensions: written through mea
   assert.match(m, /s\.inheritedProduct\(productCost\)/);
   // The option's «أبعاد الخيار» patcher reaches the card, and the form mirrors the dimensions into the pricing draft.
   assert.match(src('src/components/adminProducts/form/OptionsSection.tsx'), /pricingV2\?\.model\(v, groupIndex === 0, \(dimensions\) => patchValue\(g\.id, v\.id, \{ dimensions \}\)\)/);
-  assert.match(src('src/components/adminProducts/ProductForm.tsx'), /measure=\{\{ dims: v\.dimensions \?\? null, onDims, heading: optionDimsHeading\(v\.name_en\) \}\}/);
-  assert.match(src('src/components/adminProducts/ProductForm.tsx'), /optionPackages,\n\s+savedOptionPackages,/);
-  assert.match(src('src/components/adminProducts/form/OptionsSection.tsx'), /label=\{optionDimsHeading\(v\.name_en\)\}/);
+  assert.match(src('src/components/adminProducts/ProductForm.tsx'), /measure=\{\{ dims: v\.dimensions \?\? null, onDims, heading: optionDimsHeading\(v\.name_en, v2Lang\) \}\}/);
+  assert.match(src('src/components/adminProducts/ProductForm.tsx'), /optionPackages,\r?\n\s+savedOptionPackages,/);
+  assert.match(src('src/components/adminProducts/form/OptionsSection.tsx'), /label=\{optionDimsHeading\(v\.name_en, lang\)\}/);
   // The saved dimensions tell the mirror from a pricing-only value; a mirror not yet saved counts as unsaved.
   const hook = src('src/components/adminProducts/form/v2/useV2Pricing.ts');
   assert.match(hook, /models: withOptionMeasure\(d\.models, optionPackages, savedOptionPackages\)/);

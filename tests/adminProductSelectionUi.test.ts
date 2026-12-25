@@ -47,7 +47,7 @@ test('selection dimensions start collapsed and label inherited placeholders with
 
   assert.match(html, /aria-expanded="false"/, 'a custom override does not auto-expand the editor');
   assert.match(html, /data-dimensions-mode="custom"/, 'the collapsed header still exposes custom state');
-  assert.match(html, /placeholder="Inherited \/ من الأعلى · 1\.234 kg"/);
+  assert.match(html, /placeholder="موروث · 1\.234 kg"/);
   assert.equal(inheritedMeasurementPlaceholder(11, 10), 'Inherited / من الأعلى · 1.1 cm');
   assert.equal(inheritedMeasurementPlaceholder(null, 10), '');
   assert.equal(overrides.net_weight_g, null, 'rendering a placeholder did not copy it into override state');
