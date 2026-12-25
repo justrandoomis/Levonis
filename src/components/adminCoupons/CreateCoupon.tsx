@@ -4,6 +4,7 @@ import { useLanguage } from '../../LanguageContext';
 import { api, ApiError } from '../../lib/api';
 import { FieldGroup, Panel, StickyActionBar } from '../adminKit';
 import { Button } from '../ui/Button';
+import { canSaveTargets, CouponProducts, targetsForSave, type Targets } from './CouponProducts';
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -17,12 +18,13 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 export function CreateCoupon({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
   const { loc } = useLanguage();
   const [kind, setKind] = useState('percent');
+  const [targets, setTargets] = useState<Targets>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const unit = loc('د.ع', 'IQD', 'د.ع');
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (saving) return;
+    if (saving || !canSaveTargets(targets)) return;
     const data = new FormData(event.currentTarget);
     const code = String(data.get('code')).replace(/\s+/g, '').toUpperCase();
     if (!/^[A-Z0-9_-]{3,60}$/.test(code)) {
@@ -40,6 +42,7 @@ export function CreateCoupon({ onClose, onCreated }: { onClose: () => void; onCr
     try {
       await api.post('/api/admin/coupons', {
         code, kind, value: Number(data.get('value')),
+        targets: targetsForSave(targets),
         min_total_iqd: Number(data.get('min_total_iqd')),
         tier_required: data.get('tier_required') || undefined,
         starts_at: start ? new Date(`${start}+03:00`).toISOString() : undefined,
@@ -77,6 +80,7 @@ export function CreateCoupon({ onClose, onCreated }: { onClose: () => void; onCr
                 max={kind === 'percent' ? 100 : 100_000_000} required defaultValue={10} />
             </Field>
           </div>
+          <CouponProducts value={targets} onChange={setTargets} />
           <FieldGroup legend={loc('شروط الاستخدام', 'Usage rules', 'مەرجەکانی بەکارهێنان')}>
             <div className="adm-grid">
               <Field label={`${loc('أقل طلب', 'Minimum order', 'کەمترین داواکاری')} (${unit})`}>
@@ -113,7 +117,7 @@ export function CreateCoupon({ onClose, onCreated }: { onClose: () => void; onCr
         </fieldset>
         <StickyActionBar>
           <Button disabled={saving} onClick={onClose}>{loc('إلغاء', 'Cancel', 'پاشگەزبوونەوە')}</Button>
-          <Button type="submit" variant="primary" className="adm-primary" loading={saving} icon={<Plus size={18} aria-hidden />}>
+          <Button type="submit" variant="primary" className="adm-primary" disabled={!canSaveTargets(targets)} loading={saving} icon={<Plus size={18} aria-hidden />}>
             {loc('إنشاء الكود', 'Create coupon', 'دروستکردنی کۆد')}
           </Button>
         </StickyActionBar>

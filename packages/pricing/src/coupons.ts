@@ -55,7 +55,14 @@
  * programme's filament coupon, «on the filaments the owner selected»
  * (migration 0220). An empty list names nothing: the scope fails closed.
  */
-export type CouponScope = 'global' | 'category' | 'sub_category' | 'product' | 'products' | 'brand' | 'bundle';
+export type CouponScope = 'global' | 'category' | 'sub_category' | 'product' | 'products' | 'selections' | 'brand' | 'bundle';
+
+/** A promo can name several products, each with its own optional filters. */
+export interface CouponSelection {
+  product_id: string;
+  option_value_ids: string[];
+  color_id: string | null;
+}
 export type CouponKind = 'fixed_iqd' | 'percent';
 export type CapScope = 'per_unit' | 'per_order';
 export type AppliesTo = 'merchandise' | 'delivery' | 'both';
@@ -71,6 +78,7 @@ export interface CouponRule {
    * 'products' coupon names no line at all.
    */
   product_ids?: readonly string[];
+  selections?: readonly CouponSelection[];
   brand_id: string | null;
   bundle_product_id: string | null;
   /** The MODEL (a product_option_values id) — "A1 Combo", not "A1". */
@@ -167,6 +175,12 @@ export function scopeNamesLine(rule: CouponRule, line: CouponLine): boolean {
       return !!rule.product_id && rule.product_id === line.product_id;
     case 'products':
       return !!line.product_id && (rule.product_ids ?? []).includes(line.product_id);
+    case 'selections':
+      return !!line.product_id && !!rule.selections?.some(target =>
+        target.product_id === line.product_id &&
+        (target.color_id === null || target.color_id === line.color_id) &&
+        target.option_value_ids.every(id => line.option_value_ids.includes(id))
+      );
     case 'brand':
       return !!rule.brand_id && rule.brand_id === line.brand_id;
     case 'bundle':

@@ -25,13 +25,13 @@
  * RESIDUAL of the order-level figure, so a discount is never taken twice
  * (Services V2 plan, correction 2).
  */
-import type { AppliesTo, CapScope, CouponContext, CouponKind, CouponLine, CouponRule, CouponScope } from '@levonis/pricing/coupons';
+import type { AppliesTo, CapScope, CouponContext, CouponKind, CouponLine, CouponRule, CouponScope, CouponSelection } from '@levonis/pricing/coupons';
 import { ancestryFor } from './membershipBenefits';
 import { safeParse } from './types';
 
 type Row = Record<string, unknown>;
 
-const SCOPES: readonly CouponScope[] = ['global', 'category', 'sub_category', 'product', 'products', 'brand', 'bundle'];
+const SCOPES: readonly CouponScope[] = ['global', 'category', 'sub_category', 'product', 'products', 'selections', 'brand', 'bundle'];
 const APPLIES: readonly AppliesTo[] = ['merchandise', 'delivery', 'both'];
 
 const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() !== '' ? v : null);
@@ -45,6 +45,16 @@ const list = (v: unknown): string[] => {
   return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string' && x !== '') : [];
 };
 
+// The scope tags the two formats of product_ids. Rewards keep their list of
+// strings. A selection must carry BOTH filter fields, even when unrestricted.
+// Never drop a malformed filter and accidentally discount every variant.
+export function isCouponSelection(value: unknown): value is CouponSelection {
+  if (!value || typeof value !== 'object') return false;
+  const target = value as Row;
+  return !!text(target.product_id) && Array.isArray(target.option_value_ids) &&
+    target.option_value_ids.every(id => !!text(id)) && (target.color_id === null || !!text(target.color_id));
+}
+
 /**
  * The stored row as the resolver's rule. An unknown scope stays unknown — the
  * resolver then names no line and the code is refused, which is the safe way
@@ -55,6 +65,7 @@ export function couponRuleOf(row: Row): CouponRule {
   const kind: CouponKind = row.kind === 'percent' ? 'percent' : 'fixed_iqd';
   const cap: CapScope = row.cap_scope === 'per_unit' ? 'per_unit' : 'per_order';
   const applies: AppliesTo = APPLIES.includes(row.applies_to as AppliesTo) ? (row.applies_to as AppliesTo) : 'merchandise';
+  const targets = scope === 'selections' ? safeParse<unknown>(String(row.product_ids), []) : null;
   return {
     scope,
     category_id: text(row.category_id),
@@ -62,7 +73,8 @@ export function couponRuleOf(row: Row): CouponRule {
     product_id: text(row.product_id),
     // 0220's list scope. A row (or a database) without the column reads '[]',
     // so a 'products' coupon there names nothing and is refused.
-    product_ids: list(row.product_ids),
+    product_ids: scope === 'selections' ? [] : list(row.product_ids),
+    selections: Array.isArray(targets) && targets.every(isCouponSelection) ? targets : [],
     brand_id: text(row.brand_id),
     bundle_product_id: text(row.bundle_product_id),
     option_value_id: text(row.option_value_id),

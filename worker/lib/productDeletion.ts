@@ -591,6 +591,16 @@ export const BLOCKING_REFS: BlockingRef[] = [
              OR option_value_id IN (SELECT id FROM product_option_values WHERE product_id = ?1)
              OR color_id IN (SELECT id FROM product_colors WHERE product_id = ?1))`,
   },
+  // Kept separate so the original guard also works before column 0220.
+  {
+    table: 'coupons',
+    column: 'product_ids',
+    code: 'PRODUCT_IN_COUPON',
+    remedy: 'Deactivate or retarget the active promo codes that name this product before deleting it.',
+    where: "active = 1 AND scope = 'selections'",
+    match: `EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(product_ids) THEN product_ids ELSE '[]' END) t
+                    WHERE CASE WHEN t.type = 'object' THEN json_extract(t.value, '$.product_id') END = ?1)`,
+  },
   /**
    * A LIVE LEVO CARE PART OFFER NAMES THIS PRODUCT (0243; DECISIONS row 358). A customer was promised a discount
    * on this part and may be about to order it: the delete waits until the offer is used, ends (14 days) or is

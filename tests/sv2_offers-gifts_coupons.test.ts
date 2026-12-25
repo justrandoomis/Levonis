@@ -35,6 +35,64 @@ import type { Env } from '../worker/lib/types';
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type J = Record<string, any>;
 
+const nozzle = { product_id: 'p_nozzle', option_value_ids: ['v_04'], color_id: 'c_red' };
+const plain = { product_id: 'p_plain', option_value_ids: [], color_id: null };
+const promo = { code: 'SELECT10', kind: 'percent', value: 10, targets: [nozzle, plain] };
+
+test('admin product selection follows each line from the cart to the placed order', async () => {
+  const raw = giftWorld();
+  const { admin, buyer } = apps(raw);
+  const result = await json(await get(admin, '/api/admin/coupons/products?search=nozzle%20kit'));
+  assert.equal(result.products.length, 1);
+  assert.equal(result.products[0].groups[0].values[0].id, 'v_04');
+  assert.equal(result.products[0].colors[0].id, 'c_red');
+  assert.equal((await post(admin, '/api/admin/coupons', promo)).status, 200);
+  const list = await json(await get(admin, '/api/admin/coupons'));
+  assert.deepEqual(list.coupons.find((r: J) => r.code === promo.code).targets, promo.targets);
+  assert.equal(list.products.length, 2);
+  paidLine(raw, 'ci_blue', 'p_nozzle', { optionValueIds: ['v_04'], colorId: 'c_blue' });
+  paidLine(raw, 'ci_other', 'p_other', { optionValueIds: ['o_x'] });
+  const check = async () => json(await post(buyer, '/api/cart/coupon-check', { code: promo.code }));
+  assert.equal((await check()).valid, false);
+  paidLine(raw, 'ci_red', 'p_nozzle', { optionValueIds: ['v_04'], colorId: 'c_red' });
+  paidLine(raw, 'ci_plain', 'p_plain', { qty: 2 });
+  assert.equal((await check()).estimated_discount_iqd, 7000);
+  const order = await placeOrder(buyer, { couponCode: promo.code });
+  const lines = raw.prepare('SELECT product_id, color_id, coupon_discount_iqd FROM order_items WHERE order_id = ?').all(order.id);
+  assert.deepEqual(lines.map(l => l.coupon_discount_iqd).sort(), [0, 0, 3000, 4000]);
+  assert.equal(lines.find(l => l.color_id === 'c_blue')?.coupon_discount_iqd, 0);
+  assert.equal(lines.find(l => l.color_id === 'c_red')?.coupon_discount_iqd, 4000);
+});
+
+test('an owner can narrow or clear a paused coupon without changing other terms', async () => {
+  const raw = giftWorld();
+  const { admin } = apps(raw);
+  const { id } = await json(await post(admin, '/api/admin/coupons', { ...promo, active: false, max_global: 7 }));
+  const path = '/api/admin/coupons/' + id;
+  for (const targets of [[nozzle], null]) {
+    assert.equal((await patch(admin, path, { targets })).status, 200);
+    const list = await json(await get(admin, '/api/admin/coupons'));
+    const saved = list.coupons.find((r: J) => r.id === id);
+    assert.deepEqual(saved.targets, targets);
+    assert.equal(saved.active, 0);
+    assert.equal(saved.max_global, 7);
+    assert.equal(saved.value, 10);
+  }
+});
+
+test('empty, foreign, duplicate and incompatible product filters are refused before saving', async () => {
+  const raw = giftWorld();
+  raw.exec("INSERT INTO product_color_option_links (color_id, option_value_id, group_id) VALUES ('c_red', 'v_06', 'g_size')");
+  const { admin } = apps(raw);
+  for (const targets of [[], [plain, plain], [nozzle], [{ product_id: 'p_plain' }], [{ ...plain, product_id: 'missing' }],
+    [{ ...plain, color_id: 'c_blue' }], [{ ...plain, option_value_ids: ['o_x'] }],
+    [{ ...nozzle, option_value_ids: ['v_04','v_06'], color_id: null }]]) {
+    const res = await post(admin, '/api/admin/coupons', { ...promo, targets });
+    assert.equal(res.status, 400, JSON.stringify(targets));
+  }
+  assert.equal(count(raw, "SELECT COUNT(*) AS n FROM coupons WHERE code='SELECT10'"), 0);
+});
+
 test('C2: a product-scoped, one-unit 10% coupon discounts one unit of that product only (it takes 10% of everything today)', async () => {
   const raw = giftWorld();
   // «10% off ONE unit of p_plain» — written with the 0077 vocabulary the admin

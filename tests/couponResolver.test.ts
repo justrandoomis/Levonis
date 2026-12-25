@@ -68,6 +68,22 @@ const rule = (over: Partial<CouponRule> = {}): CouponRule => ({ ...RULE, ...over
 const line = (over: Partial<CouponLine> = {}): CouponLine => ({ ...LINE, ...over });
 const ctx = (over: Partial<CouponContext> = {}): CouponContext => ({ delivery_method: 'standard', delivery_iqd: 0, ...over });
 
+test('a promo selection needs every selected option on the same line, in any order', () => {
+  const targets = rule({ scope: 'selections', selections: [
+    { product_id: 'p_a1', option_value_ids: ['combo', 'large'], color_id: 'black' },
+    { product_id: 'p_second', option_value_ids: [], color_id: null },
+  ] });
+  const matches = (ids: string[], color_id = 'black', product_id = 'p_a1') =>
+    couponMatchesLine(targets, line({ product_id, option_value_ids: ids, color_id }), ctx());
+  assert.equal(matches(['large', 'combo', 'extra']), true);
+  assert.equal(matches(['large']), false);
+  assert.equal(matches(['combo']), false);
+  assert.equal(matches(['large', 'combo'], 'red'), false);
+  assert.equal(matches(['large', 'combo'], 'black', 'p_third'), false);
+  assert.equal(matches([], 'red', 'p_second'), true);
+  assert.equal(scopeNamesLine(rule({ scope: 'selections', selections: [] }), line()), false);
+});
+
 // ===========================================================================
 // THE OWNER'S EXAMPLE 1 — one user, one model, one colour, pre-order, personal
 // ===========================================================================

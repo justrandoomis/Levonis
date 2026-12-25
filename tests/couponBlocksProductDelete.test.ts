@@ -57,6 +57,7 @@ function coupon(raw: DatabaseSync, fields: Record<string, string | number | null
 
 const ARMS: Array<[string, Record<string, string | number | null>]> = [
   ['scoped to the product itself', { scope: 'product', product_id: 'p_a1' }],
+  ['selecting its variants', { scope: 'selections', product_ids: '[{"product_id":"p_a1","option_value_ids":["ov_combo"],"color_id":"col_black"}]' }],
   ['scoped to a MODEL of it', { scope: 'product', product_id: 'p_a1', option_value_id: 'ov_combo' }],
   ['naming only the model, with a wider scope', { scope: 'global', option_value_id: 'ov_combo' }],
   ['naming only a COLOUR of it', { scope: 'global', color_id: 'col_black' }],

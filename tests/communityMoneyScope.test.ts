@@ -230,6 +230,7 @@ const ADMIN_ROUTES: Record<string, MoneyClass> = {
   // alone; the handler refuses every other admin (403 OWNER_ONLY), an assistant included.
   'POST /orders/:id/membership-correction': 'handler',
   'GET /coupons': 'none',
+  'GET /coupons/products': 'none',
   'POST /coupons': 'none',
   'PATCH /coupons/:id': 'none',
   'DELETE /coupons/:id': 'none',

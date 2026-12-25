@@ -1,4 +1,5 @@
 import { isCareCouponId, notCareCouponSql } from '../lib/carePartGrants';
+import { couponTargets, searchCouponProducts, selectedCouponProducts, validateCouponTargets } from '../lib/couponProducts';
 import { likePattern, sqlLikeClause } from '../lib/sqlLike';
 import { announceStoreOrder } from '../lib/chatCards';
 import { Hono } from 'hono';
@@ -4791,7 +4792,15 @@ adminRoutes.get('/coupons', async (c) => {
     if (isSchemaMissing(e)) return list(`WHERE ${notCareCouponSql('c')}`);
     throw e;
   });
-  return c.json({ success: true, coupons: results ?? [] });
+  const coupons = (results ?? []).map(row => ({ ...row, targets: couponTargets(row) }));
+  const products = await selectedCouponProducts(c.env.DB, coupons.flatMap(row => row.targets?.map(t => t.product_id) ?? []));
+  return c.json({ success: true, coupons, products });
+});
+
+adminRoutes.get('/coupons/products', async (c) => {
+  const search = str(c.req.query('search'), 'search', { max: 100, required: false });
+  const offset = int(c.req.query('offset'), 'offset', { min: 0, max: 100_000, def: 0 });
+  return c.json({ success: true, ...await searchCouponProducts(c.env.DB, search, offset) });
 });
 
 /** Shared validation for create and update, so the two cannot drift apart. */
@@ -4841,22 +4850,26 @@ adminRoutes.post('/coupons', requireMoneyAuthority('coupon_issue'), async (c) =>
   const code = str(body.code, 'code', { min: 3, max: 60 }).trim().toUpperCase().replace(/\s+/g, '');
   if (!/^[A-Z0-9_-]+$/.test(code)) throw badRequest('A code may use letters, digits, - and _ only');
   const f = couponFieldsFrom(body);
+  const targets = await validateCouponTargets(c.env.DB, body.targets === undefined ? null : body.targets);
+  // Keep store-wide creation compatible with databases before 0220.
+  // A restricted code must always write its selections in the same insert.
+  const restricted = targets.scope === 'selections';
   const id = newId('cpn');
   try {
     await c.env.DB.prepare(
       `INSERT INTO coupons (id, code, tier_required, kind, value, min_total_iqd, starts_at, ends_at,
-         max_global, max_per_user, active, created_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))`
+         max_global, max_per_user, active, ${restricted ? 'scope, product_ids,' : ''} created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?, ${restricted ? '?,?,' : ''} strftime('%Y-%m-%dT%H:%M:%fZ','now'))`
     )
       .bind(id, code, f.tier_required, f.kind, f.value, f.min_total_iqd, f.starts_at, f.ends_at,
-            f.max_global, f.max_per_user, f.active)
+            f.max_global, f.max_per_user, f.active, ...(restricted ? [targets.scope, targets.product_ids] : []))
       .run();
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     if (msg.includes('UNIQUE')) throw badRequest('That code already exists', 'CODE_TAKEN');
     throw e;
   }
-  await audit(c.env.DB, adminUser.id, 'coupon.create', id, { code, kind: f.kind, value: f.value });
+  await audit(c.env.DB, adminUser.id, 'coupon.create', id, { code, kind: f.kind, value: f.value, ...targets });
   return c.json({ success: true, id, code });
 });
 
@@ -4882,6 +4895,21 @@ adminRoutes.patch('/coupons/:id', requireMoneyAuthority('coupon_issue'), async (
   const id = c.req.param('id');
   const body = await c.req.json().catch(() => ({}));
   const existing = await editableCoupon(c.env.DB, id);
+
+  // Changing eligibility leaves the existing usage history, amount, dates and pause state intact.
+  if (body?.targets !== undefined) {
+    if (Object.keys(body).length !== 1 || couponTargets(existing) === undefined) {
+      throw badRequest('This edit must only change the product selection');
+    }
+    const targets = await validateCouponTargets(c.env.DB, body.targets);
+    const res = await c.env.DB.prepare(
+      `UPDATE coupons SET scope = ?, product_ids = ?, product_id = NULL, option_value_id = NULL, color_id = NULL
+        WHERE id = ? AND code = ?`
+    ).bind(targets.scope, targets.product_ids, id, existing.code).run();
+    if (!res.meta.changes) throw notFound('Coupon not found');
+    await audit(c.env.DB, adminUser.id, 'coupon.update', id, targets);
+    return c.json({ success: true });
+  }
 
   // Resume without overwriting terms changed since the page loaded. Match the
   // code on every write so a concurrent delete cannot be undone by a stale tab.

@@ -12,6 +12,7 @@ import {
 import { ErrorState } from '../ui/AsyncStates';
 import { Button, IconButton } from '../ui/Button';
 import { CreateCoupon } from './CreateCoupon';
+import { CouponScope, type Product, type Targets } from './CouponProducts';
 
 interface CouponRow {
   id: string;
@@ -26,6 +27,7 @@ interface CouponRow {
   max_per_user: number;
   active: number;
   redeemed: number;
+  targets?: Targets;
 }
 
 type Phase = 'active' | 'paused' | 'scheduled' | 'expired' | 'spent';
@@ -62,7 +64,9 @@ function CouponCard({ row, status, label, owner, onChange }: {
       if (row.active) await api.delete(path);
       else await api.patch(path, { active: true });
       onChange({ ...row, active: row.active ? 0 : 1 });
-      toast.success(row.active ? loc('تم إيقاف الكود', 'Code paused', 'کۆدەکە ڕاگیرا') : loc('تم تفعيل الكود', 'Code enabled', 'کۆدەکە چالاک کرا'), feedback);
+      // The live status on the card announces the change. A toast here
+      // would cover Resume and Delete on a short phone.
+      toast.dismiss(feedback.id);
     } catch {
       toast.error(loc('تعذّر تغيير حالة الكود. أعد تحميل الصفحة وحاول مجدداً.', 'Could not update the code. Refresh and try again.', 'دۆخی کۆدەکە نەگۆڕا. پەڕەکە نوێ بکەرەوە و دووبارە هەوڵ بدەرەوە.'), { id: feedback.id });
     } finally {
@@ -86,7 +90,7 @@ function CouponCard({ row, status, label, owner, onChange }: {
             {row.value.toLocaleString('en-US')}{row.kind === 'percent' ? '%' : <small style={{ fontSize: 15 }}> {unit}</small>}
           </strong>
           <span className="adm-grow" />
-          <StatusPill tone={tones[status]}>{label}</StatusPill>
+          <span role="status"><StatusPill tone={tones[status]}>{label}</StatusPill></span>
         </div>
         <div className="adm-row">
           <h3 className="adm-grow" style={{ overflowWrap: 'anywhere' }}><code dir="ltr">{row.code}</code></h3>
@@ -97,6 +101,8 @@ function CouponCard({ row, status, label, owner, onChange }: {
             }} />
         </div>
       </header>
+      <CouponScope code={row.code} targets={row.targets} editPath={owner && !busy ? path : undefined}
+        onSaved={targets => onChange({ ...row, targets })} />
       <dl className="adm-grid" style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', paddingInline: 16 }}>
         {facts.map(([name, value]) => (
           <div key={name}>
@@ -161,8 +167,12 @@ export default function AdminCoupons({ owner }: { owner: boolean }) {
     setLoading(true);
     setError(null);
     try {
-      const data = await api.get<{ coupons: CouponRow[] }>('/api/admin/coupons');
-      setRows(data.coupons);
+      const data = await api.get<{ coupons: CouponRow[]; products?: Product[] }>('/api/admin/coupons');
+      const products = new Map(data.products?.map(p => [p.id, p]));
+      setRows(data.coupons.map(row => ({
+        ...row,
+        targets: row.targets?.map(t => ({ ...t, product: products.get(t.product_id) })) ?? row.targets,
+      })));
       setNow(Date.now());
     } catch (e) {
       setError(e);
