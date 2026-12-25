@@ -1,21 +1,17 @@
-/**
- * The coupon panel — the half of the promo-code feature that never existed.
- *
- * The engine has been in the schema since migration 0002: tiers, date
- * windows, global and per-user limits, fixed and percentage discounts, all
- * enforced server-side at checkout. What was missing was any way to CREATE a
- * code, so the storefront's promo box had nothing to accept and shipped
- * disabled with "قريباً" on it.
- *
- * The CODE is not editable after creation. Customers have it written down and
- * placed orders reference it in their snapshots; renaming would break the
- * first and orphan the second. Deactivating is the way out — and there is no
- * delete at all, because an order that says "SAVE10 was applied" must still
- * be able to say what SAVE10 was.
- */
-import { useCallback, useEffect, useState } from 'react';
-import { Plus, Ticket, Power, Loader2, Check } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { CalendarDays, Copy, Pause, Play, Plus, Ticket, Trash2 } from 'lucide-react';
+import { useLanguage } from '../../LanguageContext';
 import { api } from '../../lib/api';
+import { copyText } from '../../lib/copyText';
+import { toast } from '../../lib/toastStore';
+import { useIsPhone } from '../../lib/useMediaQuery';
+import {
+  adminDate, ConfirmAction, EmptyState, PageHeader, SearchInput, SortSelect, StatusPill,
+  StatusTabs, Toolbar, type PillTone,
+} from '../adminKit';
+import { ErrorState } from '../ui/AsyncStates';
+import { Button, IconButton } from '../ui/Button';
+import { CreateCoupon } from './CreateCoupon';
 
 interface CouponRow {
   id: string;
@@ -30,41 +26,146 @@ interface CouponRow {
   max_per_user: number;
   active: number;
   redeemed: number;
-  created_at: string;
 }
 
-const BLANK = {
-  code: '',
-  kind: 'percent' as 'percent' | 'fixed_iqd',
-  value: '10',
-  min_total_iqd: '0',
-  tier_required: '',
-  starts_at: '',
-  ends_at: '',
-  max_global: '',
-  max_per_user: '1',
+type Phase = 'active' | 'paused' | 'scheduled' | 'expired' | 'spent';
+
+function phase(row: CouponRow, now: number): Phase {
+  if (!row.active) return 'paused';
+  if (row.ends_at && Date.parse(row.ends_at) < now) return 'expired';
+  if (row.starts_at && Date.parse(row.starts_at) > now) return 'scheduled';
+  if (row.max_global != null && row.redeemed >= row.max_global) return 'spent';
+  return 'active';
+}
+
+const feedback = { id: 'admin-coupon', duration: 2500 };
+const tones: Record<Phase, PillTone> = {
+  active: 'success', paused: 'warning', scheduled: 'info', expired: 'neutral', spent: 'neutral',
 };
 
-const label = 'block text-text-secondary text-[10px] font-bold mb-1.5 uppercase tracking-wider';
+function CouponCard({ row, status, label, owner, onChange }: {
+  row: CouponRow;
+  status: Phase;
+  label: string;
+  owner: boolean;
+  onChange: (row: CouponRow | null) => void;
+}) {
+  const { loc, lang } = useLanguage();
+  const [busy, setBusy] = useState(false);
+  const path = `/api/admin/coupons/${encodeURIComponent(row.id)}`;
+  const unit = loc('د.ع', 'IQD', 'د.ع');
+  const copy = loc('نسخ الكود', 'Copy code', 'کۆدەکە کۆپی بکە');
+  const remove = loc('حذف', 'Delete', 'سڕینەوە');
+  const toggle = async () => {
+    setBusy(true);
+    try {
+      if (row.active) await api.delete(path);
+      else await api.patch(path, { active: true });
+      onChange({ ...row, active: row.active ? 0 : 1 });
+      toast.success(row.active ? loc('تم إيقاف الكود', 'Code paused', 'کۆدەکە ڕاگیرا') : loc('تم تفعيل الكود', 'Code enabled', 'کۆدەکە چالاک کرا'), feedback);
+    } catch {
+      toast.error(loc('تعذّر تغيير حالة الكود. أعد تحميل الصفحة وحاول مجدداً.', 'Could not update the code. Refresh and try again.', 'دۆخی کۆدەکە نەگۆڕا. پەڕەکە نوێ بکەرەوە و دووبارە هەوڵ بدەرەوە.'), { id: feedback.id });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const facts = [
+    [loc('الاستخدام', 'Uses', 'بەکارهێنان'), <bdi dir="ltr" key="uses">{row.redeemed} / {row.max_global ?? '∞'}</bdi>],
+    [loc('لكل زبون', 'Per customer', 'بۆ هەر کڕیارێک'), row.max_per_user],
+    [loc('أقل طلب', 'Minimum order', 'کەمترین داواکاری'), row.min_total_iqd
+      ? <bdi key="min">{row.min_total_iqd.toLocaleString('en-US')} {unit}</bdi>
+      : loc('بلا حد أدنى', 'No minimum', 'بێ سنوور')],
+    [loc('العضوية', 'Membership', 'ئەندامێتی'), row.tier_required?.toUpperCase() ?? loc('الجميع', 'Everyone', 'هەمووان')],
+  ] as const;
 
-export default function AdminCoupons({ dir }: { dir: 'rtl' | 'ltr' }) {
-  const ar = dir === 'rtl';
+  return (
+    <article className="adm-panel adm-stack adm-num" aria-label={row.code} data-coupon={row.code}>
+      <header className="adm-panel-b adm-coupon-head">
+        <div className="adm-row" data-wrap>
+          <strong dir="ltr" style={{ fontSize: 29, lineHeight: 1.3 }}>
+            {row.value.toLocaleString('en-US')}{row.kind === 'percent' ? '%' : <small style={{ fontSize: 15 }}> {unit}</small>}
+          </strong>
+          <span className="adm-grow" />
+          <StatusPill tone={tones[status]}>{label}</StatusPill>
+        </div>
+        <div className="adm-row">
+          <h3 className="adm-grow" style={{ overflowWrap: 'anywhere' }}><code dir="ltr">{row.code}</code></h3>
+          <IconButton label={`${copy} ${row.code}`} title={copy} icon={<Copy size={18} aria-hidden />} variant="ghost"
+            onClick={async () => {
+              if (await copyText(row.code)) toast.success(loc('تم نسخ الكود', 'Code copied', 'کۆدەکە کۆپی کرا'), feedback);
+              else toast.error(loc('تعذّر النسخ. حدّد الكود وانسخه يدوياً.', 'Select the code and copy it manually.', 'کۆدەکە دیاری بکە و بە دەستی کۆپی بکە.'), { id: feedback.id });
+            }} />
+        </div>
+      </header>
+      <dl className="adm-grid" style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', paddingInline: 16 }}>
+        {facts.map(([name, value]) => (
+          <div key={name}>
+            <dt className="adm-small adm-muted">{name}</dt>
+            <dd style={{ fontSize: 14, fontWeight: 700 }}>{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <div className="adm-row adm-small" style={{ marginInline: 16, color: 'var(--color-text-secondary)' }}>
+        <CalendarDays size={16} aria-hidden style={{ flexShrink: 0 }} />
+        <div>
+          {row.starts_at && <div>{loc('يبدأ', 'Starts', 'دەستپێک')} <bdi>{adminDate(row.starts_at, lang, { time: true })}</bdi></div>}
+          {row.ends_at
+            ? <div>{loc('ينتهي', 'Ends', 'کۆتایی')} <bdi>{adminDate(row.ends_at, lang, { time: true })}</bdi></div>
+            : loc('بلا تاريخ انتهاء', 'No expiry', 'بێ بەرواری کۆتایی')}
+        </div>
+      </div>
+      {(owner || !!row.active) && (
+        <footer className="adm-row" style={{ marginBlockStart: 'auto', padding: '10px 14px', borderBlockStart: '1px solid var(--adm-line)' }}>
+          <Button size="sm" onClick={toggle} loading={busy} icon={row.active ? <Pause size={16} aria-hidden /> : <Play size={16} aria-hidden />}>
+            {row.active ? loc('إيقاف مؤقت', 'Pause', 'ڕاگرتن') : loc('تفعيل', 'Resume', 'چالاککردنەوە')}
+          </Button>
+          <span className="adm-grow" />
+          {owner && <ConfirmAction
+            destructive
+            title={<>{loc('حذف الكود', 'Delete code', 'سڕینەوەی کۆد')} <bdi dir="ltr" style={{ overflowWrap: 'anywhere' }}>{row.code}</bdi>{loc('؟', '?', '؟')}</>}
+            consequence={loc(
+              'لا يمكن التراجع عن الحذف. ستبقى الطلبات السابقة كما هي، ويمكنك استخدام نفس الكود لخصم جديد.',
+              'This cannot be undone. Past orders keep their discounts. You can reuse the code for a new offer.',
+              'ئەم کارە ناگەڕێتەوە. داشکاندنی داواکارییەکانی پێشوو دەمێنێتەوە. دەتوانیت کۆدەکە بۆ پێشکەشێکی نوێ بەکاربهێنیتەوە.'
+            )}
+            confirmLabel={loc('حذف نهائي', 'Delete permanently', 'سڕینەوەی یەکجاری')}
+            cancelLabel={loc('إلغاء', 'Cancel', 'پاشگەزبوونەوە')}
+            errorText={() => loc('تعذّر حذف الكود. حدّث الصفحة وحاول مجدداً.', 'Could not delete the code. Refresh and try again.', 'کۆدەکە نەسڕایەوە. پەڕەکە نوێ بکەرەوە و دووبارە هەوڵ بدەرەوە.')}
+            onConfirm={async () => {
+              await api.delete(path + '/permanent');
+              onChange(null);
+              toast.success(loc('تم حذف الكود', 'Code deleted', 'کۆدەکە سڕایەوە'), feedback);
+            }}
+          >
+            {(open) => <Button size="sm" variant="ghost" disabled={busy} onClick={() => { toast.dismiss(feedback.id); open(); }} icon={<Trash2 size={17} aria-hidden />}
+              style={{ color: 'var(--color-error-ink)' }}>{remove}</Button>}
+          </ConfirmAction>}
+        </footer>
+      )}
+    </article>
+  );
+}
+
+export default function AdminCoupons({ owner }: { owner: boolean }) {
+  const { loc } = useLanguage();
+  const phone = useIsPhone();
   const [rows, setRows] = useState<CouponRow[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-  const [form, setForm] = useState({ ...BLANK });
-  const [saving, setSaving] = useState(false);
-  const [busyId, setBusyId] = useState('');
-
+  const [error, setError] = useState<unknown>();
+  const [creating, setCreating] = useState(false);
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState('all');
+  const [now, setNow] = useState(Date.now);
+  const search = useRef<HTMLInputElement>(null);
   const load = useCallback(async () => {
     setLoading(true);
-    setError('');
+    setError(null);
     try {
       const data = await api.get<{ coupons: CouponRow[] }>('/api/admin/coupons');
-      setRows(data.coupons ?? []);
+      setRows(data.coupons);
+      setNow(Date.now());
     } catch (e) {
-      setError(e instanceof Error ? e.message : '');
+      setError(e);
     } finally {
       setLoading(false);
     }
@@ -72,214 +173,63 @@ export default function AdminCoupons({ dir }: { dir: 'rtl' | 'ltr' }) {
 
   useEffect(() => {
     void load();
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
   }, [load]);
 
-  const create = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (saving) return;
-    setSaving(true);
-    setError('');
-    setNotice('');
-    try {
-      await api.post('/api/admin/coupons', {
-        code: form.code,
-        kind: form.kind,
-        value: Number(form.value),
-        min_total_iqd: Number(form.min_total_iqd || 0),
-        tier_required: form.tier_required || undefined,
-        starts_at: form.starts_at ? new Date(form.starts_at).toISOString() : undefined,
-        ends_at: form.ends_at ? new Date(form.ends_at).toISOString() : undefined,
-        max_global: form.max_global === '' ? null : Number(form.max_global),
-        max_per_user: Number(form.max_per_user || 1),
-      });
-      setNotice(ar ? 'تم إنشاء الكود' : 'Coupon created');
-      setForm({ ...BLANK });
-      await load();
-    } catch (err) {
-      // The server's own message — a duplicate code, an out-of-range
-      // percentage, a window that closes before it opens.
-      setError(err instanceof Error ? err.message : '');
-    } finally {
-      setSaving(false);
-    }
+  const labels = {
+    all: loc('الكل', 'All', 'هەموو'),
+    active: loc('فعّال', 'Active', 'چالاک'),
+    paused: loc('متوقف', 'Paused', 'ڕاگیراو'),
+    scheduled: loc('مجدول', 'Scheduled', 'خشتەکراو'),
+    expired: loc('منتهي', 'Expired', 'بەسەرچوو'),
+    spent: loc('مستنفد', 'Limit reached', 'گەیشتووەتە سنوور'),
   };
-
-  const toggle = async (row: CouponRow) => {
-    setBusyId(row.id);
-    setError('');
-    try {
-      if (row.active) {
-        await api.delete(`/api/admin/coupons/${row.id}`);
-      } else {
-        await api.patch(`/api/admin/coupons/${row.id}`, {
-          kind: row.kind,
-          value: row.value,
-          min_total_iqd: row.min_total_iqd,
-          tier_required: row.tier_required ?? undefined,
-          starts_at: row.starts_at ?? undefined,
-          ends_at: row.ends_at ?? undefined,
-          max_global: row.max_global,
-          max_per_user: row.max_per_user,
-          active: true,
-        });
-      }
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '');
-    } finally {
-      setBusyId('');
-    }
-  };
-
-  const discountText = (r: CouponRow) =>
-    r.kind === 'percent' ? `${r.value}%` : `${r.value.toLocaleString('en-US')} IQD`;
-
+  const codes = rows.map(row => ({ row, status: phase(row, now) }));
+  const options = Object.entries(labels).map(([id, label]) => ({
+    id, label, count: id === 'all' ? rows.length : codes.filter(c => c.status === id).length,
+  })).filter(o => o.count || o.id === filter || o.id === 'all');
+  const visible = codes.filter(({ row, status }) =>
+    (filter === 'all' || status === filter) && row.code.includes(query.toUpperCase().replace(/\s/g, '')));
+  const reset = () => { setQuery(''); setFilter('all'); };
+  const newCode = loc('كود جديد', 'New code', 'کۆدی نوێ');
+  const statusLabel = loc('حالة الكود', 'Code status', 'دۆخی کۆد');
   return (
-    <div className="space-y-6" data-admin-coupons>
-      <div>
-        <h2 className="text-text-primary font-bold text-lg flex items-center gap-2">
-          <Ticket className="w-5 h-5 text-gold" aria-hidden />
-          {ar ? 'أكواد الخصم' : 'Promo codes'}
-        </h2>
-        <p className="text-text-secondary text-xs mt-1">
-          {ar
-            ? 'الكود يُطبَّق عند إتمام الطلب ويُتحقق منه على الخادم — لا يمكن تعديل الكود بعد إنشائه، ويمكن تعطيله فقط.'
-            : 'Codes are applied and validated at checkout, server-side. A code cannot be renamed after creation — deactivate it instead.'}
-        </p>
-      </div>
-
-      {error && (
-        <div role="alert" className="lv-alert lv-alert-danger text-xs text-text-primary">
-          {error}
-        </div>
-      )}
-      {notice && (
-        <div role="status" className="lv-alert lv-alert-success text-xs text-text-primary flex items-center gap-2">
-          <Check className="w-4 h-4" aria-hidden /> {notice}
-        </div>
-      )}
-
-      <form onSubmit={create} className="lv-surface p-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="sm:col-span-2">
-          <label className={label} htmlFor="cpn-code">{ar ? 'الكود' : 'Code'}</label>
-          <input
-            className="lv-input text-sm font-mono"
-            id="cpn-code"
-            dir="ltr"
-            required
-            value={form.code}
-            onChange={(e) => setForm((f) => ({ ...f, code: e.target.value.toUpperCase() }))}
-            placeholder="SAVE10"
-          />
-        </div>
-        <div>
-          <label className={label} htmlFor="cpn-kind">{ar ? 'نوع الخصم' : 'Discount type'}</label>
-          <select className="lv-input text-sm" id="cpn-kind" value={form.kind} onChange={(e) => setForm((f) => ({ ...f, kind: e.target.value as 'percent' | 'fixed_iqd' }))}>
-            <option value="percent">{ar ? 'نسبة %' : 'Percentage %'}</option>
-            <option value="fixed_iqd">{ar ? 'مبلغ ثابت (د.ع)' : 'Fixed amount (IQD)'}</option>
-          </select>
-        </div>
-        <div>
-          <label className={label} htmlFor="cpn-value">{ar ? 'القيمة' : 'Value'}</label>
-          <input className="lv-input text-sm" id="cpn-value" dir="ltr" type="number" min={1} max={form.kind === 'percent' ? 100 : undefined} required
-            value={form.value} onChange={(e) => setForm((f) => ({ ...f, value: e.target.value }))} />
-        </div>
-        <div>
-          <label className={label} htmlFor="cpn-min">{ar ? 'أقل مبلغ للسلة' : 'Minimum cart'}</label>
-          <input className="lv-input text-sm" id="cpn-min" dir="ltr" type="number" min={0} value={form.min_total_iqd}
-            onChange={(e) => setForm((f) => ({ ...f, min_total_iqd: e.target.value }))} />
-        </div>
-        <div>
-          <label className={label} htmlFor="cpn-tier">{ar ? 'يتطلب عضوية' : 'Requires tier'}</label>
-          <select className="lv-input text-sm" id="cpn-tier" value={form.tier_required} onChange={(e) => setForm((f) => ({ ...f, tier_required: e.target.value }))}>
-            <option value="">{ar ? 'الجميع' : 'Anyone'}</option>
-            <option value="plus">PLUS</option>
-            <option value="pro">PRO</option>
-            {/* PRIME could not even be stored before migration 0029: the
-                column's CHECK predated the tier. */}
-            <option value="prime">PRIME</option>
-          </select>
-        </div>
-        <div>
-          <label className={label} htmlFor="cpn-starts">{ar ? 'يبدأ' : 'Starts'}</label>
-          <input className="lv-input text-sm" id="cpn-starts" type="datetime-local" value={form.starts_at}
-            onChange={(e) => setForm((f) => ({ ...f, starts_at: e.target.value }))} />
-        </div>
-        <div>
-          <label className={label} htmlFor="cpn-ends">{ar ? 'ينتهي' : 'Ends'}</label>
-          <input className="lv-input text-sm" id="cpn-ends" type="datetime-local" value={form.ends_at}
-            onChange={(e) => setForm((f) => ({ ...f, ends_at: e.target.value }))} />
-        </div>
-        <div>
-          <label className={label} htmlFor="cpn-global">{ar ? 'حد الاستخدام الكلي' : 'Total uses'}</label>
-          <input className="lv-input text-sm" id="cpn-global" dir="ltr" type="number" min={1} placeholder={ar ? 'بلا حد' : 'Unlimited'}
-            value={form.max_global} onChange={(e) => setForm((f) => ({ ...f, max_global: e.target.value }))} />
-        </div>
-        <div>
-          <label className={label} htmlFor="cpn-user">{ar ? 'لكل مستخدم' : 'Per customer'}</label>
-          <input className="lv-input text-sm" id="cpn-user" dir="ltr" type="number" min={1} value={form.max_per_user}
-            onChange={(e) => setForm((f) => ({ ...f, max_per_user: e.target.value }))} />
-        </div>
-        <div className="sm:col-span-2 lg:col-span-4 flex justify-end">
-          <button type="submit" disabled={saving || !form.code.trim()}
-            className="lv-button lv-button-primary">
-            {saving ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden /> : <Plus className="w-4 h-4" aria-hidden />}
-            {ar ? 'إنشاء الكود' : 'Create coupon'}
-          </button>
-        </div>
-      </form>
-
-      {loading ? (
-        <p className="text-text-secondary text-sm">{ar ? 'جارٍ التحميل…' : 'Loading…'}</p>
-      ) : rows.length === 0 ? (
-        <p className="text-text-secondary text-sm rounded-xl border border-dashed border-border-subtle p-6 text-center">
-          {ar ? 'لا توجد أكواد بعد.' : 'No coupons yet.'}
-        </p>
-      ) : (
-        <div className="overflow-x-auto lv-surface">
-          <table className="w-full text-sm min-w-[720px]">
-            <thead className="bg-surface-raised text-text-secondary text-[11px] uppercase tracking-wider">
-              <tr>
-                <th className="text-start p-3">{ar ? 'الكود' : 'Code'}</th>
-                <th className="text-start p-3">{ar ? 'الخصم' : 'Discount'}</th>
-                <th className="text-start p-3">{ar ? 'أقل مبلغ' : 'Minimum'}</th>
-                <th className="text-start p-3">{ar ? 'العضوية' : 'Tier'}</th>
-                <th className="text-start p-3">{ar ? 'الاستخدام' : 'Used'}</th>
-                <th className="text-start p-3">{ar ? 'الحالة' : 'Status'}</th>
-                <th className="text-end p-3"></th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border-subtle">
-              {rows.map((r) => (
-                <tr key={r.id} className="text-text-secondary">
-                  <td className="p-3 font-mono text-text-primary" dir="ltr">{r.code}</td>
-                  <td className="p-3" dir="ltr">{discountText(r)}</td>
-                  <td className="p-3" dir="ltr">{r.min_total_iqd ? r.min_total_iqd.toLocaleString('en-US') : '—'}</td>
-                  <td className="p-3 uppercase">{r.tier_required ?? '—'}</td>
-                  <td className="p-3" dir="ltr">
-                    {/* Counted from the redemption rows the checkout writes,
-                        so it can never disagree with the orders. */}
-                    {r.redeemed}
-                    {r.max_global !== null ? ` / ${r.max_global}` : ''}
-                  </td>
-                  <td className="p-3">
-                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${r.active ? 'lv-chip [--chip:var(--color-success)]' : 'bg-white/[0.06] text-text-secondary'}`}>
-                      {r.active ? (ar ? 'مفعّل' : 'Active') : (ar ? 'معطّل' : 'Off')}
-                    </span>
-                  </td>
-                  <td className="p-3 text-end">
-                    <button onClick={() => void toggle(r)} disabled={busyId === r.id}
-                      className="lv-button lv-button-secondary lv-button-sm">
-                      {busyId === r.id ? <Loader2 className="w-3 h-3 animate-spin" aria-hidden /> : <Power className="w-3 h-3" aria-hidden />}
-                      {r.active ? (ar ? 'تعطيل' : 'Disable') : (ar ? 'تفعيل' : 'Enable')}
-                    </button>
-                  </td>
-                </tr>
+    <div data-admin-coupons>
+      <PageHeader title={loc('أكواد الخصم', 'Promo codes', 'کۆدەکانی داشکاندن')}
+        primary={owner && !creating ? { label: newCode, icon: <Plus size={18} aria-hidden />, onClick: () => { toast.dismiss(feedback.id); setCreating(true); }, disabled: loading } : undefined} />
+      {owner && creating && <CreateCoupon onClose={() => setCreating(false)} onCreated={() => {
+        toast.success(loc('تم إنشاء الكود', 'Code created', 'کۆدەکە دروست کرا'), feedback);
+        setCreating(false);
+        reset();
+        void load();
+      }} />}
+      {loading ? <p role="status">{loc('جارٍ التحميل…', 'Loading…', 'باردەکرێت…')}</p>
+        : error ? <ErrorState error={error} onRetry={load} />
+        : rows.length === 0 ? !creating && <EmptyState icon={<Ticket aria-hidden />}
+          title={loc('لا توجد أكواد بعد', 'No codes yet', 'هێشتا هیچ کۆدێک نییە')}
+          description={owner ? loc('اختر «كود جديد» لإنشاء أول خصم.', 'Select New code to create your first discount.', '«کۆدی نوێ» هەڵبژێرە بۆ دروستکردنی یەکەم داشکاندن.') : undefined} />
+        : <>
+          <Toolbar className="adm-coupon-tools">
+            <SearchInput value={query} inputRef={search} onChange={setQuery} debounceMs={100}
+              label={loc('ابحث عن كود', 'Search codes', 'گەڕان بەدوای کۆد')}
+              placeholder={phone ? loc('بحث', 'Search', 'گەڕان') : loc('ابحث عن كود', 'Search codes', 'گەڕان بەدوای کۆد')} />
+            {phone
+              ? <SortSelect options={options.map(o => ({ id: o.id, label: `${o.label} (${o.count})` }))} value={filter} onChange={setFilter} label={statusLabel} />
+              : <StatusTabs options={options} value={filter} onChange={setFilter} label={statusLabel} />}
+          </Toolbar>
+          {visible.length === 0 ? <EmptyState title={loc('لا توجد نتائج', 'No matching codes', 'هیچ کۆدێک نەدۆزرایەوە')}
+            action={<Button onClick={reset}>{loc('مسح الفلاتر', 'Clear filters', 'سڕینەوەی پاڵێوەرەکان')}</Button>} />
+            : <div className="adm-grid adm-coupons">
+              {visible.map(({ row, status }) => (
+                <CouponCard key={row.id} row={row} status={status} label={labels[status]} owner={owner}
+                  onChange={next => {
+                    setRows(prev => next ? prev.map(r => r.id === row.id ? next : r) : prev.filter(r => r.id !== row.id));
+                    if (!next || filter !== 'all') search.current?.focus({ preventScroll: true });
+                  }} />
               ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+            </div>}
+        </>}
     </div>
   );
 }

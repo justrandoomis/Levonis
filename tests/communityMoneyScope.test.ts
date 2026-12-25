@@ -233,6 +233,7 @@ const ADMIN_ROUTES: Record<string, MoneyClass> = {
   'POST /coupons': 'none',
   'PATCH /coupons/:id': 'none',
   'DELETE /coupons/:id': 'none',
+  'DELETE /coupons/:id/permanent': 'none', // Owner-only coupon operation, no transfer or adjustment of funds.
   'GET /settings': 'none',
   // «إدارة التوصيل»: reads the delivery policy and resolves a product's rule; no money moves.
   'GET /delivery-policy': 'none',

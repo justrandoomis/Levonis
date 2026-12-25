@@ -252,6 +252,53 @@ test('C1: a re-open whose code another customer spent meanwhile (its global limi
   }
 });
 
+test('permanent deletion frees the code but preserves both live and released orders and their original discount', async () => {
+  for (const cancelled of [false, true]) {
+    const { raw, a, orderId } = await spentOnce();
+    if (cancelled) {
+      assert.equal((await cancelBy(a, 'status', orderId)).status, 200);
+      assert.equal((await send(a.admin, 'DELETE', '/api/admin/coupons/cpn_once')).status, 200);
+    }
+    const snapshot = () => row<J>(raw, 'SELECT coupon_snapshot, total_iqd FROM orders WHERE id = ?', orderId);
+    const before = snapshot();
+    const path = '/api/admin/coupons/cpn_once';
+    const deleted = await send(a.admin, 'DELETE', path + '/permanent');
+    assert.equal(deleted.status, 200, await deleted.clone().text());
+    assert.deepEqual(snapshot(), before);
+    assert.equal(useOf(raw, orderId).state, cancelled ? 'released' : 'active');
+    assert.equal(row<J>(raw, "SELECT active FROM coupons WHERE id = 'cpn_once'")!.active, 0);
+    const list = async () => (await json(await get(a.admin, '/api/admin/coupons'))).coupons as J[];
+    assert.equal((await list()).some(c => c.id === 'cpn_once'), false);
+    assert.equal((await patch(a.admin, path, { active: true })).status, 404);
+    assert.equal((await send(a.admin, 'DELETE', path + '/permanent')).status, 404);
+    paidLine(raw, 'ci_new', 'p_plain', { qty: 1 });
+    const check = await json(await post(a.buyer, '/api/cart/coupon-check', { code: 'ONCE5K' }));
+    assert.equal(check.reason, 'CODE_NOT_FOUND');
+    const created = await post(a.admin, '/api/admin/coupons', { code: 'once5k', kind: 'percent', value: 5 });
+    assert.equal(created.status, 200, await created.clone().text());
+    const replacement = (await list()).find(c => c.code === 'ONCE5K')!;
+    assert.notEqual(replacement.id, 'cpn_once');
+    assert.equal(replacement.redeemed, 0);
+    assert.equal((await json(await post(a.buyer, '/api/cart/coupon-check', { code: 'ONCE5K' }))).valid, true);
+    assert.deepEqual(snapshot(), before);
+    raw.close();
+  }
+});
+
+test('the promo delete route refuses coupons managed by other desks', async () => {
+  const raw = giftWorld();
+  const a = apps(raw);
+  raw.exec(`INSERT INTO coupons (id, code, kind, value, trade_in_id, reward_grant_id) VALUES
+    ('cpn_trade','TRADE','percent',10,'trade',NULL),
+    ('cpc_part','PART','percent',10,NULL,NULL),
+    ('cpn_reward','REWARD','percent',10,NULL,'grant')`);
+  for (const id of ['cpn_trade', 'cpc_part', 'cpn_reward']) {
+    assert.equal((await send(a.admin, 'DELETE', `/api/admin/coupons/${id}/permanent`)).status, 409, id);
+  }
+  assert.equal(count(raw, 'SELECT COUNT(*) AS n FROM coupons WHERE active = 1'), 3);
+  raw.close();
+});
+
 test('C1: the admin coupon list counts live uses only', async () => {
   const { raw, a, orderId } = await spentOnce();
   const used = async () => (((await json(await get(a.admin, '/api/admin/coupons'))) as J).coupons as J[]).find((c) => c.id === 'cpn_once')!.redeemed;

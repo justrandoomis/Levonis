@@ -270,21 +270,34 @@ async function main() {
     await page.evaluate(async (creds) => {
       await fetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(creds) });
     }, { email: adminEmail, password });
-    await page.goto(`${BASE}/admin`, { waitUntil: 'networkidle' });
-    await page.getByRole('button', { name: /أكواد الخصم|Promo codes/ }).first().click();
+    await page.goto(`${BASE}/admin?tab=coupons`, { waitUntil: 'networkidle' });
     await page.waitForSelector('[data-admin-coupons]', { timeout: 10_000 });
     check('the coupon panel opens', true);
-    const codesShown = await page.locator('[data-admin-coupons] td').allInnerTexts();
+    await page.locator('[data-coupon]').first().waitFor();
+    const codesShown = await page.locator('[data-coupon] code').allInnerTexts();
     check('and it lists the codes created above', codesShown.some((t) => t.includes(`SAVE10${rnd}`)), JSON.stringify(codesShown.slice(0, 8)));
 
     // Create one through the form, not the API.
     const uiCode = `UI${rnd}`;
+    await page.getByRole('button', { name: /كود جديد|New code|کۆدی نوێ/ }).click();
     await page.locator('#cpn-code').fill(uiCode);
     await page.locator('#cpn-value').fill('15');
     await page.getByRole('button', { name: /إنشاء الكود|Create coupon/ }).click();
-    await page.waitForSelector('[role="status"]', { timeout: 10_000 });
+    await page.locator(`[data-coupon="${uiCode}"]`).waitFor({ timeout: 10_000 });
     const afterUi = (await admin.get('/api/admin/coupons')).data?.coupons ?? [];
     check('a coupon created from the panel reaches the database', afterUi.some((cp) => cp.code === uiCode), uiCode);
+    const card = page.locator(`[data-coupon="${uiCode}"]`);
+    const remove = card.getByRole('button', { name: /حذف|Delete|سڕینەوە/ });
+    await remove.click();
+    await page.getByRole('alertdialog').waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('alertdialog').waitFor({ state: 'hidden' });
+    check('cancelling keeps the code', await card.isVisible());
+    await remove.click();
+    await page.locator('[data-confirm-action]').click();
+    await card.waitFor({ state: 'detached' });
+    const afterDelete = (await admin.get('/api/admin/coupons')).data?.coupons ?? [];
+    check('deleting removes the code from the admin list', !afterDelete.some((cp) => cp.code === uiCode), uiCode);
 
     // The storefront box: a real customer, a real refusal, a real acceptance.
     const shopper = await browser.newContext({ viewport: { width: 390, height: 844 } });

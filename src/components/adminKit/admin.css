@@ -24,6 +24,7 @@
 */
 @import './pages/overview.css';
 @import './pages/productEditor.css';
+@import './pages/coupons.css';
 @import './pages/support.css';
 @import './pages/users.css';
 @import './pages/trade-in.css';

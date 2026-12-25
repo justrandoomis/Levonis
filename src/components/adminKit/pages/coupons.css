@@ -1,0 +1,28 @@
+.adm-grid.adm-coupons {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr));
+}
+[data-admin-coupons] .adm-ph-text { min-inline-size: 9rem; }
+.adm-coupon-tools:has(select) { flex-wrap: nowrap; }
+.adm-coupons .adm-coupon-head {
+  position: relative;
+  border-block-end: 1px dashed var(--adm-line);
+  border-radius: 7px 7px 0 0;
+  background: var(--color-surface-raised);
+  padding: 14px 16px 6px;
+}
+.adm-coupon-head code { font-size: 18px; font-weight: 700; letter-spacing: .04em; }
+.adm-coupons .adm-pill[data-status-chip] { border-radius: 5px; }
+.adm-coupons article { overflow: clip; padding-block-end: 12px; }
+.adm-coupon-head::before, .adm-coupon-head::after {
+  content: '';
+  position: absolute;
+  inset-block-end: -7px;
+  inline-size: 14px;
+  block-size: 14px;
+  border-radius: 50%;
+  background: var(--color-canvas);
+  border: 1px solid var(--adm-line);
+}
+.adm-coupon-head::before { inset-inline-start: -7px; }
+.adm-coupon-head::after { inset-inline-end: -7px; }
+.adm-coupons article:has(footer) { padding-block-end: 0; }

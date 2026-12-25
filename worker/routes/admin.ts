@@ -4747,6 +4747,19 @@ adminRoutes.patch('/orders/:id', async (c) => {
 
 // ---------------------------------------------------------------- coupons
 
+// A cancelled order still refers to its coupon_id. For a code with history,
+// reserve a unique internal name outside the public alphabet. The original
+// name is then free for a new campaign with a new id and its own limits.
+const deletedCouponCode = "'!deleted:' || id";
+
+async function editableCoupon(db: D1Database, id: string) {
+  const row = await db.prepare(`SELECT * FROM coupons WHERE id = ? AND code <> (${deletedCouponCode})`)
+    .bind(id).first<{ id: string; code: string; trade_in_id?: string | null; reward_grant_id?: string | null }>();
+  if (!row) throw notFound('Coupon not found');
+  refuseTradeInCoupon(row);
+  return row;
+}
+
 /**
  * Promo codes. The validation engine has existed since migration 0002 —
  * tiers, date windows, global and per-user limits, fixed and percentage
@@ -4769,11 +4782,12 @@ adminRoutes.get('/coupons', async (c) => {
     c.env.DB.prepare(
       `SELECT c.*,
               (SELECT COUNT(*) FROM coupon_redemptions r WHERE r.coupon_id = c.id AND r.state = 'active') AS redeemed
-         FROM coupons c ${filter} ORDER BY c.created_at DESC LIMIT 200`
+         FROM coupons c ${filter} AND c.code <> (${deletedCouponCode})
+         ORDER BY c.created_at DESC LIMIT 200`
     ).all<Record<string, unknown>>();
   // A Levo Care part offer's coupon (0243) is not a promo code either: it is issued and revoked from its
   // claim on the warranty desk (the id prefix names it, so no table is read that may be absent).
-  const { results } = await list(`WHERE c.reward_grant_id IS NULL AND ${notCareCouponSql('c')}`).catch((e: unknown) => {
+  const { results } = await list(`WHERE c.reward_grant_id IS NULL AND c.trade_in_id IS NULL AND ${notCareCouponSql('c')}`).catch((e: unknown) => {
     if (isSchemaMissing(e)) return list(`WHERE ${notCareCouponSql('c')}`);
     throw e;
   });
@@ -4867,40 +4881,56 @@ adminRoutes.patch('/coupons/:id', requireMoneyAuthority('coupon_issue'), async (
   const adminUser = c.get('user')!;
   const id = c.req.param('id');
   const body = await c.req.json().catch(() => ({}));
-  const existing = await c.env.DB.prepare('SELECT * FROM coupons WHERE id = ?').bind(id).first<{ id: string; trade_in_id?: string | null }>();
-  if (!existing) throw notFound('Coupon not found');
-  refuseTradeInCoupon(existing);
+  const existing = await editableCoupon(c.env.DB, id);
 
-  // The CODE is not editable. Customers have it written down and orders
-  // already reference it in their snapshots; renaming it would break the
-  // first and orphan the second. Deactivate and create a new one instead.
+  // Resume without overwriting terms changed since the page loaded. Match the
+  // code on every write so a concurrent delete cannot be undone by a stale tab.
+  if (body?.active === true && Object.keys(body).length === 1) {
+    const res = await c.env.DB.prepare('UPDATE coupons SET active = 1 WHERE id = ? AND code = ?')
+      .bind(id, existing.code).run();
+    if (!res.meta.changes) throw notFound('Coupon not found');
+    await audit(c.env.DB, adminUser.id, 'coupon.activate', id);
+    return c.json({ success: true });
+  }
+
   const f = couponFieldsFrom(body);
-  await c.env.DB.prepare(
+  const res = await c.env.DB.prepare(
     `UPDATE coupons SET tier_required = ?, kind = ?, value = ?, min_total_iqd = ?,
             starts_at = ?, ends_at = ?, max_global = ?, max_per_user = ?, active = ?
-      WHERE id = ?`
+      WHERE id = ? AND code = ?`
   )
     .bind(f.tier_required, f.kind, f.value, f.min_total_iqd, f.starts_at, f.ends_at,
-          f.max_global, f.max_per_user, f.active, id)
+          f.max_global, f.max_per_user, f.active, id, existing.code)
     .run();
+  if (!res.meta.changes) throw notFound('Coupon not found');
   await audit(c.env.DB, adminUser.id, 'coupon.update', id, f);
   return c.json({ success: true });
 });
 
-/**
- * Deactivates a coupon. There is no delete: coupon_redemptions references the
- * row, and an order that says "SAVE10 was applied" must still be able to say
- * what SAVE10 was.
- */
+// Existing clients use this route to pause. Keep it reversible for all admins.
 adminRoutes.delete('/coupons/:id', async (c) => {
   const adminUser = c.get('user')!;
   const id = c.req.param('id');
-  const existing = await c.env.DB.prepare('SELECT * FROM coupons WHERE id = ?').bind(id).first<{ id: string; trade_in_id?: string | null }>();
-  if (!existing) throw notFound('Coupon not found');
-  refuseTradeInCoupon(existing);
-  const res = await c.env.DB.prepare('UPDATE coupons SET active = 0 WHERE id = ?').bind(id).run();
+  const existing = await editableCoupon(c.env.DB, id);
+  const res = await c.env.DB.prepare('UPDATE coupons SET active = 0 WHERE id = ? AND code = ?').bind(id, existing.code).run();
   if (res.meta.changes === 0) throw notFound('Coupon not found');
   await audit(c.env.DB, adminUser.id, 'coupon.deactivate', id);
+  return c.json({ success: true });
+});
+
+adminRoutes.delete('/coupons/:id/permanent', requireMoneyAuthority('coupon_issue'), async (c) => {
+  const db = c.env.DB;
+  const { id, code } = await editableCoupon(db, c.req.param('id'));
+  // D1 batches are atomic. A checkout that won the race keeps its FK, including
+  // released uses. Extras are restricted to rewards and Care, both refused
+  // above. The checkout trigger rejects a missing or inactive id.
+  const [removed, retained] = await db.batch([
+    db.prepare(`DELETE FROM coupons WHERE id = ? AND code = ?
+                AND NOT EXISTS (SELECT 1 FROM coupon_redemptions WHERE coupon_id = coupons.id)`).bind(id, code),
+    db.prepare(`UPDATE coupons SET active = 0, code = ${deletedCouponCode} WHERE id = ? AND code = ?`).bind(id, code),
+  ]);
+  if (!removed.meta.changes && !retained.meta.changes) throw notFound('Coupon not found');
+  await audit(db, c.get('user')!.id, 'coupon.delete', id, { code, keptHistory: !!retained.meta.changes });
   return c.json({ success: true });
 });
 

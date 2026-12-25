@@ -74,6 +74,7 @@ export default {
         'POST /coupons': { cls: 'owner', why: 'issuing a public promo code (moneyAuthority coupon_issue)' },
         'PATCH /coupons/:id': { cls: 'owner', why: 'editing a public promo code (moneyAuthority coupon_issue)' },
         'DELETE /coupons/:id': { cls: 'op', noBody: 'promo codes (a discount rule); no cost column is read' },
+        'DELETE /coupons/:id/permanent': { cls: 'owner', why: 'permanently removing a promo code and freeing its name (coupon_issue)' },
         'GET /settings': 'op',
         // «إدارة التوصيل»: the delivery policy and the product form's rule line (no cost column).
         'GET /delivery-policy': 'op',

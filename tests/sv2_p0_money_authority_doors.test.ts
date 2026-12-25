@@ -69,6 +69,16 @@ test('F4: a public promo code is the owner’s — an assistant and a financial 
   // Retiring a code gives nothing away: any admin may.
   const off = await send(app(ASSISTANT), 'DELETE', `/api/admin/coupons/${id}`);
   assert.equal(off.status, 200, await off.clone().text());
+  assert.equal(row<{ active: number }>(raw, 'SELECT active FROM coupons WHERE id = ?', id)!.active, 0);
+  const path = `/api/admin/coupons/${id}/permanent`;
+  for (const who of [ASSISTANT, FINANCE]) {
+    assert.equal((await send(app(who), 'DELETE', path)).status, 403);
+  }
+  assert.equal((await send(app(OWNER), 'PATCH', `/api/admin/coupons/${id}`, { active: true })).status, 200);
+  assert.equal(row<{ active: number }>(raw, 'SELECT active FROM coupons WHERE id = ?', id)!.active, 1);
+  assert.equal((await send(app(OWNER), 'DELETE', path)).status, 200);
+  assert.equal(row(raw, 'SELECT id FROM coupons WHERE id = ?', id), undefined);
+  assert.equal((await send(app(OWNER), 'DELETE', path)).status, 404);
 });
 
 const grantBody = (userId: string, key: string) => ({
