@@ -1,5 +1,5 @@
-/* The overview owns these tones only while its tab is selected. */
-.adm[data-overview] {
+/* Shared shell for the overview and product editor. Other admin pages keep the kit defaults. */
+:is(.adm[data-overview], .adm:has(.adm-pe)) {
   --ov-blue: #64acff;
   --ov-comparison: #8997ac;
   --ov-green: #56dba0;
@@ -13,7 +13,7 @@
   --ov-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
   --adm-top-h: 58px;
 }
-[data-theme='light'] .adm[data-overview] {
+[data-theme='light'] :is(.adm[data-overview], .adm:has(.adm-pe)) {
   --ov-blue: #156bda;
   --ov-comparison: #7b899c;
   --ov-green: #087850;
@@ -27,16 +27,16 @@
   --adm-line: rgb(30 32 40 / .095);
   --ov-edge: 0 1px 2px rgb(25 26 31 / .05), 0 3px 12px rgb(25 26 31 / .025);
 }
-.adm[data-overview] .adm-side { background: var(--color-canvas); }
-.adm[data-overview] .adm-logo { font: 700 19px var(--ov-ui); letter-spacing: -.025em; }
-.adm[data-overview] .adm-nav-item { font-size: 14px; font-weight: 600; border-radius: 9px; }
-.adm[data-overview] .adm-nav-item[aria-current] { background: var(--color-surface); box-shadow: var(--ov-edge); }
-.adm[data-overview] .adm-nav-item[aria-current]::before { display: none; }
-.adm[data-overview] .adm-nav-sec { font-size: 12px; padding-block: 16px 7px; }
-.adm[data-overview] .adm-jump { background: var(--ov-subtle); font-size: 13px; inline-size: min(32vw, 360px); border-radius: 10px; }
-.adm[data-overview] .adm-top { background: var(--color-surface); padding-inline: 24px; }
-.adm[data-overview] .adm-avatar-btn { margin-inline-start: 6px; }
-.adm[data-overview] .adm-main { padding-block-start: 26px; }
+:is(.adm[data-overview], .adm:has(.adm-pe)) .adm-side { background: var(--color-canvas); }
+:is(.adm[data-overview], .adm:has(.adm-pe)) .adm-logo { font: 700 19px var(--ov-ui); letter-spacing: -.025em; }
+:is(.adm[data-overview], .adm:has(.adm-pe)) .adm-nav-item { font-size: 14px; font-weight: 600; border-radius: 9px; }
+:is(.adm[data-overview], .adm:has(.adm-pe)) .adm-nav-item[aria-current] { background: var(--color-surface); box-shadow: var(--ov-edge); }
+:is(.adm[data-overview], .adm:has(.adm-pe)) .adm-nav-item[aria-current]::before { display: none; }
+:is(.adm[data-overview], .adm:has(.adm-pe)) .adm-nav-sec { font-size: 12px; padding-block: 16px 7px; }
+:is(.adm[data-overview], .adm:has(.adm-pe)) .adm-jump { background: var(--ov-subtle); font-size: 13px; inline-size: min(32vw, 360px); border-radius: 10px; }
+:is(.adm[data-overview], .adm:has(.adm-pe)) .adm-top { background: var(--color-surface); padding-inline: 24px; }
+:is(.adm[data-overview], .adm:has(.adm-pe)) .adm-avatar-btn { margin-inline-start: 6px; }
+:is(.adm[data-overview], .adm:has(.adm-pe)) .adm-main { padding-block-start: 26px; }
 .adm-ov {
   container-type: inline-size;
   color: var(--color-text-primary);
@@ -198,8 +198,8 @@
 }
 @media (pointer: coarse) { .adm-ov-key button, .adm-ov-metrics > button { min-block-size: 44px; } }
 @media (max-width: 767px) {
-  .adm[data-overview] .adm-main { padding-block-start: 16px; }
-  .adm[data-overview] .adm-top { padding-inline: 12px; }
+  :is(.adm[data-overview], .adm:has(.adm-pe)) .adm-main { padding-block-start: 16px; }
+  :is(.adm[data-overview], .adm:has(.adm-pe)) .adm-top { padding-inline: 12px; }
 }
 @container (max-width: 1000px) {
   .adm-ov-pair { grid-template-columns: minmax(0, 1.8fr) minmax(260px, 1fr); }

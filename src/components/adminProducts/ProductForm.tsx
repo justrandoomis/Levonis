@@ -38,7 +38,8 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, ArrowLeft, Save, Eye, RefreshCw, AlertTriangle, Check, Plus, FileUp } from 'lucide-react';
+import { ArrowRight, ArrowLeft, Save, Eye, RefreshCw, AlertTriangle, Check, Plus, FileUp, List, ChevronDown } from 'lucide-react';
+import EditorPreview from './form/EditorPreview';
 import { api, ApiError, failureText, type AdminProductEstimate } from '../../lib/api';
 import { PRODUCT_WRITE_TIMEOUT_MS, STILL_SAVING_AFTER_MS, confirmSaveOutcome, saveOutcomeText, writeOutcomeUnknown } from './saveOutcome';
 import { refusalIssues } from './applyResult';
@@ -188,7 +189,7 @@ export default function ProductForm({
   onBack: () => void;
   onListChanged: () => void;
 }) {
-  const { dir, lang } = useLanguage();
+  const { dir, lang, loc } = useLanguage();
   const { user } = useAuth();
   /**
    * PRO, PAUSED (0145): its price field and its discount rule are hidden
@@ -333,7 +334,8 @@ export default function ProductForm({
    * exist: take the stored version, or keep mine and write over it.
    */
   const [staleSave, setStaleSave] = useState<'draft' | 'active' | null>(null);
-  const [showErrors, setShowErrors] = useState(false);
+  const [validationTarget, setValidationTarget] = useState<'draft' | 'active' | null>(null);
+  const showErrors = validationTarget !== null;
   const [previewOpen, setPreviewOpen] = useState(false);
   /** «تحديث البيانات»: the sheet, and what its last save did (shown until the next edit). */
   const [sectionUpdateOpen, setSectionUpdateOpen] = useState(false);
@@ -837,10 +839,10 @@ export default function ProductForm({
         category_id: doc.category_id,
         sale_types: doc.sale_types as SaleType[],
         rel,
-        publishing: doc.status === 'active',
+        publishing: (validationTarget ?? doc.status) === 'active',
         warranty: warrantyInput,
       }),
-    [doc, rel, warrantyInput]
+    [doc, rel, warrantyInput, validationTarget]
   );
   const errorList = Object.values(errors);
   const err = (k: string) => (showErrors ? (errors[k] ?? null) : null);
@@ -899,7 +901,7 @@ export default function ProductForm({
     status: 'draft' | 'active',
     { overwrite = false, confirm }: { overwrite?: boolean; confirm?: { hash: string; confirmLarge: boolean } } = {}
   ) => {
-    setShowErrors(true);
+    setValidationTarget(status);
     setStaleSave(null);
     const next = { ...doc, status } as EditorDoc;
     const check = validateForm({
@@ -997,7 +999,7 @@ export default function ProductForm({
       // own normalisation (sort numbers, derived stock level) as unsaved work.
       baselineGeneration.current += 1;
       setBaseline(JSON.stringify({ d: freshDoc, rs: savedRel }));
-      setShowErrors(false);
+      setValidationTarget(null);
       // The prices are read again from the server and the draft starts over from them.
       v2.afterSave();
       onListChanged();
@@ -1026,7 +1028,7 @@ export default function ProductForm({
         setSaveProgress(null);
         if (outcome === 'saved') {
           setOverrides({});
-          setShowErrors(false);
+          setValidationTarget(null);
           v2.afterSave();
           onListChanged();
           await loadProduct(savedId);
@@ -1111,7 +1113,7 @@ export default function ProductForm({
   if (loading) {
     return (
       <div className="p-6 text-center text-text-secondary text-sm">
-        <RefreshCw className="w-5 h-5 animate-spin mx-auto mb-2" /> جارٍ التحميل…
+        <RefreshCw className="w-5 h-5 animate-spin mx-auto mb-2" /> {loc('جارٍ التحميل…', 'Loading…', 'باردەکرێت…')}
       </div>
     );
   }
@@ -1120,27 +1122,42 @@ export default function ProductForm({
       <div className="p-4">
         <Banner kind="error">{loadErr}</Banner>
         <button type="button" className={btnGhost} onClick={leave}>
-          رجوع
+          {loc('رجوع', 'Back', 'گەڕانەوە')}
         </button>
       </div>
     );
   }
 
   const Back = dir === 'rtl' ? ArrowRight : ArrowLeft;
+  const links = [
+    loc('التصنيف', 'Classification', 'پۆلێنکردن'),
+    loc('المعلومات الأساسية', 'Basics', 'زانیارییە سەرەکییەکان'),
+    loc('الأسعار', 'Prices', 'نرخەکان'),
+    isPrinterCatalog ? loc('خدمات الطابعة', 'Printer services', 'خزمەتگوزارییەکانی پرینتەر') : loc('الحالة والأبعاد', 'Condition & size', 'دۆخ و ڕەهەندەکان'),
+    loc('الخيارات والألوان', 'Options & colours', 'هەڵبژاردە و ڕەنگەکان'),
+    loc('الصور', 'Images', 'وێنەکان'),
+    loc('المواصفات والمحتوى الإضافي', 'Specifications & extras', 'تایبەتمەندی و ناوەڕۆکی زیاتر'),
+    loc('المعاينة والحفظ', 'Preview & save', 'پێشبینین و پاشەکەوتکردن'),
+  ];
+  const navigateSection = (n: number, toggle = false) => {
+    const next = toggle && open === n ? 0 : n;
+    // A printer's service settings have a separate save. Every shortcut must honour it.
+    if (open === 4 && next !== 4 && printerServicesDirty && !window.confirm(
+      loc('في خدمات الطابعة تعديلات غير محفوظة. إغلاق هذا القسم يُلغيها. هل تغلقه؟',
+        'Printer services have unsaved changes. Closing this section discards them. Close anyway?',
+        'لە خزمەتگوزارییەکانی پرینتەر گۆڕانکاریی پاشەکەوتنەکراوت هەیە. داخستنی ئەم بەشە لەناویان دەبات. هەر دایبخەیت؟')
+    )) return;
+    setOpen(next);
+    requestAnimationFrame(() => {
+      const button = columnRef.current?.querySelector<HTMLButtonElement>(`[data-section-toggle="${n}"]`);
+      if (!toggle) button?.focus({ preventScroll: true });
+      if (!toggle || (open > 0 && open < n)) button?.scrollIntoView({ block: 'start' });
+    });
+  };
   const section = (n: number) => ({
     open: open === n,
-    onToggle: () => {
-      // «خصص طابعتك» lives inside section ٤ and is unmounted when the section folds: its unsaved edits
-      // (its own save, not the product's) would be lost without a word. Asked first, like leaving the page.
-      if (open === 4 && printerServicesDirty && !window.confirm(
-        lang === 'en'
-          ? 'Printer services have unsaved changes. Closing this section discards them. Close anyway?'
-          : lang === 'ckb'
-            ? 'خزمەتگوزارییەکانی پرینتەر گۆڕانکاریی پاشەکەوتنەکراویان هەیە. داخستنی ئەم بەشە لەناویان دەبات. هەر دایبخەیت؟'
-            : 'في خدمات الطابعة تعديلات غير محفوظة. إغلاق هذا القسم يُلغيها. هل تغلقه؟'
-      )) return;
-      setOpen((o) => (o === n ? 0 : n));
-    },
+    title: lang === 'ckb' ? links[n - 1] : undefined,
+    onToggle: () => navigateSection(n, true),
   });
 
   const valueCount = rel.groups.reduce((n, g) => n + g.values.length, 0);
@@ -1172,15 +1189,12 @@ export default function ProductForm({
     // «الأسعار» (Pricing V2): one state for its mount points (sections ٣, ٥ and ٨, and the review sheet).
     <V2PricingProvider value={v2}>
     <CompletenessProvider items={missingItems} lang={lang} optionName={optionNameOf}>
-    <div ref={columnRef} className="min-w-0 w-full max-w-[880px] mx-auto px-3">
-      <div className="flex items-center gap-2 py-3 min-w-0">
-        <button type="button" onClick={leave} className={`${btnGhost} h-10 px-2.5`} aria-label="رجوع">
-          <Back className="w-4 h-4" />
+    <div ref={columnRef} className="adm-pe">
+      <header className="adm-pe-heading">
+        <button type="button" onClick={leave} className="adm-pe-back" aria-label={loc('رجوع', 'Back', 'گەڕانەوە')}>
+          <Back size={19} aria-hidden />
         </button>
-        <h2 className="text-base font-black text-white truncate min-w-0 flex-1">
-          {productId ? 'تعديل منتج' : 'منتج جديد'}
-          <span className="text-[11px] font-medium text-text-muted ms-2">{doc.name_en || '—'}</span>
-        </h2>
+        <h2>{productId ? loc('تعديل المنتج', 'Edit product', 'دەستکاری بەرهەم') : loc('منتج جديد', 'New product', 'بەرهەمی نوێ')}</h2>
         {/* The clean start: an active product still «يحتاج تسعيرًا» is hidden from customers — the header
             says so in the warning tone, never «منشور» beside section ٣'s «مخفي». */}
         <span
@@ -1195,12 +1209,22 @@ export default function ProductForm({
         >
           {headerStatusText(doc.status, v2.hidden, v2s)}
         </span>
-      </div>
+        <label className="adm-pe-jump">
+          <List size={17} aria-hidden />
+          <span>{loc('انتقل إلى', 'Jump to', 'بڕۆ بۆ')}</span>
+          <ChevronDown size={14} aria-hidden />
+          <select className="lv-input" value="" aria-label={loc('انتقل إلى قسم', 'Jump to section', 'بڕۆ بۆ بەش')}
+            onChange={(e) => navigateSection(Number(e.target.value))}>
+            <option value="" disabled>{loc('أقسام المنتج', 'Product sections', 'بەشەکانی بەرهەم')}</option>
+            {links.map((label, i) => (
+              <option key={i} value={i + 1}>{i + 1} · {label}{sectionMissing(i + 1) ? ` — ${sectionMissingLabel(i + 1)}` : ''}</option>
+            ))}
+          </select>
+        </label>
+      </header>
 
       {saveErr && <Banner kind="error">{saveErr}</Banner>}
       <CompletenessBanner read={completeness} lang={lang} dirty={dirty} status={doc.status} />
-      {/* «اكتمال المعلومات» (the Bambu import spec §H.2): how well the product is described — never a sale gate. */}
-      <InfoCompletenessCard productId={doc.id || productId || null} lang={lang === 'en' || lang === 'ckb' ? lang : 'ar'} />
       {staleSave && (
         <div data-form="stale-edit">
           <Banner kind="warn">
@@ -1283,6 +1307,17 @@ export default function ProductForm({
         </React.Suspense>
       )}
 
+      <div className="adm-pe-layout">
+        <aside className="adm-pe-side">
+          <EditorPreview images={rel.images} name={doc.name_en} sku={doc.sku}
+            price={v2.error ? loc('تعذّر تحميل السعر', 'Price unavailable', 'نرخ بەردەست نییە')
+              : v2.loading || v2.previewing ? loc('جارٍ التحقق من السعر…', 'Checking price…', 'پشکنینی نرخ…')
+              : lowest !== null ? v2s.from(`${iqdText(lowest)} ${loc('د.ع', 'IQD', 'د.ع')}`) : v2.hidden ? v2s.chipHidden : v2s.noPriceYet}
+            onJump={navigateSection} />
+          {/* Descriptive completeness is separate from the commercial warning above. */}
+          <InfoCompletenessCard productId={doc.id || productId || null} lang={v2Lang} />
+        </aside>
+        <div className="adm-pe-sections">
       {/* 1 ──────────────── classification: section → sub-section → brand →
           hashtags, in that exact order (the owner's «اعد ترتيبه»), with the
           derived template as the closing secondary row.
@@ -1298,10 +1333,10 @@ export default function ProductForm({
         n={1}
         missing={sectionMissing(1)}
         missingLabel={sectionMissingLabel(1)}
-        ar="التصنيف: القسم والعلامة والهاشتاقات"
+        ar="تصنيف المنتج"
         en="Classification"
         summary={summarize([
-          catalogs.find((c) => c.id === doc.category_id)?.name_en ?? 'بلا قسم',
+          catalogs.find((c) => c.id === doc.category_id)?.name_en ?? loc('بلا قسم', 'No category', 'بێ پۆل'),
           brands.find((b) => b.id === doc.brand_id)?.name_en,
           doc.hashtags.length ? `#${doc.hashtags.length}` : undefined,
         ])}
@@ -1309,7 +1344,7 @@ export default function ProductForm({
         {...section(1)}
       >
         <Grid cols={2}>
-          <Field ar="١· القسم الرئيسي" en="Main section" required need="CATEGORY" error={err('category_id')} htmlFor="pf-category">
+          <Field ar="القسم الرئيسي" en="Main section" ckb="بەشی سەرەکی" required need="CATEGORY" error={err('category_id')} htmlFor="pf-category">
             <div className="flex gap-1.5 min-w-0">
               <div className="flex-1 min-w-0">
                 <Select
@@ -1319,10 +1354,10 @@ export default function ProductForm({
                     setDoc((d) => ({ ...d, category_id: e.target.value || null, sub_category_id: null }))
                   }
                 >
-                  <option value="">— اختر —</option>
+                  <option value="">{loc('اختر قسمًا', 'Choose a section', 'بەشێک هەڵبژێرە')}</option>
                   {roots.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.name_ar} · {c.name_en}
+                      {lang === 'ar' ? c.name_ar || c.name_en : c.name_en || c.name_ar}
                     </option>
                   ))}
                 </Select>
@@ -1340,9 +1375,10 @@ export default function ProductForm({
             </div>
           </Field>
           <Field
-            ar="٢· القسم الفرعي"
+            ar="القسم الفرعي"
+            ckb="بەشی لاوەکی"
             en="Sub-section"
-            hint={doc.category_id ? undefined : 'اختر القسم الرئيسي أولًا'}
+            hint={doc.category_id ? undefined : loc('اختر القسم الرئيسي أولًا', 'Choose a main section first', 'سەرەتا بەشی سەرەکی هەڵبژێرە')}
             htmlFor="pf-sub-category"
           >
             <div className="flex gap-1.5 min-w-0">
@@ -1353,12 +1389,10 @@ export default function ProductForm({
                   disabled={!doc.category_id || children.length === 0}
                   onChange={(e) => setDoc((d) => ({ ...d, sub_category_id: e.target.value || null }))}
                 >
-                  <option value="">— بدون —</option>
+                  <option value="">{loc('بدون', 'None', 'هیچ')}</option>
                   {children.map((c) => (
                     <option key={c.id} value={c.id} data-depth={c.depth}>
-                      {/* Each language in its own direction isolate (U+2068 … U+2069): a path like «مواد FDM ← PLA»
-                          beside «FDM Materials › PLA» otherwise runs together in a right-to-left select. */}
-                      {`⁨${c.label_ar}⁩ · ⁨${c.label_en}⁩`}
+                      {lang === 'ar' ? c.label_ar || c.label_en : c.label_en || c.label_ar}
                     </option>
                   ))}
                 </Select>
@@ -1376,7 +1410,7 @@ export default function ProductForm({
               </button>
             </div>
           </Field>
-          <Field ar="٣· العلامة التجارية" en="Brand" htmlFor="pf-brand">
+          <Field ar="العلامة التجارية" en="Brand" ckb="براند" htmlFor="pf-brand">
             <div className="flex gap-1.5 min-w-0">
               <div className="flex-1 min-w-0">
                 <Select
@@ -1384,7 +1418,7 @@ export default function ProductForm({
                   value={doc.brand_id ?? ''}
                   onChange={(e) => setDoc((d) => ({ ...d, brand_id: e.target.value || null }))}
                 >
-                  <option value="">— بدون —</option>
+                  <option value="">{loc('بدون', 'None', 'هیچ')}</option>
                   {filteredBrands.map((b) => (
                     <option key={b.id} value={b.id}>
                       {b.name_en || b.name_ar}
@@ -1396,8 +1430,8 @@ export default function ProductForm({
                 className="!w-24 shrink-0"
                 value={brandSearch}
                 onChange={(e) => setBrandSearch(e.target.value)}
-                placeholder="بحث…"
-                aria-label="بحث عن علامة"
+                placeholder={loc('بحث…', 'Search…', 'گەڕان…')}
+                aria-label={loc('بحث عن علامة', 'Search brands', 'گەڕان بۆ براند')}
               />
               <button
                 type="button"
@@ -1412,9 +1446,10 @@ export default function ProductForm({
             </div>
           </Field>
           <Field
-            ar="٤· الهاشتاقات"
+            ar="الهاشتاقات"
+            ckb="هاشتاگەکان"
             en="Hashtags"
-            hint="Enter أو فاصلة لإضافة وسم — أو اختر من المقترحات"
+            hint={loc('أضف وسمًا بفاصلة أو بمفتاح Enter', 'Press Enter or comma to add a tag', 'بە Enter یان کۆما هاشتاگ زیاد بکە')}
             tip="وسوم تُستخدم في البحث والاكتشاف. المقترحات من قائمة الهاشتاقات في صفحة التصنيفات، ووسم جديد تكتبه هنا يُضاف إلى تلك القائمة عند الحفظ."
             htmlFor="pf-hashtags"
           >
@@ -1480,8 +1515,9 @@ export default function ProductForm({
           </Field>
           <Field
             ar="القالب"
+            ckb="قاڵب"
             en="Template"
-            hint={familyMismatch ? `القسم المختار يشتق «${sectionFamily}» بينما المنتج يحمل «${doc.template_family}»` : 'يُشتق من القسم'}
+            hint={familyMismatch ? `القسم المختار يشتق «${sectionFamily}» بينما المنتج يحمل «${doc.template_family}»` : loc('يُشتق من القسم', 'Based on the category', 'بەپێی پۆل')}
             tip="القالب يحدد حقول المواصفات وأعمدة الاستيراد. يأتي من إعداد القسم في شجرة الأقسام. قيمة محفوظة (من ملف مثلًا) لا تُستبدل تلقائيًا."
           >
             <div className="flex gap-1.5 min-w-0">
@@ -1532,7 +1568,7 @@ export default function ProductForm({
         missingLabel={sectionMissingLabel(2)}
         ar="المعلومات الأساسية"
         en="Basics"
-        summary={doc.name_en || 'بلا اسم'}
+        summary={doc.name_en || loc('بلا اسم', 'Untitled', 'بێ ناو')}
         error={showErrors && !!errors.name_en}
         {...section(2)}
       >
@@ -1542,6 +1578,7 @@ export default function ProductForm({
         <Grid cols={2}>
           <Field
             ar="الاسم"
+            ckb="ناو بە ئینگلیزی"
             en="Name (English)"
             required
             error={err('name_en')}
@@ -1552,8 +1589,9 @@ export default function ProductForm({
           </Field>
           <Field
             ar="الوصف"
+            ckb="وەسف بە ئینگلیزی"
             en="Description (English)"
-            hint="يُترجم محليًا إلى العربية والكردية بعد الحفظ"
+            hint={loc('يُترجم محليًا إلى العربية والكردية بعد الحفظ', 'Translated locally into Arabic and Kurdish after saving', 'دوای پاشەکەوتکردن بە ناوخۆیی بۆ عەرەبی و کوردی وەردەگێڕدرێت')}
             span
           >
             <TextArea
@@ -1580,31 +1618,31 @@ export default function ProductForm({
               </div>
             </Field>
           )}
-          <Field ar="SKU" en="SKU" hint="اختياري">
+          <Field ar="SKU" en="SKU" hint={loc('اختياري', 'Optional', 'ئارەزوومەندانە')}>
             <TextInput value={doc.sku ?? ''} onChange={(e) => setDoc((d) => ({ ...d, sku: e.target.value || null }))} />
           </Field>
-          <Field ar="الحالة" en="Status">
+          <Field ar="الحالة" en="Status" ckb="دۆخ">
             <Select
               value={doc.status}
               onChange={(e) => setDoc((d) => ({ ...d, status: e.target.value as EditorDoc['status'] }))}
             >
-              <option value="draft">مسودة</option>
-              <option value="active">منشور</option>
-              <option value="hidden">مخفي</option>
+              <option value="draft">{loc('مسودة', 'Draft', 'ڕەشنووس')}</option>
+              <option value="active">{loc('منشور', 'Published', 'بڵاوکراوەتەوە')}</option>
+              <option value="hidden">{loc('مخفي', 'Hidden', 'شاراوە')}</option>
             </Select>
           </Field>
-          <Field ar="ترتيب العرض" en="Display order">
+          <Field ar="ترتيب العرض" en="Display order" ckb="ڕیزبەندی پیشاندان">
             <Qty
               value={doc.display_order}
               onChange={(v) => setDoc((d) => ({ ...d, display_order: v ?? 0 }))}
               placeholder="0"
             />
           </Field>
-          <Field ar="مميز" en="Featured">
+          <Field ar="مميز" en="Featured" ckb="تایبەت">
             <Toggle
               checked={doc.is_featured}
               onChange={(b) => setDoc((d) => ({ ...d, is_featured: b }))}
-              label={doc.is_featured ? 'يظهر في المميزة' : 'عادي'}
+              label={doc.is_featured ? loc('يظهر في المميزة', 'Featured', 'تایبەت') : loc('عادي', 'Standard', 'ئاسایی')}
             />
           </Field>
         </Grid>
@@ -1952,7 +1990,7 @@ export default function ProductForm({
         ar="الصور"
         en="Images"
         count={rel.images.length}
-        summary={rel.images.length === 0 ? 'لا صور' : `${rel.images.length} صورة · رئيسية محددة`}
+        summary={rel.images.length === 0 ? loc('لا صور', 'No images', 'وێنە نییە') : rel.images.some((i) => i.is_primary) ? loc('صورة رئيسية محددة', 'Primary image set', 'وێنەی سەرەکی دیاریکراوە') : undefined}
         error={showErrors && !!errors.images}
         {...section(6)}
       >
@@ -2197,6 +2235,9 @@ export default function ProductForm({
         )}
       </SectionCard>
 
+        </div>
+      </div>
+
       {/* Sticky save bar — inside the content column, never over the nav.
           IT SITS ON THE BOTTOM EDGE (the owner's «عدله ليكون مع الحافه
           السفليه فهو الان يبدو طائفا»): no gap under it, no rounded corners
@@ -2208,20 +2249,23 @@ export default function ProductForm({
           itself still reaches the glass. */}
       <div
         data-form="save-bar"
-        className="sticky bottom-0 z-10 -mx-3 border-t border-border-subtle bg-surface-raised pb-[env(safe-area-inset-bottom)] shadow-dock"
+        className="adm-pe-dock sticky bottom-0 z-10"
       >
-        <div className="min-w-0 px-3 py-2 flex items-center gap-2">
-          <span className="min-w-0 flex-1 text-[11px] truncate">
+        <div className="adm-pe-actions">
+          <span className="adm-pe-state" aria-live="polite">
             {saving && saveProgress ? (
               <span className="text-amber-300" role="status" data-save-progress>
                 {saveProgress}
               </span>
             ) : showErrors && errorList.length > 0 ? (
-              <span className="text-red-400 inline-flex items-center gap-1">
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                {errorList[0]}
-                {errorList.length > 1 && ` (+${errorList.length - 1})`}
-              </span>
+              <button type="button" className="adm-pe-invalid" onClick={() => {
+                const key = Object.keys(errors)[0];
+                navigateSection(key === 'name_en' ? 2 : key === 'category_id' ? 1
+                  : key === 'images' ? 6 : key.startsWith('warranty') || key === 'serialized' ? 4 : 5);
+              }}>
+                <AlertTriangle size={16} aria-hidden />
+                <span>{errorList[0]}{errorList.length > 1 && ` (+${errorList.length - 1})`}</span>
+              </button>
             ) : saveErr ? (
               // The product's save failed: the pricing was not sent either.
               <span className="text-red-400 inline-flex items-center gap-1" title={saveErr} data-pricing-status="product-error">
@@ -2265,9 +2309,10 @@ export default function ProductForm({
               disabled={saving}
               onClick={() => setSectionUpdateOpen(true)}
               aria-haspopup="dialog"
+              aria-label={pickDataFileString(DATA_FILE_STRINGS.title, lang)}
               title={pickDataFileString(DATA_FILE_STRINGS.updateDataTitle, lang)}
             >
-              <FileUp className="w-4 h-4" /> {pickDataFileString(DATA_FILE_STRINGS.title, lang)}
+              <FileUp className="w-4 h-4" aria-hidden /> <span>{pickDataFileString(DATA_FILE_STRINGS.title, lang)}</span>
             </button>
           )}
           <button

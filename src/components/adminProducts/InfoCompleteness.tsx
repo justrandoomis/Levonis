@@ -15,6 +15,7 @@
  */
 import { useEffect, useState } from 'react';
 import { api } from '../../lib/api';
+import { ChevronDown } from 'lucide-react';
 
 export type InfoLang = 'ar' | 'en' | 'ckb';
 interface Tri {
@@ -98,16 +99,18 @@ const GAP_ORDER: Array<{ status: string[]; word: Tri }> = [
 /** The form's card: the same counts and the keys that are not stated, by name. Nothing for a product with no knowledge row. */
 export function InfoCompletenessView({ data, lang }: { data: InfoCompletenessCardData; lang: InfoLang }) {
   return (
-    <section className="lv-surface mb-2.5 min-w-0 p-3 text-[12px]" data-info-completeness-card aria-label={w(INFO_WORDS.column, lang)}>
-      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <h3 className="text-[13px] font-bold text-text-primary">{w(INFO_WORDS.column, lang)}</h3>
+    <details className="adm-pe-info" data-info-completeness-card aria-label={w(INFO_WORDS.column, lang)}>
+      <summary>
+        <strong>{w(INFO_WORDS.column, lang)}</strong>
         <span className="text-[15px] font-black tabular-nums text-text-primary" dir="ltr">
           {percent(data.ratio)}
         </span>
         <span className="text-text-muted">
           <bdi className="tabular-nums">{data.verified + data.unverified}</bdi> {w(INFO_WORDS.of, lang)} <bdi className="tabular-nums">{data.applicable}</bdi>
         </span>
-      </div>
+        <ChevronDown size={16} aria-hidden />
+        {data.ratio !== null && <progress value={data.ratio} max={1} aria-label={w(INFO_WORDS.column, lang)} />}
+      </summary>
       <p className="mt-1 text-[11px] text-text-muted">{w(INFO_WORDS.hint, lang)}</p>
       {GAP_ORDER.map((g) => {
         const keys = data.gaps.filter((k) => g.status.includes(k.status));
@@ -127,7 +130,7 @@ export function InfoCompletenessView({ data, lang }: { data: InfoCompletenessCar
           </div>
         );
       })}
-    </section>
+    </details>
   );
 }
 

@@ -19,7 +19,8 @@
  */
 
 import React, { useId, useRef, useState, type ReactNode } from 'react';
-import { ChevronDown, ImagePlus, Info, Link2, RefreshCw, X } from 'lucide-react';
+import { ChevronDown, ImagePlus, Info, Link2, RefreshCw, X, Tags, FileText, BadgeDollarSign, Box, Palette, Images, ListChecks, ScanEye } from 'lucide-react';
+import { useOptionalLanguage } from '../../../LanguageContext';
 import { uploadFile, failureText } from '../../../lib/api';
 import { toAsciiDigits } from '../../../lib/localeNumber';
 import SafeImage from '../../ui/SafeImage';
@@ -81,6 +82,7 @@ export function Grid({ cols = 2, children }: { cols?: 1 | 2 | 3; children: React
 export function Field({
   ar,
   en,
+  ckb,
   hint,
   tip,
   required,
@@ -93,6 +95,7 @@ export function Field({
 }: {
   ar: string;
   en: string;
+  ckb?: string;
   hint?: string;
   tip?: string;
   required?: boolean;
@@ -118,6 +121,7 @@ export function Field({
    */
   htmlFor?: string;
 }) {
+  const lang = useOptionalLanguage();
   const auto = useId();
   const id = htmlFor ?? auto;
   const missing = useMissing(need, need ? (needOption ?? '') : undefined);
@@ -125,11 +129,13 @@ export function Field({
   return (
     <div
       className={`min-w-0 ${span ? 'md:col-span-2 xl:col-span-3' : ''} ${missing ? 'rounded-lg border border-red-400/60 p-1 -m-1' : ''}`}
+      data-editor-field=""
       data-missing-field={missing ? need : undefined}
     >
       <div className="flex items-center gap-1.5 mb-1 min-w-0">
         <label htmlFor={id} className="text-[12px] font-bold text-text-secondary truncate">
-          {ar} <span className="hidden xl:inline text-[11px] font-medium text-text-muted">{en}</span>
+          {lang === 'en' ? en : lang === 'ckb' && ckb ? ckb : ar}
+          {lang === 'ar' && en !== ar && <span className="hidden xl:inline text-[11px] font-medium text-text-muted"> {en}</span>}
           {required && <span className="text-red-400 ms-1">*</span>}
         </label>
         {tip && (
@@ -453,6 +459,8 @@ export function CheckCard({
   );
 }
 
+const sectionIcons = [Tags, FileText, BadgeDollarSign, Box, Palette, Images, ListChecks, ScanEye];
+
 /**
  * A form section. Collapsed sections show a one-line summary and an item
  * count, so an admin can see what is inside without opening it (§1). Only ONE
@@ -460,6 +468,7 @@ export function CheckCard({
  */
 export function SectionCard({
   n,
+  title,
   ar,
   en,
   summary,
@@ -473,6 +482,7 @@ export function SectionCard({
   chip,
 }: {
   n: number;
+  title?: string;
   ar: string;
   en: string;
   /** The one status chip of the section (the Pricing V2 «● محدّثة» …), beside the title — never a control. */
@@ -488,63 +498,25 @@ export function SectionCard({
   /** The count's words, in the viewer's language («2 ناقص»). */
   missingLabel?: string;
 }) {
+  const lang = useOptionalLanguage();
+  const panelId = useId();
+  const Icon = sectionIcons[n - 1] ?? FileText;
   return (
-    <section
-      // §1 numbers the sections 1..8 and the order is part of the spec, so the
-      // ordinal is the stable handle for a test that needs one section in
-      // particular. The accordion opens one heavy section at a time, so
-      // "click every header" cannot reach a specific panel.
-      data-section={n}
-      // One clay card per section (resting, level 1); a section the saved
-      // product leaves incomplete keeps its red edge on top of the clay.
-      className={`lv-surface min-w-0 overflow-hidden mb-2.5 ${
-        error || (missing ?? 0) > 0 ? 'border-red-500/50 bg-red-500/[0.03]' : ''
-      }`}
-    >
-      <button
-        type="button"
-        data-section-toggle={n}
-        aria-expanded={open}
-        onClick={onToggle}
-        className="w-full min-w-0 flex items-center gap-2 px-2.5 h-10 text-start hover:bg-white/[0.04] transition-colors"
-      >
-        <span
-          className={`shrink-0 w-5 h-5 rounded-md grid place-items-center text-[10px] font-black ${
-            open ? 'lv-well text-text-primary' : 'bg-surface-selected text-text-secondary'
-          }`}
-        >
-          {n}
+    <section data-section={n} data-editor-error={error || undefined} className={`adm-pe-card ${error || (missing ?? 0) > 0 ? 'border-red-500/50' : ''}`}
+      data-incomplete={(missing ?? 0) > 0 || undefined} data-open={open || undefined}>
+      <button type="button" data-section-toggle={n} aria-expanded={open}
+        aria-controls={open ? panelId : undefined} onClick={onToggle} className="adm-pe-disclosure">
+        <span className="adm-pe-symbol"><Icon size={18} aria-hidden /></span>
+        <span className="adm-pe-label">
+          <span>{title ?? (lang === 'en' ? en : ar)}</span>
+          {!open && summary && <span className="adm-pe-summary"><bdi>{summary}</bdi></span>}
         </span>
-        <span className="min-w-0 flex-1">
-          <span className="block text-[12px] font-bold text-text-primary truncate">
-            {ar}
-            {/* The English secondary is dropped on a phone: at 360-390px it
-                pushed the Arabic title into an ellipsis, and the number plus
-                the Arabic title already identify the section. */}
-            <span className="hidden sm:inline text-[10px] font-medium text-text-muted"> {en}</span>
-          </span>
-          {!open && summary && <span className="block text-[11px] text-text-muted truncate">{summary}</span>}
-        </span>
-        {chip ? <span className="min-w-0 max-w-[45%] shrink truncate" data-section-chip={n}>{chip}</span> : null}
-        {(missing ?? 0) > 0 && (
-          <span
-            className="shrink-0 h-5 px-1.5 rounded-full border border-red-500/60 bg-red-500/15 text-[11px] font-bold text-red-200 grid place-items-center"
-            data-section-missing={missing}
-          >
-            {missingLabel ?? missing}
-          </span>
-        )}
-        {count !== undefined && count > 0 && (
-          <span className="shrink-0 min-w-6 h-5 px-1.5 rounded-full bg-surface-selected text-[11px] font-bold text-text-secondary grid place-items-center">
-            {count}
-          </span>
-        )}
-        <ChevronDown
-          className={`shrink-0 w-4 h-4 text-text-muted transition-transform ${open ? 'rotate-180' : ''}`}
-          aria-hidden="true"
-        />
+        {chip && <span className="adm-pe-chip" data-section-chip={n}>{chip}</span>}
+        {(missing ?? 0) > 0 && <span className="adm-pe-missing" data-section-missing={missing}>{missingLabel ?? missing}</span>}
+        {count !== undefined && count > 0 && <span className="adm-pe-count">{count}</span>}
+        <ChevronDown size={17} className="adm-pe-chevron" aria-hidden />
       </button>
-      {open && <div className="p-3 border-t border-border-subtle min-w-0">{children}</div>}
+      {open && <div id={panelId} className="adm-pe-panel">{children}</div>}
     </section>
   );
 }

@@ -165,6 +165,7 @@ export function useV2Pricing(input: V2FormInput): V2PricingState {
     if (loadedFor.current === key) return;
     loadedFor.current = key;
     let alive = true;
+    let pending = true;
     setLoading(true);
     setError('');
     api
@@ -180,10 +181,14 @@ export function useV2Pricing(input: V2FormInput): V2PricingState {
         if (alive) setError(failure(e));
       })
       .finally(() => {
+        pending = false;
         if (alive) setLoading(false);
       });
     return () => {
       alive = false;
+      // An interrupted read never populated the form. Let the replacement effect load the same key
+      // (Strict Mode, or a session hint changing mid-request) without resetting an adopted draft.
+      if (pending && loadedFor.current === key) loadedFor.current = null;
     };
   }, [mode, productId, generation, adopt]);
 

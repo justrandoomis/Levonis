@@ -23,6 +23,7 @@
   only with `adm-` prefixed classes or element selectors under one.
 */
 @import './pages/overview.css';
+@import './pages/productEditor.css';
 @import './pages/support.css';
 @import './pages/users.css';
 @import './pages/trade-in.css';
