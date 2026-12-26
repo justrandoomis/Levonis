@@ -321,7 +321,7 @@ test('control: the documents are the real rewritten ones, not the untouched shel
     assert.ok(inlineResolve(doc.text), `${path}: carries the lv-resolve block`);
   }
   assert.match(d[`${APEX} /product/a1`]!.text, /assets\/Product-p1\.js/, 'the route chunk is preloaded');
-  assert.match(d[`${APEX} /product/a1`]!.headers['cache-control'] ?? '', /public/, 'shared-cacheable, which is why it matters');
+  assert.match(d[`${APEX} /product/a1`]!.headers['cache-control'] ?? '', /^private, no-store$/, 'an exact offer must be re-evaluated on each public request');
   for (const path of ['/', '/products', '/products?search=a1&category=printers']) {
     const block = inlineResolve(d[`${APEX} ${path}`]!.text);
     assert.equal(block?.kind, 'main', `${path}: the main-host block`);

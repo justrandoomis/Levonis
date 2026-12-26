@@ -141,6 +141,7 @@ export interface Env {
   /** Trusted absolute origin for links in emails (per environment). Never
    *  derive email links from the request Host header. */
   APP_ORIGIN?: string;
+  INDEXNOW_KEY?: string;
   /** The registrable domain merchant storefronts live under, e.g.
    *  "levonis-iq.com". Drives subdomain resolution and the shared session
    *  cookie. Derived from APP_ORIGIN when unset; when NEITHER is set no host

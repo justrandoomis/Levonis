@@ -122,7 +122,8 @@ test('U moves past the dead band: every V2 product (both methods) reprices, pric
   // The purge: exactly the moved products' pages.
   for (const pid of [AMS, AMS2, OL]) assert.ok(paths.includes(`/api/products/${slugOf(w, pid)}`), `${pid} purged`);
   // (Each page is purged on every host the shop answers on: the set of pages is what counts.)
-  const productPages = [...new Set(paths.filter((p) => /^\/api\/products\/[^/]+$/.test(p)))];
+  assert.ok(paths.includes('/api/products/price-feed.csv'), 'the guest CSV is purged with the affected product pages');
+  const productPages = [...new Set(paths.filter((p) => p !== '/api/products/price-feed.csv' && /^\/api\/products\/[^/]+$/.test(p)))];
   assert.deepEqual(productPages.sort(), [AMS, AMS2, OL].map((pid) => `/api/products/${slugOf(w, pid)}`).sort());
   assert.equal(count(w.raw, 'SELECT COUNT(*) AS n FROM ops_guards'), 0);
   // Nothing is left: the next run finds nothing stale.

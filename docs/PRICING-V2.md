@@ -831,6 +831,11 @@ IQD, with a pre-order discount of $50 = 75,000.
   quotes a bundle no checkout accepts. The assistant's follow-up re-read («شكد سعره؟»: the products
   its last answer showed, `catalogByIds` in `worker/lib/assist/tools/catalog.ts`) asks the listing's
   own question the same way, with the SELLABLE flag the card builder prices from.
+  The apex product document (`worker/index.ts`) and optional IndexNow notice (`worker/lib/indexNow.ts`)
+  use `visibleProductBySlug`. The document passes the row's SELLABLE flag to the anonymous offer builder.
+  The two directories in `worker/routes/iraq.ts` require VISIBLE and exclude compositions. The comparison
+  and neutral export additionally carry the SELLABLE flag into stock and guest price checks. The apex
+  sitemap in `worker/routes/seo.ts` uses VISIBLE with the D6 composition rule and routes bundles separately.
   Search-selection trends (`worker/routes/searchTrending.ts`, migration 0212) also ask VISIBLE:
   the selection door validates the chosen product, and the daily-rank query rechecks visibility
   before returning its identity. The placeholder list (`/popular`, 2026-11-18: the week's search

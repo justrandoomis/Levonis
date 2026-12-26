@@ -225,7 +225,7 @@ test('THROUGH THE WORKER: a store\'s home link unfurls as the store, on the stor
   assert.notEqual(etag, '"shell"', 'the rewritten body is not the hashed asset');
 });
 
-test('THROUGH THE WORKER: the apex home primes public opening data without changing its card or reading the database', async () => {
+test('THROUGH THE WORKER: the apex home primes public opening data with its own directory and no database read', async () => {
   const raw = seed();
   const { db, reads } = counting(asD1(raw));
   const res = await doc(APEX, '/', envOf(db));
@@ -246,8 +246,11 @@ test('THROUGH THE WORKER: the apex home primes public opening data without chang
     store: null,
     root_domain: APEX,
   });
-  const originalShell = html.replace(preloads[0], '').replace(resolve[0], '').replace(/\s*(?=<\/head>)/, '\n');
-  assert.equal(originalShell, SHELL, 'the platform metadata and document body are preserved');
+  assert.equal(metaOf(html, 'property', 'og:site_name'), 'LEVONIS');
+  assert.match(metaOf(html, 'property', 'og:title') ?? '', /^LEVONIS/);
+  assert.match(html, /<h1>LEVONIS/);
+  assert.match(html, /href="\/iraq\/catalog"/);
+  assert.doesNotMatch(html, /display_price_iqd|viewer_tier/);
   assert.equal(reads.n, 0, 'not even the session: `/` is skipped like the manifest');
 });
 
@@ -268,7 +271,9 @@ test('THROUGH THE WORKER: a product on the store\'s host keeps its own card, fra
 
 test('THROUGH THE WORKER: a link on the store\'s host that names no product of it is the STORE\'s card', async () => {
   const raw = seed();
-  const html = await (await doc(MERCHANT_HOST, '/p/no-such-product', envOf(asD1(raw)))).text();
+  const response = await doc(MERCHANT_HOST, '/p/no-such-product', envOf(asD1(raw)));
+  assert.equal(response.status, 404);
+  const html = await response.text();
   assert.equal(metaOf(html, 'property', 'og:title'), 'متجر علي');
   assert.equal(metaOf(html, 'property', 'og:url'), `${STORE}/p/no-such-product`);
 });

@@ -59,6 +59,21 @@ export function skuPriced(doc: { sku_strict?: true; sku_prices?: readonly SkuPri
   return rows.some((r) => r.combo_key === comboKey);
 }
 
+/** Choice identifiers only. No owner pricing inputs, costs or price computations leave this boundary. */
+export function catalogueSelections(doc: ProductDoc, view: ProductRelationsView) {
+  const { skus, overflow } = sellableSkus(doc, view);
+  const published = doc.sku_strict ? new Set((doc.sku_prices ?? []).map(r => r.combo_key)) : null;
+  return {
+    overflow,
+    skus: skus.map(s => ({
+      key: s.combo_key,
+      ids: s.option_value_ids,
+      colorId: s.color?.id ?? null,
+      priced: published === null || published.has(s.combo_key),
+    })),
+  };
+}
+
 /** The canonical key of a selection (the cart's, the engine's and the overlay's). */
 export const selectionKey = (optionValueIds: readonly string[], colorId: string | null | undefined): string =>
   skuComboKey({ option_value_ids: [...optionValueIds], color_id: colorId ?? null });

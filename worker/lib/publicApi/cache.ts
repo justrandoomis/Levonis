@@ -80,7 +80,7 @@ export function conditional(res: Response, ifNoneMatch: string | undefined, cach
   const etag = res.headers.get('ETag');
   if (etagMatches(ifNoneMatch, etag)) {
     const headers = new Headers();
-    for (const h of ['ETag', 'Content-Type']) {
+    for (const h of ['ETag', 'Content-Type', 'Vary']) {
       const v = res.headers.get(h);
       if (v) headers.set(h, v);
     }

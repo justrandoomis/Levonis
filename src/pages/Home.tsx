@@ -367,6 +367,11 @@ export default function Home() {
               return body ? <React.Fragment key={section.id}>{body}</React.Fragment> : null;
             })}
 
+            <nav className="flex flex-wrap justify-center gap-4 text-sm">
+              <a href="/iraq/printers">{loc('قارن أسعار الطابعات', 'Compare printer prices', 'نرخی چاپکەرەکان بەراورد بکە')}</a>
+              <a href="/iraq/filament">{loc('أسعار الفلمنت بالكيلو', 'Filament prices per kg', 'نرخی فیلامێنت بۆ کیلۆ')}</a>
+              <a href="/iraq/catalog">{loc('فهرس المنتجات', 'Product directory', 'پێڕستی بەرهەمەکان')}</a>
+            </nav>
             {/* Right after the services, the page's last section — and only while the event runs. */}
             {winterSwitchOn && !initialLoading && loadError == null ? (
               <Suspense fallback={null}>

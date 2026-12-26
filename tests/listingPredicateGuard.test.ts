@@ -53,6 +53,9 @@ const CUSTOMER_FILES = [
   'worker/routes/profile.ts',
   'worker/lib/socialPreview.ts',
   'worker/routes/seo.ts',
+  'worker/index.ts',
+  'worker/lib/indexNow.ts',
+  'worker/routes/iraq.ts',
   'worker/lib/publicApi/resources/products.ts',
   'worker/lib/publicApi/resources/shop.ts',
   'worker/lib/publicApi/resources/catalog.ts',
@@ -261,7 +264,11 @@ const EXPECTED_CALLS: Record<string, { visible: number; sellable: number; states
   'worker/routes/profile.ts': { visible: 2, sellable: 1, states: 0 },
   'worker/routes/returns.ts': { visible: 0, sellable: 2, states: 0 },
   'worker/routes/reviews.ts': { visible: 2, sellable: 0, states: 0 },
-  'worker/routes/seo.ts': { visible: 1, sellable: 0, states: 0 },
+  // PRICING-V2 §9. Sitemaps require sellability for compositions. Directories include catalog-only items.
+  'worker/routes/seo.ts': { visible: 1, sellable: 1, states: 0 },
+  'worker/index.ts': { visible: 1, sellable: 0, states: 0 },
+  'worker/lib/indexNow.ts': { visible: 1, sellable: 0, states: 0 },
+  'worker/routes/iraq.ts': { visible: 2, sellable: 1, states: 0 },
   // Search selections and daily ranks expose catalogue identity only, including
   // unpriced products; recording and reading both recheck VISIBLE (PRICING-V2 §9).
   'worker/routes/searchTrending.ts': { visible: 4, sellable: 0, states: 0 },
@@ -380,7 +387,7 @@ test('the predicates themselves: SELLABLE is the old clause, VISIBLE carries exa
   for (const file of CUSTOMER_FILES) {
     const src = readFileSync(join(ROOT, file), 'utf8');
     assert.ok(
-      /from '(\.\.\/)*(lib\/)?listing'|from '\.\/listing'|from '\.\.\/listing'|from '\.\.\/\.\.\/listing'|membershipCte|loadCompositionMembers\(/.test(src),
+      /from '(\.\.\/)*(lib\/)?listing'|from '\.\/lib\/listing'|from '\.\/listing'|from '\.\.\/listing'|from '\.\.\/\.\.\/listing'|membershipCte|loadCompositionMembers\(/.test(src),
       `${file} reads through the predicate`
     );
   }
@@ -407,6 +414,9 @@ const RAW_PRICE_FILES = [
   'worker/routes/communitySearch.ts',
   'worker/lib/socialPreview.ts',
   'worker/routes/seo.ts',
+  'worker/index.ts',
+  'worker/lib/indexNow.ts',
+  'worker/routes/iraq.ts',
   'worker/lib/publicApi/resources/products.ts',
   'worker/lib/publicApi/resources/catalog.ts',
   'worker/lib/publicApi/common.ts',

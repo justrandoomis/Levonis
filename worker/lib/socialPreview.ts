@@ -796,7 +796,8 @@ export function mainOpeningFor(pathname: string, search = ''): MainOpening | nul
   // gate draws «تحت الصيانة» and the 32-file Community closure is never asked for — naming it in the
   // document cost the notice ≈0.2 s of a Slow-4G link (local lab, 2026-10-16).
   if (path === '/community') return { route: null, fetches: ['/api/community/access'] };
-  const publicPage = PUBLIC_PAGE_OPENINGS[path];
+  if (/^\/policies\/[a-z0-9_-]+$/.test(path)) return { route: PUBLIC_PAGE_OPENINGS['/policies'].route, fetches: [] };
+  const publicPage = Object.hasOwn(PUBLIC_PAGE_OPENINGS,path) ? PUBLIC_PAGE_OPENINGS[path] : undefined;
   if (publicPage) return { route: publicPage.route, fetches: search && search !== '?' ? [] : publicPage.fetches };
   return null;
 }

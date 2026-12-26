@@ -2802,14 +2802,7 @@ export async function resolveVariantPricing(
  * sellable, a composition or an active mystery-pool member (its shelf is
  * withheld, §8.2 row 18) gets no entry.
  */
-export async function shelfDirectPrices(
-  db: D1Database,
-  rows: Record<string, unknown>[],
-  ctx: PricingCtx
-): Promise<Map<string, ShelfPrice[]>> {
-  const out = new Map<string, ShelfPrice[]>();
-  const listed = rows.filter((r) => sellableNowOf(r) && String(r.composition ?? '') === '');
-  if (listed.length === 0) return out;
+export async function shelfInputs(db: D1Database, listed: Record<string, unknown>[]) {
   const ids = listed.map((r) => String(r.id));
   const [views, offers, pooled] = await Promise.all([
     loadRelationsViews(db, listed.map((r) => ({ id: String(r.id), inventory_mode: r.inventory_mode }))),
@@ -2818,6 +2811,23 @@ export async function shelfDirectPrices(
   ]);
   const now = Date.now();
   const usedUp = await usedUpOfferLimits(db, ids, offers);
+  return { views, offers, pooled, usedUp, now };
+}
+
+/** A guest must also be allowed to buy under the current window. */
+export function guestWindowAllows(offer: OfferView | undefined, ctx: PricingCtx, now: number) {
+  return !membersOnlyForReader(offer, ctx, now);
+}
+
+export async function shelfDirectPrices(
+  db: D1Database,
+  rows: Record<string, unknown>[],
+  ctx: PricingCtx
+): Promise<Map<string, ShelfPrice[]>> {
+  const out = new Map<string, ShelfPrice[]>();
+  const listed = rows.filter((r) => sellableNowOf(r) && String(r.composition ?? '') === '');
+  if (listed.length === 0) return out;
+  const { views, offers, pooled, usedUp, now } = await shelfInputs(db, listed);
   for (const row of listed) {
     const id = String(row.id);
     const view = views.get(id);

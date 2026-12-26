@@ -77,6 +77,7 @@ import { withCacheEpoch } from './publicApi/cache';
 import type { Context, MiddlewareHandler } from 'hono';
 import type { AppContext } from './types';
 import { conditional, edgeCache, weakEtag } from './publicApi/cache';
+import { changedPublicProduct } from './indexNow';
 import { hasSessionCookie } from './session';
 import { forgetPricingInputs } from './membershipBenefits';
 import { rootDomainFrom, storeUrl } from './hosts';
@@ -455,7 +456,9 @@ export async function edgeServe(c: Context<AppContext>, opts: EdgeServeOptions, 
   // purge is retired by that purge's marker even if it is stored after it.
   const startedAt = Date.now();
   const built = await build();
-  if (built.status !== 200) return built;
+  // The sitemap can return its static navigation alone when D1 is unavailable.
+  // Never retain that degraded response as the complete catalogue.
+  if (built.status !== 200 || (c.req.path === '/sitemap.xml' && built.headers.get('Cache-Control') === 'no-store')) return built;
 
   const text = await built.text();
   if (text.length === 0) return new Response(text, { status: 200, headers: built.headers });
@@ -839,6 +842,7 @@ export function cataloguePaths(slugs: readonly string[] = []): string[] {
     '/api/public/v1/products',
     ...named.map((s) => `/api/public/v1/products/${encodeURIComponent(s)}`),
     '/sitemap.xml',
+    '/api/products/price-feed.csv',
   ];
 }
 
@@ -933,6 +937,7 @@ export const purgeCatalogueAfterWrite: MiddlewareHandler<AppContext> = async (c,
   const slug = c.get('catalogueSlug') ?? (await catalogueSlugFromPath(c));
   const left = c.get('catalogueRenamedFrom');
   await afterCatalogueWrite(c, [slug, left].filter((s): s is string => !!s));
+  if (slug && c.env.INDEXNOW_KEY) await schedule(c, changedPublicProduct(c, slug));
 };
 
 /** `/api/admin/products-v2/<id>/…` names a product by id; its slug is one read away. Best effort. */

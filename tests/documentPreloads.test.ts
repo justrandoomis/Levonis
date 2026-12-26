@@ -381,7 +381,7 @@ test("the platform's product page carries its chunk, its lead image and the apex
   const responsive = productImagePreload(lead);
   assert.ok(html.includes(`<link rel="preload" as="image" fetchpriority="high" href="${lead}" imagesrcset="${responsive.imageSrcSet}" imagesizes="${responsive.imageSizes}">`));
   assert.deepEqual(inline(html), { success: true, kind: 'main', system: null, store: null, root_domain: APEX });
-  assert.equal(res.headers.get('Cache-Control'), DOCUMENT_SHARED_CACHE_CONTROL);
+  assert.equal(res.headers.get('Cache-Control'), 'private, no-store');
   assert.match(res.headers.get('ETag') ?? '', /^W\/"/);
   // A store's product on its host: the store's answer, the product's picture.
   const p = await call(STORE_HOST, '/p/ali3d-bracket');
@@ -421,7 +421,7 @@ test('a light-theme main image: the lead is preloaded once per theme, under its 
     });
     assert.equal(await response.text(), html);
     assert.equal(response.headers.get('ETag'), anonymous.headers.get('ETag'));
-    assert.equal(response.headers.get('Cache-Control'), DOCUMENT_SHARED_CACHE_CONTROL);
+    assert.equal(response.headers.get('Cache-Control'), 'private, no-store');
   }
 });
 
@@ -539,7 +539,10 @@ test('the main homepage starts its viewer-priced API in the document without emb
   const html = await res.text();
   assert.match(html, /<link rel="preload" as="fetch" crossorigin href="\/api\/home">/);
   assert.deepEqual(inline(html), { success: true, kind: 'main', system: null, store: null, root_domain: APEX });
-  assert.doesNotMatch(html, /display_price_iqd|viewer_tier|filament-pla/);
+  assert.doesNotMatch(html, /display_price_iqd|viewer_tier/);
+  assert.doesNotMatch(html, /filament-pla/, 'a cold home does not read the product shelf');
+  assert.match(html, /href="\/iraq\/filament"/);
+  assert.match(html, /href="\/iraq\/printers"/);
   assert.equal(assetCalls.includes(MANIFEST_PATH), false, 'home adds no manifest or database dependency');
   assert.notEqual(res.headers.get('ETag'), 'W/"asset"');
   const cached = await call(APEX, '/', { 'If-None-Match': res.headers.get('ETag')! });

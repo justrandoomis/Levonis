@@ -560,6 +560,7 @@ test('P2 review: an admin product write and a benefit rule purge the listing, th
       '/api/public/v1/products/a',
       '/api/public/v1/products/b%20c',
       '/sitemap.xml',
+      '/api/products/price-feed.csv',
     ]);
   });
 });

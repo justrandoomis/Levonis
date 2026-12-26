@@ -563,6 +563,12 @@ test('THE PAGE: the asset layer serves index.html, so the same policy is written
           '/manifest.webmanifest',
           '/robots.txt',
           '/sitemap.xml',
+          // Public read-only discovery documents. The sitemap and optional key are XML/text.
+          // Policies retain the asset CSP and Iraq guides have no client scripts beyond JSON-LD.
+          '/policies/*',
+          '/sitemap/*',
+          '/iraq/*',
+          '/indexnow.txt',
           '/llms.txt',
           '/.well-known/*',
           '/store-icon/*',

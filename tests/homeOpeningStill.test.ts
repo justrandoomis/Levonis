@@ -243,8 +243,11 @@ test('the home document per language: its own still, Vary: Cookie, and only the 
     const odd = await call('/', { Cookie: 'lv_lang=fr' });
     assert.equal(first(await odd.text()), null);
     assert.equal(odd.headers.get('Cache-Control'), DOCUMENT_CACHE_CONTROL);
-    // Another page's document is untouched by the cookie.
-    assert.doesNotMatch((await call('/categories', { Cookie: 'lv_lang=en' })).headers.get('Vary') ?? '', /Cookie/);
+    // The initial category directory is now translated too. A shared response must never cross languages.
+    const category = await call('/categories', { Cookie: 'lv_lang=en' });
+    assert.match(category.headers.get('Vary') ?? '', /Cookie/);
+    assert.equal(category.headers.get('Cache-Control'), DOCUMENT_CACHE_CONTROL);
+    assert.match(await category.text(), /<html lang="en" dir="ltr">/);
   });
 });
 

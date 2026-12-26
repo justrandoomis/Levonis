@@ -1,0 +1,43 @@
+id,family,scorecard,query,path
+p01,printer,printer,طابعات ثلاثية الأبعاد في العراق,/categories/printers
+p02,printer,printer,وين أشتري طابعة 3D بالعراق؟,/categories/printers
+p03,printer,printer,3D printers Iraq,/categories/printers
+p04,printer,printer,سعر طابعة Snapmaker U1 بالعراق,/product/snapmaker-u1?v=o%3Au1
+p05,printer,printer,وين ألكه طابعة بامبو لاب A1؟,/product/bambu-lab-a1
+p06,printer,printer,بامبولاب A1 كومبو متوفرة ببغداد؟,/product/bambu-lab-a1?v=o%3Aa1-combo
+p07,printer,printer,طابعة ثري دي بأربع رؤوس طباعة بالعراق,/product/snapmaker-u1?v=o%3Au1
+p08,printer,printer,شكد سعر الطابعة ويا التوصيل للبصرة؟,/iraq/printers
+p09,printer,printer,طابعات FDM للبيع في العراق,/categories/printers/fdm-printers
+p10,printer,printer,Where can I buy a Bambu Lab A1 in Iraq?,/product/bambu-lab-a1
+p11,printer,price,طابعة 3D بأقل من ٥٠٠ ألف,/iraq/printers
+p12,printer,price,أرخص طابعة ثري دي متوفرة بالعراق,/iraq/printers
+p13,printer,price,cheapest 3D printer in Iraq,/iraq/printers
+p14,printer,price,طابعة ثلاثية الأبعاد بحدود 700 ألف دينار,/iraq/printers
+p15,printer,price,سعر طابعة للمبتدئ ويا الفلمنت,/iraq/printers
+p16,printer,advice,شنو أفضل طابعة للمبتدئ بالعراق؟,/printer-finder
+p17,printer,advice,شنو الفرق بين A1 و A1 Combo؟,/product/bambu-lab-a1
+p18,printer,advice,شنو أحتاج للطباعة بأربع ألوان؟,/iraq/printers
+p19,printer,advice,شلون أحسب تكلفة أول طبعة ثلاثية الأبعاد؟,/iraq/printers
+p20,printer,advice,شنو حجم الطباعة في Snapmaker U1؟,/product/snapmaker-u1?v=o%3Au1
+f01,filament,filament,وين أشتري فلمنت بالعراق؟,/categories/printing-materials/fdm-materials
+f02,filament,filament,أسعار فلامنت الطابعات ثلاثية الأبعاد,/iraq/filament
+f03,filament,filament,3D printer filament Iraq,/categories/printing-materials/fdm-materials
+f04,filament,filament,خيوط الطباعة ثلاثية الأبعاد في بغداد,/categories/printing-materials/fdm-materials
+f05,filament,filament,أريد فيلمنت يوصل لأربيل,/iraq/filament
+f06,filament,filament,وين ألكه فلمنت PLA أسود كيلو ويه البكرة بالعراق؟,/product/bambu-lab-pla-basic-filament?v=o%3Awith-spool-1kg%7Cc%3Ablack-10101
+f07,filament,filament,ريفل PLA أبيض بدون بكرة,/product/bambu-lab-pla-basic-filament?v=o%3Arefill-1kg%7Cc%3Ajade-white-10100
+f08,filament,filament,فلمنت eSUN PLA+ بيج كيلو مع بكرة,/product/esun-pla-plus?v=o%3A05b08a71-c3a4-4234-8fb3-76554d1767a6%7Cc%3A47e60fe2-3239-4f3f-846b-bcd0377a5070
+f09,filament,filament,بامبو لاب PETG Basic متوفر بالعراق؟,/product/bambu-lab-petg-basic
+f10,filament,filament,PETG translucent 1kg Iraq,/product/petg-translucent
+f11,filament,price,أرخص PLA كيلو بالعراق,/iraq/filament
+f12,filament,price,سعر PETG شفاف بالعراق,/product/petg-translucent?v=o%3Aov_7c5fb0c9440360ca5a094ee6%7Co%3Aov_ce8d8a349bfe404d2d081f1b%7Co%3Aov_f74b6670b452cc8ec4f11474
+f13,filament,price,فلمنت eSUN بحدود ٢٥ ألف دينار,/iraq/filament
+f14,filament,price,شكد سعر كيلو فلمنت PETG ببغداد؟,/iraq/filament
+f15,filament,price,cheapest 1 kg spool of PLA Iraq,/iraq/filament
+f16,filament,advice,شنو الفرق بين ريفل وبكرة؟,/iraq/filament
+f17,filament,advice,أريد فلمنت يناسب AMS Lite,/iraq/filament
+f18,filament,advice,شلون أحسب كلفة ١٠٠ غرام فلمنت؟,/iraq/filament
+f19,filament,advice,شنو قطر فلمنت eSUN PLA+؟,/product/esun-pla-plus
+f20,filament,advice,هل أحتاج بكرة إضافية للرفل؟,/iraq/filament
+b01,printer,branded,طابعات ليفونيس,/categories/printers
+b02,filament,branded,LEVONIS filament,/iraq/filament

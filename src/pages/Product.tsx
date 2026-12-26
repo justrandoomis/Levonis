@@ -1709,6 +1709,27 @@ export default function Product() {
   const catalogOnly = priceStatus === 'unpriced';
   /** The canonical key of what is chosen — the key `unpriced_selections` and the request door speak. */
   const selectionKey = selectionKeyOf(optionValueIds, colorId);
+  useEffect(() => {
+    if (!product || product.slug !== slug || source !== 'catalog') return;
+    const canonical = document.querySelector<HTMLLinkElement>('link[data-discovery][rel="canonical"]');
+    if (!canonical) {
+      const tag = document.createElement('link');
+      tag.rel = 'canonical';
+      tag.dataset.discovery = '';
+      tag.href = window.location.origin + '/product/' + encodeURIComponent(product.slug);
+      document.head.append(tag);
+    }
+    const ld = document.querySelector<HTMLScriptElement>('script[data-discovery]');
+    if (ld) {
+      const mismatch = !!selectionKey && ld.dataset.selection !== selectionKey;
+      const changedPrice = quotedFor === priceKey && quote && ld.dataset.amount &&
+        Number(ld.dataset.amount) !== quote.unit_subtotal_iqd;
+      if (isAuthenticated || mismatch || changedPrice || quoteError || (quote && quotedFor === priceKey && quote.errors?.length)) ld.remove();
+    }
+    const title = (lang === 'ar' ? product.name_ar : lang === 'ckb' ? product.name_ckb : product.name_en)
+      || product.name_en || product.name || product.slug;
+    document.title = title + ' · LEVONIS';
+  }, [product, slug, source, lang, selectionKey, isAuthenticated, location.search, quotedFor, priceKey, quote, quoteError]);
   /**
    * A combination this product does not sell (the body's `unoffered_selections`;
    * past ENGINE_MAX_SKUS, a selection part of no SKU in `offered_selections`):
@@ -3136,6 +3157,13 @@ export default function Product() {
    * disabled every time someone asks for a second unit.
    */
   const priceIsAuthoritative = quoteFresh && quoteErrors.length === 0 && selectionComplete;
+  const netGrams = relations?.variants?.find(v=>v.combo_key===selectionKey)?.net_weight_g
+    ?? relations?.colors.find(c=>c.id===colorId)?.net_weight_g
+    ?? relations?.option_groups.flatMap(g=>g.values).find(v=>v.id===optionId)?.net_weight_g
+    ?? product.dimensions?.net_weight_g;
+  const perKilo = priceIsAuthoritative && product.spec_fields?.material_type && product.spec_fields?.diameter
+    && netGrams && netGrams > 0 && quote!.unit_subtotal_iqd > 0
+    ? Math.round(quote!.unit_subtotal_iqd * 1000 / netGrams) : null;
   const unitPrice = shownPrice?.unit ?? null;
   // The worker's own arithmetic (`unit_subtotal_iqd * qty`), done here so the
   // stepper is instant.
@@ -3543,7 +3571,9 @@ export default function Product() {
       </ChunkBoundary>
     ) : null;
   // Without a price the card is `unpricedBlock` (below), drawn in the same place.
+  const unavailableSelection = selectionComplete && !selectionPending && effectiveMode === 'unavailable' && source === 'catalog';
   const priceBlock = noPrice ? null : (
+    unavailableSelection ? <div className="lv-surface p-4" role="status">{s.unavailable}</div> :
     <div className="lv-surface p-4">
       {shownPrice ? (
         <>
@@ -3683,6 +3713,11 @@ export default function Product() {
       {/* The customer sees the final product price. Only an optional warranty
           remains itemised; item price and fulfilment increases are deliberately
           not repeated as notes beneath that final figure. */}
+      {perKilo && !selectionEstimate ? (
+        <p className="text-sm text-text-secondary">
+          {tr('للمقارنة فقط', 'For comparison only', 'تەنها بۆ بەراورد')} · <bdi>{perKilo.toLocaleString('en-US')} IQD/kg</bdi> · <bdi>{Math.round(perKilo / 10).toLocaleString('en-US')} IQD/100 g</bdi>
+        </p>
+      ) : null}
       {priceIsAuthoritative && quote!.warranty ? (
         <dl className="mt-3 pt-3 border-t border-border-subtle space-y-1.5 text-[13px]">
           <div className="flex justify-between gap-3" data-warranty-fee-row>
@@ -6147,7 +6182,7 @@ export default function Product() {
                 priceIsPending ? 'opacity-55' : 'opacity-100'
               }`}
             >
-              {lineTotal !== null ? money(lineTotal, lineTotalUsd) : '—'}
+              {unavailableSelection ? s.unavailable : lineTotal !== null ? money(lineTotal, lineTotalUsd) : '—'}
             </div>
           </div>
           {barStepper}

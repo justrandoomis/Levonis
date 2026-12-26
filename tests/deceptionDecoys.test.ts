@@ -443,7 +443,7 @@ test('NO SHADOWING: no decoy path is a real route, /admin still reaches the app,
   for (const path of ['/admin', '/admin?tab=security', '/']) {
     const res = await w.call(path, { as: 'customer', headers: TYPED });
     assert.equal(res.status, 200, path);
-    assert.match(await res.text(), /<title>LEVONIS<\/title>/, path);
+    assert.match(await res.text(), path==='/' ? /<title>LEVONIS \| [^<]+<\/title>/ : /<title>LEVONIS<\/title>/, path);
   }
   assert.equal(blocks(w.raw).length, 0);
   const wrangler = readFileSync(join(ROOT, 'wrangler.jsonc'), 'utf8');

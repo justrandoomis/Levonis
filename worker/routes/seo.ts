@@ -26,6 +26,8 @@
  * getting this wrong de-indexes the shop.
  */
 import { notDemoSql } from '../lib/communityDemo';
+import { absoluteImageUrl } from '../lib/socialPreview';
+import { canonicalProductMediaUrl } from '../lib/productModel';
 import { listing } from '../lib/listing';
 import type { Context } from 'hono';
 import type { AppContext } from '../lib/types';
@@ -113,8 +115,14 @@ const PLATFORM_PATHS: readonly string[] = [
   '/compare',
   '/tools',
   '/used-printers',
-  '/community',
+  '/policies',
   '/support',
+  '/categories',
+  '/categories/printers',
+  '/categories/printing-materials/fdm-materials',
+  '/iraq/catalog',
+  '/iraq/printers',
+  '/iraq/filament',
 ];
 
 /**
@@ -242,18 +250,19 @@ function lastmodOf(raw: string | null): string {
 export async function sitemapRoute(c: Context<AppContext>): Promise<Response> {
   const host = c.get('host');
   const origin = originOf(c);
-  const urls: { loc: string; lastmod: string; priority: string }[] = [];
+  const urls: { loc: string; lastmod: string; priority: string; image?: string }[] = [];
 
   const answer = () => {
     const body =
       `<?xml version="1.0" encoding="UTF-8"?>\n` +
-      `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
+      `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n` +
       urls
         .map(
           (u) =>
             `  <url><loc>${xmlEscape(u.loc)}</loc>` +
             (u.lastmod ? `<lastmod>${u.lastmod}</lastmod>` : '') +
-            `<priority>${u.priority}</priority></url>`
+            `<priority>${u.priority}</priority>` +
+            (u.image ? `<image:image><image:loc>${xmlEscape(u.image)}</image:loc></image:image>` : '') + `</url>`
         )
         .join('\n') +
       `\n</urlset>\n`;
@@ -272,73 +281,52 @@ export async function sitemapRoute(c: Context<AppContext>): Promise<Response> {
   if (!origin || (host.kind !== 'main' && host.kind !== 'merchant')) return answer();
 
   const merchant = host.kind === 'merchant' && host.slug ? host.slug : '';
-  for (const path of merchant ? MERCHANT_PATHS : PLATFORM_PATHS) {
+  const page = c.req.path === '/sitemap.xml' ? 0 : Number(/^\/sitemap\/([1-9]\d{0,4})\.xml$/.exec(c.req.path)?.[1]);
+  if (!Number.isInteger(page)) return new Response(null, {status:404});
+  if (page <= 1) for (const path of merchant ? MERCHANT_PATHS : PLATFORM_PATHS) {
     urls.push({ loc: `${origin}${path}`, lastmod: '', priority: path === '/' ? '1.0' : '0.7' });
   }
 
-  /**
-   * THE CATALOGUE — this host's own, and never the other one's.
-   *
-   * Contained on purpose: a sitemap that 500s is a Search Console error, and a
-   * sitemap missing its products is still a valid sitemap that lists the
-   * shop's main pages. So a D1 failure degrades to the paths above rather than
-   * taking the document down.
-   */
   try {
-    if (merchant) {
-      // Scoped through `merchant_stores.slug`, and narrowed by the SAME
-      // `lifecycle = 'active' AND status = 'active'` pair the storefront's own
-      // listing uses (worker/routes/storefront.ts) — a sitemap that advertises
-      // a draft is a sitemap that advertises a 404.
-      // …and never for a store the public may not see (suspended, its
-      // merchant suspended, or — push 1.4 — its merchant not approved): its
-      // page is «المتجر غير متاح حاليًا», so its products are not served
-      // anywhere, a sitemap included (owner decision 2026-09-24). On a
-      // database without 0204 the read fails and the catch below serves the
-      // sitemap without products — closed (C11).
-      const { results } = await c.env.DB.prepare(
-        `SELECT p.slug AS slug, p.updated_at AS updated_at
-           FROM community_products p
-           JOIN merchant_stores s ON s.id = p.store_id
-           JOIN community_merchants m ON m.id = s.merchant_id
-          WHERE s.slug = ? AND p.lifecycle = 'active' AND p.status = 'active' AND p.slug <> ''
-            AND ${storePublicSql('s')} AND ${merchantPublicSql('m')}
-            AND ${notDemoSql('s.id')} AND ${notDemoSql('p.id')}
-          ORDER BY p.updated_at DESC
-          LIMIT ${MAX_SITEMAP_URLS}`
-      )
-        .bind(merchant)
-        .all<SitemapRow>();
-      for (const row of results ?? []) {
-        const slug = String(row.slug ?? '').trim();
-        if (!slug) continue;
-        urls.push({
-          loc: `${origin}/p/${encodeURIComponent(slug)}`,
-          lastmod: lastmodOf(row.updated_at),
-          priority: '0.8',
-        });
-      }
-    } else {
-      const { results } = await c.env.DB.prepare(
-        `SELECT slug, updated_at FROM products
-          WHERE ${(await listing(c.env.DB)).visible('products')} AND slug <> ''
-          ORDER BY updated_at DESC
-          LIMIT ${MAX_SITEMAP_URLS}`
-      ).all<SitemapRow>();
-      for (const row of results ?? []) {
-        const slug = String(row.slug ?? '').trim();
-        if (!slug) continue;
-        urls.push({
-          loc: `${origin}/product/${encodeURIComponent(slug)}`,
-          lastmod: lastmodOf(row.updated_at),
-          priority: '0.8',
-        });
-      }
+    const policy = merchant ? null : await listing(c.env.DB);
+    const from = merchant ? `FROM community_products p
+      JOIN merchant_stores s ON s.id = p.store_id
+      JOIN community_merchants m ON m.id = s.merchant_id
+      WHERE s.slug = ? AND p.lifecycle = 'active' AND p.status = 'active'
+        AND ${storePublicSql('s')} AND ${merchantPublicSql('m')}
+        AND ${notDemoSql('s.id')} AND ${notDemoSql('p.id')}`
+      : `FROM products p WHERE ${policy!.visible('p')}
+         AND (COALESCE(p.composition,'') = '' OR (${policy!.sellable('p')}))`;
+    const statement = c.env.DB.prepare(`SELECT p.slug, p.updated_at,
+      ${merchant ? "''" : 'p.composition'} AS composition, COUNT(*) OVER () AS total,
+      ${merchant ? "''" : `CASE WHEN p.light_image LIKE '/files/%' THEN p.light_image
+        WHEN json_valid(p.images) THEN COALESCE(json_extract(p.images,'$[0].url'),json_extract(p.images,'$[0]')) END`} AS lead
+      ${from} AND TRIM(p.slug) <> ''
+      ORDER BY p.updated_at DESC, p.id ASC LIMIT ${MAX_SITEMAP_URLS} OFFSET ?`);
+    const offset = Math.max(0, page - 1) * MAX_SITEMAP_URLS;
+    const { results } = await (merchant ? statement.bind(merchant, offset) : statement.bind(offset))
+      .all<SitemapRow & { total: number; composition: string; lead: string | null }>();
+    const total = results?.[0]?.total || 0;
+    if (page && !total) return new Response(null, {status:404});
+    if (!page && total > MAX_SITEMAP_URLS) {
+      const pages = Array.from({length: Math.ceil(total / MAX_SITEMAP_URLS)}, (_, i) =>
+        `<sitemap><loc>${xmlEscape(origin)}/sitemap/${i+1}.xml</loc></sitemap>`).join('\n');
+      return new Response(`<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${pages}</sitemapindex>`, {
+        headers: {'Content-Type':'application/xml; charset=utf-8','Cache-Control':`public, max-age=${SITEMAP_CACHE_SECONDS}`},
+      });
+    }
+    for (const row of results ?? []) {
+      const prefix = merchant ? 'p' : row.composition ? 'bundles' : 'product';
+      const image = absoluteImageUrl(canonicalProductMediaUrl(row.lead),origin);
+      urls.push({loc:`${origin}/${prefix}/${encodeURIComponent(row.slug)}`, lastmod:lastmodOf(row.updated_at), priority:'0.8',image});
     }
   } catch (e) {
     console.error('sitemap: product read failed', e instanceof Error ? e.message : e);
+    if (page) return new Response(null, {status:503, headers:{'Retry-After':'60'}});
+    const fallback = answer();
+    fallback.headers.set('Cache-Control', 'no-store');
+    return fallback;
   }
-
   return answer();
 }
 
@@ -418,6 +406,8 @@ const LLMS_SECTIONS: readonly { heading: string; links: readonly [path: string, 
       ['/products', 'All products'],
       ['/categories', 'Categories', 'printers, filament, spare parts and accessories'],
       ['/categories/printers', '3D printers'],
+      ['/iraq/printers', 'Printer prices, starting budgets and exact packages in Iraq'],
+      ['/iraq/filament', 'Filament by material, pack, colour and net weight in Iraq'],
       ['/offers', 'Offers'],
       ['/bundles', 'Bundles', 'products sold together'],
       ['/used-printers', 'Used, refurbished and open-box printers', 'each item states its condition and warranty'],

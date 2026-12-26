@@ -838,6 +838,16 @@ function AppBootstrapLayer() {
 
 function AppContent() {
   const location = useLocation();
+  // React owns the visible page after mount. Never leave a previous route's offer in the head.
+  const initialRoute = React.useRef(location.pathname + location.search);
+  React.useLayoutEffect(() => {
+    if (location.pathname + location.search === initialRoute.current) return;
+    initialRoute.current = location.pathname + location.search;
+    if (!document.querySelector('[data-discovery]')) return;
+    document.querySelectorAll('[data-discovery]').forEach(el => el.remove());
+    document.querySelectorAll('meta[property^="og:"],meta[name^="twitter:"],meta[name="description"]').forEach(el => el.remove());
+    document.title = 'LEVONIS';
+  }, [location.pathname, location.search]);
 
   /**
    * A NEW PAGE STARTS AT ITS TOP. A PAGE YOU CAME BACK TO STARTS WHERE YOU

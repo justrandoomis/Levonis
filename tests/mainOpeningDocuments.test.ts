@@ -241,7 +241,7 @@ test('a category page carries its page code, its first read and the resolve answ
     "the shell's own, then the page's own chunk — never its closure, which painted the shell later (speed lane review)"
   );
   assert.deepEqual(links(html, 'preload').filter((h) => h.endsWith('.css')), ['/assets/catalog-c1.css']);
-  assert.equal(statements.length, 0, 'no database read on the document');
+  assert.ok(statements.length <= 6 && !statements.some(sql=>/FROM sessions/i.test(sql)), 'bounded public directory reads only');
   assert.equal(res.headers.get('Cache-Control'), DOCUMENT_SHARED_CACHE_CONTROL);
   assert.notEqual(res.headers.get('ETag'), 'W/"asset"', 'a validator of the rewritten body');
   const again = await call(APEX, '/categories/printer-accessories', { 'If-None-Match': res.headers.get('ETag')! });
@@ -299,7 +299,7 @@ test('a session cookie changes nothing: the document reads no session and stays 
   const signed = await call(APEX, '/categories', { Cookie: 'levonis_session=not-a-real-session' });
   assert.equal(await signed.text(), guest);
   assert.equal(signed.headers.get('Cache-Control'), DOCUMENT_SHARED_CACHE_CONTROL);
-  assert.equal(statements.length, 0, 'no sessions × users JOIN for the shell');
+  assert.ok(!statements.some(sql=>/FROM sessions/i.test(sql)), 'no sessions × users JOIN for the shell');
   // (The counter counts: a path outside the map loads the session for the same cookie.)
   await call(APEX, '/cart', { Cookie: 'levonis_session=not-a-real-session' });
   assert.ok(statements.some((sql) => /FROM sessions/i.test(sql)), statements.join('\n'));

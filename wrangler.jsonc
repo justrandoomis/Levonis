@@ -138,7 +138,7 @@
       "/tools",
       "/used-printers",
       "/trade-in",
-      "/policies",
+      "/policies", "/policies/*",
       "/printer-finder",
       "/subscription",
       "/support",
@@ -155,7 +155,7 @@
       // where robots.txt should be, and no sitemap at all. Per-host, so a
       // merchant subdomain names its own URLs (worker/routes/seo.ts).
       "/robots.txt",
-      "/sitemap.xml",
+      "/sitemap.xml", "/sitemap/*", "/iraq/*", "/indexnow.txt",
       // /llms.txt (the shop in Markdown for AI assistants) and /.well-known/*
       // (an honest 404 for every well-known name the site does not serve —
       // ard.json, ai-catalog.json, security.txt …). Unlisted, both are the SPA
@@ -364,7 +364,7 @@
           "/tools",
           "/used-printers",
           "/trade-in",
-          "/policies",
+          "/policies", "/policies/*",
           "/printer-finder",
           "/subscription",
           "/support",
@@ -381,7 +381,7 @@
           // levonis-iq.com is served by env.staging, so the top-level copy
           // alone left both routes as dead code in production.
           "/robots.txt",
-          "/sitemap.xml",
+          "/sitemap.xml", "/sitemap/*", "/iraq/*", "/indexnow.txt",
           // /llms.txt and /.well-known/* — see the top-level block. Not inherited.
           "/llms.txt",
           "/.well-known/*",
@@ -506,7 +506,7 @@
           "/tools",
           "/used-printers",
           "/trade-in",
-          "/policies",
+          "/policies", "/policies/*",
           "/printer-finder",
           "/subscription",
           "/support",
@@ -523,7 +523,7 @@
           // levonis-iq.com is served by env.staging, so the top-level copy
           // alone left both routes as dead code in production.
           "/robots.txt",
-          "/sitemap.xml",
+          "/sitemap.xml", "/sitemap/*", "/iraq/*", "/indexnow.txt",
           // /llms.txt and /.well-known/* — see the top-level block. Not inherited.
           "/llms.txt",
           "/.well-known/*",

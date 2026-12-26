@@ -77,7 +77,12 @@ import { uploadRoutes, fileRoutes } from './routes/uploads';
 import { uploadSessionRoutes, sweepExpiredUploadSessions } from './routes/uploadSessions';
 import { sweepImageVariants } from './lib/imageVariants';
 import { storeIconRoute, webManifestRoute } from './routes/manifest';
-import { robotsRoute, cachedSitemapRoute, llmsTxtRoute, wellKnownNotFoundRoute } from './routes/seo';
+import { indexVerification } from './lib/indexNow';
+import { directory, iraqRoute } from './routes/iraq';
+import { publicOffers } from './lib/publicOffers';
+import { esc, link, productPage as discoveryProduct, render as discoveryHtml, words } from './lib/discoveryHtml';
+import { visibleProductBySlug } from './lib/listing';
+import { robotsRoute, cachedSitemapRoute, sitemapRoute, llmsTxtRoute, wellKnownNotFoundRoute } from './routes/seo';
 import { miscRoutes } from './routes/misc';
 import { adminRoutes } from './routes/admin';
 import { adminOrderPriceRoutes, orderPriceRoutes } from './routes/orderPriceAdjust';
@@ -355,7 +360,7 @@ app.use('*', async (c, next) => {
    * a `sessions` x `users` JOIN for an answer that cannot use it, on requests
    * that arrive in bursts from every bot on the internet.
    */
-  if (path === '/robots.txt' || path === '/sitemap.xml') {
+  if (path === '/robots.txt' || path === '/indexnow.txt' || path === '/sitemap.xml' || path.startsWith('/sitemap/') || path.startsWith('/iraq/')) {
     await next();
     return;
   }
@@ -852,6 +857,9 @@ app.get('/store-icon/:name', storeIconRoute);
 // admin mount.
 app.get('/robots.txt', robotsRoute);
 app.get('/sitemap.xml', cachedSitemapRoute);
+app.get('/sitemap/*', sitemapRoute);
+app.get('/iraq/*', iraqRoute);
+app.get('/indexnow.txt', indexVerification);
 // GET /llms.txt — the shop in Markdown for AI assistants, apex only; and an
 // honest 404 for every /.well-known name the site does not serve (both were
 // the SPA shell at 200). worker/routes/seo.ts explains both. A real
@@ -1081,16 +1089,17 @@ async function assetWithPreview(c: Context<AppContext>): Promise<Response> {
       // …for the language this reader's page shows (its `lv_lang` cookie; none = a first visit = Arabic).
       const homeLang = home ? homeLangFromCookie(c.req.header('Cookie')) : undefined;
       const images = home ? homeStillPreloads(homeCopy, Date.now(), { lang: homeLang }) : [];
-      const html = injectDocumentPreloads(await asset.clone().text(), { ...chunks, image: null, images, resolve, fetches: opening.fetches });
+      const preloaded = injectDocumentPreloads(await asset.clone().text(), { ...chunks, image: null, images, resolve, fetches: opening.fetches });
+      const html = await directory(c, preloaded, homeCopy);
+      if (typeof html !== 'string') return html;
       const headers = new Headers(asset.headers);
       headers.delete('Content-Length');
       headers.set('ETag', await weakEtag(html));
       // The home's still is chosen by the language cookie: a shared cache must keep one copy per cookie, never
       // hand one language's preload to another's reader (the ETag differs too, so a revalidation cannot either).
       // And a document for any reader but the default one (Arabic, no cookie) is not shared at all.
-      if (home) headers.append('Vary', 'Cookie');
-      const ownLanguage = home && homeLang !== 'ar';
-      // There are no catalogue prices or session data in this document.
+      if (home || html !== preloaded) headers.append('Vary', 'Cookie');
+      const ownLanguage = (home || html !== preloaded) && homeLangFromCookie(c.req.header('Cookie')) !== 'ar';
       return conditional(new Response(html, { status: asset.status, headers }), c.req.header('If-None-Match'), documentCacheControl(!!c.get('user') || headers.has('Set-Cookie') || ownLanguage));
     } catch {
       return asset;
@@ -1121,12 +1130,16 @@ async function assetWithPreview(c: Context<AppContext>): Promise<Response> {
     // …and, on a catalogue product page, the guest's copy of the answer the page
     // itself will read, when this colo holds one (no build, no D1): what the
     // page opens on is read from it (worker/lib/productOpeningLead.ts).
-    const [product, storeOnHost, manifest, resolve, detail] = await Promise.all([
+    const shell = await asset.clone().text();
+    const mount = shell.includes('<div id="root"></div>');
+    const apexProduct = mount && host.kind === 'main' && productPage && slug && !scope.storeRef;
+    const [product, storeOnHost, manifest, resolve, detail, listingRow] = await Promise.all([
       slug ? (scope.storeSlug || scope.storeRef ? resolveProductPreview(c.env.DB, slug, origin, scope) : catalogueCard(c, slug, origin)) : null,
       onStore ? resolveStorePreview(c.env.DB, origin, scope) : null,
       viteManifest(c),
       anonymousResolve(c),
       detailPath ? peekAnonymousCopy(c, detailPath) : null,
+      apexProduct ? visibleProductBySlug(c.env.DB, slug) : null,
     ]);
     // On a store's own host the store IS the site: its name heads every card,
     // its line and logo stand in for what a product lacks, and a link there
@@ -1136,9 +1149,18 @@ async function assetWithPreview(c: Context<AppContext>): Promise<Response> {
     const store =
       storeOnHost ?? (!onStore && !product && scope.storeRef ? await resolveStorePreview(c.env.DB, origin, scope) : null);
     const card = product ? framedByStore(product, onStore ? store : null) : store;
+    const lang = homeLangFromCookie(c.req.header('Cookie')) || 'ar';
+    const t = words(lang);
+    if (mount && (apexProduct || (onStore && routeKey === 'src/pages/StorefrontProduct.tsx')) &&
+        (!product || (apexProduct && !listingRow && product.kind !== 'community') || (listingRow?.composition && listingRow.sellable_now !== 1))) {
+      // Keep an approved merchant's own social card on its 404. Never fall back to an apex SKU.
+      const missingShell = onStore && store ? injectSocialPreview(shell, { ...store, url: origin + url.pathname + url.search }) : shell;
+      const gone = missingShell.replace('<div id="root"></div>', '<div id="root"><main><h1>'+t('المنتج غير موجود','Product not found','بەرهەم نەدۆزرایەوە')+'</h1>'+link('/',t('الرئيسية','Home','سەرەکی'))+'</main></div>');
+      return new Response(gone,{status:404,headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Robots-Tag':'noindex'}});
+    }
     if (!card) return asset;
-
-    let html = injectSocialPreview(await asset.text(), {
+    if (listingRow?.composition && listingRow.sellable_now === 1) return c.redirect('/bundles/'+encodeURIComponent(slug!)+url.search,301);
+    let html = injectSocialPreview(shell, {
       ...card,
       // The URL the crawler was given, not the canonical one — query string
       // included. A shared link carries the supporter's handle as `?ref=`
@@ -1149,6 +1171,14 @@ async function assetWithPreview(c: Context<AppContext>): Promise<Response> {
       url: `${origin}${url.pathname}${url.search}`,
     });
 
+    if (apexProduct && listingRow && !listingRow.composition) {
+      const brand = listingRow.brand_id ? await c.env.DB.prepare('SELECT name_en FROM brands WHERE id=? AND active=1').bind(listingRow.brand_id).first<{name_en:string}>() : null;
+      const [publicItem] = await publicOffers(c.env.DB,[{...listingRow,public_brand:brand?.name_en}],origin,lang);
+      html = discoveryHtml(html, discoveryProduct(publicItem,url.searchParams.get('v'),origin),lang);
+    } else if (mount && (onStore || scope.storeRef || storeHome || product?.kind === 'community' || routeKey === 'src/pages/BundleDetail.tsx')) {
+      const body = '<h1 dir="auto">'+esc(card.title)+'</h1><p dir="auto">'+esc(card.description)+'</p>'+link('/',store?.title || 'LEVONIS');
+      html = discoveryHtml(html,{title:card.title,description:card.description,body,canonical:origin+url.pathname,nodes:[]},lang);
+    }
     // Catalogue OG and the opening gallery can differ (a server-selected
     // shelf, the import's defaults, the theme). Only a lead whose identity is
     // certain is preloaded — once per theme, each under its own `media`, so
@@ -1188,11 +1218,18 @@ async function assetWithPreview(c: Context<AppContext>): Promise<Response> {
     // loaded for this request (these paths skip the lookup above, and the
     // inline answer is the anonymous one), and no cookie is being set.
     const viewerDependent = !!c.get('user') || headers.has('Set-Cookie');
-    const cacheControl = documentCacheControl(viewerDependent);
+    if (mount) headers.append('Vary','Cookie');
+    const cacheControl = (apexProduct && listingRow) || (mount && lang !== 'ar') ? 'private, no-store' : documentCacheControl(viewerDependent);
     logDocumentRegion(c, url.pathname, Date.now() - startedAt);
     return conditional(new Response(html, { status: asset.status, headers }), c.req.header('If-None-Match'), cacheControl);
   } catch {
-    // A card is an enhancement. The app is not.
+    // Preserve the app on an upstream failure, never cache a transient shell as a missing product.
+    if (slug && host.kind === 'main' && (await asset.clone().text()).includes('<div id="root"></div>')) {
+      const headers = new Headers(asset.headers);
+      headers.set('Cache-Control','no-store');
+      headers.set('Retry-After','60');
+      return new Response(asset.body,{status:503,headers});
+    }
     return asset;
   }
 }

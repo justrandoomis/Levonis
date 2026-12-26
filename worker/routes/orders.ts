@@ -1242,7 +1242,7 @@ function persistedItemRef(l: ComputedLine, all: ComputedLine[]) {
  * rules (0135). They are expanded to the full ancestry by
  * `expandCategoryPath` in `computeCheckout`, where the section tree is read.
  */
-function shippingFactsFrom(
+export function shippingFactsFrom(
   opsPolicyRaw: unknown,
   sections?: { category_id?: unknown; sub_category_id?: unknown }
 ): Pick<ShippingItem, 'size_class' | 'is_spool' | 'category_path'> {
