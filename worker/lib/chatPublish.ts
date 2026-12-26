@@ -17,7 +17,7 @@ import { CHAT_CLOSE_RENEW, type ChatLiveEvent } from '../../packages/contracts/s
 import type { AppContext, Env } from './types';
 import type { KickOrder } from './chatHub';
 import { connectToHub } from './chatHub';
-import { inThreadSql } from './chatThread';
+import { personalChatSql } from './chatThread';
 import { waitUntilFrom } from './eventBus';
 import { adminAllowedOn } from './hosts';
 import { HttpError, requestHost, socketOriginAllowed, unauthorized } from './http';
@@ -80,15 +80,15 @@ export async function threadAudience(db: D1Database, chatId: string): Promise<Th
   const { results } = await db
     .prepare(
       `SELECT p.user_id, CASE WHEN o.id IS NOT NULL AND o.merchant_id IS NULL THEN o.user_id END AS desk_customer
-         FROM chat_participants p
-         JOIN chats ch ON ch.id = p.chat_id
+         FROM chats ch
          LEFT JOIN orders o ON o.id = ch.order_id
-        WHERE p.chat_id = ? AND ${inThreadSql('p.chat_id', 'p.user_id')}`
+         LEFT JOIN chat_participants p ON p.chat_id = ch.id AND ${personalChatSql('ch', 'p.user_id')}
+        WHERE ch.id = ?`
     )
     .bind(chatId)
-    .all<{ user_id: string; desk_customer: string | null }>();
+    .all<{ user_id: string | null; desk_customer: string | null }>();
   return {
-    members: (results ?? []).map((r) => String(r.user_id)),
+    members: (results ?? []).flatMap((r) => r.user_id === null ? [] : [r.user_id]),
     deskCustomer: results?.[0]?.desk_customer ?? null,
   };
 }
@@ -135,9 +135,8 @@ export async function publishRead(env: Env, chatId: string, readerId: string, re
   if (!chatLiveOn(env)) return;
   const { members, deskCustomer } = await threadAudience(env.DB, chatId);
   const event: ChatLiveEvent = { type: 'read', chat_id: chatId, user_id: readerId, read_at: readAt, at: new Date().toISOString() };
-  const staffRead = deskCustomer !== null && readerId !== deskCustomer;
   await deliver(env, [
-    ...members.filter((u) => (staffRead ? u === deskCustomer : u !== readerId)).map((u) => ({ channel: userChannel(u), event })),
+    ...members.filter((u) => u !== readerId).map((u) => ({ channel: userChannel(u), event })),
     ...(deskCustomer ? [{ channel: DESK_CHANNEL, event }] : []),
   ]);
 }

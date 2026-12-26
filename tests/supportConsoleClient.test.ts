@@ -244,8 +244,9 @@ test('BELL — a row with nowhere to go opens in place instead of closing the pa
 test('«الرسائل» — the open order thread refreshes itself silently, merged by id (OrderChatPanel)', () => {
   const p = code('src/components/adminOrders/OrderChatPanel.tsx');
   // Live events, and the same question on a timer without them; the store merges by id (tests/chatThreadStore.test.ts).
-  assert.match(p, /useLiveEvents\(\(e\) => \{[\s\S]{0,260}store\.onEvent\(e, uid\);\s*\}, active\);/, 'only while shown');
-  assert.match(p, /useLiveSync\([\s\S]{0,260}store\.sync\(\)[\s\S]{0,260}\{ enabled: active, pollMs: POLL_MS, heard: !readOnly \}/, 'a store thread sends staff no events: the timer stays short');
+  assert.match(p, /channel: r\.desk \? 'desk' : 'me'/, 'support work uses the desk connection');
+  assert.match(p, /useLiveEvents\(\(e\) => \{[\s\S]{0,260}store\.onEvent\(e, uid\);\s*\}, active, channel\);/, 'only while shown');
+  assert.match(p, /useLiveSync\([\s\S]{0,260}store\.sync\(\)[\s\S]{0,260}\{ channel, enabled: active, pollMs: POLL_MS, heard: !readOnly \}/, 'a store thread sends staff no events: the timer stays short');
   assert.match(code('src/lib/chatRuntime.ts'), /await api\.get<T>\(path, \{ mascot: 'silent' \}\)/);
   // Every send has its name, so a retry is never stored twice.
   assert.match(p, /outbox\.text\(chatId, newClientId\(\), text, reply\)/);

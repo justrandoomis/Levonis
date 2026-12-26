@@ -121,6 +121,7 @@ test('B6: an admin silently joined BEFORE the fix is still read-only', async () 
   const raw = seed();
   const { chatId } = await json(await post(as(raw, BUYER), '/api/chats/open', { orderId: 'ord1' }));
   raw.exec(`INSERT INTO chat_participants (chat_id, user_id) VALUES ('${chatId}', 'boss')`);
+  assert.deepEqual((await json(await get(as(raw, ADMIN), '/api/chats'))).chats, [], 'an old staff row is not a personal conversation');
   const write = await post(as(raw, ADMIN), `/api/chats/${chatId}/messages`, { body: 'Staff here' });
   assert.equal(write.status, 403);
   assert.equal((await json(write)).code, 'CHAT_READ_ONLY');
@@ -136,7 +137,7 @@ test('an admin does not START a conversation between a customer and a store', as
 test('the SHOP\'s own order threads are unchanged: the admin is the other party and joins', async () => {
   const raw = seed();
   const { chatId } = await json(await post(as(raw, BUYER), '/api/chats/open', { orderId: 'shop1' }));
-  await post(as(raw, ADMIN), '/api/chats/open', { orderId: 'shop1' });
+  assert.equal((await json(await post(as(raw, ADMIN), '/api/chats/open', { orderId: 'shop1' }))).desk, true);
   assert.deepEqual(members(raw, chatId), ['boss', 'buyer']);
   assert.equal((await post(as(raw, ADMIN), `/api/chats/${chatId}/messages`, { body: 'Support here' })).status, 200);
 });

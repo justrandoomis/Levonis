@@ -350,19 +350,21 @@ test("in the shop's own order thread «seen» means the CUSTOMER read it, never 
   const zain = w.hubs.connect('user:zain');
   const boss = w.hubs.connect('user:usr_owner');
   const m = (await json(await post(w.as(STAFF), '/api/chats/shop/messages', { body: 'It ships today' }))).message;
-  await w.heard();
-  zain.sent = [];
-  boss.sent = [];
+  const sent = await w.heard();
+  assert.deepEqual([boss.news, zain.news], [[], []], 'the team reply stays out of personal channels');
+  assert.equal(sent.sara[0].message.body, 'It ships today');
+  assert.equal(sent.desk[0].message, null);
   const seen = async (u: StubUser) => {
     const page = await json(await get(w.as(u), '/api/chats/shop/messages?peek=1'));
     const sync = await json(await get(w.as(u), `/api/chats/shop/sync?after=${encodeURIComponent(page.cursor)}`));
     const row = (await json(await get(w.as(u), '/api/chats'))).chats.find((x: { id: string }) => x.id === 'shop');
-    return [page.read_state.others_read_at, sync.read_state.others_read_at, row.last_read];
+    if (u.id !== SARA.id) assert.equal(row, undefined, 'no staff row in the personal inbox');
+    return [page.read_state.others_read_at, sync.read_state.others_read_at, row?.last_read];
   };
 
   // A colleague opens the thread.
   await post(w.as(ZAIN), '/api/chats/shop/read', { up_to: m.created_at });
-  assert.deepEqual(await seen(STAFF), [null, null, false], 'not seen: only a colleague looked');
+  assert.deepEqual(await seen(STAFF), [null, null, undefined], 'not seen: only a colleague looked');
   let h = await w.heard();
   assert.deepEqual([boss.news.length, zain.news.length], [0, 0], "no colleague's own channel hears a staff read");
   assert.deepEqual(h.sara.map((e) => [e.type, e.user_id]), [['read', 'zain']], 'the customer does: the shop is the other side');
@@ -370,10 +372,10 @@ test("in the shop's own order thread «seen» means the CUSTOMER read it, never 
 
   // The customer reads.
   await post(w.as(SARA), '/api/chats/shop/read', { up_to: m.created_at });
-  for (const u of [STAFF, ZAIN]) assert.deepEqual((await seen(u)).slice(0, 2), [m.created_at, m.created_at]);
-  assert.equal((await seen(STAFF))[2], true);
+  for (const u of [STAFF, ZAIN]) assert.deepEqual(await seen(u), [m.created_at, m.created_at, undefined]);
   h = await w.heard();
-  for (const news of [boss.news, zain.news, h.desk]) assert.deepEqual(news.map((e) => [e.type, e.user_id]), [['read', 'sara']]);
+  assert.deepEqual([boss.news, zain.news], [[], []]);
+  assert.deepEqual(h.desk.map((e) => [e.type, e.user_id]), [['read', 'sara']]);
 
   // The customer's own side is unchanged: any member of staff who read it has seen it.
   const q = (await json(await post(w.as(SARA), '/api/chats/shop/messages', { body: 'thanks' }))).message;
@@ -406,9 +408,12 @@ test("a person who is no longer staff is out of the shop's order threads they ha
   const row = () => w.raw.prepare("SELECT last_read_at FROM chat_participants WHERE chat_id = 'shop' AND user_id = 'zain'").get() as { last_read_at: string | null } | undefined;
   const listed = async (u: StubUser) => (await json(await get(as(u), '/api/chats'))).chats.map((x: { id: string }) => x.id).sort();
 
-  assert.equal((await post(as(ZAIN), '/api/chats/open', { orderId: 'o2' })).status, 200);
+  assert.equal((await json(await post(as(ZAIN), '/api/chats/open', { orderId: 'o2' }))).desk, true);
   assert.deepEqual(await statuses(ZAIN), Array(8).fill(200), 'staff today: every door');
+  assert.deepEqual(await listed(ZAIN), ['dm']);
+  assert.ok((await post(as(SARA), '/api/chats/shop/messages', { kind: 'image', fileKey: file })).ok);
   await w.heard();
+  assert.equal(count(w.raw, "SELECT COUNT(*) n FROM user_notifications WHERE user_id = 'zain'"), 0, 'no personal file notice for support work');
 
   w.raw.exec("UPDATE users SET role = 'customer' WHERE id = 'zain'");
   const EX: StubUser = { ...ZAIN, role: 'customer' };
@@ -432,9 +437,13 @@ test("a person who is no longer staff is out of the shop's order threads they ha
 
 test("the desk hears of the shop's own order threads, and is told to read them, never their text", async () => {
   const w = world();
+  const personal = w.hubs.connect('user:usr_owner');
+  assert.equal((await json(await post(w.as(STAFF), '/api/chats/open', { orderId: 'o2' }))).desk, true);
+  assert.equal((await json(await post(w.as(SARA), '/api/chats/open', { orderId: 'o2' }))).desk, false);
   await post(w.as(SARA), '/api/chats/shop/messages', { body: 'where is my order' });
   await post(w.as(SARA), '/api/chats/shop/typing', { typing: true });
   const h = await w.heard();
+  assert.deepEqual(personal.news, [], 'no customer text or typing on the personal connection');
   assert.deepEqual(h.desk.map((e) => [e.type, e.chat_id, e.message ?? null]), [['message', 'shop', null], ['typing', 'shop', null]]);
 });
 

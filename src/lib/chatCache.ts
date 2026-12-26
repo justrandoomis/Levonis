@@ -51,7 +51,8 @@ const write = (kind: 'sessionStorage' | 'localStorage', key: string, value: unkn
 
 const threadKey = (uid: string, chatId: string) => `${CHAT_SESSION_PREFIX}${uid}.t.${chatId}`;
 const indexKey = (uid: string) => `${CHAT_SESSION_PREFIX}${uid}.index`;
-const listKey = (uid: string) => `${CHAT_SESSION_PREFIX}${uid}.list`;
+// The old .list could include customer conversations opened at the support desk.
+const listKey = (uid: string) => `${CHAT_SESSION_PREFIX}${uid}.personal`;
 
 export function readThread(uid: string, chatId: string): CachedThread | null {
   const t = read<CachedThread>('sessionStorage', threadKey(uid, chatId));

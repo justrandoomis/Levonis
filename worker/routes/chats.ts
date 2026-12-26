@@ -14,7 +14,7 @@ import { newMessageNotice, notifyMerchant } from '../lib/merchantNotify';
 import { linkSnapshot, resolveLinkCard } from '../lib/linkCards';
 import { announceCustomerChatMessage } from './adminChats';
 import { spokeBeforeStatement, startsTurn, type SpokeBefore } from '../lib/chatTurn';
-import { blockedThreadSql, inThreadSql, readDoor, readDoorWith, seenAtSql, storeOrderThread, threadRole, writeRefusal, type StoreThread, type ThreadDoor } from '../lib/chatThread';
+import { blockedThreadSql, inThreadSql, personalChatSql, readDoor, readDoorWith, seenAtSql, storeOrderThread, threadRole, writeRefusal, type StoreThread, type ThreadDoor } from '../lib/chatThread';
 import {
   answerable,
   chatAttachmentKind,
@@ -309,7 +309,7 @@ function chatListSql(schema: 'full' | 'no-unsend' | 'oldest'): string {
                 ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS last_row
          FROM chat_participants cp
          JOIN chats ch ON ch.id = cp.chat_id
-        WHERE cp.user_id = ?1 AND ${inThreadSql('cp.chat_id', '?1')}
+        WHERE cp.user_id = ?1 AND ${personalChatSql('ch', '?1')}
       -- A general thread with someone this reader BLOCKED leaves their inbox
       -- (0154); the other side's list is not consulted, so nothing there says
       -- a block happened. Order and store threads stay whatever the pair did.
@@ -571,7 +571,7 @@ chatRoutes.post('/open', async (c) => {
           .bind(existing.id, user.id)
           .run();
       }
-      return c.json({ success: true, chatId: existing.id, orderId });
+      return c.json({ success: true, chatId: existing.id, orderId, desk: !isCustomer });
     }
 
     const chatId = newId('chat');
@@ -588,7 +588,7 @@ chatRoutes.post('/open', async (c) => {
     }
     await c.env.DB.batch(stmts);
     await setRoles(c.env.DB, chatId, [[order.user_id, 'customer'], ...(user.id !== order.user_id ? [[user.id, 'support'] as [string, 'support']] : [])]);
-    return c.json({ success: true, chatId, orderId });
+    return c.json({ success: true, chatId, orderId, desk: !isCustomer });
   }
 
   /*
@@ -1621,7 +1621,8 @@ async function notifyFilesAdded(
   actor: { id: string; name?: string | null; username?: string | null }
 ): Promise<void> {
   const { results } = await db
-    .prepare(`SELECT p.user_id FROM chat_participants p WHERE p.chat_id = ? AND p.user_id <> ? AND ${inThreadSql('p.chat_id', 'p.user_id')}`)
+    .prepare(`SELECT p.user_id FROM chat_participants p JOIN chats ch ON ch.id = p.chat_id
+               WHERE p.chat_id = ? AND p.user_id <> ? AND ${personalChatSql('ch', 'p.user_id')}`)
     .bind(chatId, actor.id)
     .all<{ user_id: string }>();
   const name = actor.name || actor.username || '';

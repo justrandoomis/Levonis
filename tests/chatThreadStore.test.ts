@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ThreadStore, withReaction, type ThreadApi } from '../src/lib/chatThreadStore';
-import { CHAT_LOCAL_PREFIX, CHAT_SESSION_PREFIX, MAX_LINES, MAX_THREADS, readDraft, readDrafts, readThread, writeDraft, writeThread } from '../src/lib/chatCache';
+import { CHAT_LOCAL_PREFIX, CHAT_SESSION_PREFIX, MAX_LINES, MAX_THREADS, readDraft, readDrafts, readList, readThread, writeDraft, writeList, writeThread } from '../src/lib/chatCache';
 import { OUT_PREFIX } from '../src/lib/chatOutbox';
 import { adoptAssistOwner } from '../src/lib/assistOwner';
 import type { ChatLine } from '../src/lib/chatThread';
@@ -284,6 +284,11 @@ test('twenty threads of sixty lines, per account; a sign-out leaves none, anothe
   const g = globalThis as unknown as { sessionStorage: Store; localStorage: Store };
   g.sessionStorage = new Store();
   g.localStorage = new Store();
+  g.sessionStorage.setItem(`${CHAT_SESSION_PREFIX}u1.list`, JSON.stringify([{ id: 'staff-work' }]));
+  assert.equal(readList('u1'), null, 'never render the old mixed inbox while the personal list loads');
+  writeList('u1', [{ id: 'dm' }]);
+  assert.deepEqual(readList('u1'), [{ id: 'dm' }]);
+  assert.equal(readList('u2'), null);
   const t = { lines: range(1, 100).map((n) => line(n)), info: null, othersReadAt: null, readOnly: false };
   for (let i = 0; i < 25; i++) writeThread('u1', `c${i}`, t);
   assert.equal(readThread('u1', 'c4'), null);
@@ -300,6 +305,7 @@ test('twenty threads of sixty lines, per account; a sign-out leaves none, anothe
   adoptAssistOwner('u1');
   assert.ok(readThread('u1', 'c24'));
   adoptAssistOwner(null);
+  assert.equal(readList('u1'), null);
   assert.equal(readThread('u1', 'c24'), null);
   assert.equal(readDraft('u1', 'c1')?.text, 'half a');
 

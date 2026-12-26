@@ -130,6 +130,16 @@ export const inThreadSql = (chat: string, user: string): string =>
                   AND NOT EXISTS (SELECT 1 FROM users iu WHERE iu.id = ${user} AND iu.role = 'admin'))`;
 
 /**
+ * A participant's personal inbox, live feed and file notices. Opening an
+ * order for support grants thread access, but only the buyer and seller own
+ * that conversation. Use the order itself even for old, unlabelled joins.
+ */
+export const personalChatSql = (ch: string, user: string): string =>
+  `(${ch}.order_id IS NULL OR EXISTS (
+      SELECT 1 FROM orders po LEFT JOIN community_merchants pm ON pm.id = po.merchant_id
+       WHERE po.id = ${ch}.order_id AND (po.user_id = ${user} OR pm.user_id = ${user})))`;
+
+/**
  * A GENERAL thread across a block (0154), either way, as SQL over a `chats`
  * alias. Nothing is sent in it, and neither side learns when the other reads.
  */

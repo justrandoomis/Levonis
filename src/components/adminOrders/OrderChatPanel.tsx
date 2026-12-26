@@ -4,7 +4,7 @@ import { useLanguage } from '../../LanguageContext';
 import { chatApi } from '../../lib/chatAccount';
 import { readDraft } from '../../lib/chatCache';
 import { newClientId } from '../../lib/chatCards';
-import { useLiveEvents, useLiveSync } from '../../lib/chatLive';
+import { useLiveEvents, useLiveSync, type LiveChannel } from '../../lib/chatLive';
 import { localPreview, outbox, threadOf } from '../../lib/chatRuntime';
 import { quoteNow, quoteOf, type ChatLine, type ReplyPreview } from '../../lib/chatThread';
 import { toast } from '../../lib/toastStore';
@@ -72,7 +72,7 @@ export default function OrderChatPanel(p: OrderChatPanelProps) {
   const { loc } = useLanguage();
   const { user } = useAuth();
   const { orderId, active } = p;
-  const [opened, setOpened] = useState<{ chatId: string | null; readOnly: boolean } | null>(null);
+  const [opened, setOpened] = useState<{ chatId: string | null; readOnly: boolean; channel: LiveChannel } | null>(null);
   const [error, setError] = useState<unknown>(null);
   const openedFor = useRef<string | null>(null);
 
@@ -82,8 +82,8 @@ export default function OrderChatPanel(p: OrderChatPanelProps) {
     try {
       // Opening is idempotent: the server returns the existing thread when
       // there is one and creates it only the first time.
-      const r = await chatApi.post<{ chatId: string | null; readOnly?: boolean }>('/api/chats/open', { orderId });
-      if (openedFor.current === orderId) setOpened({ chatId: r.chatId, readOnly: !!r.readOnly });
+      const r = await chatApi.post<{ chatId: string | null; readOnly?: boolean; desk?: boolean }>('/api/chats/open', { orderId });
+      if (openedFor.current === orderId) setOpened({ chatId: r.chatId, readOnly: !!r.readOnly, channel: r.desk ? 'desk' : 'me' });
     } catch (e) {
       if (openedFor.current === orderId) setError(e);
     }
@@ -126,7 +126,7 @@ export default function OrderChatPanel(p: OrderChatPanelProps) {
       </div>
     );
   }
-  return <Thread {...p} key={opened.chatId} uid={user.id} chatId={opened.chatId} readOnly={opened.readOnly} />;
+  return <Thread {...p} key={opened.chatId} uid={user.id} chatId={opened.chatId} readOnly={opened.readOnly} channel={opened.channel} />;
 }
 
 function ReadOnlyNote() {
@@ -142,13 +142,13 @@ function ReadOnlyNote() {
   );
 }
 
-function Thread({ uid, chatId, readOnly, active, customerId, customerName, focusOnOpen, onRead, useExtras = useQuickReplies }: OrderChatPanelProps & { uid: string; chatId: string; readOnly: boolean }) {
+function Thread({ uid, chatId, readOnly, channel, active, customerId, customerName, focusOnOpen, onRead, useExtras = useQuickReplies }: OrderChatPanelProps & { uid: string; chatId: string; readOnly: boolean; channel: LiveChannel }) {
   const { lang, loc } = useLanguage();
   const words = useChatWords();
   const store = threadOf(uid, chatId);
   const state = useSyncExternalStore(store.subscribe, store.get, store.get);
   const out = useSyncExternalStore(outbox.subscribe, () => outbox.of(chatId), () => outbox.of(chatId));
-  const presence = useChatPresence(readOnly ? null : chatId, active && !readOnly, { poll: false });
+  const presence = useChatPresence(readOnly ? null : chatId, active && !readOnly, { channel, poll: false });
   const [confirm, confirmElement] = useConfirm();
   const [sends, setSends] = useState(0);
   const [answering, setReply] = useState<ReplyPreview | null>(() => (readOnly ? null : (readDraft(uid, chatId)?.replyTo ?? null)));
@@ -188,7 +188,7 @@ function Thread({ uid, chatId, readOnly, active, customerId, customerName, focus
     // A colleague who opens the thread has not read it for the customer.
     if (e.type === 'read' && e.user_id !== uid && e.user_id !== customerId) return;
     store.onEvent(e, uid);
-  }, active);
+  }, active, channel);
   useLiveSync(
     () =>
       store.sync().then(
@@ -198,7 +198,7 @@ function Thread({ uid, chatId, readOnly, active, customerId, customerName, focus
           throw e;
         }
       ),
-    { enabled: active, pollMs: POLL_MS, heard: !readOnly }
+    { channel, enabled: active, pollMs: POLL_MS, heard: !readOnly }
   );
 
   /**

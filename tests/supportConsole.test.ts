@@ -227,6 +227,36 @@ test('MESSAGES — a customer line on the shop’s order thread is in the admin 
   assert.equal(c.last_message.from_customer, true);
 });
 
+test('MESSAGES — support work stays in the team inbox, including when a second agent replies', async () => {
+  const w = world();
+  const buyer = w.app(BUYER);
+  const boss = w.app(ADMIN);
+  const colleague = w.app({ id: 'boss2', role: 'admin', email: 'boss2@x.co' });
+  const personal = async (app: typeof boss) =>
+    (await json(await get(app, '/api/chats'))).chats.map((r: { id: string }) => r.id).sort();
+
+  const customerFirst = await openOrderChat(buyer, 'ORD-A');
+  await openOrderChat(boss, 'ORD-A');
+  await openOrderChat(colleague, 'ORD-A');
+  assert.ok((await post(colleague, `/api/chats/${customerFirst}/messages`, { body: 'It ships today' })).ok);
+  await tick();
+  assert.ok((await post(buyer, `/api/chats/${customerFirst}/messages`, { body: 'Thanks' })).ok);
+  const staffFirst = await openOrderChat(boss, 'ORD-B');
+  assert.ok((await post(boss, `/api/chats/${staffFirst}/messages`, { body: 'Order update' })).ok);
+
+  // The same admin also shops here and has a direct conversation.
+  w.raw.exec(`UPDATE orders SET user_id = 'boss', merchant_id = NULL WHERE id = 'ORD-M';
+    INSERT INTO chats (id) VALUES ('dm');
+    INSERT INTO chat_participants (chat_id,user_id) VALUES ('dm','boss'),('dm','other')`);
+  const own = await openOrderChat(boss, 'ORD-M');
+  assert.deepEqual(await personal(boss), [own, 'dm'].sort());
+  assert.deepEqual(await personal(colleague), []);
+  assert.deepEqual(await personal(buyer), [customerFirst, staffFirst].sort());
+  const desk = (await json(await get(boss, '/api/admin/chats'))).chats;
+  assert.equal(desk.length, 2);
+  assert.equal(desk.find((r: { id: string }) => r.id === customerFirst).unread, 1);
+});
+
 test('MESSAGES — a staff reply clears the count, and a later customer line makes it one again', async () => {
   const w = world();
   const buyer = w.app(BUYER);
