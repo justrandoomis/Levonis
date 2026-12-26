@@ -64,6 +64,7 @@ export type PriceFeedStatus = 'in_stock' | 'pre_order' | 'not_priced';
 
 /** The live window that lowered a selection's price: what the owner named it by, and when it ends. */
 export interface ShelfSale {
+  promotion?: import('@levonis/pricing/automaticCoupon').AutomaticCoupon;
   /** `occasionOf(window)` (worker/lib/offers.ts): the key, and the owner's own name for 'custom'; null = none. */
   occasion: { badge: string; badge_text?: OccasionName } | null;
   /** The window's end, an ISO instant; null = no end. */
@@ -288,6 +289,7 @@ export function priceFeedRows(products: readonly PriceFeedProduct[], opts: Price
  * code does not know.
  */
 function occasionAr(sale: ShelfSale): string {
+  if (sale.promotion) return `كوبون تلقائي ${sale.promotion.code} للمؤهلين دون كود آخر`;
   const o = sale.occasion;
   return o ? oneLine(occasionWords(o.badge, o.badge_text ?? null, 'ar')?.name ?? '') : '';
 }

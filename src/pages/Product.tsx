@@ -42,7 +42,6 @@ import { mascot } from '../lib/mascot';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useParams, useNavigate, useLocation, Link } from 'react-router-dom';
 import { useLanguage } from '../LanguageContext';
-import ShippingConflictDialog from '../components/cart/ShippingConflictDialog';
 import { useAuth } from '../AuthContext';
 import { useWallet } from '../WalletContext';
 import { useWinterEvent, useWinterPerk } from '../hooks/useWinterEvent';
@@ -66,6 +65,8 @@ import VariantImg from '../components/ui/VariantImg';
 import Note from '../components/ui/Note';
 import { QuantityInput } from '../components/ui/QuantityInput';
 import { quantityLimit } from '../../packages/pricing/src/quantity';
+import type { AutomaticCoupon } from '@levonis/pricing/automaticCoupon';
+import { readStoredPromo } from '../lib/promoStorage';
 import { Sheet } from '../components/ui/Overlay';
 import { IconButton } from '../components/ui/Button';
 import ChunkBoundary from '../components/ChunkBoundary';
@@ -176,6 +177,7 @@ const DESCRIPTION_IMAGE_SIZES = '(min-width: 1024px) 300px, (min-width: 640px) 3
 
 const loadProductLightbox = () => import('../components/motion/ProductLightbox');
 const ProductLightbox = React.lazy(loadProductLightbox);
+const ShippingConflictDialog = React.lazy(() => import('../components/cart/ShippingConflictDialog'));
 const warmProductLightbox = () => { void loadProductLightbox().catch(() => {}); };
 
 /**
@@ -798,6 +800,7 @@ interface Availability {
  * no rule. The struck `regular_iqd` is the only saving it carries.
  */
 interface Quote {
+  automatic_coupon?: AutomaticCoupon;
   regular_iqd: number; applied_iqd: number;
   applied_tier: 'regular' | 'pro' | 'prime';
   fulfillment?: { type: 'direct_sale' | 'pre_order'; lead_time_text: string; lead_time_min_days: number | null; lead_time_max_days: number | null } | null;
@@ -1723,7 +1726,7 @@ export default function Product() {
     if (ld) {
       const mismatch = !!selectionKey && ld.dataset.selection !== selectionKey;
       const changedPrice = quotedFor === priceKey && quote && ld.dataset.amount &&
-        Number(ld.dataset.amount) !== quote.unit_subtotal_iqd;
+        Number(ld.dataset.amount) !== (quote.automatic_coupon?.after_iqd ?? quote.unit_subtotal_iqd);
       if (isAuthenticated || mismatch || changedPrice || quoteError || (quote && quotedFor === priceKey && quote.errors?.length)) ld.remove();
     }
     const title = (lang === 'ar' ? product.name_ar : lang === 'ckb' ? product.name_ckb : product.name_en)
@@ -3572,6 +3575,14 @@ export default function Product() {
     ) : null;
   // Without a price the card is `unpricedBlock` (below), drawn in the same place.
   const unavailableSelection = selectionComplete && !selectionPending && effectiveMode === 'unavailable' && source === 'catalog';
+  // One fixed saving for the order. Keep it out of the unit × quantity
+  // arithmetic, and do not promise it beside a different chosen code.
+  const promo = priceIsAuthoritative && !unavailableSelection && !selectionPending && !selectionEstimate &&
+    quote?.automatic_coupon && quote.automatic_coupon.before_iqd === unitPrice && requestedOrderType !== 'pre_order'
+    ? quote.automatic_coupon : null;
+  const typedCode = promo ? readStoredPromo() : '';
+  const auto = promo && (!typedCode || typedCode.toUpperCase() === promo.code) ? promo : null;
+  const payable = auto && lineTotal !== null ? lineTotal - auto.discount_iqd : null;
   const priceBlock = noPrice ? null : (
     unavailableSelection ? <div className="lv-surface p-4" role="status">{s.unavailable}</div> :
     <div className="lv-surface p-4">
@@ -3593,7 +3604,7 @@ export default function Product() {
                 priceIsPending ? 'opacity-55' : 'opacity-100'
               }`}
             >
-              {money(unitPrice!, shownUsd.price)}
+              {auto && qty === 1 ? money(auto.after_iqd) : money(unitPrice!, shownUsd.price)}
             </span>
             {/* «سعر تقديري» (§5.3) stands beside whatever names the figure, and replaces the plain «السعر». */}
             {selectionEstimate ? (
@@ -3601,14 +3612,27 @@ export default function Product() {
                 {figureLabel}
                 {estimateChip}
               </span>
+            ) : auto && qty === 1 ? (
+              <s className="text-text-secondary text-sm tabular-nums">{money(auto.before_iqd, shownUsd.price)}</s>
             ) : (
               figureLabel ?? <span className="text-text-secondary text-[12px] font-bold">{s.regularPrice}</span>
             )}
           </div>
+          {promo && (
+            <div data-automatic-coupon={promo.code} className="mt-2 rounded-lg border border-success/30 bg-success/5 px-3 py-2 text-[13px] leading-5">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-bold text-success">
+                <bdi dir="ltr" className="rounded border border-dashed border-current px-1.5 font-mono">{promo.code}</bdi>
+                <span>{tr('وفّر', 'Save', 'پاشەکەوت')} {money(promo.discount_iqd)}</span>
+              </div>
+              <p className="mt-1 text-text-secondary">{auto
+                ? tr('يُطبّق تلقائياً مرة واحدة على الطلب المؤهل. التوصيل منفصل.', 'Applied automatically once per eligible order. Delivery is separate.', 'بۆ داواکاریی شایستە یەک جار بە خۆکار جێبەجێ دەکرێت. گەیاندن جیاوازە.')
+                : tr('أزل الكود الآخر لتفعيل هذا الخصم تلقائياً.', 'Remove the other code to apply this saving automatically.', 'کۆدەکەی تر بسڕەوە تا ئەم داشکاندنە خۆکارانە جێبەجێ بکرێت.')}</p>
+            </div>
+          )}
           {/* A LIVE OFFER (docs/ux/PRODUCT-DISCOUNT.md §8.3, F1, F8): the published price it replaced,
               struck, its «−N٪», and the clock while it runs — then what a membership took off the offer
               price, in dinars, exactly as below. */}
-          {offerBefore !== null ? (
+          {!auto && offerBefore !== null ? (
             <div data-testid="product-offer-saving" className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
               <OfferSaving
                 beforeIqd={offerBefore}
@@ -3656,7 +3680,7 @@ export default function Product() {
           {isPro && viewerTier?.pro_benefits_context === false ? <ProAddressNotice className="mt-2.5" /> : null}
           {qty > 1 && colourMode !== 'many' ? (
             <div className="text-text-secondary text-[13px] mt-2">
-              {s.lineTotal}: <span className="text-text-primary font-bold tabular-nums">{money(lineTotal!, lineTotalUsd)}</span>
+              {s.lineTotal}: <span className="text-text-primary font-bold tabular-nums">{payable !== null ? money(payable) : money(lineTotal!, lineTotalUsd)}</span>
             </div>
           ) : null}
         </>
@@ -4299,7 +4323,9 @@ export default function Product() {
                 <span className="block">{s.directSale}</span>
                 <span className="block text-[11px] text-text-secondary font-medium leading-snug">{s.fulfilDirectSub}</span>
                 {directUsable && directFinal !== null ? (
-                  <span className="block tabular-nums text-[14px] font-bold mt-1" data-direct-final>{money(directFinal, directFinalUsd)}</span>
+                  <span className="block tabular-nums text-[14px] font-bold mt-1" data-direct-final>
+                    {auto && qty === 1 && directFinal === auto.before_iqd ? money(auto.after_iqd) : money(directFinal, directFinalUsd)}
+                  </span>
                 ) : null}
                 {/* CLOSED, AND IT SAYS WHY. Never a dead chip with no sentence. */}
                 {!directUsable ? (
@@ -6174,6 +6200,7 @@ export default function Product() {
             ) : (
               <div className="text-[11px] text-text-muted" data-price-estimate={selectionEstimate || undefined}>
                 {selectionEstimate ? tr(ESTIMATE_TEXT.ar, ESTIMATE_TEXT.en, ESTIMATE_TEXT.ckb) : s.price}
+                {auto && <> {tr('بعد', 'after', 'دوای')} <bdi>{auto.code}</bdi></>}
               </div>
             )}
             <div
@@ -6182,7 +6209,7 @@ export default function Product() {
                 priceIsPending ? 'opacity-55' : 'opacity-100'
               }`}
             >
-              {unavailableSelection ? s.unavailable : lineTotal !== null ? money(lineTotal, lineTotalUsd) : '—'}
+              {unavailableSelection ? s.unavailable : payable !== null ? money(payable) : lineTotal !== null ? money(lineTotal, lineTotalUsd) : '—'}
             </div>
           </div>
           {barStepper}
@@ -6203,16 +6230,28 @@ export default function Product() {
           count={gallery.length} direction={dir} onStep={stepGallery} animate={galleryMotion} spatial={spatialZoom} />
       </React.Suspense></ChunkBoundary>}
 
-      <ShippingConflictDialog
-        open={shippingConflict !== null}
-        lang={lang}
-        dir={dir}
-        cartType={shippingConflict?.cartType}
-        incomingType={shippingConflict?.incomingType}
-        busy={addingToCart}
-        onConfirm={() => void postAddToCart(true)}
-        onCancel={() => setShippingConflict(null)}
-      />
+      {shippingConflict && (
+        <ChunkBoundary compact renderFallback={(content) => (
+          <Sheet open label={s.addToCart} onClose={() => setShippingConflict(null)}>{content}</Sheet>
+        )}>
+          <React.Suspense fallback={
+            <Sheet open label={s.addToCart} onClose={() => setShippingConflict(null)}>
+              <p role="status" className="p-5">{s.adding}</p>
+            </Sheet>
+          }>
+            <ShippingConflictDialog
+              open={shippingConflict !== null}
+              lang={lang}
+              dir={dir}
+              cartType={shippingConflict?.cartType}
+              incomingType={shippingConflict?.incomingType}
+              busy={addingToCart}
+              onConfirm={() => void postAddToCart(true)}
+              onCancel={() => setShippingConflict(null)}
+            />
+          </React.Suspense>
+        </ChunkBoundary>
+      )}
 
       {cheaperStarted ? (
         <ChunkBoundary compact renderFallback={(content) => <Sheet open={cheaperOpen} label={s.cheaperCta} onClose={() => setCheaperOpen(false)}>{content}</Sheet>}>

@@ -49,6 +49,7 @@ export function describe(s: PublicSelection, lang: Locale) {
   }[s.mode];
   return [
     s.price && money(s.price),
+    s.promotion && `<strong>${t('بعد تطبيق الكوبون تلقائياً', 'After automatic coupon', 'دوای کۆپۆنی خۆکار')} <bdi>${esc(s.promotion.code)}</bdi></strong> · ${t('قبل الكوبون', 'Before coupon', 'پێش کۆپۆن')} <s>${money(s.promotion.before_iqd)}</s> · ${t('وفّر', 'Save', 'پاشەکەوت')} ${money(s.promotion.discount_iqd)} · ${t('للمؤهلين عند عدم اختيار كود آخر', 'For eligible buyers with no other code', 'بۆ کڕیاری شایستە بەبێ کۆدێکی تر')}`,
     state,
     s.smart && t('مع باقة الخيار الذكي', 'Smart Choice included', 'لەگەڵ پاکەتی هەڵبژاردنی زیرەک'),
     s.includedFee && t('منها', 'including', 'لەوانە') + ' ' + money(s.includedFee),
@@ -118,6 +119,15 @@ export function productPage(p: PublicProduct, key: string | null, origin: string
             '@type': 'Offer',
             url: s.url,
             price: s.price,
+            ...(s.promotion ? {
+              description: `Automatic coupon ${s.promotion.code} saves ${s.promotion.discount_iqd} IQD off ${s.promotion.before_iqd} IQD for eligible buyers using no other code.`,
+              priceSpecification: {
+                '@type': 'UnitPriceSpecification',
+                priceType: 'https://schema.org/StrikethroughPrice',
+                price: s.promotion.before_iqd,
+                priceCurrency: p.currency,
+              },
+            } : {}),
             priceCurrency: p.currency,
             itemCondition: condition ? 'https://schema.org/' + condition : undefined,
             availability: 'https://schema.org/InStock',

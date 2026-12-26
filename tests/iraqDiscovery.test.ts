@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { APEX, asD1, ctx, freshDb } from './fixtures/app';
-import { discountWorld, SLUG, M1, M2 } from './fixtures/productDiscount';
+import { discountWorld, SLUG, M1, M2, seedPrinter, option, PID } from './fixtures/productDiscount';
+import { SNAPMAKER_U1 } from '@levonis/pricing/automaticCoupon';
+import { writeV2 } from './fixtures/pricingV2';
+import { acceptedPolicies } from './lib/policies';
 import { normalizeSearchText, normalizeText } from '../worker/lib/search/normalize';
 import { normalizedSynonymSeed } from '../worker/lib/search/vocabulary';
 import worker from '../worker/index';
@@ -162,6 +165,89 @@ test('direct printer and filament totals survive guest quote, basket and checkou
     assert.ok(quote.body.quote.lines.some((l: { unit_price_iqd: number }) => l.unit_price_iqd === selection.price));
   }
   assert.equal((await w.cart()).status, 200);
+});
+
+async function couponWorld() {
+  const w = await discountWorld({ rate: '1000', costFirst: false });
+  seedPrinter(w.raw, SNAPMAKER_U1, 'snapmaker-u1', [{ id: 'u1', en: 'U1', ar: 'U1', ckb: 'U1' }], 1699000);
+  await writeV2(w.db, SNAPMAKER_U1, { method: 'usd', points: [option('u1', '1699')] });
+  const targets = [{ product_id: SNAPMAKER_U1, option_value_ids: ['u1'], color_id: null }];
+  w.raw.prepare("INSERT INTO coupons (id, code, kind, value, scope, product_ids) VALUES ('snap','SNAPU1','fixed_iqd',100000,'selections',?)").run(JSON.stringify(targets));
+  const item = { productId: SNAPMAKER_U1, optionId: 'u1', optionValueIds: ['u1'], fulfillmentType: 'direct_sale', qty: 1 };
+  const order = { addressId: 'addr_b', deliveryMethodId: 'standard', paymentMethodId: 'cash', useWallet: false, usePoints: false, itemIds: [] };
+  return { w, item, order, get: client(w.db) };
+}
+
+test('SNAPU1 is one automatic discount from discovery through an actual local order, never a second unit-price reduction', async () => {
+  const { w, item, order, get } = await couponWorld();
+  const url = '/product/snapmaker-u1?v=o%3Au1';
+  const html = await (await get(url)).text();
+  assert.ok(html.includes('SNAPU1') && html.includes('"price":1599000'), html.slice(0, 200));
+  const data = (await (await get('/iraq/offers.json')).json()) as { products: PublicProduct[] };
+  const sku = data.products.find(p => p.id === SNAPMAKER_U1)!.selections[0];
+  assert.equal(sku.price, 1599000);
+  assert.deepEqual(sku.promotion, { code: 'SNAPU1', automatic: true, before_iqd: 1699000, discount_iqd: 100000, after_iqd: 1599000 });
+  const detail = await w.call(w.guest, 'GET', '/api/products/snapmaker-u1');
+  assert.deepEqual(detail.body.pricing.automatic_coupon, sku.promotion);
+  const listing = await w.call(w.guest, 'GET', '/api/products?search=snapmaker');
+  const card = listing.body.products.find((p: { id: string }) => p.id === SNAPMAKER_U1);
+  assert.deepEqual(card?.automatic_coupon, sku.promotion);
+  const { assistantCardFrom } = await import('../worker/routes/support');
+  const { priceFromCard } = await import('../worker/lib/publicApi/common');
+  assert.equal(priceFromCard(detail.body.product).amount, 1599000);
+  assert.match(assistantCardFrom('en', card, {}, 'U1').subtitle ?? '', /SNAPU1/);
+  const feed = await (await get('/api/products/price-feed.csv')).text();
+  assert.match(feed.split('\n').find(line => line.includes('snapmaker-u1')) ?? '', /1,599,000.*1,699,000.*SNAPU1/);
+  const q = await w.call(w.guest, 'POST', '/api/products/snapmaker-u1/quote', item);
+  assert.equal(q.body.quote.unit_subtotal_iqd, 1699000);
+  assert.deepEqual(q.body.quote.automatic_coupon, sku.promotion);
+  assert.equal((await w.addToCart(item)).status, 200);
+  assert.equal((await w.cart()).body.items[0].automatic_coupon_candidate, true);
+  const check = await w.call(w.buyer, 'POST', '/api/cart/coupon-check', { automatic: true });
+  assert.equal(check.body.code, 'SNAPU1');
+  assert.equal(check.body.merchandise_iqd, 100000);
+  const quote = (await w.quote()).body.quote;
+  assert.equal(quote.coupon.code, 'SNAPU1');
+  assert.equal(quote.coupon.automatic, true);
+  assert.equal(quote.coupon.discount_iqd, 100000);
+  const explicit = await w.call(w.buyer, 'POST', '/api/orders/quote', { ...order, couponCode: 'snapu1' });
+  assert.equal(explicit.body.quote.total_iqd, quote.total_iqd);
+  w.raw.exec("UPDATE coupons SET active=0 WHERE id='snap'");
+  assert.equal((await w.quote()).body.quote.total_iqd, quote.total_iqd + 100000);
+  const refused = await w.call(w.buyer, 'POST', '/api/orders', { ...order, couponDiscountSeen: 100000,
+    idempotencyKey: 'expired-auto-coupon', policyAcceptance: acceptedPolicies() });
+  assert.equal(refused.status, 409, JSON.stringify(refused.body).slice(0, 150));
+  assert.equal(w.raw.prepare('SELECT count(*) AS n FROM orders').get()?.n, 0);
+  w.raw.exec("UPDATE coupons SET active=1 WHERE id='snap'");
+  const placed = await w.placeOrder();
+  assert.ok(placed.status < 300, JSON.stringify(placed.body).slice(0, 180));
+  assert.equal(w.raw.prepare("SELECT count(*) AS n FROM coupon_redemptions WHERE coupon_id='snap' AND state='active'").get()?.n, 1);
+  assert.equal(w.raw.prepare('SELECT coupon_discount_iqd FROM order_items').get()?.coupon_discount_iqd, 100000);
+  const used = await w.call(w.buyer, 'POST', '/api/products/snapmaker-u1/quote', item);
+  assert.equal(used.body.quote.automatic_coupon, undefined);
+});
+
+test('public auto coupon is limited to the selected printer, respects exclusions and yields to an explicit code', async () => {
+  const { w, item, order, get } = await couponWorld();
+  const preview = async () => (await w.call(w.guest, 'POST', '/api/products/snapmaker-u1/quote', item)).body.quote.automatic_coupon;
+  for (const [field, value] of [['active', 0], ['ends_at', '2020-01-01'], ['starts_at', '2099-01-01'], ['assigned_user_id', 'u_buyer'],
+    ['min_total_iqd', 2000000], ['tier_required', 'pro'], ['value', 90000], ['product_ids', '[]']] as const) {
+    w.raw.exec('SAVEPOINT inactive');
+    w.raw.prepare('UPDATE coupons SET ' + field + '=? WHERE id=\'snap\'').run(value);
+    assert.equal(await preview(), undefined, field);
+    w.raw.exec('ROLLBACK TO inactive; RELEASE inactive');
+  }
+  w.raw.exec("INSERT INTO coupons (id,code,kind,value) VALUES ('other','OTHER','fixed_iqd',5000)");
+  assert.equal((await w.addToCart({ ...item, productId: PID, optionId: M1, optionValueIds: [M1] })).status, 200);
+  assert.equal((await w.quote()).body.quote.coupon, null);
+  assert.equal((await w.addToCart({ ...item, qty: 2 })).status, 200);
+  const mixed = (await w.quote()).body.quote;
+  assert.equal(mixed.coupon.discount_iqd, 100000);
+  const manual = await w.call(w.buyer, 'POST', '/api/orders/quote', { ...order, couponCode: 'OTHER' });
+  assert.equal(manual.body.quote.coupon.code, 'OTHER');
+  assert.equal(manual.body.quote.total_iqd, mixed.total_iqd + 95000);
+  w.raw.exec("UPDATE product_option_values SET stock=0 WHERE id='u1'");
+  assert.ok(!(await (await get('/product/snapmaker-u1?v=o%3Au1')).text()).includes('SNAPU1'));
 });
 
 test('IndexNow is opt-in and bounds repeat submissions and retries', async () => {

@@ -423,7 +423,7 @@ interface CheckoutQuoteDto {
     fee_iqd: number | null;
     waived: boolean;
   };
-  coupon: { code?: string; discount_iqd?: number; pool?: Array<{ coupon_id: string; code: string }> } | null;
+  coupon: { code?: string; automatic?: boolean; discount_iqd?: number; pool?: Array<{ coupon_id: string; code: string }> } | null;
   /**
    * Phase 5 (DECISIONS row 358): the Levo Care part offers the server applied by itself. Already inside the
    * totals AND inside `coupon.discount_iqd` — named apart so the screen can say «خصم ليفو كير» without
@@ -3536,7 +3536,7 @@ export default function Checkout() {
                     couponPoolLabel(quote.coupon.pool!.length, lang)
                   ) : (
                     <>
-                      {loc('خصم الكود', 'Promo discount', 'داشکاندنی کۆد')}{' '}
+                      {quote.coupon.automatic ? loc('خصم تلقائي', 'Automatically applied', 'داشکاندنی خۆکار') : loc('خصم الكود', 'Promo discount', 'داشکاندنی کۆد')}{' '}
                       <span dir="ltr" className="text-text-muted text-xs">{quote.coupon.code}</span>
                     </>
                   )}

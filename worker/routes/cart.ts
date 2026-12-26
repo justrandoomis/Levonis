@@ -55,7 +55,8 @@ import {
 } from '../lib/productOverlay';
 import type { ProductRelationsView } from '../lib/productOverlay';
 import { validateSelection } from '../lib/productRelations';
-import { validateCoupon } from '../lib/membershipOps';
+import { automaticCoupon, validateCoupon } from '../lib/membershipOps';
+import { isU1Selection } from '@levonis/pricing/automaticCoupon';
 import { couponLinesOf, productCouponFacts } from '../lib/couponLines';
 import { allocateCareOffers, type LiveCareOffer } from '../lib/carePartGrants';
 import { spendableCareOffers } from '../lib/carePartOfferCaps';
@@ -1400,6 +1401,9 @@ async function loadCart(c: Context<AppContext>) {
     items.push({
       id: row.cart_item_id,
       productId: row.id,
+      // A hint to request a preview for the selected lines, never a grant.
+      ...(row.fulfillment_type !== 'pre_order' && !row.transport_method && isU1Selection(row.id, sel.optionValueIds ?? [], sel.colorId)
+        ? { automatic_coupon_candidate: true } : {}),
       slug: row.slug,
       name: row.name,
       name_ar: row.name_ar,
@@ -1745,7 +1749,7 @@ cartRoutes.post('/coupon-check', async (c) => {
   await rateLimit(c, 'coupon_check', 30, 300);
   const user = c.get('user')!;
   const body = await c.req.json().catch(() => ({}));
-  const code = str(body.code, 'code', { max: 60 });
+  const code = body.automatic === true ? '' : str(body.code, 'code', { max: 60 });
 
   const { items, couponFactsOver } = await loadCart(c);
   if (items.length === 0) throw badRequest('Your cart is empty', 'CART_EMPTY');
@@ -1759,11 +1763,11 @@ cartRoutes.post('/coupon-check', async (c) => {
   const lines = await cartCouponLines(c.env.DB, views, couponFactsOver);
   const delivery = deliveryEstimateFrom(body.delivery_iqd);
   const ctx = { delivery_method: null, delivery_iqd: delivery ?? 0 };
-  const check = await validateCoupon(c.env, user.id, code, merchandise, {
-    lines,
-    ctx,
-    deliveryPending: delivery === null,
-  });
+  const target = { lines, ctx, deliveryPending: delivery === null };
+  const check = body.automatic === true
+    ? await automaticCoupon(c.env.DB, user.id, merchandise, target)
+    : await validateCoupon(c.env, user.id, code, merchandise, target);
+  if (!check) return c.json({ success: true, valid: false, reason: 'CODE_NOT_FOUND' });
   if (!check.ok) {
     // ONE ANSWER FOR EVERY CODE THIS CUSTOMER CANNOT SEE (offers B4): the
     // minimum and the tier come from `validateCoupon` itself, and only for a

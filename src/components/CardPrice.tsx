@@ -1,6 +1,7 @@
 import React from 'react';
 import { Sparkles, Star } from 'lucide-react';
 import { useLanguage } from '../LanguageContext';
+import { readStoredPromo } from '../lib/promoStorage';
 import { type ApiProduct } from '../lib/api';
 import { pairedUsd, splitMoney, useMoney } from '../CurrencyContext';
 import { useWinterEvent } from '../hooks/useWinterEvent';
@@ -57,8 +58,25 @@ export default function CardPrice({
 }) {
   // A priced card always carries its display price; one that does not is never drawn as 0.
   if (isUnpriced(p) || (p.display_price_iqd ?? p.price_iqd) == null) return <UnpricedPrice rows={density === 'compact'} />;
+  if (p.automatic_coupon && !readStoredPromo()) return <CouponPrice promo={p.automatic_coupon} />;
   if (density === 'compact') return <CompactPrice p={p} saving={saving} occasion={occasion} />;
   return <RegularPrice p={p} compact={compact} saving={saving} occasion={occasion} />;
+}
+
+function CouponPrice({ promo }: { promo: NonNullable<ApiProduct['automatic_coupon']> }) {
+  const { money } = useMoney();
+  const { loc } = useLanguage();
+  return (
+    <div className="leading-tight" data-automatic-coupon={promo.code}>
+      <div className="flex flex-wrap items-baseline gap-x-1.5 tabular-nums">
+        <strong className="text-[15px] text-text-primary">{money(promo.after_iqd)}</strong>
+        <s className="text-[11px] text-text-secondary">{money(promo.before_iqd)}</s>
+      </div>
+      <div className="text-success text-[11px] font-bold">
+        {loc('كوبون تلقائي', 'Auto coupon', 'کۆپۆنی خۆکار')} <bdi>{promo.code}</bdi>
+      </div>
+    </div>
+  );
 }
 
 export interface CardSaving {

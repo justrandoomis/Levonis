@@ -211,7 +211,7 @@ import {
   type BnplEligibility,
 } from '../lib/bnpl';
 import { priorityDeliveryVerdict, type PriorityDeliveryVerdict } from '../lib/priorityDelivery';
-import { addMonths, validateCoupon } from '../lib/membershipOps';
+import { addMonths, automaticCoupon, validateCoupon } from '../lib/membershipOps';
 import { allocateCoupon, allocateCouponPool, type CouponContext, type CouponRule, type PoolCoupon, type PoolUse } from '@levonis/pricing/coupons';
 import { couponDeliveryMethod, couponLinesOf, couponNamesDelivery, productCouponFactsFromRows, transportOf } from '../lib/couponLines';
 import { TradeInError, isTradeInCreditFenceAbort, tradeInCouponLine, tradeInCreditFence } from '../lib/tradeIn';
@@ -4102,12 +4102,13 @@ export async function computeCheckout(
       delivery_method: couponDeliveryMethod(delivery.id),
       delivery_iqd: isPickup ? 0 : deliveryIqd,
     });
-    if (input.couponCode) {
-      const couponBasis = Math.max(0, subtotal - lineDiscount) + shipping.total_iqd;
-      const check = await validateCoupon(c.env, user.id, input.couponCode, couponBasis, {
-        lines: couponLines,
-        ctx: couponCtx(couponDeliveryBase(shipping)),
-      });
+    const couponBasis = Math.max(0, subtotal - lineDiscount) + shipping.total_iqd;
+    const couponTarget = { lines: couponLines, ctx: couponCtx(couponDeliveryBase(shipping)) };
+    // One code per order. An explicit choice always wins, including rewards and trade-ins.
+    const check = input.couponCode
+      ? await validateCoupon(c.env, user.id, input.couponCode, couponBasis, couponTarget)
+      : await automaticCoupon(c.env.DB, user.id, couponBasis, couponTarget);
+    if (check) {
       if (!check.ok || !check.coupon_id) {
         const reason = check.reason ?? 'COUPON_INVALID';
         throw badRequest(`Coupon could not be applied (${reason})`, reason);
@@ -4296,6 +4297,7 @@ export async function computeCheckout(
               coupon_id: couponId,
               code: couponCode,
               discount_iqd: couponDiscount,
+              ...(!input.couponCode ? { automatic: true } : {}),
               // The split, frozen: Σ order_items.coupon_discount_iqd is the
               // goods part, and the delivery part belongs to no line.
               merchandise_iqd: couponMerchandise,
@@ -5663,7 +5665,8 @@ export async function placeOrder(
   if (
     Number.isInteger(couponSeen) &&
     comp.couponDiscount < couponSeen &&
-    Array.isArray(safeParse<{ pool?: unknown } | null>(comp.couponSnapshot, null)?.pool)
+    // An automatic code can disappear entirely between the quote and this press.
+    (!input.couponCode || Array.isArray(safeParse<{ pool?: unknown } | null>(comp.couponSnapshot, null)?.pool))
   ) {
     throw new HttpError(409, 'The discount from your coupons changed. Please review the new total and confirm again.', 'COUPON_POOL_CHANGED', {
       quote: quotePayload(comp, input),

@@ -51,6 +51,8 @@ import { isUsdCents } from '@levonis/pricing/usdCents';
 import type { ProductDoc } from '../lib/productModel';
 import { resolveUnitPrice, proPolicyFrom, DEFAULT_PRO_POLICY, type MemberFallback } from '../lib/pricing';
 import type { Tier, ProPricingPolicy, ResolvedPrice } from '../lib/pricing';
+import { SNAPMAKER_U1, type AutomaticCoupon } from '@levonis/pricing/automaticCoupon';
+import { promotionForSelection, type PromotionPrice } from '../lib/automaticPromotion';
 import { pricingTierContext } from '../lib/entitlements';
 import { ancestryFor, degradeIfSchemaMissing, fallbackFor, pricingInputsFor } from '../lib/membershipBenefits';
 import { activeEventFrom, eventPerk } from '@levonis/pricing/winterEvent';
@@ -212,6 +214,9 @@ export function transportDefaultsFrom(value: unknown): Array<{ method: string; c
 }
 
 export interface PricingCtx {
+  /** Request-only eligibility check, never a serialized viewer identifier. */
+  promotion?: (row: Record<string, unknown>, ids: readonly string[], color: string | null, price: PromotionPrice) =>
+    Promise<AutomaticCoupon | undefined>;
   tier: Tier;
   /** What the resolver is told: the membership's activity, except that a PRO
    *  is active for PRICING only inside the PRO purchase context (approved
@@ -2040,6 +2045,7 @@ export async function pricingCtxForUser(db: D1Database, userId: string | null): 
   const eventNow = activeEventFrom(s.winterEvent, Date.now());
   const eventPausesMemberships = eventPerk(eventNow, 'pauseMemberships');
   return {
+    promotion: (row, ids, color, price) => promotionForSelection(db, userId, row, ids, color, price),
     winterPack: eventPerk(eventNow, 'winterFilamentPack'),
     proPaused: proPause.paused || eventPausesMemberships,
     benefitRules,
@@ -2822,12 +2828,13 @@ export function guestWindowAllows(offer: OfferView | undefined, ctx: PricingCtx,
 export async function shelfDirectPrices(
   db: D1Database,
   rows: Record<string, unknown>[],
-  ctx: PricingCtx
+  ctx: PricingCtx,
+  inputs?: Awaited<ReturnType<typeof shelfInputs>>
 ): Promise<Map<string, ShelfPrice[]>> {
   const out = new Map<string, ShelfPrice[]>();
   const listed = rows.filter((r) => sellableNowOf(r) && String(r.composition ?? '') === '');
   if (listed.length === 0) return out;
-  const { views, offers, pooled, usedUp, now } = await shelfInputs(db, listed);
+  const { views, offers, pooled, usedUp, now } = inputs ?? await shelfInputs(db, listed);
   for (const row of listed) {
     const id = String(row.id);
     const view = views.get(id);
@@ -2873,15 +2880,44 @@ export async function shelfDirectPrices(
         typeof level.offer_before_iqd === 'number' && level.unit_subtotal_iqd === level.applied_iqd && level.offer_before_iqd > level.unit_subtotal_iqd
           ? level.offer_before_iqd
           : null;
+      const estimate = selectionEstimated(doc, opening.option_value_ids, opening.color_id);
+      const promotion = !estimate && id === SNAPMAKER_U1
+        ? await ctx.promotion?.(row, opening.option_value_ids, opening.color_id, level) : undefined;
       prices.push({
-        price_iqd: level.unit_subtotal_iqd,
-        estimate: selectionEstimated(doc, opening.option_value_ids, opening.color_id),
-        ...(before !== null ? { before_iqd: before, ...saleOf(offer) } : {}),
+        price_iqd: promotion?.after_iqd ?? level.unit_subtotal_iqd,
+        estimate,
+        ...(promotion
+          ? { before_iqd: promotion.before_iqd, sale: { occasion: null, ends_at: null, promotion } }
+          : before !== null ? { before_iqd: before, ...saleOf(offer) } : {}),
       });
     }
     out.set(id, prices);
   }
   return out;
+}
+
+/** Only one allowlisted model. Check its real shelf inventory and SKU price before
+ * decorating a card. A card may otherwise describe a preorder or an estimate. */
+async function cardPromotion(
+  db: D1Database,
+  rows: Record<string, unknown>[],
+  ctx: PricingCtx,
+  inputs: Pick<Awaited<ReturnType<typeof shelfInputs>>, 'views' | 'offers' | 'pooled'>
+) {
+  // Reuse the card batch. No inventory re-read, and no coupon lookup for a
+  // catalogue without the targeted option, even when it carries an older U1.
+  if (!inputs.views.get(SNAPMAKER_U1)?.values.some(v => v.id === 'u1') || inputs.pooled.has(SNAPMAKER_U1)) return;
+  const row = rows.find(r => r.id === SNAPMAKER_U1);
+  if (!row || (row.sellable_now !== undefined && !sellableNowOf(row))) return;
+  const usedUp = await usedUpOfferLimits(db, [SNAPMAKER_U1], inputs.offers);
+  // Commercial shelves already use the sellable predicate and omit its column.
+  const shelf = await shelfDirectPrices(db, [{ sellable_now: 1, ...row }], ctx, { ...inputs, usedUp, now: Date.now() });
+  return shelf.get(SNAPMAKER_U1)?.find(s => s.sale?.promotion)?.sale?.promotion;
+}
+
+function showPromotion(card: Record<string, unknown> | undefined, promo?: AutomaticCoupon) {
+  if (card && promo && card.id === SNAPMAKER_U1 && card.price_status === 'priced' && !card.price_estimate &&
+      !card.display_from && card.display_price_iqd === promo.before_iqd) card.automatic_coupon = promo;
 }
 
 /**
@@ -3754,6 +3790,7 @@ export async function resolveProductCards(
     );
     out.set(id, withCompareType(card, r, idx));
   }
+  showPromotion(out.get(SNAPMAKER_U1), await cardPromotion(db, rows, ctx, { views, offers, pooled }));
   return out;
 }
 
@@ -4182,6 +4219,7 @@ async function listedCards(
     );
   };
   for (const p of rows) out.set(String(p.id), { row: p, card: cardOf(p) });
+  showPromotion(out.get(SNAPMAKER_U1)?.card, await cardPromotion(db, rows, ctx, { views, offers, pooled }));
   return out;
 }
 
@@ -5560,7 +5598,11 @@ export async function catalogProductDetail(
   // C2: the page seeds its first quote with this answer, so it carries the
   // live offer the cart will charge — never the higher ladder price.
   const openingPrice = withLiveOffer(resolved, doc, ctx, offer, now);
+  const auto = doc.id === SNAPMAKER_U1 && initialSelection && !openingEstimate && !openingPrice.errors.length &&
+    !poolMember && guestWindowAllows(offer, ctx, now)
+    ? await ctx.promotion?.(row, openingValueIds, initialColorId, openingPrice) : undefined;
   const out = publicWithDisplayPrice(row, ctx, { sellable: true }, relations, undefined, offer, poolMember, { occasionOnAnyLevel: true });
+  showPromotion(out, auto);
   // A fact about the product, not a price: the storefront renders the
   // home-delivery note beside a printer's price block from this flag.
   out.is_printer = isPrinter;
@@ -5655,7 +5697,7 @@ export async function catalogProductDetail(
         }
       : null,
     // The opening selection's price, final numbers only (V2-0, C5), with its estimate label (0218).
-    pricing: customerLinePrice(openingPrice, { estimate: openingEstimate }),
+    pricing: { ...customerLinePrice(openingPrice, { estimate: openingEstimate }), ...(auto ? { automatic_coupon: auto } : {}) },
     // §8/§9: the opening selection's member prices, from the live rules, so the
     // page can state the benefit on first paint rather than waiting for the
     // debounced quote to say what a membership is worth here.
@@ -5715,7 +5757,8 @@ export async function catalogProductDetail(
 // colo's cache (P2a). A signed-in request builds its own page as before.
 // (`ProductViewed` is sampled 1:5 for guests and best-effort; a cache hit
 // emits none, which the sample already tolerates.)
-productRoutes.get('/:slug', (c) => anonymousCached(c, { perViewer: true }, () => productDetail(c)));
+productRoutes.get('/:slug', (c) => c.req.param('slug') === 'snapmaker-u1'
+  ? productDetail(c) : anonymousCached(c, { perViewer: true }, () => productDetail(c)));
 
 /**
  * THE KNOWLEDGE ANSWER (the Bambu import spec §G.1; worker/lib/knowledge/
@@ -6189,6 +6232,41 @@ productRoutes.post('/:slug/quote', async (c) => {
   // names (`skuEstimated`) — a firm SKU of a mixed product carries none; a selection that names no single SKU
   // yet is labelled while any SKU that could finish it is an estimate.
   const estimate = selectionEstimated(doc, optionValueIds, colorId);
+  // Availability for THIS selection — changing option/color re-checks it,
+  // against the REAL inventory snapshot and colour links, and asking for a
+  // transport is asking for the pre-order journey (same rule as the cart).
+  // The routes and whether each is priced — never the route fee (C5).
+  const availability = saleAvailability(doc, {
+    coarseStock: (await degradeIfSchemaMissing('mystery pools (migration 0061)', () => activePoolProductIds(c.env.DB, [String(row.id)]), new Set<string>())).size > 0,
+    optionValueIds,
+    colorId,
+    qty,
+    transportDefaults: ctx.transportDefaults,
+    inventory: snapshotFrom(relations, {
+      stock: doc.stock,
+      reserved: Number(row.stock_reserved ?? 0),
+      low_stock_threshold: (row.low_stock_threshold as number | null) ?? null,
+    }),
+    links: relations.links,
+    // THE ORDER TYPE THE CUSTOMER STATED WINS. The transport is only the
+    // fallback for a client that has not learned to send `fulfillmentType`
+    // yet (0073's own rule), and it is an inference about the ORDER TYPE —
+    // never about the payment method, which cannot change either (DECISION 4).
+    preferredType: fulfillmentType ?? (transportMethod ? 'pre_order' : null),
+    // 0075. The pre-order counter for the MODEL this selection names, and
+    // the route it named, so the page's transport rows show what is really
+    // left instead of an unconditional 99. THE WHOLE SELECTION, never one
+    // value of it: `capacityFrom` scans the selected values for the one that
+    // carries a tracked pre-order cell and REFUSES an ambiguous pair, and a
+    // single value hides both the quota on another group's value and the
+    // ambiguity the door would raise.
+    capacity: capacityFrom(relations, optionValueIds),
+    transportMethod,
+  });
+  const auto = doc.id === SNAPMAKER_U1 && !estimate && priced.fulfillment.type === 'direct_sale' && !priced.errors.length &&
+    availability.selection.complete && availability.qty_ok && availability.modes.some(m => m.type === 'direct_sale' && m.usable) &&
+    guestWindowAllows(offer, ctx, now)
+    ? await ctx.promotion?.(row, optionValueIds, colorId, priced) : undefined;
 
   return c.json({
     success: true,
@@ -6198,6 +6276,7 @@ productRoutes.post('/:slug/quote', async (c) => {
     // C5: the final numbers only — no components, no fee, no rule.
     quote: {
       ...customerLinePrice(priced, { estimate }),
+      ...(auto ? { automatic_coupon: auto } : {}),
       qty,
       line_total_iqd: priced.unit_subtotal_iqd * qty,
       // The line in the shop's dollars (DECISIONS row 248): exact integer cents × quantity.
@@ -6229,37 +6308,7 @@ productRoutes.post('/:slug/quote', async (c) => {
           },
         }
       : {}),
-    // Availability for THIS selection — changing option/color re-checks it,
-    // against the REAL inventory snapshot and colour links, and asking for a
-    // transport is asking for the pre-order journey (same rule as the cart).
-    // The routes and whether each is priced — never the route fee (C5).
-    availability: customerAvailability(saleAvailability(doc, {
-      coarseStock: (await degradeIfSchemaMissing('mystery pools (migration 0061)', () => activePoolProductIds(c.env.DB, [String(row.id)]), new Set<string>())).size > 0,
-      optionValueIds,
-      colorId,
-      qty,
-      transportDefaults: ctx.transportDefaults,
-      inventory: snapshotFrom(relations, {
-        stock: doc.stock,
-        reserved: Number(row.stock_reserved ?? 0),
-        low_stock_threshold: (row.low_stock_threshold as number | null) ?? null,
-      }),
-      links: relations.links,
-      // THE ORDER TYPE THE CUSTOMER STATED WINS. The transport is only the
-      // fallback for a client that has not learned to send `fulfillmentType`
-      // yet (0073's own rule), and it is an inference about the ORDER TYPE —
-      // never about the payment method, which cannot change either (DECISION 4).
-      preferredType: fulfillmentType ?? (transportMethod ? 'pre_order' : null),
-      // 0075. The pre-order counter for the MODEL this selection names, and
-      // the route it named, so the page's transport rows show what is really
-      // left instead of an unconditional 99. THE WHOLE SELECTION, never one
-      // value of it: `capacityFrom` scans the selected values for the one that
-      // carries a tracked pre-order cell and REFUSES an ambiguous pair, and a
-      // single value hides both the quota on another group's value and the
-      // ambiguity the door would raise.
-      capacity: capacityFrom(relations, optionValueIds),
-      transportMethod,
-    })),
+    availability: customerAvailability(availability),
     viewer_tier: viewerTier(ctx),
   });
 });
@@ -6504,6 +6553,7 @@ async function homePage(c: Context<AppContext>): Promise<Response> {
   // THIS response, keeping catalog-only and sellable projections distinct.
   // Nothing (including membership prices or stock) is cached across requests.
   const cards = new Map<string, Record<string, unknown>>();
+  const featuredPromo = await cardPromotion(c.env.DB, [...products.discounted, ...products.latestRows], ctx, products);
   const cardFor = (row: Record<string, unknown>, sellable: boolean): Record<string, unknown> => {
     const id = String(row.id);
     const key = `${id}:${sellable}`;
@@ -6514,6 +6564,7 @@ async function homePage(c: Context<AppContext>): Promise<Response> {
       products.offers.get(offerKey(subjectOf(id))), products.pooled.has(id)
     ));
     const result = cardIndex && String(row.composition ?? '') === '' ? withCardKnowledge(card, row, cardIndex) : card;
+    if (sellable) showPromotion(result, featuredPromo);
     cards.set(key, result);
     return result;
   };
@@ -6637,6 +6688,7 @@ async function homeSections(c: Context<AppContext>): Promise<Response> {
     // The same knowledge line as the listing's card (§G.5); never on a composition card.
     cardById.set(id, cardIndex && String(p.composition ?? '') === '' ? withCardKnowledge(card, p, cardIndex) : card);
   }
+  showPromotion(cardById.get(SNAPMAKER_U1), await cardPromotion(c.env.DB, rows, ctx, { views, offers, pooled }));
   // `IN (...)` does not preserve the ranking each query established, so the
   // order is re-applied from the id lists rather than read off the rows.
   const pick = (ids: string[]) => ids.map((id) => cardById.get(id)).filter((x): x is Record<string, unknown> => !!x);

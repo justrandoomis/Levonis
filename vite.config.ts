@@ -223,6 +223,9 @@ export function preloadDepsOf(_filename: string, deps: string[], context: { host
 
 function manualChunks(id: string, meta: ChunkMeta): string | undefined {
   if (id.includes('/src/translations.ts')) return 'vendor-i18n';
+  // Cards, product pages and the basket read both before painting the price.
+  // These two dependency-free helpers only need one request.
+  if (/[\\/]src[\\/]lib[\\/](?:priceStatus|promoStorage)\.ts$/.test(id)) return 'priceStatus';
   // THE CORE'S TWO DOORS RIDE WITH THE CORE (speed audit 2026-10-16). The
   // entry no longer imports the library at all: <MotionFeatures> (with the
   // features' loader) and the rails' value animator are reached only by lazy

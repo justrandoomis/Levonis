@@ -1,6 +1,8 @@
 /** Public discovery reads never run the product route, attach sessions or record views.
  * The only serialized objects are built below from individual public fields. */
 import type { ShippingItem } from './shipping';
+import { SNAPMAKER_U1, type AutomaticCoupon } from '@levonis/pricing/automaticCoupon';
+import { promotionForSelection } from './automaticPromotion';
 import { servicesOfferFor, WARRANTY_TOTAL_MONTHS } from '@levonis/pricing/printerServices';
 import {
   guestWindowAllows,
@@ -42,6 +44,7 @@ export type PublicSelection = {
   mode: 'direct_sale' | 'preorder' | 'unavailable' | 'unpriced' | 'estimate' | 'configure';
   buyable: boolean;
   price: number | null;
+  promotion?: AutomaticCoupon;
   smart: boolean;
   lead: string;
   pack: 'spool' | 'refill' | null;
@@ -83,7 +86,7 @@ export async function publicOffers(
     pricingCtxForUser(db, null),
     publishedPrinterServices(db),
   ]);
-  return rows.map((row) => {
+  return Promise.all(rows.map(async (row) => {
     const base = parseProductRow(row);
     const view = views.get(base.id);
     if (!view) throw new Error('Missing inventory');
@@ -126,6 +129,7 @@ export async function publicOffers(
       const grams = filament && weight && weight > 0 ? weight : null;
       let mode: PublicSelection['mode'] = 'unpriced';
       let price: number | null = null;
+      let promotion: AutomaticCoupon | undefined;
       let packageOffer;
       const optionText = options.map((o) => o.name_en?.trim() || '');
       const refill = optionText.some((n) => /^(?:filament )?refill\b/i.test(n));
@@ -177,7 +181,8 @@ export async function publicOffers(
             resolved.unit_subtotal_iqd > 0
           ) {
             mode = 'direct_sale';
-            price = resolved.unit_subtotal_iqd;
+            if (doc.id === SNAPMAKER_U1) promotion = await promotionForSelection(db, null, row, ids, colorId, resolved);
+            price = promotion?.after_iqd ?? resolved.unit_subtotal_iqd;
           } else mode = 'unpriced';
         } else if (available.selection.complete && available.preorder.usable) mode = 'preorder';
       }
@@ -199,6 +204,7 @@ export async function publicOffers(
         mode,
         buyable: mode === 'direct_sale',
         price,
+        ...(promotion ? { promotion } : {}),
         smart: !!included,
         pack,
         options: options.map((o) => ({ id: o.id, name: local(o, lang) })),
@@ -242,6 +248,6 @@ export async function publicOffers(
       selections,
       overflow,
     };
-  });
+  }));
 }
 export type PublicProduct = Awaited<ReturnType<typeof publicOffers>>[number];

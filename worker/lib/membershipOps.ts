@@ -10,6 +10,7 @@
  */
 
 import type { Env } from './types';
+import { isU1Selection, U1_CODE, U1_SAVING } from '@levonis/pricing/automaticCoupon';
 import { printerProductIds } from './printerIdentity';
 import { getSetting } from './settings';
 import { benefits, getLaunchConfig, getTierStatus, tierInherits } from './entitlements';
@@ -407,12 +408,39 @@ interface CouponRow {
  * delivery only. Without a target the whole total stands in as one unscoped
  * goods line (`wholeOrderTarget`).
  */
-export async function validateCoupon(
+export function validateCoupon(
   env: Env,
   userId: string,
   code: string,
   totalIqd: number,
   target?: CouponTarget
+): Promise<CouponCheck> {
+  return checkCoupon(env, userId, code, totalIqd, target, false);
+}
+
+/** Narrow even a store-wide rule to this specific direct-sale printer. A guest
+ * preview may only see this campaign. Checkout rechecks the signed-in customer. */
+export async function automaticCoupon(
+  db: D1Database,
+  userId: string | null,
+  totalIqd: number,
+  target: CouponTarget
+): Promise<CouponCheck | null> {
+  const lines = target.lines.filter(l => l.fulfillment_type === 'direct_sale' && !l.bundle_product_id &&
+    isU1Selection(l.product_id, l.option_value_ids, l.color_id));
+  if (!lines.length) return null;
+  const check = await checkCoupon({ DB: db }, userId, U1_CODE, totalIqd, { ...target, lines }, true);
+  if (!check.ok || check.rule?.applies_to !== 'merchandise' || check.allocation?.merchandise_iqd !== U1_SAVING) return null;
+  return check;
+}
+
+async function checkCoupon(
+  env: Pick<Env, 'DB'>,
+  userId: string | null,
+  code: string,
+  totalIqd: number,
+  target: CouponTarget | undefined,
+  automatic: boolean
 ): Promise<CouponCheck> {
   const normalized = code.trim().toUpperCase();
   if (!normalized) return { ok: false, reason: 'CODE_REQUIRED' };
@@ -422,6 +450,9 @@ export async function validateCoupon(
     .bind(normalized)
     .first<CouponRow>();
   if (!coupon) return { ok: false, reason: 'CODE_NOT_FOUND' };
+  if (automatic && (coupon.assigned_user_id || coupon.tier_required || coupon.reward_grant_id || coupon.trade_in_id ||
+      (coupon.starts_at && !Number.isFinite(Date.parse(coupon.starts_at))) ||
+      (coupon.ends_at && !Number.isFinite(Date.parse(coupon.ends_at))))) return { ok: false, reason: 'CODE_NOT_FOUND' };
   // A PERSONAL COUPON IS SOMEONE ELSE'S CODE TO EVERYONE ELSE. 0077 added
   // `assigned_user_id` ("one named customer") and nothing redeemed against it;
   // the first coupons to set it are the trade-in credits (0143), each worth a
@@ -441,7 +472,7 @@ export async function validateCoupon(
   // do not, the customer hears what is wrong with the code they gave. A database
   // without 0225 has no pool, and the code goes the ordinary way.
   const ownReward = coupon.reward_grant_id && coupon.assigned_user_id === userId ? { reward_code: true } : {};
-  if (coupon.reward_grant_id && coupon.assigned_user_id === userId) {
+  if (userId && coupon.reward_grant_id && coupon.assigned_user_id === userId) {
     const pooled = await rewardPoolCheck(env, userId, coupon, target ?? wholeOrderTarget(totalIqd));
     if (pooled) return pooled.ok ? pooled : { ...pooled, ...ownReward };
   }
@@ -458,6 +489,7 @@ export async function validateCoupon(
   if (totalIqd < coupon.min_total_iqd) return refuse('MIN_TOTAL_NOT_MET');
 
   if (coupon.tier_required) {
+    if (!userId) return refuse('TIER_REQUIRED');
     // Server-side tier check — never a client-supplied flag.
     //
     // A LADDER, not an equality test: a higher tier satisfies every
@@ -491,9 +523,9 @@ export async function validateCoupon(
       .first<{ n: number }>();
     if ((g?.n ?? 0) >= coupon.max_global) return refuse('GLOBAL_LIMIT_REACHED');
   }
-  const u = await env.DB.prepare("SELECT COUNT(*) AS n FROM coupon_redemptions WHERE coupon_id = ? AND user_id = ? AND state = 'active'")
+  const u = userId ? await env.DB.prepare("SELECT COUNT(*) AS n FROM coupon_redemptions WHERE coupon_id = ? AND user_id = ? AND state = 'active'")
     .bind(coupon.id, userId)
-    .first<{ n: number }>();
+    .first<{ n: number }>() : null;
   if ((u?.n ?? 0) >= coupon.max_per_user) return refuse('PER_USER_LIMIT_REACHED');
 
   if (coupon.trade_in_id) {
@@ -526,7 +558,7 @@ export async function validateCoupon(
 }
 
 /** A reward code's answer: the customer's pool over these lines, or null when there is no pool to speak of. */
-async function rewardPoolCheck(env: Env, userId: string, coupon: CouponRow, on: CouponTarget): Promise<CouponCheck | null> {
+async function rewardPoolCheck(env: Pick<Env, 'DB'>, userId: string, coupon: CouponRow, on: CouponTarget): Promise<CouponCheck | null> {
   let found: Awaited<ReturnType<typeof poolFor>>;
   try {
     found = await poolFor(env.DB, userId, on, new Date().toISOString());

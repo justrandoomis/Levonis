@@ -1560,6 +1560,7 @@ export default function Cart() {
    * lines and in the sums below; the checkout quote stays the authority.
    */
   const coupons = useCartCoupons({
+    checkAutomatic: selectedItems.some((item) => item.automatic_coupon_candidate),
     enabled: !loading && loadError == null && merchantScope !== true && items.length > 0,
     itemIds: selectedItems.map((i) => i.id),
     signature: `${selectedItems.map((i) => `${i.id}:${i.qty}`).join(',')}~${cartAnswers}`,
@@ -2884,7 +2885,7 @@ export default function Cart() {
                 key={coupons.boxKey}
                 lang={lang}
                 initialCode={coupons.boxCode}
-                appliedCode={coupons.promo?.code ?? ''}
+                appliedCode={coupons.automatic ? '' : coupons.promo?.code ?? ''}
                 itemIds={selectedItems.map((i) => i.id)}
                 deliveryIqd={shipping}
                 holdOnRefusal={coupons.holdsPool}
@@ -3102,7 +3103,9 @@ export default function Cart() {
               {/* `couponGoods` holds the coupons AND the Levo Care offers; each is named on its own row, taken once. */}
               {couponGoods - careGoods > 0 && (
                 <div className="flex justify-between items-center text-success" data-cart-coupon-goods>
-                  <span className="text-[14px]">{cartCouponText(coupons.mode === 'promo' ? 'summaryPromo' : 'summaryGoods', asLang(lang))}</span>
+                  <span className="text-[14px]">{coupons.automatic
+                    ? <>{loc('خصم تلقائي', 'Automatically applied', 'داشکاندنی خۆکار')} <bdi>{coupons.promo?.code}</bdi></>
+                    : cartCouponText(coupons.mode === 'promo' ? 'summaryPromo' : 'summaryGoods', asLang(lang))}</span>
                   <span className="text-[14px] font-medium">- {money(couponGoods - careGoods)}</span>
                 </div>
               )}

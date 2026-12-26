@@ -241,6 +241,7 @@ export const isRateLimited = (e: unknown): boolean => e instanceof ApiError && e
 export type CartCouponMode = 'none' | 'pool' | 'promo';
 
 export interface CartCouponsInput {
+  checkAutomatic?: boolean;
   /** The cart has answered, with lines of the shop's own: nothing is asked before that, or for a guest. */
   enabled: boolean;
   /** The ticked lines. None ticked: nothing to ask. */
@@ -254,6 +255,7 @@ export interface CartCouponsInput {
 }
 
 export interface CartCouponsState {
+  automatic: boolean;
   /** The read's answer; null before it, after a failure, and for a customer with no coupon. */
   read: CartRewardCoupons | null;
   mode: CartCouponMode;
@@ -277,7 +279,7 @@ export interface CartCouponsState {
   holdsPool: boolean;
 }
 
-export function useCartCoupons({ enabled, itemIds, signature, deliveryIqd, pointsIqd = 0 }: CartCouponsInput): CartCouponsState {
+export function useCartCoupons({ enabled, itemIds, signature, deliveryIqd, pointsIqd = 0, checkAutomatic = false }: CartCouponsInput): CartCouponsState {
   const [read, setRead] = useState<CartRewardCoupons | null>(null);
   // Mirrors the box's sessionStorage, which is what the checkout reads.
   const [code, setCode] = useState<string>(() => readStoredPromo());
@@ -289,7 +291,11 @@ export function useCartCoupons({ enabled, itemIds, signature, deliveryIqd, point
   const ids = itemIds.join(',');
   const readKey = `${ids}~${signature}~${deliveryIqd ?? ''}~${pointsIqd}`;
   // A code the pool does not answer for still needs the check: a typed code, or one that ended.
+  // Never remember an automatic code as the shopper's own choice. A tick,
+  // quantity change or explicit code invalidates only that selection's preview.
+  const automatic = enabled && !!ids && checkAutomatic && !poolAsked && !code;
   const checkCode = poolAsked ? '' : code;
+  const [auto, setAuto] = useState<{ key: string; result: CouponCheckResult } | null>(null);
 
   const holdsNone = useRef(false);
   const lastRead = useRef<CartRewardCoupons | null>(null);
@@ -299,10 +305,10 @@ export function useCartCoupons({ enabled, itemIds, signature, deliveryIqd, point
   useEffect(() => {
     if (!enabled || !ids) return;
     const needRead = !holdsNone.current && readFor.current !== readKey;
-    const checkKey = `${checkCode}~${readKey}`;
+    const checkKey = `${automatic ? 'auto:' : ''}${checkCode}~${readKey}`;
     const known = lastRead.current?.coupons.some((c) => c.code === checkCode) ?? false;
     if (!needRead) {
-      if (!checkCode) {
+      if (!checkCode && !automatic) {
         setPromo(null);
         return;
       }
@@ -330,7 +336,7 @@ export function useCartCoupons({ enabled, itemIds, signature, deliveryIqd, point
         lastRead.current = answer;
         setRead(answer);
       }
-      if (!checkCode) {
+      if (!checkCode && !automatic) {
         setPromo(null);
         return;
       }
@@ -343,12 +349,14 @@ export function useCartCoupons({ enabled, itemIds, signature, deliveryIqd, point
       try {
         const res = await api.post<CouponCheckResult>(
           '/api/cart/coupon-check',
-          { code: checkCode, item_ids: itemIds, ...(deliveryIqd !== null ? { delivery_iqd: deliveryIqd } : {}) },
+          { ...(automatic ? { automatic: true } : { code: checkCode }), item_ids: itemIds, ...(deliveryIqd !== null ? { delivery_iqd: deliveryIqd } : {}) },
           { signal: ac.signal, mascot: 'silent' }
         );
         if (ac.signal.aborted) return;
         checkedFor.current = checkKey;
-        if (res.valid && res.pool) {
+        if (automatic) {
+          setAuto(res.valid ? { key: readKey, result: res } : null);
+        } else if (res.valid && res.pool) {
           setPromo(null);
           setPoolAsked(true);
         } else if (res.valid) {
@@ -374,7 +382,7 @@ export function useCartCoupons({ enabled, itemIds, signature, deliveryIqd, point
     };
     // `itemIds`, `deliveryIqd` and `pointsIqd` are inside `readKey`, by value.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, readKey, checkCode]);
+  }, [enabled, readKey, checkCode, automatic]);
 
   // WHAT THE CHECKOUT WILL READ follows the pool: a code that opens nothing is not
   // stored, and when the pool opens again (a line ticked back) a live code is.
@@ -429,13 +437,16 @@ export function useCartCoupons({ enabled, itemIds, signature, deliveryIqd, point
   );
 
   const pool = poolAsked && read?.preview ? read.preview : null;
-  const shown = pool ?? (promo && !poolAsked ? promo : null);
+  const automaticResult = automatic && auto?.key === readKey ? auto.result : null;
+  const active = automatic ? automaticResult : !poolAsked && code ? promo : null;
+  const shown = pool ?? active;
   const lineAmounts = new Map((shown?.lines ?? []).map((l) => [l.line_id, l.amount_iqd]));
 
   return {
     read: read && read.coupons.length > 0 ? read : null,
-    mode: pool ? 'pool' : promo && !poolAsked ? 'promo' : 'none',
-    promo: poolAsked ? null : promo,
+    mode: pool ? 'pool' : active ? 'promo' : 'none',
+    promo: active,
+    automatic: !!automaticResult,
     lineAmounts,
     deliveryOff: shown?.delivery_iqd ?? 0,
     feeBack: pool?.fee_back_iqd ?? 0,

@@ -39,7 +39,7 @@ export const BUYER: StubUser = { id: 'u_buyer', role: 'customer', email: 'buyer@
 const sql = (v: unknown): string => (v === null || v === undefined ? 'NULL' : typeof v === 'number' ? String(v) : `'${String(v).replace(/'/g, "''")}'`);
 
 /** One product with models; each model sells direct and by land pre-order. */
-function seedPrinter(raw: DatabaseSync, id: string, slug: string, models: Array<{ id: string; en: string; ar: string; ckb: string }>, price: number) {
+export function seedPrinter(raw: DatabaseSync, id: string, slug: string, models: Array<{ id: string; en: string; ar: string; ckb: string }>, price: number) {
   raw.exec(`
     INSERT INTO products (id, slug, name, name_ar, name_ku, status, price_iqd, stock, selling_type, sale_types, preorder_transports,
                           inventory_mode, package_weight_g, package_depth_mm, package_width_mm, package_height_mm, net_weight_g)

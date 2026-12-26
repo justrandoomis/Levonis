@@ -9,6 +9,7 @@
  * here AND in the schema.
  */
 import type { CatalogIndex } from '../catalogPresentation';
+import { promotionOnCard, type AutomaticCoupon } from '@levonis/pricing/automaticCoupon';
 import { CONDITION_KINDS } from '../condition';
 import { cardAvailability, type AvailabilityState } from '@levonis/catalog/availability';
 import { array, boolean, enumOf, integer, nullable, object, ref, string, url, dateTime, localized as localizedSchema, type JsonSchema } from './schema';
@@ -170,6 +171,7 @@ export async function brandsById(db: D1Database, ids: Iterable<unknown>): Promis
 // ------------------------------------------------------------ prices
 
 export interface PublicPrice {
+  automatic_coupon: AutomaticCoupon | null;
   currency: 'IQD';
   /** DECISIONS row 240: `unpriced` — shown, not sold yet; every amount is null. `members_only` — a locked composition. */
   status: 'priced' | 'unpriced' | 'members_only';
@@ -187,6 +189,13 @@ export interface PublicPrice {
 
 export const PRICE_SCHEMA = object(
   {
+    automatic_coupon: nullable(object({
+      automatic: boolean('Applied automatically at checkout for eligible buyers who have not selected another code.'),
+      code: string('Public coupon code.'),
+      before_iqd: integer('Price of one direct-sale unit before the coupon.'),
+      discount_iqd: integer('Saving once per eligible order, including orders of multiple units.'),
+      after_iqd: integer('Price of one direct-sale unit after this coupon. Already included in amount.'),
+    })),
     currency: enumOf(['IQD'], 'Iraqi dinar. Every amount is a whole number of dinars.'),
     status: enumOf(
       ['priced', 'unpriced', 'members_only'],
@@ -216,15 +225,17 @@ export const PRICE_SCHEMA = object(
 );
 
 export function priceFromCard(card: Record<string, unknown>, locked = false): PublicPrice {
-  if (locked) return { currency: 'IQD', status: 'members_only', amount: null, regular: null, from: false, member_price: null, estimate: false };
+  if (locked) return { currency: 'IQD', status: 'members_only', amount: null, regular: null, from: false, member_price: null, estimate: false, automatic_coupon: null };
   // A catalog-only card carries no number at all (DECISIONS row 240): never 0, never the row's archive.
-  if (card.price_status === 'unpriced') return { currency: 'IQD', status: 'unpriced', amount: null, regular: null, from: false, member_price: null, estimate: false };
-  const amount = int(card.display_price_iqd) ?? int(card.price_iqd);
-  const regular = int(card.display_regular_iqd) ?? amount;
+  if (card.price_status === 'unpriced') return { currency: 'IQD', status: 'unpriced', amount: null, regular: null, from: false, member_price: null, estimate: false, automatic_coupon: null };
+  const promo = promotionOnCard(card);
+  const amount = promo?.after_iqd ?? int(card.display_price_iqd) ?? int(card.price_iqd);
+  const regular = promo?.before_iqd ?? int(card.display_regular_iqd) ?? amount;
   const pro = int(card.display_pro_iqd);
   return {
     currency: 'IQD',
     status: 'priced',
+    automatic_coupon: promo,
     amount,
     regular,
     from: card.display_from === true,

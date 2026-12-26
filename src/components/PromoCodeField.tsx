@@ -27,25 +27,8 @@ import { Button, IconButton } from './ui/Button';
 import { mascot } from '../lib/mascot';
 import { useMoney } from '../CurrencyContext';
 
-export const PROMO_STORAGE_KEY = 'levonis.promo_code';
-
-/** Reads the remembered code. Storage can throw in a private window. */
-export function readStoredPromo(): string {
-  try {
-    return sessionStorage.getItem(PROMO_STORAGE_KEY) ?? '';
-  } catch {
-    return '';
-  }
-}
-
-export function storePromo(code: string): void {
-  try {
-    if (code) sessionStorage.setItem(PROMO_STORAGE_KEY, code);
-    else sessionStorage.removeItem(PROMO_STORAGE_KEY);
-  } catch {
-    /* a private window refuses; the code simply is not remembered */
-  }
-}
+import { storePromo } from '../lib/promoStorage';
+export { PROMO_STORAGE_KEY, readStoredPromo, storePromo } from '../lib/promoStorage';
 
 /** POST /api/cart/coupon-check. The figures come with a valid code; the cart shows them where they land. */
 export interface CouponCheckResult {

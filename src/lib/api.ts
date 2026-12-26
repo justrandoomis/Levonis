@@ -2,6 +2,7 @@ import { beginRequestFeedback, type MascotFeedback } from './mascotRequest';
 import { noteCartResponse } from './cartCount';
 import { requestErrorText } from './requestErrorText';
 import type { OrderSerials } from '../components/adminOrders/serials/types';
+import type { AutomaticCoupon } from '@levonis/pricing/automaticCoupon';
 /**
  * Typed API client. All requests go to the Worker backend with cookie
  * credentials; the browser never builds SQL and never holds tokens.
@@ -413,6 +414,7 @@ export interface ApiUser {
 }
 
 export interface ApiProduct {
+  automatic_coupon?: AutomaticCoupon;
   /**
    * The product's main section, sub-section and brand — three ids the card
    * projection keeps so the «مختارات لك» tile can rank against what this
@@ -642,6 +644,7 @@ export interface CartWarrantySnapshot {
 }
 
 export interface CartItem {
+  automatic_coupon_candidate?: boolean;
   id: string;
   /**
    * 0175 — A GIFT LINE (docs/GIFTS_QUICK_BUY.md §1.2): `kind: 'gift'` (below),

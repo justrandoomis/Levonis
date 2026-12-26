@@ -73,6 +73,7 @@ import { handoffForStaff, readHandoff } from '../lib/assist/handoff';
 import { DRAFT_LINES_MAX, draftAnswer, draftAvailable, draftStaffReply } from '../lib/assist/ai/staffDraft';
 import { tableColumns } from '../lib/schemaColumns';
 import { cardAvailability, compositionAvailability, type AvailabilityState } from '@levonis/catalog/availability';
+import { promotionOnCard } from '@levonis/pricing/automaticCoupon';
 import { catalogIndexFor, productTypeSql } from '../lib/catalogPresentation';
 import {
   requireAuth,
@@ -1324,7 +1325,8 @@ export function assistantCardFrom(loc: Locale, card: Record<string, unknown>, ro
   const composition = String(row.composition ?? '') !== '';
   const locked = card.locked === true;
   const unpriced = card.price_status === 'unpriced';
-  const figure = card.display_price_iqd ?? card.price_iqd;
+  const promo = promotionOnCard(card);
+  const figure = promo?.after_iqd ?? card.display_price_iqd ?? card.price_iqd;
   const price = !locked && !unpriced && typeof figure === 'number' && figure > 0 ? figure : null;
   const from = price !== null && card.display_from === true;
   // «سعر تقديري» (docs/SMART_PRICING.md §5.3): the card the grid labels is labelled here too — never an
@@ -1343,7 +1345,9 @@ export function assistantCardFrom(loc: Locale, card: Record<string, unknown>, ro
       ? tr(loc, 'price_members_only')
       : estimate
         ? `${priceSubtitle(loc, price, from)} · ${tr(loc, 'price_estimate_label')}`
-        : priceSubtitle(loc, price, from),
+        : promo
+          ? `${priceSubtitle(loc, price, from)} · ${loc === 'ar' ? 'كوبون تلقائي' : loc === 'ckb' ? 'کۆپۆنی خۆکار' : 'Auto coupon'} ${promo.code} (−${fmtIqd(loc, promo.discount_iqd)})`
+          : priceSubtitle(loc, price, from),
     price_status: unpriced ? 'unpriced' : 'priced',
     image,
     badge: word ? tr(loc, word) : undefined,
