@@ -1,4 +1,4 @@
-import type { PosProduct, PosSubmit, PosVariant } from '@levonis/contracts/pos';
+import { posPrinterFee, posPrinterLabel, type PosPrinterChoice, type PosProduct, type PosSubmit, type PosVariant } from '@levonis/contracts/pos';
 
 export type PosSelection = {
   product: PosProduct;
@@ -9,6 +9,23 @@ export type PosSelection = {
 
 export function newSelection(product: PosProduct, variant = product.variants.find(v => v.available > 0) ?? product.variants[0]): PosSelection {
   return { product, variant, qty: 1, serials: [] };
+}
+
+/** The catalogue keeps the original Smart price for the next sale and for reset. */
+export function sameModel(a: PosVariant, b: PosVariant) {
+  return a === b || (a.color_id === b.color_id && a.option_value_ids.length === b.option_value_ids.length
+    && a.option_value_ids.every((id, i) => id === b.option_value_ids[i]));
+}
+
+export function configurePrinter(variant: PosVariant, choice: PosPrinterChoice, lang: string): PosVariant | null {
+  const offer = variant.services_offer;
+  if (!offer || variant.printer_base_iqd == null) return null;
+  const fee = posPrinterFee(offer, choice);
+  if (fee == null) return null;
+  return {
+    ...variant, services: choice, unit_price_iqd: variant.printer_base_iqd + fee,
+    option_label: [variant.model_label, posPrinterLabel(choice, lang)].filter(Boolean).join(' / '),
+  };
 }
 
 export const description = (v: PosVariant) => [v.option_label, v.color_label].filter(Boolean).join(' • ');
@@ -58,6 +75,8 @@ export function salePayload(idempotency_key: string, customer_name: string, rows
     lines: rows.map(({ product, variant, qty, serials }) => ({
       product_id: product.id, option_value_ids: variant.option_value_ids, color_id: variant.color_id,
       unit_price_iqd: variant.unit_price_iqd, qty, serials: serials.map(value => value.trim()),
+      ...(variant.services && variant.services_offer
+        ? { services: variant.services, services_revision: variant.services_offer.revision } : {}),
     })),
   };
 }

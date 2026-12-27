@@ -197,10 +197,21 @@ dialog.wp-shell {
 .wp-shell .wp-brand img { border-radius: 50%; }
 .wp-shell #wp-mobileTotal { display: none; }
 .wp-shell .wp-product img { object-fit: contain; }
-@media(max-width:780px) {
-  .wp-shell { scroll-padding-bottom: 95px; }
-  .wp-shell { padding-bottom: 90px; }
-  .wp-shell .wp-checkout { position: fixed; inset: auto 0 0; padding: 10px 15px calc(10px + env(safe-area-inset-bottom)); background: var(--paper); border-top: 1px solid var(--line); z-index: 2; display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+@media screen and (max-width:780px), screen and (max-width:940px) and (max-height:500px) {
+  /* Reserve the entire checkout strip outside the scrollport. Safari must
+     be able to scroll through the receipt's teeth even with the home bar. */
+  dialog.wp-shell {
+    --wp-bar: calc(5.4em + env(safe-area-inset-bottom));
+    box-sizing: border-box; height: calc(100dvh - var(--wp-bar));
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) 16px env(safe-area-inset-left);
+    scroll-padding-block: 12px;
+  }
+  .wp-shell .wp-checkout {
+    position: fixed; inset: auto 0 0; height: var(--wp-bar); z-index: 2;
+    padding: 10px max(15px,env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) max(15px,env(safe-area-inset-left));
+    background: var(--paper); border-top: 1px solid var(--line);
+    display: flex; gap: 12px; align-items: center; justify-content: space-between;
+  }
   .wp-shell #wp-mobileTotal { display: block; font-weight: 800; white-space: nowrap; font-size: 18px; }
   .wp-shell #wp-sell { margin: 0; width: auto; min-width: 42%; padding-inline: 14px; }
   .wp-shell .wp-payNote { display: none; }
@@ -309,6 +320,14 @@ dialog.wp-shell {
 .wp-shell .wp-product .wp-noImage svg { width:44px; height:44px; }
 .wp-shell .wp-opt button { overflow-wrap:anywhere; white-space:normal; line-height:1.45; }
 .wp-shell .wp-opt button small { white-space:nowrap; }
+.wp-shell #wp-printer { font-family:Cairo,Tahoma,sans-serif; }
+.wp-shell #wp-printer .wp-opt button { min-height:44px; }
+.wp-shell #wp-ack { width:20px; height:20px; flex:none; accent-color:var(--green); }
+@media(max-width:580px) {
+  .wp-shell #wp-printer .wp-opt button { flex-direction:column; gap:2px; padding:6px 3px; line-height:1.35; }
+  .wp-shell #wp-printer .wp-actions button { padding-inline:8px; font-size:14px; }
+  .wp-shell #wp-printer .wp-block { margin-top:10px; }
+}
 .wp-shell .wp-dot { flex:none; }
 .wp-shell :is(.wp-cartline,.wp-billitem) b, .wp-shell .wp-cartline strong { overflow-wrap:anywhere; }
 .wp-shell .wp-serials input { margin:0; flex:1; }
@@ -337,8 +356,6 @@ dialog.wp-shell {
 .wp-shell .wp-small.wp-loading { min-height:100px; display:grid; place-items:center; }
 @media (max-width:780px) {
   .wp-shell .wp-product img,.wp-shell .wp-product .wp-noImage { height:70px; min-height:70px; }
-  .wp-shell .wp-serials input { scroll-margin-block-end:94px; }
-  .wp-shell #wp-buyer { scroll-margin-block-end:100px; }
 }
 @media print {
   body:has(.wp-shell[open]) { overflow:visible; }

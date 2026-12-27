@@ -3,8 +3,11 @@
  * Search and commit share one projection. Only the latter builds order snapshots
  * and guards. Stock movements and serial claims belong to the order batch.
  */
-import type { PosLineInput, PosProduct, PosVariant } from '@levonis/contracts/pos';
-import { EMPTY_SELECTION, encodeSelection, servicesAtCheckout } from '@levonis/pricing/printerServices';
+import { posPrinterLabel, type PosLineInput, type PosPrinterChoice, type PosPrinterOffer, type PosProduct, type PosVariant } from '@levonis/contracts/pos';
+import {
+  anchorDefaultSelection, EMPTY_SELECTION, encodeSelection, parseSelection, servicesAtCheckout, servicesOffer,
+  type PrinterClasses, type PrinterServicesConfig, type ServiceSelection,
+} from '@levonis/pricing/printerServices';
 import { storedSkuKey } from '@levonis/pricing/skuChannel';
 import { loadPricingContext, resolveCartLine } from '../routes/cart';
 import { saleAvailability } from '../routes/products';
@@ -98,6 +101,46 @@ function sameChoice(line: PosLineInput, ids: string[], colorId: string | null): 
     && ids.every(id => line.option_value_ids.includes(id));
 }
 
+// A paid inspection needs a pre-dispatch workflow. Live academy sessions and
+// home delivery need contact details. None can be promised on a cash handover.
+function counterChoice(s: ServiceSelection): s is PosPrinterChoice {
+  return s.confirmed && s.package !== 'complete' && s.delivery === null && s.inspection === 'none'
+    && s.academy === 'recorded' && (s.warranty === 'none') === s.ack_no_warranty;
+}
+
+export function parsePosServices(raw: unknown, revision: unknown): Pick<PosLineInput, 'services' | 'services_revision'> {
+  if (raw === undefined && revision === undefined) return {};
+  const choice = parseSelection(raw);
+  if (!raw || typeof raw !== 'object' || !choice || !counterChoice(choice)
+    || Object.keys(raw).some(k => !Object.hasOwn(choice, k))
+    || typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) {
+    throw badRequest('راجع خيارات الطابعة وأكّد اختيار الضمان.', 'POS_INVALID_SERVICES');
+  }
+  return { services: choice, services_revision: revision };
+}
+
+function printerOptions(config: PrinterServicesConfig, classes: PrinterClasses) {
+  const { revision, warranty, care, packaging, academy, packages } = servicesOffer(config, classes);
+  const preset = anchorDefaultSelection(config);
+  const smart = packages.smart && counterChoice(preset) ? preset : null;
+  const offer: PosPrinterOffer = {
+    revision, warranty: warranty && { w12: warranty.w12, w24: warranty.w24 },
+    care: care && { c12: care.c12 }, packaging, academy: academy && { recorded: academy.recorded },
+    packages: {
+      smart: smart && packages.smart ? {
+        price_iqd: packages.smart.price_iqd,
+        includes: { warranty: smart.warranty, care: smart.care, packaging: smart.packaging, inspection: smart.inspection },
+      } : null,
+    },
+  };
+  // A disabled/unavailable Smart package falls back to an actual warranty.
+  // No default can acknowledge a waiver on behalf of the customer.
+  const plan = warranty?.w12 != null ? 'w12' : warranty?.w24 != null ? 'w24' : null;
+  const fallback: ServiceSelection | null = plan && { ...EMPTY_SELECTION, warranty: plan, confirmed: true };
+  const choice = smart ?? (fallback && counterChoice(fallback) ? fallback : null);
+  return { offer, choice };
+}
+
 async function catalogue(db: D1Database, rows: Row[], lang: string, inputs?: PosLineInput[]) {
   const products: PosProduct[] = [];
   const lines = new Map<PosLineInput, ResolvedPosLine>();
@@ -148,49 +191,57 @@ async function catalogue(db: D1Database, rows: Row[], lang: string, inputs?: Pos
       });
       if (!sale.selection.complete || !sale.modes.some(m => m.type === 'direct_sale' && m.usable)) continue;
 
-      // Enrolled printers require a confirmed package. Select only real warranty
-      // coverage. Never infer a waiver, inspection, delivery or care add-on.
       const classes = enrolledClasses(cfg, { id: doc.id, condition: doc.condition }, optionValueIds);
-      let services = '';
-      let months = 0;
-      if (classes && cfg) {
-        const family = classes.warranty_family;
-        const warranty = cfg.warranty.w12[family] != null ? 'w12' : cfg.warranty.w24[family] != null ? 'w24' : null;
-        if (!cfg.warranty.active || !warranty) continue;
-        services = encodeSelection({ ...EMPTY_SELECTION, warranty, confirmed: true });
-        months = warranty === 'w12' ? 12 : 24;
-      }
-      const priced = resolveCartLine(row, {
-        optionId: optionValueIds[0] ?? '', optionValueIds, colorId: colorId ?? '',
-        transportMethod: '', fulfillmentType: 'direct_sale', warrantyPlanId: '', services,
-      }, 'free', false, ctx, view, 'prepaid', isPrinter, { view: offer, eligible: eligible.ok, nowMs });
-      const { resolved, colorTag } = priced;
-      const price = resolved.unit_subtotal_iqd;
-      if (priced.selectionErrors.length || resolved.errors.length || resolved.price_source !== 'sku'
-        || !Number.isSafeInteger(price) || price <= 0) continue;
-      const model = optionValueIds.filter(id => id !== colorTag?.id);
-      const labels = model.map(id => label(doc.options.find(o => o.id === id) ?? { id }, lang));
-      if (months) labels.push(lang === 'ckb' ? `گەرەنتی ${months} مانگ` : lang === 'en' ? `${months}-month warranty` : `ضمان ${months} شهرًا`);
-      const color = colorTag && (doc.colors.find(c => c.id === colorTag.id) ?? doc.options.find(o => o.id === colorTag.id));
-      const targets = stock.targets.map(t => ({ key: stockRowKey(doc.id, t), available: Math.max(0, (t.stock ?? 0) - t.reserved) }));
-      const variant: PosVariant = {
-        option_value_ids: optionValueIds, option_key: JSON.stringify(model), option_label: labels.join(' / ') || null,
-        color_id: colorId, color_label: color ? label(color, lang) : colorTag?.name ?? null, color_hex: colorTag?.hex || null,
-        image: productImageForSelection(doc, { optionValueIds, colorId }, view) || product.image,
-        unit_price_iqd: price, available: stock.available, stock_targets: targets,
-        stock_key: JSON.stringify(targets.map(t => t.key).sort()), serial_labels: serialized ? ['S/N'] : [],
-      };
-      product.variants.push(variant);
-      if (!matches) continue;
+      const printer = classes && cfg ? printerOptions(cfg, classes) : null;
+      // Identical models can be sold with different services on the same receipt.
+      // Price each requested configuration, sharing the physical stock counters.
+      for (const line of matches ?? [undefined]) {
+        const requested = parsePosServices(line?.services, line?.services_revision);
+        if (requested.services && (!printer || requested.services_revision !== printer.offer.revision)) {
+          throw conflict('تغيّرت خيارات الطابعة. أعد تخصيصها.', 'POS_SERVICES_CHANGED');
+        }
+        const choice = requested.services ?? printer?.choice;
+        if (printer && !choice) continue;
+        const priced = resolveCartLine(row, {
+          optionId: optionValueIds[0] ?? '', optionValueIds, colorId: colorId ?? '',
+          transportMethod: '', fulfillmentType: 'direct_sale', warrantyPlanId: '', services: choice ? encodeSelection(choice) : '',
+        }, 'free', false, ctx, view, 'prepaid', isPrinter, { view: offer, eligible: eligible.ok, nowMs });
+        const { resolved, colorTag } = priced;
+        const price = resolved.unit_subtotal_iqd;
+        if (priced.selectionErrors.length || resolved.errors.length || resolved.price_source !== 'sku'
+          || !Number.isSafeInteger(price) || price <= 0) {
+          if (line?.services) throw conflict('خيارات الطابعة لم تعد متاحة. أعد تخصيصها.', 'POS_SERVICES_CHANGED');
+          continue;
+        }
+        const model = optionValueIds.filter(id => id !== colorTag?.id);
+        const labels = model.map(id => label(doc.options.find(o => o.id === id) ?? { id }, lang));
+        const modelLabel = labels.join(' / ') || null;
+        if (choice) labels.push(posPrinterLabel(choice, lang));
+        const color = colorTag && (doc.colors.find(c => c.id === colorTag.id) ?? doc.options.find(o => o.id === colorTag.id));
+        const targets = stock.targets.map(t => ({ key: stockRowKey(doc.id, t), available: Math.max(0, (t.stock ?? 0) - t.reserved) }));
+        const variant: PosVariant = {
+          option_value_ids: optionValueIds, option_key: JSON.stringify(model), option_label: labels.join(' / ') || null,
+          ...(choice && printer && resolved.services ? {
+            model_label: modelLabel, services_offer: printer.offer, services: choice,
+            printer_base_iqd: price - resolved.services.fee_iqd,
+          } : {}),
+          color_id: colorId, color_label: color ? label(color, lang) : colorTag?.name ?? null, color_hex: colorTag?.hex || null,
+          image: productImageForSelection(doc, { optionValueIds, colorId }, view) || product.image,
+          unit_price_iqd: price, available: stock.available, stock_targets: targets,
+          stock_key: JSON.stringify(targets.map(t => t.key).sort()), serial_labels: serialized ? ['S/N'] : [],
+        };
+        if (!line) {
+          product.variants.push(variant);
+          continue;
+        }
 
-      const { cost_iqd, ...pricing } = resolved;
-      const appliedOffer = priced.offerId && offer?.window && eligible.ok ? {
-        offer_id: priced.offerId, subject_type: 'product', subject_id: doc.id,
-        offer_applied_iqd: resolved.applied_iqd, ...offerUsdSnapshot(offer.window, resolved),
-      } : null;
-      const frozen = resolved.services ? servicesForMethod(servicesAtCheckout(cfg, resolved.services), 'pickup') : null;
-      if (resolved.services && !frozen) continue;
-      for (const line of matches) {
+        const { cost_iqd, ...pricing } = resolved;
+        const appliedOffer = priced.offerId && offer?.window && eligible.ok ? {
+          offer_id: priced.offerId, subject_type: 'product', subject_id: doc.id,
+          offer_applied_iqd: resolved.applied_iqd, ...offerUsdSnapshot(offer.window, resolved),
+        } : null;
+        const frozen = resolved.services ? servicesForMethod(servicesAtCheckout(cfg, resolved.services), 'pickup') : null;
+        if (resolved.services && !frozen) continue;
         if (line.unit_price_iqd !== price) throw conflict('تغيّر سعر المنتج. أعد إضافته بالسعر الحالي.', 'POS_PRICE_CHANGED');
         if (line.serials.length !== variant.serial_labels.length * line.qty) {
           throw badRequest('تحقق من عدد الأرقام التسلسلية للمنتج.', 'POS_SERIAL_COUNT');
@@ -203,7 +254,10 @@ async function catalogue(db: D1Database, rows: Row[], lang: string, inputs?: Pos
         lines.set(line, {
           product_id: doc.id, option_value_ids: optionValueIds, color_id: colorId,
           qty: line.qty, unit_price_iqd: price, serials: line.serials,
-          name: product.name, image: variant.image, option_label: variant.option_label,
+          ...(choice && printer ? { services: choice, services_revision: printer.offer.revision } : {}),
+          // Printed receipts and the board describe the package from services_snapshot.
+          // Keep the stored option limited to the physical model to avoid listing it twice.
+          name: product.name, image: variant.image, option_label: modelLabel,
           color_label: variant.color_label, color_hex: variant.color_hex,
           serial_labels: variant.serial_labels, targets: stock.targets, ops_policy: row.ops_policy,
           regular_iqd: resolved.regular_iqd, cost_iqd, is_printer: isPrinter,

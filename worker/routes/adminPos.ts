@@ -17,8 +17,9 @@ import { planOrderFinanceSnapshot, recordFinancialFailure, runOrderFinancialEffe
 import { orderItemInsertStatement, warehouseOrderStatement } from '../lib/orderRows';
 import { EMPTY_DIMENSIONS } from '../lib/physicalDimensions';
 import { buildSettlementStatements } from '../lib/pointsOps';
-import { resolvePosLines, searchPosCatalog, type ResolvedPosLine } from '../lib/posCatalog';
+import { parsePosServices, resolvePosLines, searchPosCatalog, type ResolvedPosLine } from '../lib/posCatalog';
 import { planPosSerials } from '../lib/posSerials';
+import { serviceTaskStatements } from '../lib/printerServices';
 import { engineBasisOf, v2EstimateOf } from '../lib/pricingEngine/orderBasis';
 import type { AppContext, Env } from '../lib/types';
 
@@ -71,7 +72,9 @@ function parseLines(input: unknown): PosLineInput[] {
   return input.map(value => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw badRequest('Invalid sale item');
     const v = value as Record<string, unknown>;
-    if (!Array.isArray(v.option_value_ids) || v.option_value_ids.length > 30 || !Array.isArray(v.serials) ||
+    if (Object.keys(v).some(key => !['product_id', 'option_value_ids', 'color_id', 'qty', 'unit_price_iqd',
+        'serials', 'services', 'services_revision'].includes(key)) ||
+        !Array.isArray(v.option_value_ids) || v.option_value_ids.length > 30 || !Array.isArray(v.serials) ||
         typeof v.qty !== 'number' || typeof v.unit_price_iqd !== 'number') throw badRequest('Invalid sale item');
     const qty = int(v.qty, 'qty', { min: 1, max: 1000 });
     units += qty;
@@ -84,6 +87,7 @@ function parseLines(input: unknown): PosLineInput[] {
       unit_price_iqd: int(v.unit_price_iqd, 'unit_price_iqd', { min: 1, max: 1_000_000_000 }),
       option_value_ids: options, color_id: str(v.color_id, 'color_id', { max: 128, required: false }) || null,
       serials: v.serials.map(code => str(code, 'serial', { min: 1, max: 512 })),
+      ...parsePosServices(v.services, v.services_revision),
     };
   });
 }
@@ -202,6 +206,7 @@ async function save(c: Desk, sale: PosSubmit): Promise<PosSaved> {
       warehouseOrderStatement(db, { id:orderId, name:sale.customer_name, amount, at,
         exchangeRate:(await getOfficialUsdRate(db)) ?? 1400 }),
       ...await planItems(db, orderId, lines),
+      ...lines.flatMap(l => serviceTaskStatements(db, orderId, l.id, l.services_snapshot, at, l.qty)),
       ...stock.statements,
       // The mark's changes() test sees this single hard insert. FIFO allocations
       // must already exist for the investor/employee self-benefit test.

@@ -7,12 +7,14 @@ import VariantImg from '../ui/VariantImg';
 import { useOptionalAuth } from '../../AuthContext';
 import { api, ApiError } from '../../lib/api';
 import { newOpId } from './serials/serialsApi';
-import { checkCart, cleanBuyerName, description, lineAmount, newSelection, parseQuantity, pieces, quantity, remaining, salePayload, total, type PosSelection } from './posCart';
+import { checkCart, cleanBuyerName, description, lineAmount, newSelection, parseQuantity, pieces, quantity, remaining, salePayload, sameModel, total, type PosSelection } from './posCart';
+import WarehousePrinterOptions from './WarehousePrinterOptions';
 import WarehouseReceipt, { Brand, Money, type SaleReview } from './WarehouseReceipt';
 import './warehouseSale.css';
 
 const BarcodeScanner = lazy(() => import('../scanner/BarcodeScanner'));
 const optionKey = (v: PosVariant) => v.option_key;
+const modelLabel = (v: PosVariant) => v.services_offer ? v.model_label : v.option_label;
 const PAGE = 3;
 
 function CameraRead({ product, onClose, onCode }: {
@@ -170,7 +172,7 @@ export default function WarehouseSale({ onClose, onSaved, onOpenOrder }: Props) 
     if (product?.id !== item.id || product !== item) setPick(newSelection(item));
   };
   const chooseVariant = (v: PosVariant) => {
-    if (!pick || v === pick.variant) return;
+    if (!pick || sameModel(v, pick.variant)) return;
     setPick({ ...pick, variant: v, serials: [] });
   };
   const changeQty = (n: number) => {
@@ -289,24 +291,28 @@ export default function WarehouseSale({ onClose, onSaved, onOpenOrder }: Props) 
                 <span className="wp-cap">{options.length > 1 && shown.includes(product) ? loc('الخيار', 'Option', 'هەڵبژاردە') : product.name}</span>
                 <small>{loc('سعر القطعة', 'Unit price', 'نرخی دانە')} <b><Money amount={variant.unit_price_iqd} /></b></small>
               </div>
-              {(options.length > 1 || variant.option_label) && <div className="wp-opt">
+              {(options.length > 1 || modelLabel(variant)) && <div className="wp-opt">
                 {options.map(key => {
                   const list = product.variants.filter(v => optionKey(v) === key);
-                  const current = list.find(v => v.color_label === variant.color_label) ?? list.find(v => v.available > 0) ?? list[0];
-                  return <button key={key} aria-pressed={optionKey(variant) === key} onClick={() => chooseVariant(current)}>
-                    <bdi>{current.option_label || product.name}</bdi> <small dir="ltr">{current.unit_price_iqd.toLocaleString('en-US')}</small>
+                  const selected = optionKey(variant) === key;
+                  const current = selected ? variant : list.find(v => v.color_label === variant.color_label) ?? list.find(v => v.available > 0) ?? list[0];
+                  return <button key={key} aria-pressed={selected} onClick={() => chooseVariant(current)}>
+                    <bdi>{modelLabel(current) || product.name}</bdi> <small dir="ltr">{current.unit_price_iqd.toLocaleString('en-US')}</small>
                   </button>;
                 })}
               </div>}
               {group.some(v => v.color_label || v.color_id) && <>
                 <span className="wp-cap wp-block">{loc('اللون', 'Colour', 'ڕەنگ')}</span>
                 <div className="wp-opt">{group.map((v, i) => (
-                  <button key={i} onClick={() => chooseVariant(v)} aria-pressed={v === variant}>
+                  <button key={i} onClick={() => chooseVariant(v)} aria-pressed={sameModel(v, variant)}>
                     {v.color_hex && <i className="wp-dot" style={{ backgroundColor: v.color_hex }} />}
                     <bdi>{v.color_label ?? v.color_id}</bdi> <small>{v.available}</small>
                   </button>
                 ))}</div>
               </>}
+              {variant.services_offer && variant.services && <WarehousePrinterOptions
+                name={product.name} variant={variant} offer={variant.services_offer} choice={variant.services}
+                onChange={next => setPick({ ...pick, variant: next })} />}
               <div className="wp-between wp-block wp-wrap">
                 <div className="wp-row"><label htmlFor="wp-qty" className="wp-cap" style={{ margin: 0 }}>{loc('الكمية', 'Quantity', 'بڕ')}</label>
                   <div className="wp-qty">
