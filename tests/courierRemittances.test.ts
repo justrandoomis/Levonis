@@ -74,6 +74,19 @@ test('the parcels still at the courier: delivered by the courier with cash due, 
   assert.deepEqual(o.remittances, []);
 });
 
+test('the estimate includes frozen cash handling exactly once, even when waived, net of previous courier fees', async () => {
+  const w = await parcels();
+  w.raw.exec(`UPDATE orders SET cod_tax_before_exemption_iqd=3000 WHERE id IN ('free','a','prepaid');
+    UPDATE orders SET cod_tax_iqd=3000 WHERE id IN ('a','b');`);
+  const first = await overview(w);
+  assert.deepEqual(first.pending.parcels.map((p: { fee_estimate_iqd: number }) => p.fee_estimate_iqd), [8000,8000,8000]);
+  assert.equal(first.prepaid.parcels[0].fee_estimate_iqd, 5000);
+  const r = await transfer(w, { amount_iqd: 10000, category_id: 'rent', parcels: [{ order_id: 'free', collected_iqd: 15000, fee_iqd: 5000 }] });
+  assert.equal(r.status, 200);
+  const last = (await overview(w)).pending.parcels.find((p: { order_id: string }) => p.order_id === 'free');
+  assert.deepEqual([last.due_iqd, last.fee_estimate_iqd], [10000,3000]);
+});
+
 test('a transfer: each parcel an ordinary collection with its fee and journal entry, then the transfer — one batch', async () => {
   const w = await parcels();
   const res = await transfer(w, { amount_iqd: 75000, category_id: 'rent', parcels: [{ order_id: 'a', fee_iqd: 5000 }, { order_id: 'b', fee_iqd: 5000 }] });

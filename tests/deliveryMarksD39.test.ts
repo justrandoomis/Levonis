@@ -24,6 +24,8 @@ import { adminStockOperationsRoutes } from '../worker/routes/adminStockOperation
 import { adminInventoryRoutes } from '../worker/routes/adminInventory';
 import { participantSources } from '../worker/lib/financeParticipants';
 import { confirmDeliveryMark, pendingDeliveryMarks } from '../worker/lib/deliveryMarks';
+import { planCollection } from '../worker/lib/courierCollections';
+import { baghdadDay } from '../worker/lib/operations';
 import { investorFingerprintSql } from '../worker/lib/investorFinance';
 import { setStatusMapping, upsertRemoteStatuses } from '../worker/lib/delivery/statusMap';
 import { COURIER_CANCEL_AFTER_DELIVERY, syncOrderDelivery } from '../worker/lib/delivery/sync';
@@ -89,6 +91,80 @@ function world() {
   const staffRows = async (id: string) => (await participantSources(db, 'packer')).filter((s) => s.kind === 'staff' && s.order_id === id);
   return { raw, db, env, owner, packer, fin, investor, stock, placed, confirmed, move, ok, refused, status, wage, staffRows };
 }
+
+test('cash pickup: handover records one customer receipt and one settlement, retaining the employee hold on both delivery and retry', async () => {
+  const w = world();
+  const id = await w.confirmed({ deliveryMethodId: 'pickup' });
+  const due = count(w.raw, 'SELECT due_on_delivery_iqd n FROM orders WHERE id=?', id);
+  assert.ok(due > 0);
+  assert.equal(count(w.raw, 'SELECT COUNT(*) n FROM finance_collections WHERE order_id=?', id), 0);
+  await w.refused(await post(w.packer, `/api/orders/${id}/settlement`, { amountIqd: due, eventKey: 'manual' }), 403, 'FINANCIAL_SCOPE_REQUIRED', 'no manual settlement right');
+  const body = await w.ok(await patch(w.packer, `/api/admin/orders/${id}`, { status: 'delivered', amount_iqd: 1, payer: 'bank', fee_iqd: 10 }), 'handover');
+  assert.equal(body.held_for_owner, true);
+  w.wage(id, 7500);
+  assert.ok((await w.staffRows(id)).some(s => s.release_wait === 'self_marked' && s.available_iqd === 0));
+  await w.ok(await w.move(w.fin, id, 'shipped'), 'walk back');
+  await w.ok(await w.move(w.packer, id, 'delivered'), 'repeat delivery');
+  assert.deepEqual(all(w.raw, 'SELECT payer,amount_iqd,fee_iqd,actor_id FROM finance_collections WHERE order_id=?', id),
+    [{ payer: 'customer', amount_iqd: due, fee_iqd: 0, actor_id: 'packer' }]);
+  assert.deepEqual(all(w.raw, "SELECT amount_iqd,actor_id,recorded_by FROM order_payment_settlements WHERE order_id=? AND kind='cod_collection'", id),
+    [{ amount_iqd: due, actor_id: 'packer', recorded_by: 'system' }]);
+  assert.equal(count(w.raw, "SELECT COUNT(*) n FROM audit_log WHERE action='finance.collection_recorded' AND actor_id='packer'"), 1);
+  assert.equal(count(w.raw, `SELECT SUM(l.debit_iqd-l.credit_iqd) n FROM accounting_lines l JOIN accounting_entries e ON e.id=l.entry_id
+    WHERE e.state='posted' AND l.account_code='1000' AND e.source_id IN (SELECT id FROM finance_collections WHERE order_id=?)`, id), due);
+  assert.equal(count(w.raw, "SELECT COUNT(*) n FROM accounting_entries WHERE event_key=? AND state='posted'", `sale:${id}`), 1);
+  assert.equal(count(w.raw, "SELECT COUNT(*) n FROM accounting_lines WHERE account_code='1100' AND debit_iqd>0"), 0);
+});
+
+test('cash pickup: stage handover takes only the remaining balances in each ledger', async () => {
+  const w = world();
+  w.raw.exec("UPDATE wallet_transactions SET amount=100 WHERE id='dep_b'");
+  const id = await w.confirmed({ deliveryMethodId: 'pickup', useWallet: true });
+  const due = count(w.raw, 'SELECT due_on_delivery_iqd n FROM orders WHERE id=?', id);
+  assert.ok(count(w.raw, 'SELECT wallet_applied_iqd n FROM orders WHERE id=?', id) > 0);
+  const plan = await planCollection(w.db, { id: 'prior-cash', orderId: id, payer: 'customer', amount: 1000, fee: 0, day: baghdadDay(), reference: '', categoryId: '', actor: 'boss' });
+  assert.ok(!plan.already);
+  await w.db.batch(plan.statements);
+  await w.ok(await post(w.fin, `/api/orders/${id}/settlement`, { amountIqd: 500, eventKey: 'prior-payment' }), 'partial settlement');
+  await w.ok(await patch(w.fin, `/api/admin/orders/${id}/stage`, { stage: 'delivered' }), 'stage handover');
+  const replay = await w.ok(await post(w.fin, `/api/orders/${id}/settlement`, { amountIqd: 500, eventKey: 'prior-payment' }), 'manual retry');
+  assert.equal(replay.settlement.duplicate, true);
+  await w.refused(await post(w.fin, `/api/orders/${id}/settlement`, { amountIqd: 1, eventKey: 'late' }), 409, 'PICKUP_PAYMENT_CHANGED', 'second payment after handover');
+  assert.equal(count(w.raw, "SELECT amount_iqd n FROM finance_collections WHERE order_id=? AND actor_id='fin'", id), due - 1000);
+  assert.equal(count(w.raw, "SELECT amount_iqd n FROM order_payment_settlements WHERE order_id=? AND recorded_by='system' AND kind='cod_collection'", id), due - 500);
+  assert.equal(count(w.raw, "SELECT COUNT(*) n FROM points_accruals WHERE order_id=? AND settled_at IS NOT NULL", id), 1);
+});
+
+test('cash pickup: no collection for prepaid, fee-waived courier or financed orders', async () => {
+  const w = world();
+  const prepaid = await w.confirmed({ deliveryMethodId: 'pickup', useWallet: true });
+  const freeShipping = await w.confirmed();
+  const financed = await w.confirmed({ deliveryMethodId: 'pickup' });
+  w.raw.prepare("UPDATE orders SET shipping_iqd=0,delivery_waived=1 WHERE id=?").run(freeShipping);
+  w.raw.prepare("UPDATE orders SET payment_method_id='bnpl',bnpl_due_iqd=total_iqd WHERE id=?").run(financed);
+  for (const id of [prepaid, freeShipping, financed]) await w.ok(await w.move(w.packer, id, 'delivered'), 'ordinary delivery');
+  assert.equal(count(w.raw, 'SELECT COUNT(*) n FROM finance_collections'), 0);
+  assert.equal(count(w.raw, "SELECT COUNT(*) n FROM order_payment_settlements WHERE kind='cod_collection'"), 0);
+});
+
+test('cash pickup: a missing advance, closed period or payment race never leaves a partial handover', async () => {
+  const w = world();
+  const id = await w.confirmed({ deliveryMethodId: 'pickup' });
+  const own = appAs(w.db, { ...PACKER, id: 'buyer', email: 'buyer@x.co' });
+  await w.refused(await w.move(own, id, 'delivered'), 403, 'FORBIDDEN', 'the buyer cannot certify their own cash');
+  w.raw.prepare('UPDATE orders SET wallet_applied_iqd=1,due_on_delivery_iqd=total_iqd-1 WHERE id=?').run(id);
+  await w.refused(await w.move(w.owner, id, 'delivered'), 409, 'PICKUP_PAYMENT_MISMATCH', 'unpaid advance');
+  w.raw.prepare('UPDATE orders SET wallet_applied_iqd=0,due_on_delivery_iqd=total_iqd WHERE id=?').run(id);
+  w.raw.exec(`CREATE TRIGGER race_pickup AFTER INSERT ON order_delivery_marks BEGIN
+    INSERT INTO order_payment_settlements(id,order_id,event_key,kind,amount_iqd,settled_at) VALUES ('race',NEW.order_id,'race','cod_collection',1,'now'); END;`);
+  await w.refused(await w.move(w.owner, id, 'delivered'), 409, 'PICKUP_PAYMENT_CHANGED', 'racing payment');
+  w.raw.prepare("INSERT INTO accounting_periods(month,closed_at,closed_by) VALUES (?, 'now','boss')").run(baghdadDay().slice(0,7));
+  await w.refused(await w.move(w.owner, id, 'delivered'), 409, 'PERIOD_CLOSED', 'closed books');
+  assert.equal(w.status(id).status, 'confirmed');
+  assert.equal(count(w.raw, 'SELECT COUNT(*) n FROM order_delivery_marks'), 0);
+  assert.equal(count(w.raw, 'SELECT COUNT(*) n FROM finance_collections'), 0);
+  assert.equal(count(w.raw, "SELECT COUNT(*) n FROM order_payment_settlements WHERE kind='cod_collection'"), 0);
+});
 
 // ═══════════════════════════════════════════════ rule 1: the self-marked hold
 

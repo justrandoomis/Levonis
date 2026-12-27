@@ -415,7 +415,9 @@ export interface OrderProfit {
   can_reconcile?: boolean;
   order_id: string;
   version: number;
-  order: FinanceOrder & { total_iqd?: number; shipping_iqd?: number; cod_tax_iqd?: number; shipping_benefit_iqd?: number };
+  order: FinanceOrder & { total_iqd?: number; shipping_iqd?: number; cod_tax_iqd?: number; shipping_benefit_iqd?: number;
+    delivery_method_id?: string; due_on_delivery_iqd?: number; shipping_before_benefit_iqd?: number;
+    cod_tax_before_exemption_iqd?: number; cod_tax_exemption_iqd?: number };
   lines: ProfitLine[];
   totals: ProfitTotals;
   costs: ProfitCost[];

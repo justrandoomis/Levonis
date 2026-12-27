@@ -12,6 +12,7 @@ import { ErrorState } from '../ui/AsyncStates';
 import CopyField from './CopyField';
 import { localIraqiPhone } from './localPhone';
 import { collectOnDeliveryIqd } from './collectAmount';
+import { pickupReceiptMessage } from './cashHandoff';
 import { DeliveryMethodBadge } from './deliveryMethod';
 import { OrderDaysLine } from './OrderBoardBadges';
 import MysteryReveal from '../offers/MysteryReveal';
@@ -77,7 +78,7 @@ const ReturnExceptionPanel = React.lazy(() => import('./ReturnExceptionPanel'));
  * line sold at an estimated price waits for its final price — the order then
  * stays at «تم استلام الطلب» (trigger T8). Absent from an older server.
  */
-type EstimateOrderDetail = AdminOrderDetail & { price_estimate_open?: boolean };
+type EstimateOrderDetail = AdminOrderDetail & { price_estimate_open?: boolean; seller_type?: string };
 
 /**
  * The order fulfilment screen.
@@ -241,6 +242,7 @@ export default function OrderDetailModal({ orderId, onClose }: { orderId: string
   const govId = String(addr.governorate ?? '');
   const govLabel = govId ? GOVERNORATE_LABELS[govId]?.[lang === 'en' ? 'en' : lang === 'ckb' ? 'ckb' : 'ar'] ?? govId : '';
   const fin = detail?.financial;
+  const pickupMessage = detail ? pickupReceiptMessage(detail, loc) : undefined;
   const collectIqd = collectOnDeliveryIqd(fin, detail?.total_iqd);
   /** 0235: the membership line's own stored total (one line per order). */
   const membershipLineIqd = (detail?.items ?? []).filter(isMembershipLine).reduce((n, it) => n + (Number(it.line_total_iqd) || 0), 0);
@@ -464,6 +466,7 @@ export default function OrderDetailModal({ orderId, onClose }: { orderId: string
               // status underneath — refreshing only the panel would leave
               // the rest of the modal describing the previous state.
               <OrderStagePanel
+                pickupMessage={pickupMessage}
                 orderId={orderId}
                 tracking={detail.tracking}
                 dir={dir}
@@ -485,6 +488,7 @@ export default function OrderDetailModal({ orderId, onClose }: { orderId: string
                 the tracking enrichment failed, because that is exactly when
                 an admin has nothing else to move the order with. */}
             <OrderStatusCorrection
+              pickupMessage={pickupMessage}
               orderId={orderId}
               status={detail.status}
               onChanged={load}

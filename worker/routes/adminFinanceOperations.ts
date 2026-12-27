@@ -452,13 +452,13 @@ adminFinanceOperationsRoutes.post('/staff/:id/payments', async (c) => {
           .bind(staff)
           .all<{ id: string; balance: number }>()
       ).results ?? [];
-    if (costs.reduce((s, c) => s + c.balance, 0)-advance < amount)
+    if (costs.reduce((s, c) => s + budget.released(c), 0)-advance < amount)
       throw badRequest('المبلغ يتجاوز المستحقات المتاحة بعد خصم السلف وطلبات السحب');
     statements.push(...fence(db,`${staffAdvanceSql('?')}=? AND (SELECT COALESCE(SUM(${effectiveStaffCostSql()}-COALESCE((SELECT SUM(a.amount_iqd) FROM finance_payment_allocations a WHERE a.cost_id=c.id),0)-${heldSourceSql("'staff'",'c.id')}),0) FROM finance_order_costs c WHERE staff_id=? AND state='approved' AND NOT ${staffReconciliationBlockedSql('c.order_id', 'c.id', true, settled)})=?`,[staff,advance,staff,costs.reduce((sum,c)=>sum+c.balance,0)]));
     let left = amount;
     for (const cost of costs) {
       if (left === 0) break;
-      const take = Math.min(left, cost.balance);
+      const take = Math.min(left, budget.released(cost));
       if (take <= 0) continue;
       statements.push(
         ...fence(

@@ -376,7 +376,16 @@ async function sourceSetFence(db: D1Database, userId: string, sources: Participa
 export async function staffPaymentBudget(db:D1Database,staffId:string) {
   const sources=await participantSources(db,staffId,'staff');
   const advance=await participantAdvanceState(db,staffId,'staff');
-  return {available_iqd:participantSummary(sources,advance.balance).ledgers.staff.available_iqd,
+  // The ledger limit alone cannot tell a payer which rows are released. Paying
+  // a held row with another row's budget leaves the released wage spendable.
+  const approved = new Map(sources.filter(s=>s.state==='approved').map(s=>[s.id,s.available_iqd]));
+  const released = (cost:{id:string;balance:number}) => Math.min(cost.balance,approved.get(cost.id)??0);
+  // An existing advance can be cleared against an approved wage still
+  // waiting for collection or time only to the extent it exceeds all
+  // released wages. Clearing it must never free up more cash to withdraw.
+  const waiting = new Set(sources.filter(s=>s.eligible && (s.release_wait==='collection'||s.release_wait==='hold')).map(s=>s.id));
+  const excessAdvance = Math.max(0,advance.balance-participantSummary(sources).staff_available_iqd);
+  return {available_iqd:participantSummary(sources,advance.balance).ledgers.staff.available_iqd,released,waiting,excessAdvance,
     statements:await sourceSetFence(db,staffId,sources,advance.snapshot,'staff')};
 }
 export async function commitParticipantStatements(db: D1Database, statements: D1PreparedStatement[]) {
@@ -540,6 +549,10 @@ export function staffBasisFingerprintSql(orderSql:string,includeLate=true) {
  * contracted basis. Explicit per-order overrides and fixed fees stay fixed. */
 export async function reconcileStaffOrderCosts(db: D1Database, orderId: string, opts: {actor?:string;day?:string}={}) {
   if(!await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='finance_cost_adjustments'").first())return {adjusted:0};
+  return reconcileWagePass(db,orderId,opts,false);
+}
+
+async function reconcileWagePass(db:D1Database,orderId:string,opts:{actor?:string;day?:string},rechecking:boolean):Promise<{adjusted:number}> {
   const temporal=await reconcileEffectiveWages(db,orderId,opts);
   const src=await systemSourceSql(db);
   const settled=await settlementInstalled(db);
@@ -579,6 +592,7 @@ export async function reconcileStaffOrderCosts(db: D1Database, orderId: string, 
   // timeline wages went to 0 above, and these older percentages stay exactly as
   // they were — recalculated now, they would rise by the wages just cut.
   const lostDelivery=lostDeliveryDay(base.order)!==null;
+  let changedIndependentCost=false;
   // Resolve independent revenue/material costs before calculating the staff
   // percentages that depend on them. Both phases commit under one source fence.
   for(const profitPhase of lostDelivery?[]:[false,true]) {
@@ -611,7 +625,10 @@ export async function reconcileStaffOrderCosts(db: D1Database, orderId: string, 
       let amount=Number(BigInt(targetBase)*BigInt(rule.amount)/10000n);
       if(rule.cap_iqd!==null)amount=Math.min(amount,Math.max(0,rule.cap_iqd-used));
       caps.set(cost.rule_id,used+amount);
-      if(amount!==cost.effective_iqd)plans.push({cost,amount,base_iqd:targetBase,printer_part:!!cost.staff_id&&targets.some(l=>servicesOutOfShares(base.order,l)>0)});
+      if(amount!==cost.effective_iqd){
+        if(!profitPhase)changedIndependentCost=true;
+        plans.push({cost,amount,base_iqd:targetBase,printer_part:!!cost.staff_id&&targets.some(l=>servicesOutOfShares(base.order,l)>0)});
+      }
     }
   }
   if(plans.length)await periodOpen(db,day);
@@ -636,6 +653,17 @@ export async function reconcileStaffOrderCosts(db: D1Database, orderId: string, 
       ...journalPlan(db,{key:`staff-adjustment:${id}`,day,title:'تحديث أجر نسبة بعد تصحيح الطلب',source:'finance_cost_adjustment',sourceId:id,actor},delta>0?[{account:'5100',debit:delta},{account:liability,credit:delta}]:[{account:liability,debit:-delta},{account:'5100',credit:-delta}]).statements,
       ...(await auditStatements(db,actor,'finance.staff_percentage_recalculated',cost.id,{before_iqd:cost.effective_iqd,after_iqd:amount,order_id:orderId})).statements);
     if(printer_part)statements.push(printerPartMark(db,cost.id));
+  }
+  // A dated profit rule ran before these legacy expenses changed. Do not
+  // certify that provisional amount. Invalidate its checkpoint in the same
+  // batch, then recalculate from the committed expenses under fresh fences.
+  // A second change indicates competing inputs and needs a clean retry.
+  if(changedIndependentCost && costs.some(c=>temporal.managed.has(c.rule_id))){
+    if(rechecking)throw conflict('تغيرت بيانات الأجر أثناء التسوية؛ أعد المحاولة');
+    statements.push(db.prepare('DELETE FROM finance_staff_basis WHERE order_id=?').bind(orderId));
+    await commitParticipantStatements(db,statements);
+    const final=await reconcileWagePass(db,orderId,opts,true);
+    return {adjusted:plans.length+temporal.adjusted+final.adjusted};
   }
   // Independent costs may have changed in this same batch. Certify the
   // resulting source, after those writes, while the initial fence still

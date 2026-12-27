@@ -36,8 +36,20 @@ export async function planInvestorCapitalLoss(db:D1Database,contract:InvestmentC
   post.push(db.prepare('INSERT INTO investor_capital_losses(contract_id,amount_iqd,version) VALUES (?,?,?) ON CONFLICT(contract_id) DO UPDATE SET amount_iqd=excluded.amount_iqd,version=excluded.version').bind(contract.id,target,version));
   return{guards,post};
 }
+// Reconcile only sales where the previous allocation could differ. A partial
+// return on a line with multiple FIFO rows used to leave part of the retained
+// sale's costs on a returned unit. Other orders keep their exact fingerprint.
+const splitReturnSql = `EXISTS(
+  SELECT 1 FROM return_cases sr JOIN order_items si ON si.id=sr.order_item_id
+  LEFT JOIN finance_refund_facts sf ON sf.case_id=sr.id
+  WHERE sr.order_id=?1 AND (sf.case_id IS NOT NULL OR (sr.state='resolved' AND sr.resolution='refund'))
+    AND COALESCE(sf.qty,sr.qty)<si.qty
+    AND (SELECT COUNT(*) FROM order_item_inventory_allocations sa
+      WHERE sa.order_item_id=si.id AND sa.released_at IS NULL)>1)`;
+const orderFactsSql = 'status,price_adjustment_iqd,due_on_delivery_iqd,gini_paid_iqd,shipping_iqd,cod_tax_iqd';
 const legacyFingerprintSql = `json_array(
- (SELECT json_array(status,price_adjustment_iqd,due_on_delivery_iqd,gini_paid_iqd,shipping_iqd,cod_tax_iqd) FROM orders WHERE id=?1),
+ (SELECT CASE WHEN ${splitReturnSql} THEN json_array(${orderFactsSql},'retained-units-v1')
+    ELSE json_array(${orderFactsSql}) END FROM orders WHERE id=?1),
  (SELECT COALESCE(MAX(version),0) FROM finance_order_adjustments WHERE order_id=?1),
  (SELECT json_group_array(json_array(id,amount_iqd,state)) FROM (SELECT * FROM finance_order_costs WHERE order_id=?1 AND group_key<>'service_commission' ORDER BY id)),
  (SELECT json_group_array(json_array(a.id,a.delta_iqd)) FROM finance_cost_adjustments a JOIN finance_order_costs c ON c.id=a.cost_id WHERE c.order_id=?1 AND c.group_key<>'service_commission'),
@@ -152,8 +164,14 @@ export async function investorOrderSplit(db: D1Database, orderId: string, previe
     const whole = signedShares(line.retained_revenue_iqd, shareWeights), left = signedShares(servicesOut, shareWeights);
     const revenue = whole.map((v, i) => v - left[i]);
     const originalCogs = rows.map(a => Number(a.cogs_iqd ?? 0) - Number(a.returned_cogs_iqd ?? 0) + (a.late_cost_iqd ?? 0));
-    const costOverride = signedShares(line.cogs_iqd - originalCogs.reduce((n, v) => n + v, 0), rows.map(a => a.qty));
-    const expenses = net == null ? null : signedShares(kept - line.cogs_iqd - net, rows.map(a => a.qty));
+    // A COGS correction follows the units still charged to cost (a damaged
+    // return still costs money). The retained sale's deductions follow the
+    // same units as its revenue. With no units left, preserve any residual
+    // charges across the original quantities, including on a full refund.
+    const costWeights = rows.map(a => Math.max(0, a.qty - a.returned_qty));
+    const costOverride = signedShares(line.cogs_iqd - originalCogs.reduce((n, v) => n + v, 0),
+      costWeights.some(Boolean) ? costWeights : rows.map(a => a.qty));
+    const expenses = net == null ? null : signedShares(kept - line.cogs_iqd - net, shareWeights);
     for (const [i, a] of rows.entries()) {
       const lateCost = a.late_cost_iqd === undefined ? (adjustments.find(v => v.allocation_id === a.id)?.unit_delta ?? 0) * Math.max(0, a.qty - Number(a.returned_qty ?? 0)) : 0;
       const cost = originalCogs[i] + costOverride[i] + lateCost;

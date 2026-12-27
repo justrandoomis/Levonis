@@ -123,6 +123,30 @@ test('effective wages hold unknown refund percentages while independent unit/ord
   assert.equal(count(x.raw, 'SELECT COUNT(*) n FROM accounting_entries'), entries);
 });
 
+test('a dated profit wage deducts the updated legacy sales wage in the same reconciliation', async () => {
+  const x = setup();
+  freezeLegacyRules(x, true);
+  x.raw.exec(`INSERT INTO users(id,email,name,role,admin_scope) VALUES ('worker2','worker2@x.co','Worker2','admin','assistant');
+    DELETE FROM finance_order_costs WHERE id='profit_percent'`);
+  const created = await post(x.app, '/people/staff', { user_id: 'worker2', start_work_date: '2026-09-20' });
+  assert.equal(created.status, 200);
+  const staff = await json(created);
+  const rule = await post(x.app, '/operations/rules', { staff_id: staff.id, name: 'timeline', group_key: 'timeline',
+    basis: 'profit_percent', amount: 1000, category_id: 'wages', milestone: 'delivered', effective_from: '2026-09-01' });
+  assert.equal(rule.status, 200);
+  x.knownRefund(50000);
+  // 100,000 retained less 30,000 actual cost and the other employee's 10% of sales.
+  for (const [priceChange, salesWage, profitWage] of [[0, 10000, 6000], [5000, 10500, 6450], [0, 10000, 6000]]) {
+    x.raw.prepare("UPDATE orders SET price_adjustment_iqd=? WHERE id='order'").run(priceChange);
+    await reconcileStaffOrderCosts(x.db, 'order');
+    assert.equal(await x.available(), salesWage);
+    assert.equal(participantSummary(await participantSources(x.db, 'worker2')).available_earnings_iqd, profitWage);
+    const entries = count(x.raw, 'SELECT COUNT(*) n FROM accounting_entries');
+    assert.equal((await reconcileStaffOrderCosts(x.db, 'order')).adjusted, 0);
+    assert.equal(count(x.raw, 'SELECT COUNT(*) n FROM accounting_entries'), entries);
+  }
+});
+
 test('a documented zero refund is known revenue and does not leave percentage wages permanently pending', async () => {
   const x = setup(); freezeLegacyRules(x, true); x.knownRefund(0);
   await reconcileStaffOrderCosts(x.db, 'order', { actor: 'boss', day: '2026-10-05' });

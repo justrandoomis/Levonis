@@ -109,6 +109,8 @@ import {
   type OrderStatus,
 } from '../../lib/api';
 import OrderDetailModal from './OrderDetailModal';
+import CourierReceiptMatch from './CourierReceiptMatch';
+import { confirmPickup, pickupReceiptMessage } from './cashHandoff';
 import OrderBoardRow from './OrderBoardRow';
 import OrderSearchField from './OrderSearchField';
 import { countText } from './OrderBoardBadges';
@@ -376,6 +378,7 @@ export default function OrdersBoard({ pendingOnly = false }: { pendingOnly?: boo
   const advance = (order: AdminOrderRow) => {
     const next = order.quick_next;
     if (!next || advancingRef.current.has(order.id)) return;
+    if (!confirmPickup(next.stage, pickupReceiptMessage(order, loc))) return;
     advancingRef.current.add(order.id);
     setAdvancing(new Set(advancingRef.current));
     setError(null);
@@ -710,6 +713,7 @@ export default function OrdersBoard({ pendingOnly = false }: { pendingOnly?: boo
       {/* ------------------------------------------------- 4. THE LIST — one
           tray per day on the live board; one tray in the server's order for
           the archive and for a lookup (OrdersBoardList.tsx). */}
+      {archive && archiveScope === 'delivered' && !loading && !error && <CourierReceiptMatch orders={orders} />}
       <BoardTrays data={data} loc={loc} latin={latin} rowOf={rowOf} />
 
       {orders.length === 0 && (

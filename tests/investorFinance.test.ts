@@ -359,6 +359,54 @@ test('linked expense changes and voids immediately block stale investor withdraw
   await syncInvestorOrder(s.db,'order');await payWithdrawal(s.db,'admin',withdrawal,{id:crypto.randomUUID(),amount:10,reference:'cash',receipt_url:''});
 });
 
+test('partial restock allocates the sale expense and COGS correction to the retained units across FIFO splits',async()=>{
+  const s=setup(),c=await contract(s,'inc-a','investor',{loss_share_bps:0});
+  await fund(s,c.operation_id,300);
+  await sale(s,'order',['lot-a','lot-a']);
+  s.raw.exec(`INSERT INTO expense_categories(id,slug,name_ar) VALUES ('cat','inv-cat','مصاريف');
+    INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title) VALUES ('expense','cat',100,'2026-10-04','مباشر');
+    INSERT INTO finance_expense_links(expense_id,order_id) VALUES ('expense','order')`);
+  await syncInvestorOrder(s.db,'order');
+  const restock=async(caseId:string)=>{
+    s.raw.prepare("INSERT INTO return_cases(id,order_id,order_item_id,user_id,qty,reason,state,resolution) VALUES (?,'order','order-item','buyer',1,'defective','resolved','refund')").run(caseId);
+    const restore=await planLotRestore(s.db,'order',{lineIds:['order-item'],qtyByLine:{'order-item':1},operation:`return:${caseId}`});
+    await s.db.batch(restore.statements);
+    await recordReturnFinancials({DB:s.db} as Env,{caseId,orderId:'order',itemId:'order-item',refundIqd:500,qty:1,restocked:true,actor:'admin',day:baghdadDay(),cogsIqd:100});
+    await syncInvestorOrder(s.db,'order');
+  };
+  const available=async()=>(await participantOverview(s.db,'investor')).summary.investor_profit_available_iqd;
+  assert.equal(await available(),244,'each 350 IQD allocation earns 122 whole dinars');
+  const initial=await investorOrderSplit(s.db,'order');
+  await restock('first');
+  const split=await investorOrderSplit(s.db,'order');
+  assert.equal(await available(),105,'(500 retained sale − 100 retained cost − 100 expense) × 35%');
+  assert.deepEqual(split.allocations.map(a=>[a.qty,a.profit_basis_iqd,a.profit_iqd,a.capital_iqd]).sort(),[[0,0,0,0],[1,300,105,100]]);
+
+  // The cost editor applies a correction to the non-restocked quantity only.
+  const preview=await getOrderProfitBase(s.db,'order');
+  preview.lines[0].cogs_iqd=140;
+  const corrected=await investorOrderSplit(s.db,'order',preview);
+  assert.deepEqual(corrected.allocations.map(a=>[a.qty,a.profit_basis_iqd,a.profit_iqd]).sort(),[[0,0,0],[1,260,91]]);
+
+  // A previous calculation waits for the regular correction path. A replay posts nothing.
+  assert.ok(!initial.source_fingerprint?.includes('retained-units-v1'));
+  assert.ok(split.source_fingerprint && split.source_fingerprint.includes('retained-units-v1'));
+  const old=split.source_fingerprint.replace(',"retained-units-v1"','');
+  s.raw.prepare("UPDATE investor_allocation_results SET snapshot=json_set(snapshot,'$.source_fingerprint',?)").run(old);
+  assert.equal(await available(),0);
+  await syncInvestorOrder(s.db,'order');
+  assert.equal(await available(),105);
+  const events=count(s.raw,'SELECT COUNT(*) n FROM investor_finance_events');
+  await syncInvestorOrder(s.db,'order');
+  assert.equal(count(s.raw,'SELECT COUNT(*) n FROM investor_finance_events'),events);
+
+  await restock('last');
+  const full=await investorOrderSplit(s.db,'order');
+  assert.equal(await available(),0);
+  assert.deepEqual(full.allocations.map(a=>[a.qty,a.profit_basis_iqd,a.capital_iqd]),[[0,-50,0],[0,-50,0]]);
+  assert.equal(count(s.raw,'SELECT SUM(debit_iqd-credit_iqd) n FROM accounting_lines'),0);
+});
+
 test('a partial return consumes a same-lot release once across split allocations and later cost revisions',async()=>{
   const s=setup(),c=await contract(s);await fund(s,c.operation_id,300);
   await sale(s,'split-return',['lot-a','lot-a']);await syncInvestorOrder(s.db,'split-return');

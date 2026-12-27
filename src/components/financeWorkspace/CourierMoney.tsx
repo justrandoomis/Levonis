@@ -33,11 +33,32 @@ import { crs } from './courierStrings';
 export const MAX_PARCELS = 40;
 
 const baghdadToday = () => new Date(Date.now() + 3 * 3600_000).toISOString().slice(0, 10);
-const digits = (v: string) => v.replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660)).replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0)).replace(/[^\d]/g, '');
-const num = (v: string) => (digits(v) === '' ? 0 : Number(digits(v)));
+const latinDigits = (v: string) => v.replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660)).replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+/** Accept whole IQD and grouped thousands. Keep malformed amounts visible instead of turning −500 or 2.50 into valid amounts. */
+const digits = (v: string) => {
+  const raw = latinDigits(v.trim());
+  return /^\d{1,3}([,٬ ])\d{3}(?:\1\d{3})*$/.test(raw) ? raw.replace(/[,٬ ]/g, '') : raw;
+};
+// Same upper bound as whole() in worker/lib/operations.ts. Never submit an invalid line.
+const validMoney = (v: string) => /^\d+$/.test(v) && Number(v) <= 1e12;
+const num = (v: string) => validMoney(v) ? Number(v) : 0;
 const errorText = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback);
-/** The search: the order, customer, governorate or tracking number holds it. */
-const matches = (x: CourierParcel, q: string) => [x.order_id, x.customer_name, x.governorate, x.tracking_no].some((v) => String(v ?? '').toLowerCase().includes(q));
+/** A single search can be partial. A pasted list matches complete order or tracking numbers only. */
+const normalize = (v: string) => latinDigits(String(v)).trim().toLowerCase();
+function parcelSearch(query: string, parcels: CourierParcel[]) {
+  const q = normalize(query);
+  const batch = /[,،;؛\n\t]/.test(q);
+  const ids = new Set(q.split(/[,،;؛\n\t]+/).map((id) => id.trim()).filter(Boolean));
+  const matches = (x: CourierParcel) => batch
+    ? [x.order_id, x.tracking_no].some((v) => ids.has(normalize(v ?? '')))
+    : [x.order_id, x.customer_name, x.governorate, x.tracking_no].some((v) => normalize(v ?? '').includes(q));
+  const unmatched = new Set(batch ? ids : []);
+  if (batch) for (const p of parcels) {
+    unmatched.delete(normalize(p.order_id));
+    unmatched.delete(normalize(p.tracking_no ?? ''));
+  }
+  return { matches, unmatched: [...unmatched] };
+}
 
 interface Pick { cash: string; fee: string }
 
@@ -57,6 +78,9 @@ export default function CourierMoney({ onOpenOrder, onChanged }: { onOpenOrder: 
   const [error, setError] = useState<string | null>(null);
   const [categories, setCategories] = useState<ExpenseCategory[]>([]);
   const [query, setQuery] = useState('');
+  const [reviewing, setReviewing] = useState(false);
+  const panel = useRef<HTMLElement>(null);
+  const parcelList = useRef<HTMLElement>(null);
   const [range, setRange] = useState({ from: '', to: '' });
   const operations = useRef(new Map<string, string>());
   const live = useRef<AbortController | null>(null);
@@ -80,35 +104,36 @@ export default function CourierMoney({ onOpenOrder, onChanged }: { onOpenOrder: 
   const lines = parcels.filter((p) => picked.has(p.order_id)).map((p) => ({ parcel: p, cash: num(picked.get(p.order_id)!.cash), fee: num(picked.get(p.order_id)!.fee) }));
   const feeLines = prepaid.filter((p) => fees.has(p.order_id)).map((p) => ({ parcel: p, fee: num(fees.get(p.order_id)!) }));
   const prepaidFees = feeLines.reduce((n, l) => n + l.fee, 0);
-  /** What should arrive: the ticked parcels' cash less their fees, less the ticked prepaid parcels' fees. */
-  const expected = lines.reduce((n, l) => n + l.cash - l.fee, 0) - prepaidFees;
+  const gross = lines.reduce((n, l) => n + l.cash, 0);
+  const feeTotal = lines.reduce((n, l) => n + l.fee, 0) + prepaidFees;
+  const expected = gross - feeTotal;
   const amount = amountTyped ? num(form.amount) : Math.max(0, expected);
   const difference = amount - expected;
-  const feeTotal = lines.reduce((n, l) => n + l.fee, 0) + prepaidFees;
 
-  /** What the lists show: every parcel, or those whose order, customer, governorate or tracking number holds the search. */
-  const shown = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return q ? parcels.filter((x) => matches(x, q)) : parcels;
-  }, [parcels, query]);
-  const shownPrepaid = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return q ? prepaid.filter((x) => matches(x, q)) : prepaid;
-  }, [prepaid, query]);
+  const { matches, unmatched } = useMemo(() => parcelSearch(query, parcels), [query, parcels]);
+  const results = useMemo(() => query ? parcels.filter(matches) : parcels, [parcels, matches, query]);
+  const shown = useMemo(() => reviewing ? parcels.filter((x) => picked.has(x.order_id)) : results, [parcels, results, reviewing, picked]);
+  const shownPrepaid = useMemo(() => reviewing ? prepaid.filter((x) => fees.has(x.order_id)) : prepaid.filter(matches), [prepaid, matches, reviewing, fees]);
   /** The shown parcels by delivery day, oldest day first (the server sends them oldest first). */
   const days = useMemo(() => {
     const m = new Map<string, CourierParcel[]>();
     for (const x of shown) { const d = x.delivered_day ?? ''; m.set(d, [...(m.get(d) ?? []), x]); }
     return [...m.entries()];
   }, [shown]);
-  const toggleMany = (list: CourierParcel[], on: boolean) => setPicked((m) => {
-    const next = new Map(m);
+  const resetAmount = () => {
+    setAmountTyped(false);
+    setForm((f) => ({ ...f, amount: '' }));
+  };
+  const toggleMany = (list: CourierParcel[], on: boolean) => {
+    const next = new Map(picked);
     for (const p of list) {
       if (!on) next.delete(p.order_id);
       else if (!next.has(p.order_id)) next.set(p.order_id, { cash: String(p.due_iqd), fee: String(Math.min(p.fee_estimate_iqd, p.due_iqd)) });
     }
-    return next;
-  });
+    setPicked(next);
+    if (!next.size) resetAmount();
+    if (!next.size && !fees.size) setReviewing(false);
+  };
   const toggle = (p: CourierParcel, on: boolean) => toggleMany([p], on);
   const toggleAll = (on: boolean) => toggleMany(shown, on);
   /** «من يوم / إلى يوم»: ticks every parcel with cash delivered on those days (either end may be open), whatever the search shows. */
@@ -117,14 +142,15 @@ export default function CourierMoney({ onOpenOrder, onChanged }: { onOpenOrder: 
     return d !== '' && (!range.from || d >= range.from) && (!range.to || d <= range.to);
   }), true);
   const edit = (id: string, key: keyof Pick, value: string) => setPicked((m) => { const next = new Map(m); next.set(id, { ...next.get(id)!, [key]: digits(value) }); return next; });
-  const toggleFees = (list: CourierParcel[], on: boolean) => setFees((m) => {
-    const next = new Map(m);
+  const toggleFees = (list: CourierParcel[], on: boolean) => {
+    const next = new Map(fees);
     for (const p of list) {
       if (!on) next.delete(p.order_id);
       else if (!next.has(p.order_id)) next.set(p.order_id, String(p.fee_estimate_iqd));
     }
-    return next;
-  });
+    setFees(next);
+    if (!next.size && !picked.size) { resetAmount(); setReviewing(false); }
+  };
   const editFee = (id: string, value: string) => setFees((m) => { const next = new Map(m); next.set(id, digits(value)); return next; });
 
   /** The same request keeps its operation id: a retry after a lost answer is the same transfer, never a second one. */
@@ -136,16 +162,18 @@ export default function CourierMoney({ onOpenOrder, onChanged }: { onOpenOrder: 
   const parcelBody = (ls: typeof lines) => ls.map((l) => ({ order_id: l.parcel.order_id, collected_iqd: l.cash, fee_iqd: l.fee }));
   /** Prepaid parcels' fees, sent only when there are some: a transfer without them keeps the first round's request. */
   const feeBody = (ls: typeof feeLines) => (ls.length ? { fees: ls.map((l) => ({ order_id: l.parcel.order_id, fee_iqd: l.fee })) } : {});
-  const clear = () => {
+  const clearSelection = () => {
     setPicked(new Map());
     setFees(new Map());
-    setAmountTyped(false);
-    setForm((f) => ({ ...f, amount: '', reference: '', note: '' }));
-    // An answered request's id is never sent again: the same parcels recorded after an undo are a new transfer.
-    operations.current.clear();
+    setReviewing(false);
+    resetAmount();
   };
   const done = (n: number) => {
-    clear();
+    clearSelection();
+    setForm((f) => ({ ...f, reference: '', note: '' }));
+    setQuery('');
+    // An answered request's id is never sent again: the same parcels recorded after an undo are a new transfer.
+    operations.current.clear();
     setMessage(crs(loc, 'recorded', { n }));
     read();
     onChanged();
@@ -203,8 +231,21 @@ export default function CourierMoney({ onOpenOrder, onChanged }: { onOpenOrder: 
   const needsCategory = feeTotal > 0 && !form.category;
   const needsCash = feeLines.length > 0 && lines.length === 0;
   const feesExceed = expected < 0;
-  const canTransfer = lines.length > 0 && !tooMany && !needsCategory && !feesExceed && difference >= 0 && !saving;
-  const canOpen = lines.length > 0 && feeLines.length < MAX_PARCELS && !needsCategory && !feesExceed && !saving;
+  const invalidCash = (x: CourierParcel, cash: number) => cash <= 0 || cash > x.due_iqd;
+  const invalidFee = (id: string, cash: number) => !validMoney(picked.get(id)!.fee) || num(picked.get(id)!.fee) > cash;
+  const invalidParcel = lines.find(({ parcel, cash }) => invalidCash(parcel, cash) || invalidFee(parcel.order_id, cash))?.parcel
+    ?? feeLines.find(({ parcel }) => !validMoney(fees.get(parcel.order_id)!))?.parcel;
+  const invalidAmount = amountTyped ? !validMoney(form.amount) : amount > 1e12;
+  const ready = lines.length > 0 && !needsCategory && !feesExceed && !invalidParcel && !saving && !busy;
+  const canTransfer = ready && !tooMany && !invalidAmount && !!form.day && difference >= 0;
+  const canOpen = ready && feeLines.length < MAX_PARCELS;
+  const reversedRange = !!range.from && !!range.to && range.from > range.to;
+  const hidden = count - shown.filter((x) => picked.has(x.order_id)).length
+    - (showPrepaid ? shownPrepaid.filter((x) => fees.has(x.order_id)).length : 0);
+  const review = () => {
+    setReviewing(!reviewing);
+    if (!reviewing && fees.size) setShowPrepaid(true);
+  };
 
   return <Surface title={crs(loc, 'title')} subtitle={crs(loc, 'sub')} action={<Button variant="ghost" onClick={read} busy={busy}>↻</Button>}>
     <div data-courier-money aria-busy={busy}>
@@ -219,16 +260,33 @@ export default function CourierMoney({ onOpenOrder, onChanged }: { onOpenOrder: 
       {error && <div className="fw-error" role="alert" data-courier-error>{error}</div>}
 
       <div className="fw-courier-layout">
-      <section className="fw-courier-list" aria-labelledby="fw-courier-pending">
+      <section ref={parcelList} className="fw-courier-list" aria-labelledby="fw-courier-pending">
       <h3 id="fw-courier-pending" className="fw-courier-h">{crs(loc, 'pendingTitle')}</h3>
       {parcels.length === 0 ? <p className="fw-note" data-courier-none>{crs(loc, 'nonePending')}</p>
         : <>
         <div className="fw-courier-tools" data-courier-tools>
-          <input className="fw-input fw-courier-search" type="search" value={query} placeholder={crs(loc, 'search')} aria-label={crs(loc, 'search')} onChange={(e) => setQuery(e.target.value)} data-courier-search />
+          <input className="fw-input fw-courier-search" type="search" value={reviewing ? '' : query} placeholder={crs(loc, 'search')} aria-label={crs(loc, 'search')}
+            onChange={(e) => { setReviewing(false); setQuery(e.target.value); }}
+            onPaste={(e) => {
+              const text = e.clipboardData.getData('text');
+              if (/[\r\n\t]/.test(text)) {
+                e.preventDefault();
+                setReviewing(false);
+                setQuery(text.trim().replace(/[\r\n\t]+/g, ', '));
+              }
+            }} data-courier-search />
+          {!reviewing && <Button disabled={!shown.length || shown.every((x) => picked.has(x.order_id))} onClick={() => toggleAll(true)} data-courier-select-visible>
+            {crs(loc, 'pickVisible', { n: shown.length })}</Button>}
+          {count > 0 && <Button onClick={review} aria-pressed={reviewing} data-courier-review>{reviewing ? crs(loc, 'backToList') : crs(loc, 'review', { n: count })}</Button>}
+          {count > 0 && <Button variant="ghost" onClick={clearSelection} data-courier-clear>{crs(loc, 'clearSelection')}</Button>}
+          {!reviewing && <small className="fw-muted fw-courier-tip">{crs(loc, 'pasteHint')}</small>}
+          {!reviewing && unmatched.length > 0 && <small className="fw-courier-tip" role="status" data-courier-unmatched>
+            {crs(loc, 'unmatched', { n: unmatched.length })} <bdi dir="ltr">{unmatched.slice(0, 5).join(', ')}{unmatched.length > 5 && '…'}</bdi>
+          </small>}
           <label className="fw-courier-range">{crs(loc, 'rangeFrom')}<input className="fw-input" type="date" dir="ltr" value={range.from} onChange={(e) => setRange((r) => ({ ...r, from: e.target.value }))} data-courier-from /></label>
           <label className="fw-courier-range">{crs(loc, 'rangeTo')}<input className="fw-input" type="date" dir="ltr" value={range.to} onChange={(e) => setRange((r) => ({ ...r, to: e.target.value }))} data-courier-to /></label>
-          <Button variant="secondary" disabled={!range.from && !range.to} onClick={pickRange} data-courier-pick-range>{crs(loc, 'selectRange')}</Button>
-          {(picked.size > 0 || fees.size > 0) && <Button variant="ghost" onClick={() => { setPicked(new Map()); setFees(new Map()); }} data-courier-clear>{crs(loc, 'clearSelection')}</Button>}
+          <Button variant="secondary" disabled={(!range.from && !range.to) || reversedRange} onClick={pickRange} data-courier-pick-range>{crs(loc, 'selectRange')}</Button>
+          {reversedRange && <small role="alert">{crs(loc, 'rangeError')}</small>}
         </div>
         {shown.length === 0 ? <p className="fw-note" data-courier-no-match>{crs(loc, 'noMatch')}</p>
         : <div className="fw-table-wrap"><table className="fw-table fw-courier-table" data-courier-parcels>
@@ -248,12 +306,13 @@ export default function CourierMoney({ onOpenOrder, onChanged }: { onOpenOrder: 
             const cash = pick ? num(pick.cash) : x.due_iqd, fee = pick ? num(pick.fee) : Math.min(x.fee_estimate_iqd, x.due_iqd);
             return <tr key={x.order_id} data-courier-parcel={x.order_id} aria-selected={!!pick}>
               <td><input data-courier-pick type="checkbox" aria-label={crs(loc, 'selectParcel', { id: x.order_id })} checked={!!pick} onChange={(e) => toggle(x, e.target.checked)} /></td>
-              <td dir="ltr" data-label={crs(loc, 'colOrder')}><button type="button" className="fw-link" onClick={() => onOpenOrder(x.order_id)}>{x.order_id}</button></td>
+              <td dir="ltr" data-label={crs(loc, 'colOrder')}><button type="button" className="fw-link" onClick={() => onOpenOrder(x.order_id)}>{x.order_id}</button>
+                {x.tracking_no && <small className="fw-muted fw-courier-tracking">{x.tracking_no}</small>}</td>
               <td data-label={crs(loc, 'colCustomer')}>{x.customer_name ?? ''}</td><td data-label={crs(loc, 'colGovernorate')}>{x.governorate ?? ''}</td>
               <td dir="ltr" data-label={crs(loc, 'colDelivered')}>{x.delivered_day ?? ''}</td><td data-label={crs(loc, 'colDays')}>{x.days}</td>
-              <td data-label={crs(loc, 'colCash')}>{pick ? <input data-courier-cash className="fw-input fw-courier-num" dir="ltr" inputMode="numeric" aria-label={`${crs(loc, 'colCash')} ${x.order_id}`} value={pick.cash} onChange={(e) => edit(x.order_id, 'cash', e.target.value)} /> : <Money value={cash} />}</td>
-              <td data-label={crs(loc, 'colFee')}>{pick ? <input data-courier-fee className="fw-input fw-courier-num" dir="ltr" inputMode="numeric" aria-label={`${crs(loc, 'colFee')} ${x.order_id}`} value={pick.fee} onChange={(e) => edit(x.order_id, 'fee', e.target.value)} /> : <Money value={fee} />}</td>
-              <td data-label={crs(loc, 'colNet')}><Money value={cash - fee} /></td>
+              <td data-label={crs(loc, 'colCash')}>{pick ? <input data-courier-cash className="fw-input fw-courier-num" dir="ltr" aria-invalid={invalidCash(x, cash)} inputMode="numeric" aria-label={`${crs(loc, 'colCash')} ${x.order_id}`} value={pick.cash} onChange={(e) => edit(x.order_id, 'cash', e.target.value)} /> : <Money value={cash} />}</td>
+              <td data-label={crs(loc, 'colFee')}>{pick ? <input data-courier-fee className="fw-input fw-courier-num" dir="ltr" aria-invalid={invalidFee(x.order_id, cash)} inputMode="numeric" aria-label={`${crs(loc, 'colFee')} ${x.order_id}`} value={pick.fee} onChange={(e) => edit(x.order_id, 'fee', e.target.value)} /> : <Money value={fee} />}</td>
+              <td data-label={crs(loc, 'colNet')}><Money value={pick && (invalidCash(x, cash) || invalidFee(x.order_id, cash)) ? null : cash - fee} /></td>
             </tr>;
           })}</Fragment>)}</tbody>
         </table></div>}
@@ -276,37 +335,60 @@ export default function CourierMoney({ onOpenOrder, onChanged }: { onOpenOrder: 
               const fee = fees.get(x.order_id);
               return <tr key={x.order_id} data-courier-parcel={x.order_id} data-courier-prepaid-parcel aria-selected={fee !== undefined}>
                 <td><input data-courier-prepaid-pick type="checkbox" aria-label={crs(loc, 'selectParcel', { id: x.order_id })} checked={fee !== undefined} onChange={(e) => toggleFees([x], e.target.checked)} /></td>
-                <td dir="ltr" data-label={crs(loc, 'colOrder')}><button type="button" className="fw-link" onClick={() => onOpenOrder(x.order_id)}>{x.order_id}</button></td>
+                <td dir="ltr" data-label={crs(loc, 'colOrder')}><button type="button" className="fw-link" onClick={() => onOpenOrder(x.order_id)}>{x.order_id}</button>
+                  {x.tracking_no && <small className="fw-muted fw-courier-tracking">{x.tracking_no}</small>}</td>
                 <td data-label={crs(loc, 'colCustomer')}>{x.customer_name ?? ''}</td><td data-label={crs(loc, 'colGovernorate')}>{x.governorate ?? ''}</td>
                 <td dir="ltr" data-label={crs(loc, 'colDelivered')}>{x.delivered_day ?? ''}</td>
-                <td data-label={crs(loc, 'colFee')}>{fee !== undefined ? <input data-courier-prepaid-fee className="fw-input fw-courier-num" dir="ltr" inputMode="numeric" aria-label={`${crs(loc, 'colFee')} ${x.order_id}`} value={fee} onChange={(e) => editFee(x.order_id, e.target.value)} /> : <Money value={x.fee_estimate_iqd} />}</td>
+                <td data-label={crs(loc, 'colFee')}>{fee !== undefined ? <input data-courier-prepaid-fee className="fw-input fw-courier-num" dir="ltr" aria-invalid={!validMoney(fee)} inputMode="numeric" aria-label={`${crs(loc, 'colFee')} ${x.order_id}`} value={fee} onChange={(e) => editFee(x.order_id, e.target.value)} /> : <Money value={x.fee_estimate_iqd} />}</td>
               </tr>;
             })}</tbody>
           </table></div>}
         </>}
       </div>}
+      {count > 0 && <Button className="fw-courier-jump" onClick={() => { panel.current?.focus(); panel.current?.scrollIntoView?.({ block: 'start' }); }} data-courier-jump>
+        {crs(loc, 'jump', { n: count })} · <Money value={invalidParcel ? null : expected} />
+      </Button>}
       </section>
 
-      <aside className="fw-courier-panel" aria-label={crs(loc, 'panelTitle')}>
+      <aside ref={panel} tabIndex={-1} className="fw-courier-panel" aria-label={crs(loc, 'panelTitle')}>
       <h3 className="fw-courier-h">{crs(loc, 'panelTitle')}</h3>
       {count === 0 ? <p className="fw-note" data-courier-panel-empty>{crs(loc, 'noneSelected')}</p> : <div className="fw-courier-form" data-courier-form>
         <p className="fw-courier-sum"><strong>{crs(loc, 'selected', { n: lines.length })}</strong>
-          {feeLines.length > 0 && <span data-courier-prepaid-sum> · {crs(loc, 'selectedPrepaid', { n: feeLines.length })} <Money value={-prepaidFees} /></span>}
-          {' · '}{crs(loc, 'expected')}: <Money value={expected} /></p>
+          {feeLines.length > 0 && <span data-courier-prepaid-sum> · {crs(loc, 'selectedPrepaid', { n: feeLines.length })} <Money value={invalidParcel ? null : -prepaidFees || 0} /></span>}
+        </p>
+        {hidden > 0 && <Button variant="secondary" data-courier-hidden onClick={() => {
+          setReviewing(true);
+          if (fees.size) setShowPrepaid(true);
+          parcelList.current?.scrollIntoView?.({ block: 'start' });
+        }}>
+          {crs(loc, 'hidden', { n: hidden })}</Button>}
+        <dl className="fw-courier-totals" aria-live="polite" data-courier-totals>
+          <div><dt>{crs(loc, 'gross')}</dt><dd><Money value={invalidParcel ? null : gross} /></dd></div>
+          <div><dt>{crs(loc, 'colFees')}</dt><dd><Money value={invalidParcel ? null : -feeTotal || 0} /></dd></div>
+          <div className="fw-courier-expected"><dt>{crs(loc, 'expected')}</dt><dd><Money value={invalidParcel ? null : expected} /></dd></div>
+          <div className="fw-muted"><dt>{crs(loc, 'remaining')}</dt><dd><Money value={invalidParcel ? null : p.due_iqd - gross} /></dd></div>
+        </dl>
+        <small className="fw-muted">{crs(loc, 'checkFees')}</small>
+        {invalidParcel && <p className="fw-error" role="alert" data-courier-invalid-parcel>{crs(loc, 'parcelError', { id: invalidParcel.order_id })}</p>}
         {tooMany && <p className="fw-error" role="alert" data-courier-too-many>{crs(loc, 'tooMany', { max: MAX_PARCELS })}</p>}
         {needsCash && <p className="fw-note" role="status" data-courier-needs-cash>{crs(loc, 'needsCash')}</p>}
-        {feesExceed && <p className="fw-error" role="alert" data-courier-fees-exceed>{crs(loc, 'feesExceed')}</p>}
+        {!invalidParcel && feesExceed && <p className="fw-error" role="alert" data-courier-fees-exceed>{crs(loc, 'feesExceed')}</p>}
         <div className="fw-fields">
-          <Field label={crs(loc, 'amount')}><input className="fw-input" dir="ltr" inputMode="numeric" data-courier-amount value={amountTyped ? form.amount : String(Math.max(0, expected))}
+          <Field label={crs(loc, 'amount')}><input className="fw-input" dir="ltr" inputMode="numeric" data-courier-amount aria-invalid={invalidAmount}
+            value={amountTyped ? form.amount : invalidParcel || feesExceed ? '' : String(expected)}
             onChange={(e) => { setAmountTyped(true); setForm((f) => ({ ...f, amount: digits(e.target.value) })); }} /></Field>
-          <Field label={crs(loc, 'day')}><input className="fw-input" dir="ltr" type="date" lang={lang === 'en' ? 'en-GB' : 'ar-IQ'} value={form.day} onChange={(e) => setForm((f) => ({ ...f, day: e.target.value }))} /></Field>
+          {amountTyped && !invalidParcel && !feesExceed && <Button onClick={resetAmount} data-courier-use-net>{crs(loc, 'useNet')}</Button>}
+          <Field label={crs(loc, 'day')}><input className="fw-input" dir="ltr" type="date" required data-courier-day-received lang={lang === 'en' ? 'en-GB' : 'ar-IQ'} value={form.day} onChange={(e) => setForm((f) => ({ ...f, day: e.target.value }))} /></Field>
           <Field label={crs(loc, 'reference')}><input className="fw-input" dir="ltr" data-courier-reference value={form.reference} maxLength={120} onChange={(e) => setForm((f) => ({ ...f, reference: e.target.value }))} /></Field>
           <Field label={crs(loc, 'category')}><select className="fw-select" data-courier-category value={form.category} onChange={(e) => setForm((f) => ({ ...f, category: e.target.value }))}>
             <option value="">{crs(loc, 'categoryPick')}</option>
             {categories.map((c) => <option key={c.id} value={c.id}>{categoryName(lang, c)}</option>)}
           </select></Field>
         </div>
-        {difference !== 0 && !feesExceed && <p className="fw-courier-diff" data-courier-difference={difference < 0 ? 'short' : 'surplus'} role={difference < 0 ? 'alert' : undefined}>
+        {invalidAmount && <p className="fw-error" role="alert" data-courier-invalid-amount>{crs(loc, 'amountError')}</p>}
+        {!form.day && <p className="fw-error" role="alert">{crs(loc, 'dayRequired')}</p>}
+        {needsCategory && <small role="status" data-courier-needs-category>{crs(loc, 'categoryRequired')}</small>}
+        {difference !== 0 && !feesExceed && !invalidParcel && !invalidAmount && <p className="fw-courier-diff" data-courier-difference={difference < 0 ? 'short' : 'surplus'} role={difference < 0 ? 'alert' : undefined}>
           <Status tone={difference < 0 ? 'danger' : 'positive'}>{crs(loc, 'difference')}</Status> <Money value={difference} /> — {crs(loc, difference < 0 ? 'short' : 'surplus')}</p>}
         <Field label={crs(loc, 'note')}><input className="fw-input" data-courier-note value={form.note} maxLength={500} onChange={(e) => setForm((f) => ({ ...f, note: e.target.value }))} /></Field>
         <div className="fw-courier-actions">

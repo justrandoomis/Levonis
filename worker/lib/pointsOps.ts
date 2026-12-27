@@ -56,6 +56,8 @@ import type { Env } from './types';
 import { safeParse } from './types';
 import { newId } from './crypto';
 import { levonisCollectibleSql } from './gini';
+import { conflict } from './http';
+import { fence, isFenceMiss } from './operations';
 import { getTierStatus } from './entitlements';
 import {
   applyMultiplierX100,
@@ -545,27 +547,35 @@ export function buildSettlementStatements(
 /**
  * Records a payment collection for an order (§11.5). Idempotent per
  * (order_id, event_key): a replayed courier callback, a retried job or a
- * double-clicked admin button records exactly one row. Recording a
- * collection is the ONLY thing that can settle a COD order — delivery does
- * not, and this function is never called by the delivered transition.
+ * double-clicked admin button records exactly one row. A warehouse handover
+ * records the same settlement directly in its delivery batch (pickupPayment.ts).
  */
 export async function recordOrderSettlement(
   env: Env,
   orderId: string,
   input: SettlementInput
 ): Promise<SettlementResult> {
-  const order = await env.DB.prepare('SELECT id, status, total_iqd, gini_paid_iqd FROM orders WHERE id = ?')
+  const order = await env.DB.prepare('SELECT id, status, total_iqd, gini_paid_iqd, delivery_method_id, payment_method_id FROM orders WHERE id = ?')
     .bind(orderId)
-    .first<{ id: string; status: string; total_iqd: number; gini_paid_iqd: number }>();
+    .first<{ id: string; status: string; total_iqd: number; gini_paid_iqd: number; delivery_method_id: string; payment_method_id: string }>();
   if (!order) return { recorded: false, duplicate: false, collected_iqd: 0, total_iqd: 0, fully_settled: false, reason: 'order_not_found' };
   if (order.status === 'cancelled') {
     return { recorded: false, duplicate: false, collected_iqd: 0, total_iqd: Number(order.total_iqd) || 0, fully_settled: false, reason: 'order_cancelled' };
   }
 
+  // The desk also records a cash pickup with its delivery mark. A manual settlement
+  // racing that handover must not overpay it with a different key. Same-key retries
+  // still reach the unique constraint and take the ordinary duplicate path.
+  const pickup = order.delivery_method_id === 'pickup' && order.payment_method_id === 'cash';
+  const guards = pickup ? fence(env.DB, `EXISTS(SELECT 1 FROM order_payment_settlements WHERE order_id=? AND event_key=?)
+    OR EXISTS(SELECT 1 FROM orders o WHERE o.id=? AND o.status<>'cancelled'
+      AND o.total_iqd >= ? + (SELECT COALESCE(SUM(amount_iqd),0) FROM order_payment_settlements WHERE order_id=o.id))`,
+    [orderId, input.eventKey, orderId, input.amountIqd]) : [];
   let duplicate = false;
   try {
-    await env.DB.batch(buildSettlementStatements(env, orderId, input));
+    await env.DB.batch([...guards, ...buildSettlementStatements(env, orderId, input)]);
   } catch (e) {
+    if (pickup && isFenceMiss(e)) throw conflict('التسوية تتجاوز المبلغ المتبقي. حدّث الطلب قبل المحاولة مجدداً.', 'PICKUP_PAYMENT_CHANGED');
     const msg = e instanceof Error ? e.message : String(e);
     if (msg.includes('UNIQUE') || msg.includes('PRIMARY KEY')) duplicate = true;
     else throw e;

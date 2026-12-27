@@ -159,6 +159,7 @@ import { searchIndexStatus } from '../lib/search/store';
 import { INSPECTION_NOT_DONE_MESSAGE, isInspectionGateAbort, openInspectionBlocksDispatch, orderServiceTasksView, orderServicesView } from '../lib/printerServices';
 import { orderBreakdown } from '../lib/orderBreakdown';
 import { auditDeliveryMark, auditOrderMove, deliveryMarkStatements, orderMoveAuthority } from '../lib/deliveryMarks';
+import { pickupPaymentStatements } from '../lib/pickupPayment';
 import { boardServiceFacts, boardServiceCounts, BOARD_SERVICE_FILTERS, boardServiceClause, drawPrizeItemIds, isPhysicalLine, receiptServiceNotes, ENDED_ORDER_STATUSES } from '../lib/orderServiceBoard';
 
 export const adminRoutes = new Hono<AppContext>();
@@ -3050,6 +3051,7 @@ adminRoutes.get('/orders/:id', async (c) => {
     success: true,
     order: {
       ...orderPublic(o, items, snaps.get(id), await mysteryViewFor(c.env.DB, [id], 'admin'), 'admin'),
+      seller_type: o.seller_type ?? 'levonis',
       /** «بانتظار الفحص قبل الإرسال» (row 364): an inspection bought on this order is still open — it cannot be handed over. */
       inspection_open: serviceTasks.some((t) => t.kind === 'inspection' && t.status === 'open'),
       /** False once the order is cancelled, returned or refunded: its tasks can no longer be completed (ORDER_SERVICE_TASK_ORDER_ENDED). */
@@ -4223,6 +4225,23 @@ adminRoutes.post('/orders/:id/gini-receipt', async (c) => {
   return c.json({ success: true, gini_state: 'received', received_at: now });
 });
 
+// The delivery mark must immediately follow the flip. A cash handover belongs to that
+// same batch and reads the mark, so a stale click can never book a second receipt.
+async function manualDelivery(c: Context<AppContext>, order: Record<string, unknown>, at: string) {
+  const mark = await deliveryMarkStatements(c.env, { orderId: String(order.id), actor: c.get('user')!, at });
+  const payment = mark.statements.length ? await pickupPaymentStatements(c, order, mark.id, at) : [];
+  return { id: mark.id, statements: [...mark.statements, ...payment], pickup: payment.length > 0 };
+}
+
+// The serial and payment fences both use ops_guards. Report a serial problem only
+// when there is one, so a competing collection does not ask for an unrelated scan.
+async function handoverRace(c: Context<AppContext>, id: string, pickup = false, overridden = false) {
+  const state = await serialGateState(c.env, id);
+  if (pickup && (overridden || (!state.missing.length && !state.lot_conflicts.length)))
+    return conflict('تغيّر الطلب أو المبلغ المحصّل. حدّث الطلب قبل المحاولة مجدداً.', 'PICKUP_PAYMENT_CHANGED');
+  return serialsRequiredError(state);
+}
+
 adminRoutes.patch('/orders/:id/stage', async (c) => {
   const adminUser = c.get('user')!;
   const id = c.req.param('id');
@@ -4250,7 +4269,7 @@ adminRoutes.patch('/orders/:id/stage', async (c) => {
   // D39: who marked it delivered rides the flip (right after it: a lost race writes no mark). The click is the time.
   const nowIso = new Date().toISOString();
   const mark = to === 'delivered' && current && String(current.status) !== 'delivered'
-    ? await deliveryMarkStatements(c.env, { orderId: id, actor: adminUser, at: nowIso })
+    ? await manualDelivery(c, current, nowIso)
     : null;
 
   // A COMMUNITY-STORE ORDER is cancelled by its own operation and is never
@@ -4280,7 +4299,7 @@ adminRoutes.patch('/orders/:id/stage', async (c) => {
   });
   if (!res.moved) {
     if (res.reason === 'NOT_FOUND') throw notFound('Order not found');
-    if (res.reason === 'SERIALS_REQUIRED') throw serialsRequiredError(await serialGateState(c.env, id));
+    if (res.reason === 'SERIALS_REQUIRED') throw await handoverRace(c, id, mark?.pickup, serialGate.overridden);
     if (res.reason === 'RACED') throw badRequest('The order changed while you were editing — reload and retry');
     if (res.reason === 'REFUNDED_ORDER') throw badRequest('تم إرجاع رصيد هذا الطلب؛ لا يمكن إعادة فتحه. أنشئ طلباً جديداً ليتم احتساب الدفعة من جديد.', 'REFUNDED_ORDER');
     if (res.reason === 'GIFT_ORDER_REOPEN_REFUSED') throw giftReopenRefusal();
@@ -4487,7 +4506,7 @@ adminRoutes.patch('/orders/:id', async (c) => {
   ).bind(next, adminNote, id, from, String(order.delivered_at ?? ''));
 
   // D39: who marked it delivered rides the flip, right after it (a lost race writes no mark). The click is the time.
-  const mark = next === 'delivered' ? await deliveryMarkStatements(c.env, { orderId: id, actor: adminUser, at: new Date().toISOString() }) : null;
+  const mark = next === 'delivered' ? await manualDelivery(c, order, new Date().toISOString()) : null;
 
   let stockNote: string | null = null;
   let flipped: number;
@@ -4574,7 +4593,7 @@ adminRoutes.patch('/orders/:id', async (c) => {
     try {
       flipped = (await c.env.DB.batch([flipStmt, ...(mark?.statements ?? []), ...serialGate.statements]))[0]?.meta.changes ?? 0;
     } catch (e) {
-      if (isLostRace(e)) throw serialsRequiredError(await serialGateState(c.env, id));
+      if (isLostRace(e)) throw await handoverRace(c, id, mark?.pickup, serialGate.overridden);
       if (isInspectionGateAbort(e)) throw inspectionNotDoneRefusal();
       // This dropdown changes the STATUS first, so the estimate gate (0218, T8) refuses the flip itself.
       throw estimateAbortRefusal(e, id) ?? e;

@@ -396,8 +396,8 @@ export async function payCommissions(db: D1Database, actor: string, input: Payou
   const balanceSql = `${effectiveStaffCostSql()}-${staffPaidSql()}-${heldSourceSql("'staff'", 'c.id')}`;
   const costs = (await db.prepare(`SELECT c.id,${balanceSql} AS balance FROM finance_order_costs c JOIN service_commissions sc ON sc.cost_id=c.id
       WHERE c.staff_id=? AND c.group_key='${COMMISSION_GROUP}' AND c.state='approved' AND NOT ${blocked} ORDER BY c.cost_day,c.id`).bind(input.staff_id).all<{ id: string; balance: number }>()).results ?? [];
-  const payable = costs.reduce((t, c) => t + Math.max(0, num(c.balance)), 0);
   const budget = await staffPaymentBudget(db, input.staff_id);
+  const payable = costs.reduce((t, c) => t + Math.max(0, budget.released(c)), 0);
   if (input.amount_iqd > payable) throw badRequest(`المبلغ يتجاوز العمولات المستحقة للدفع (${payable.toLocaleString('en-US')} د.ع)`, 'PAYOUT_ABOVE_PAYABLE');
   if (input.amount_iqd > budget.available_iqd) throw badRequest('المبلغ يتجاوز صافي المستحق بعد السلف والديون وطلبات السحب', 'PAYOUT_ABOVE_PAYABLE');
   const now = new Date().toISOString();
@@ -408,7 +408,7 @@ export async function payCommissions(db: D1Database, actor: string, input: Payou
   const allocated: Array<{ cost_id: string; amount_iqd: number }> = [];
   for (const c of costs) {
     if (!left) break;
-    const take = Math.min(left, Math.max(0, num(c.balance)));
+    const take = Math.min(left, Math.max(0, budget.released(c)));
     if (take <= 0) continue;
     statements.push(...fence(db, `EXISTS(SELECT 1 FROM finance_order_costs c WHERE c.id=? AND c.state='approved' AND NOT ${blocked} AND ${balanceSql}=?)`, [c.id, num(c.balance)]),
       db.prepare('INSERT INTO finance_payment_allocations(payment_id,cost_id,amount_iqd) VALUES (?,?,?)').bind(input.operation_id, c.id, take));

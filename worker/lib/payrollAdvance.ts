@@ -1,6 +1,6 @@
 import { badRequest, conflict } from './http';
 import { fence, journalPlan, periodOpen } from './operations';
-import { commitParticipantStatements, effectiveStaffCostSql, heldSourceSql, staffReconciliationBlockedSql } from './financeParticipants';
+import { commitParticipantStatements, effectiveStaffCostSql, heldSourceSql, staffPaymentBudget, staffReconciliationBlockedSql } from './financeParticipants';
 import { settlementInstalled } from './staffSettledSql';
 import { auditStatements } from './audit';
 
@@ -20,7 +20,7 @@ export async function settleAdvance(
   }
   await periodOpen(db, input.day);
   const settled = await settlementInstalled(db);
-  const [advances, costs] = await Promise.all([
+  const [advances, costs, budget] = await Promise.all([
     db
       .prepare(
         `SELECT p.id,p.amount_iqd-COALESCE((SELECT SUM(a.amount_iqd) FROM finance_payment_allocations a WHERE a.payment_id=p.id),0) AS balance
@@ -35,15 +35,24 @@ export async function settleAdvance(
       )
       .bind(input.staffId)
       .all<{ id: string; balance: number }>(),
+    staffPaymentBudget(db, input.staffId),
   ]);
-  const incoming = (advances.results ?? []).filter((v) => v.balance > 0),
-    dues = (costs.results ?? []).filter((v) => v.balance > 0);
+  // Clear released wages first. The excess of an advance over all released
+  // wages can still be cleared without paying out or unlocking any cash.
+  const incoming = (advances.results ?? []).filter((v) => v.balance > 0);
+  const approved = costs.results ?? [];
+  const released = approved.filter(c => budget.released(c) > 0);
+  const waiting = approved.filter(c => c.balance > 0 && budget.waiting.has(c.id));
+  const dues = [...released, ...waiting];
+  const limit = released.reduce((n,c) => n + budget.released(c), 0)
+    + Math.min(budget.excessAdvance, waiting.reduce((n,c) => n + c.balance, 0));
   if (
     incoming.reduce((n, v) => n + v.balance, 0) < input.amount ||
-    (costs.results??[]).reduce((n, v) => n + v.balance, 0) < input.amount
+    approved.reduce((n,v) => n + v.balance, 0) < input.amount ||
+    limit < input.amount
   )
     throw badRequest('التسوية تتجاوز السلفة المتبقية أو الأجور المعتمدة');
-  const statements: D1PreparedStatement[] = [];
+  const statements: D1PreparedStatement[] = [...budget.statements];
   for (const a of incoming)
     statements.push(
       ...fence(
@@ -75,6 +84,7 @@ export async function settleAdvance(
         new Date().toISOString(),
       ),
   );
+  for (const c of released) c.balance = budget.released(c);
   let left = input.amount,
     ai = 0,
     ci = 0;

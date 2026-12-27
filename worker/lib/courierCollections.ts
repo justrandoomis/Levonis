@@ -147,8 +147,13 @@ export const courierParcelSql = (o = 'o') => `${o}.seller_type='levonis' AND ${o
 /** Cash still at the courier for an order: what the customer pays at the door less what was recorded as collected there. */
 export const courierDueSql = (o = 'o') =>
   `(${o}.due_on_delivery_iqd-(SELECT COALESCE(SUM(fc.amount_iqd),0) FROM finance_collections fc WHERE fc.order_id=${o}.id AND fc.payer<>'bank'))`;
-/** The fee estimate before Al-Zaeem's invoice says: the standard fee quoted for the parcel, even when it was free to the customer. */
-export const courierFeeEstimateSql = (o = 'o') => `MAX(COALESCE(${o}.shipping_iqd,0),COALESCE(${o}.shipping_before_benefit_iqd,0))`;
+/** Use the order's own quote before any waivers. The courier keeps both delivery and
+ * cash handling. Prepaid parcels have no handling charge. A split transfer may
+ * already have paid part or all of the fees. Never reprice using today's rates. */
+export const courierFeeEstimateSql = (o = 'o') => `MAX(0,
+  MAX(COALESCE(${o}.shipping_iqd,0),COALESCE(${o}.shipping_before_benefit_iqd,0))
+  + CASE WHEN ${o}.due_on_delivery_iqd>0 THEN MAX(COALESCE(${o}.cod_tax_iqd,0),COALESCE(${o}.cod_tax_before_exemption_iqd,0)) ELSE 0 END
+  - (SELECT COALESCE(SUM(fc.fee_iqd),0) FROM finance_collections fc WHERE fc.order_id=${o}.id AND fc.payer='courier'))`;
 /** A prepaid parcel: one of the courier's with nothing to pay at the door (paid online, from the wallet or by bank). */
 export const courierPrepaidSql = (o = 'o') => `${courierParcelSql(o)} AND COALESCE(${o}.due_on_delivery_iqd,0)=0`;
 

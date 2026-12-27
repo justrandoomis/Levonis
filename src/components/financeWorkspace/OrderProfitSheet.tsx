@@ -192,11 +192,18 @@ export default function OrderProfitSheet({ orderId, onClose, onChanged, onSaved,
   };
   // Phase 8 (DECISIONS row 364): this order's printer / services split, and who the services belong to.
   const pb = data?.printer_breakdown ?? null;
+  const pendingCourier = data?.order.delivery_method_id === 'standard' && data.order.status === 'delivered'
+    && num(data.order.due_on_delivery_iqd) > 0 && num(data.totals.collection_difference_iqd) > 0
+    && num(data.totals.collected_iqd) === 0 && num(data.totals.courier_fee_iqd) === 0;
+  const quotedShipping = Math.max(num(data?.order.shipping_before_benefit_iqd), num(data?.order.shipping_iqd));
+  const quotedTax = Math.max(num(data?.order.cod_tax_before_exemption_iqd), num(data?.order.cod_tax_iqd));
+  const waived = loc('إعفاء الزبون', 'Customer waiver', 'لێخۆشبوون بۆ کڕیار');
   const showPrinter = !!pb && (num(pb.printer_lines) > 0 || num(pb.kits_net_iqd) > 0 || num(pb.addons_net_iqd) > 0 || num(pb.printer_discounts_iqd) > 0 || num(data?.care_part_discount_iqd) > 0);
   const sharesNote = data?.printer_part_rule === false
     ? `${loc('طُلب قبل', 'Ordered before', 'داواکراوە پێش')} ${data.printer_part_from_day ?? ''}: ${loc('حُسبت الحصص على سعر السطر كاملاً، كما كانت.', 'shares were counted on the whole line, as they were.', 'بەشەکان لەسەر تەواوی نرخی دێڕەکە ژمێردراون، وەک خۆی.')}`
     : loc('حصة المستثمر وعمولة الموظف تُحسب على هذا المبلغ وحده؛ خدمات الطابعة للمتجر.', 'The investor’s share and staff commission are counted on this amount alone; the printer’s services are the shop’s.', 'بەشی وەبەرهێنەر و کۆمیشنی کارمەند تەنها لەسەر ئەم بڕە دەژمێردرێت؛ خزمەتگوزارییەکانی پرینتەر بۆ فرۆشگایە.');
-  const amountLabel = view?.amountKind === 'projected_goods_margin' ? loc('هامش البضاعة المتوقع قبل المصاريف', 'Forecast goods margin before expenses') : loc('صافي المالك', 'Owner net');
+  const amountLabel = view?.amountKind === 'projected_goods_margin' ? loc('هامش البضاعة المتوقع قبل المصاريف', 'Forecast goods margin before expenses')
+    : pendingCourier ? loc('صافي المالك قبل أجرة الشركة', 'Owner net before courier fee', 'پوختەی خاوەن پێش کرێی کۆمپانیا') : loc('صافي المالك', 'Owner net');
   const warnings = data?.warnings?.filter(warning => !warning.startsWith('cost:') || view?.needsReview) ?? [];
   return <Sheet title={`${loc('تفاصيل ربح الطلب', 'Order profit')} · ${orderId}`} subtitle={data?.order?.customer_name || loc('كل قطعة، وتكلفتها وربحها', 'Each product, its cost and profit')}
     onClose={onClose} footer={view && <><span className="fw-muted">{view.amountKind === 'not_earned' ? loc('لا ربح مستحق من هذا الطلب', 'No earned profit from this order') : amountLabel}</span>{view.amountKind !== 'not_earned' && <DisplayMoney iqd={view.amount} cents={view.amountKind === 'owner_net' ? orderCents('owner_net_iqd') : undefined} compact />}</>}>
@@ -271,14 +278,22 @@ export default function OrderProfitSheet({ orderId, onClose, onChanged, onSaved,
       </Surface>}
       <Surface title={loc('التوصيل وتكاليف الطلب', 'Delivery and order costs')} subtitle={loc('التعديل يخص هذا الطلب فقط', 'Changes apply to this order only')}>
         <Row label={loc('التوصيل على الزبون', 'Customer delivery charge')} value={<DisplayMoney iqd={data.totals.shipping_income_iqd ?? data.order.shipping_iqd} cents={orderCents('shipping_income_iqd')} />}
+          hint={num(data.order.shipping_benefit_iqd) > 0 && <>{waived} <Money value={num(data.order.shipping_benefit_iqd)} /></>}
           onClick={() => beginEdit('shipping_iqd', loc('التوصيل على الزبون', 'Customer delivery charge'))} />
-        <Row label={loc('رسوم الدفع عند الاستلام', 'Cash-on-delivery charge')} value={<DisplayMoney iqd={data.totals.cod_tax_iqd} cents={orderCents('cod_tax_iqd')} />}
+        <Row label={loc('ضريبة التحصيل على الزبون', 'COD charged to customer', 'باجی وەرگرتن لەسەر کڕیار')} value={<DisplayMoney iqd={data.totals.cod_tax_iqd} cents={orderCents('cod_tax_iqd')} />}
+          hint={num(data.order.cod_tax_exemption_iqd) > 0 && <>{waived} <Money value={num(data.order.cod_tax_exemption_iqd)} /></>}
           onClick={() => beginEdit('cod_tax_iqd', loc('رسوم الدفع عند الاستلام', 'Cash-on-delivery charge'))} />
-        <Row label={loc('أجرة شركة التوصيل', 'Courier fee')} value={<DisplayMoney iqd={data.totals.courier_fee_iqd} cents={orderCents('courier_fee_iqd')} />}
-          onClick={() => beginEdit('courier_fee_iqd', loc('أجرة شركة التوصيل', 'Courier fee'))} />
+        {pendingCourier
+          ? <Row label={loc('أجرة شركة التوصيل', 'Courier fee', 'کرێی کۆمپانیای گەیاندن')}
+              value={loc('بانتظار التحصيل', 'Awaiting collection', 'چاوەڕێی وەرگرتن')}
+              hint={quotedShipping + quotedTax > 0 && <>{loc('تقدير قبل الخصم من الربح', 'Estimate before deduction from profit', 'خەمڵاندن پێش کەمکردنەوە لە قازانج')} <Money value={quotedShipping + quotedTax} /> · {loc('توصيل', 'Delivery', 'گەیاندن')} <Money value={quotedShipping} /> + {loc('ضريبة', 'COD', 'باج')} <Money value={quotedTax} /></>} />
+          : <Row label={loc('أجرة شركة التوصيل', 'Courier fee')} value={<DisplayMoney iqd={data.totals.courier_fee_iqd} cents={orderCents('courier_fee_iqd')} />}
+              onClick={() => beginEdit('courier_fee_iqd', loc('أجرة شركة التوصيل', 'Courier fee'))} />}
         <Row label={loc('رسوم الدفع', 'Payment fee')} value={<DisplayMoney iqd={data.totals.payment_fee_iqd} cents={orderCents('payment_fee_iqd')} />}
+          hint={!data.totals.payment_fee_iqd && loc('لا توجد رسوم دفع منفصلة مسجّلة', 'No separate payment fee recorded', 'کرێی پارەدان بە جیا تۆمار نەکراوە')}
           onClick={() => beginEdit('payment_fee_iqd', loc('رسوم الدفع', 'Payment fee'))} />
         <Row label={loc('تكاليف إضافية للطلب', 'Additional order costs')} value={<DisplayMoney iqd={data.totals.manual_direct_iqd} cents={orderCents('manual_direct_iqd')} />}
+          hint={!data.totals.manual_direct_iqd && loc('لا توجد مصاريف إضافية مرتبطة بالطلب', 'No additional expenses linked to this order', 'هیچ خەرجییەکی زیادە بە داواکارییەکەوە نەبەستراوە')}
           onClick={() => beginEdit('manual_direct_iqd', loc('تكاليف إضافية للطلب', 'Additional order costs'))} />
         {editor()}
         <p className="fw-note">{loc('هذا تصحيح لربح الطلب. تعديل فاتورة الزبون أو التحصيل يتم من إدارة الطلب والتحصيل؛ سعر المنتج وقواعد الطلبات الأخرى محفوظة.', 'This corrects order profit. Change the customer invoice or collection through order management and collections; catalogue prices and other orders’ rules are preserved.')}</p>

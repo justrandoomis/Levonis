@@ -252,6 +252,96 @@ const tickPrepaid = async (page: Awaited<ReturnType<typeof mount>>, id: string) 
   await page.settle();
 };
 
+test('paste exact order and tracking numbers, review hidden selections and check gross, fees, net and remaining cash before posting', async () => {
+  const parcels = WITH_PREPAID.pending.parcels.map((p, i) => ({ ...p, tracking_no: ['5109', '51090', '51099'][i] }));
+  const sent = serve({ ...WITH_PREPAID, pending: { ...WITH_PREPAID.pending, parcels } });
+  const page = await mount('en');
+  const find = (s: string) => q(page.container, s);
+  const search = find('input[data-courier-search]');
+  await act(async () => { type(search, '٥١٠٩، ord-0d00000002, ۵۱۰۹, MISSING'); });
+  assert.equal(qa(page.container, 'tr[data-courier-parcel]').length, 2, 'an exact list avoids matching longer tracking numbers');
+  assert.match(words(find('tr[data-courier-parcel="ORD-0D00000001"]')), /5109/);
+  assert.match(words(find('[data-courier-unmatched]')), /missing/i);
+  await act(async () => { click(find('button[data-courier-select-visible]')); });
+  assert.match(words(find('[data-courier-totals]')), /85,000.*10,000.*75,000.*3,000/);
+  await act(async () => { type(find('input[data-courier-cash]'), '۵۰٬۰۰۰'); });
+  assert.match(words(find('[data-courier-totals]')), /80,000.*10,000.*70,000.*8,000/);
+  await act(async () => { type(search, '51099'); });
+  await act(async () => { click(find('button[data-courier-hidden]')); });
+  assert.deepEqual(qa(page.container, 'tr[data-courier-parcel]').map((x) => x.getAttribute('data-courier-parcel')), ['ORD-0D00000001', 'ORD-0D00000002']);
+  assert.equal(find('input[data-courier-cash]').value, '50000');
+  await act(async () => { click(find('button[data-courier-jump]')); });
+  assert.equal(sent.some((s) => s.method === 'POST'), false);
+  await act(async () => { click(find('button[data-courier-record]')); });
+  await page.settle();
+  const post = sent.find((s) => s.method === 'POST')!.body!;
+  assert.deepEqual([post.amount_iqd, post.fees], [70000, undefined]);
+  assert.deepEqual(post.parcels, [{ order_id: 'ORD-0D00000001', collected_iqd: 50000, fee_iqd: 5000 }, { order_id: 'ORD-0D00000002', collected_iqd: 30000, fee_iqd: 5000 }]);
+  await page.unmount();
+});
+
+test('a fresh selection resets a previous receipt amount and the net can follow later fee corrections again', async () => {
+  serve(OVERVIEW);
+  const page = await mount('ar');
+  const find = (s: string) => q(page.container, s);
+  await tick(page, 'ORD-0D00000001');
+  await act(async () => { type(find('input[data-courier-amount]'), '٥١٬٠٠٠'); });
+  assert.equal(find('input[data-courier-amount]').value, '51000');
+  await act(async () => { click(find('button[data-courier-clear]')); });
+  await tick(page, 'ORD-0D00000002');
+  assert.equal(find('input[data-courier-amount]').value, '25000');
+  await act(async () => { type(find('input[data-courier-amount]'), '24,000'); });
+  assert.equal(find('button[data-courier-record]').disabled, true);
+  await act(async () => { click(find('button[data-courier-use-net]')); });
+  await act(async () => { type(find('input[data-courier-fee]'), '4000'); });
+  assert.equal(find('input[data-courier-amount]').value, '26000');
+  await act(async () => { type(find('input[data-courier-amount]'), '26001'); });
+  await tick(page, 'ORD-0D00000002');
+  await tick(page, 'ORD-0D00000003');
+  assert.equal(find('input[data-courier-amount]').value, '0', 'an explicit fee equal to cash is legitimate');
+  await page.unmount();
+});
+
+test('an ambiguous amount, missing category or invalid parcel cannot be posted as valid cash', async () => {
+  const sent = serve({ ...WITH_PREPAID, fee_category: null });
+  const page = await mount('ckb');
+  const find = (s: string) => q(page.container, s);
+  const enter = async (s: string, v: string) => act(async () => { type(find(s), v); });
+  await tick(page, 'ORD-0D00000001');
+  assert.ok(find('[data-courier-needs-category]'));
+  assert.equal(find('button[data-courier-record]').disabled, true);
+  await act(async () => { choose(find('select[data-courier-category]'), 'fees'); });
+  for (const bad of ['', '-51000', '٥٠٠٠٠٫٥', '10.50', '50,00', '50000 IQD', '1000000000001']) {
+    await enter('input[data-courier-amount]', bad);
+    assert.ok(find('[data-courier-invalid-amount]'), bad);
+    assert.equal(find('button[data-courier-record]').disabled, true);
+  }
+  await enter('input[data-courier-amount]', '٥٠٬٠٠٠');
+  assert.equal(find('button[data-courier-record]').disabled, false);
+  await enter('input[data-courier-day-received]', '');
+  assert.equal(find('button[data-courier-record]').disabled, true);
+  await enter('input[data-courier-day-received]', '2026-11-20');
+  for (const bad of ['0', '55001', '-5000', '']) {
+    await enter('input[data-courier-cash]', bad);
+    assert.ok(find('[data-courier-invalid-parcel]'));
+    assert.equal(find('button[data-courier-record]').disabled, true);
+    assert.equal(find('button[data-courier-opening]').disabled, true);
+  }
+  await enter('input[data-courier-cash]', '55000');
+  await enter('input[data-courier-fee]', '55001');
+  assert.equal(find('button[data-courier-record]').disabled, true);
+  await enter('input[data-courier-fee]', '5000');
+  await act(async () => { click(find('button[data-courier-prepaid-toggle]')); });
+  await tickPrepaid(page, 'ORD-0D00000007');
+  await enter('input[data-courier-prepaid-fee]', '-500');
+  assert.equal(find('button[data-courier-record]').disabled, true);
+  assert.equal(find('button[data-courier-opening]').disabled, true);
+  await enter('input[data-courier-prepaid-fee]', '0');
+  assert.equal(find('button[data-courier-record]').disabled, false);
+  assert.equal(sent.some((s) => s.method === 'POST'), false);
+  await page.unmount();
+});
+
 test('prepaid parcels wait in their own list; ticked with their fee they go with the transfer and lower what should arrive', async () => {
   const sent = serve(WITH_PREPAID);
   const page = await mount('en');

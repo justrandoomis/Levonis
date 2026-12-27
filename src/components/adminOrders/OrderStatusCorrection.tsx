@@ -26,6 +26,7 @@ import { apiRefusal } from '../../lib/refusalStrings';
 import { estimateRefusalText } from '../../../packages/contracts/src/priceEstimates';
 import SerialGateRefusal, { gateRefusalOf, type GateRefusal } from './serials/SerialGateRefusal';
 import type { GateMissing } from './serials/types';
+import { confirmPickup } from './cashHandoff';
 
 /**
  * Mirrors ORDER_TRANSITIONS in worker/routes/admin.ts. It used to be a one-way
@@ -56,6 +57,7 @@ export default function OrderStatusCorrection({
   status,
   onChanged,
   viewerOwner = false,
+  pickupMessage,
   onGoToSerial,
   serialsListedAbove = false,
   onSerialGateRefused,
@@ -65,6 +67,7 @@ export default function OrderStatusCorrection({
   onChanged: () => void | Promise<void>;
   /** The Main Admin may move an order past the §19 serial gate, with a reason. */
   viewerOwner?: boolean;
+  pickupMessage?: string;
   /** «اذهب إلى الوحدة» — open the unit's serial slot on the order tab. */
   onGoToSerial?: (m: GateMissing) => void;
   /** The order's serial blocker card already names the missing units on this tab. */
@@ -89,7 +92,7 @@ export default function OrderStatusCorrection({
   if (next.length === 0) return null;
 
   const change = async (to: OrderStatus, serialsOverrideReason?: string) => {
-    if (busy) return;
+    if (busy || !confirmPickup(to, pickupMessage)) return;
     if (to === 'cancelled') {
       const ok = window.confirm(
         loc(

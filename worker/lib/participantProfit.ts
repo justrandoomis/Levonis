@@ -8,8 +8,11 @@ import { claimCostOutOfSharesSql, servicesOutOfShares } from './printerPart';
 type Row = Record<string, unknown>;
 const n = (value: unknown) => Number(value ?? 0);
 const monthSql = (order: string) => `(SELECT substr(date(delivered_at,'+3 hours'),1,7) FROM orders WHERE id=${order})`;
+// A cost centre or management allocation can leave a link even after its order
+// is cleared. Only an actual order link takes an expense out of shared overhead.
+// The calculation and both payout fingerprints must use this same predicate.
 const generalExpense = `e.voided_at IS NULL
-  AND NOT EXISTS(SELECT 1 FROM finance_expense_links l WHERE l.expense_id=e.id)
+  AND NOT EXISTS(SELECT 1 FROM finance_expense_links l WHERE l.expense_id=e.id AND l.order_id IS NOT NULL)
   AND NOT EXISTS(SELECT 1 FROM finance_order_costs c WHERE c.expense_id=e.id)
   AND NOT EXISTS(SELECT 1 FROM finance_collections c WHERE c.expense_id=e.id)
   AND NOT EXISTS(SELECT 1 FROM finance_monthly_promotions p WHERE p.expense_id=e.id)

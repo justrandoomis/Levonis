@@ -175,6 +175,28 @@ test('§16: a paid 10,000 inspection earns its inspector 7,000 — estimated, th
   assert.equal(count(w.raw, "SELECT COUNT(*) n FROM operating_expenses e JOIN finance_order_costs c ON c.expense_id=e.id WHERE c.category_id='exp_service_commissions' AND e.source='system'"), 1, 'the commission writer stamps its row (row 395)');
 });
 
+test('paying commissions cannot use a released wage to settle an unconfirmed delivery', async () => {
+  const w = world();
+  w.order('o1', { services: snap({ inspection: 10_000 }) });
+  await syncOrderServiceFunds(w.db, 'o1');
+  await post(w.sajjad, '/t/o1_inspection/claim');
+  await post(w.sajjad, '/t/o1_inspection/inspection', w.report('sajjad'));
+  await post(w.owner, '/sf/commissions/approve', { task_ids: ['o1_inspection'] });
+  w.deliver('o1'); await w.collect('o1'); await syncOrderServiceFunds(w.db, 'o1');
+  assert.equal(w.comm('o1_inspection').status, 'payable');
+  w.order('o2', { services: snap({}), tasks: [] });
+  w.deliver('o2');
+  w.raw.exec(`INSERT INTO order_delivery_marks(id,order_id,actor_id,marked_at,self_benefit) VALUES ('m1','o1','sajjad','2026-11-27',1);
+    INSERT INTO finance_order_costs(id,order_id,rule_id,rule_version,rule_name,group_key,staff_id,category_id,milestone,base_iqd,qty,amount_iqd,cost_day,state,snapshot)
+    VALUES ('released','o2','fix',1,'Other','prep','staff_sajjad','exp_service_commissions','delivered',50000,1,7000,'2026-11-27','approved','{}')`);
+  const payment = { operation_id: 'held-commission', staff_id: 'staff_sajjad', amount_iqd: 7000, method: 'cash', payment_day: '2026-11-29' };
+  const denied = await post(w.owner, '/sf/commissions/payouts', payment);
+  assert.equal((await json(denied)).code, 'PAYOUT_ABOVE_PAYABLE');
+  assert.equal(count(w.raw, 'SELECT COUNT(*) n FROM finance_payment_allocations'), 0);
+  w.raw.exec("UPDATE order_delivery_marks SET confirmed_by='admin',confirmed_at='2026-11-29' WHERE id='m1'");
+  assert.equal((await post(w.owner, '/sf/commissions/payouts', payment)).status, 200);
+});
+
 test('§16: settlement + partial payouts settle the payable only — never above it, the same operation twice is one payout', async () => {
   const w = world();
   w.order('o1', { services: snap({ inspection: 10_000 }) });

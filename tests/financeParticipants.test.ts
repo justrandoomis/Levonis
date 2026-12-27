@@ -30,6 +30,31 @@ function setup() {
 }
 const request=(app:ReturnType<typeof stubApp>,id='withdrawal-1',amount=7000)=>post(app,'/e/withdrawals',{operation_id:id,amount_iqd:amount});
 
+for (const advance of [false, true]) test(`${advance ? 'advance settlement' : 'direct payroll'} skips an older wage still awaiting collection`, async () => {
+  const {raw,cost,boss,self}=setup();
+  cost('first'); cost('second');
+  raw.exec(`INSERT INTO orders(id,user_id,status,address_snapshot,delivery_method_id,delivery_method_snapshot,payment_method_id,subtotal_iqd,exchange_rate,total_iqd,due_on_delivery_iqd,delivered_at)
+    VALUES ('waiting','other','delivered','{}','standard','{}','cash',50000,1500,55000,55000,'2026-12-03T10:00:00Z');
+    UPDATE finance_order_costs SET order_id='waiting' WHERE id='first'`);
+  const path='/f/staff/staff_sajjad/payments';
+  const payload={operation_id:'payment-1',amount_iqd:10000,kind:advance?'advance':'payment'};
+  assert.equal((await post(boss,path,payload)).status,200);
+  assert.equal((await post(boss,path,payload)).status,200);
+  if (advance) {
+    const clearing={operation_id:'settlement-1',amount_iqd:10000};
+    // An unapproved released wage already covers the advance. Clearing it
+    // against the waiting wage instead would make 10,000 withdrawable.
+    raw.exec("UPDATE finance_order_costs SET state='due' WHERE id='second'");
+    assert.equal((await post(boss,'/f/staff/staff_sajjad/advance-settlements',clearing)).status,400);
+    raw.exec("UPDATE finance_order_costs SET state='approved' WHERE id='second'");
+    assert.equal((await post(boss,'/f/staff/staff_sajjad/advance-settlements',clearing)).status,200);
+  }
+  assert.equal(row(raw,"SELECT cost_id FROM finance_payment_allocations WHERE payment_id='payment-1'")?.cost_id,'second');
+  assert.equal((await post(boss,path,{operation_id:'payment-2',amount_iqd:1})).status,400);
+  assert.equal((await request(self,'withdraw-after-pay',1)).status,400);
+  assert.equal(count(raw,'SELECT SUM(amount_iqd) n FROM finance_payment_allocations'),10000);
+});
+
 test('pending earnings and capital deduct earlier payments once, including an eligibility reduction', () => {
   for(const kind of ['staff','investor_profit','investor_capital'] as const)for(const eligible of [false,true]) {
     for(let accrued=0;accrued<=100;accrued+=10)for(let amount=0;amount<=accrued;amount+=10)for(let paid=0;paid<=120;paid+=10){

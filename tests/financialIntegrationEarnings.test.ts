@@ -217,6 +217,57 @@ test('staff shares use net profit after every recorded deduction and recover his
   assert.equal(count(x.raw, 'SELECT SUM(debit_iqd-credit_iqd) n FROM accounting_lines'), 0);
 });
 
+test('cost-centre and allocation tags preserve ordinary overhead for staff and investors, including after unlinking an order', async () => {
+  const x = await earningsFixture({ percentage: true });
+  x.raw.exec(`INSERT INTO finance_cost_centers(id,name) VALUES ('shop','Shop');
+    INSERT INTO expense_categories(id,slug,name_ar) VALUES ('overhead','overhead','Rent');
+    INSERT INTO incoming_inventory(id,product_id,scope,scope_id,qty_ordered,qty_received,purchase_unit_iqd) VALUES ('batch','p','base','',2,2,20000);
+    INSERT INTO investment_contracts(id,incoming_id,user_id,name,principal_iqd,capital_share_bps,profit_share_bps,loss_share_bps,created_by,created_at,request_json,state)
+      VALUES ('contract','batch','boss','Funding',40000,10000,3500,10000,'boss','now','{}','active');
+    UPDATE inventory_lots SET incoming_id='batch' WHERE id='lot';`);
+  const fingerprints = async () => ({
+    staff: (await x.db.prepare(`SELECT ${staffBasisFingerprintSql('?1')} value`).bind('order').first<{ value: string }>())!.value,
+    investor: (await investorOrderSplit(x.db, 'order')).source_fingerprint,
+  });
+  const link = async (fields: Record<string, string>) => {
+    const r = await post(x.app, '/operations/expense-links', { expense_id: 'rent', ...fields });
+    assert.equal(r.status, 200, JSON.stringify(await json(r)));
+  };
+  const amounts = async () => {
+    const base = await getOrderProfitBase(x.db, 'order');
+    const split = await investorOrderSplit(x.db, 'order');
+    return [base.totals.manual_direct_iqd, base.totals.wages_iqd, split.investor_profit_iqd];
+  };
+  const before = await fingerprints();
+  x.raw.exec(`INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title)
+    VALUES ('rent','overhead',10000,'2026-09-01','Rent');`);
+  const ordinary = await fingerprints();
+  await link({ center_id: 'shop' });
+  assert.deepEqual(await fingerprints(), ordinary, 'a cost centre alone changes no financial source');
+  assert.notEqual(ordinary.staff, before.staff);
+  assert.notEqual(ordinary.investor, before.investor);
+  assert.equal((await participantOverview(x.db, 'employee')).summary.available_earnings_iqd, 0, 'stale wages wait for reconciliation');
+  const recovery = await drainOrderFinanceRecovery(x.env);
+  assert.equal(recovery.completed, 1, JSON.stringify(recovery));
+  // 100,000 sale − 40,000 FIFO − 10,000 rent = 50,000. Staff 10%, then investor 35% of 45,000.
+  assert.deepEqual(await amounts(), [0, 5000, 15750]);
+  const stable = await fingerprints();
+  await link({ allocation_basis: 'units' });
+  assert.deepEqual(await fingerprints(), stable, 'a management allocation alone keeps the same overhead');
+  await link({ order_id: 'order', center_id: 'shop' });
+  assert.deepEqual(await amounts(), [10000, 5000, 15750], 'direct expense counts once, outside shared overhead');
+  await link({});
+  assert.deepEqual(await amounts(), [0, 5000, 15750], 'a cleared order link returns to shared overhead');
+  assert.deepEqual(await fingerprints(), stable);
+  x.raw.exec(`INSERT INTO operating_expenses(id,category_id,amount_iqd,expense_day,title) VALUES ('ad','overhead',90000,'2026-09-01','Promotion');
+    INSERT INTO finance_monthly_promotions(id,month,currency,amount_minor,exchange_rate,amount_iqd,expense_id,created_by,created_at,updated_at)
+      VALUES ('promotion','2026-09','IQD',90000,1,90000,'ad','boss','2026-09-01','2026-09-01');`);
+  await link({ expense_id: 'ad', center_id: 'shop' });
+  assert.deepEqual(await fingerprints(), stable, 'tagging a store promotion never affects participant earnings');
+  assert.deepEqual(await amounts(), [0, 5000, 15750]);
+  assert.equal((await drainOrderFinanceRecovery(x.env)).scanned, 0, 'no duplicate correction on replay');
+});
+
 test('store promotion never reduces or blocks existing employee earnings when added, edited or allocated across later sales', async () => {
   const x = await earningsFixture({ percentage: true });
   const before = (await participantOverview(x.db, 'employee')).summary;
