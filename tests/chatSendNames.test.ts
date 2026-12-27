@@ -43,6 +43,18 @@ test('a refusal, another card and a long pause each end the old name', async () 
   assert.equal(new Set([first, second, other, late]).size, 4);
 });
 
+test('duplicate support submissions share one request before the ticket exists', async () => {
+  let calls = 0;
+  const send = supportMessages(async () => {
+    calls++;
+    return { ticket: { id: 'new-ticket' } } as never;
+  }, body => body);
+  assert.deepEqual(await Promise.all([send('Where is my order?', null), send('Where is my order?', null)]), ['new-ticket', 'new-ticket']);
+  assert.equal(calls, 1);
+  await send('Where is my order?', 'new-ticket');
+  assert.equal(calls, 2);
+});
+
 test('a message to support is stored once, at the door it first went to', async () => {
   const tickets = new Map<string, string[]>(); // ticket → the names of its lines
   let lose = 1;

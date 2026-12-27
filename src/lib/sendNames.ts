@@ -49,24 +49,32 @@ type Post = <T>(path: string, body: unknown) => Promise<T>;
  * the same words to it a second time. Answers the ticket's id.
  */
 export function supportMessages(post: Post, subjectOf: (body: string) => string): (body: string, openTicket: string | null) => Promise<string> {
-  let last: { body: string; ticket: string | null; names: SendNames } | null = null;
+  type Attempt = { body: string; ticket: string | null; names: SendNames; pending?: Promise<string> };
+  let last: Attempt | null = null;
   return async (body, openTicket) => {
-    const ask = last?.body === body ? last : (last = { body, ticket: openTicket, names: new SendNames() });
+    const ask: Attempt = last?.body === body ? last : (last = { body, ticket: openTicket, names: new SendNames() });
+    // Both callers await the first request even before a ticket id exists.
+    // On a network failure only its client id survives for the next retry.
+    if (ask.pending) return ask.pending;
     const { ticket, names } = ask;
     try {
-      const id = await names.send('', async (name) => {
+      ask.pending = names.send('', async (name) => {
         if (ticket) {
           await post(`/api/support/tickets/${encodeURIComponent(ticket)}/messages`, { body, client_id: name });
           return ticket;
         }
         const res = await post<{ ticket: { id: string } }>('/api/support/tickets', { confirm: true, source: 'manual', subject: subjectOf(body), body, idempotencyKey: name });
+        if (!res?.ticket?.id) throw new Error('Missing support ticket id');
         return res.ticket.id;
       });
+      const id = await ask.pending;
       if (last === ask) last = null;
       return id;
     } catch (e) {
       if (last === ask && retryPolicy(e) === 'never') last = null;
       throw e;
+    } finally {
+      ask.pending = undefined;
     }
   };
 }

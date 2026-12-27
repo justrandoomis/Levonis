@@ -250,7 +250,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(p, 
               type="button"
               key={s}
               onMouseDown={keepFocus}
-              onClick={() => p.onSend(s, [])}
+              onClick={() => { change(s); focus(); }}
               className="whitespace-nowrap min-h-9 bg-surface-raised px-3 py-1.5 rounded-full text-xs text-text-secondary font-semibold hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               {s}
