@@ -48,6 +48,7 @@ import { Ellipsis, Store } from 'lucide-react';
 import { useLanguage } from '../../../../LanguageContext';
 import { useAuth } from '../../../../AuthContext';
 import { ApiError } from '../../../../lib/api';
+import { CHAT_ACCOUNT_HEADER } from '../../../../../packages/contracts/src/chatLive';
 import { apiRefusal } from '../../../../lib/refusalStrings';
 import { useSuppressBottomNav } from '../../../../lib/bottomNavSuppress';
 import { useSignInPrompt } from '../../../../lib/guest';
@@ -210,7 +211,7 @@ export default function RequestEditor({
   /** Leave the editor (its own back on step 1, once allowed). */
   onLeave: () => void;
 }) {
-  const { lang, dir } = useLanguage();
+  const { lang, dir, loc } = useLanguage();
   const L = editorLang(lang);
   const t = editorStrings(lang);
   const { user, refreshUser } = useAuth();
@@ -235,6 +236,8 @@ export default function RequestEditor({
   const [quote, setQuote] = useState<Quote | null>(null);
   const [viewer, setViewer] = useState<number | null>(null);
   const [publishing, setPublishing] = useState(false);
+  const publishLock = useRef(false);
+  const [staleApproval, setStaleApproval] = useState(false);
   const [publishError, setPublishError] = useState<{ text: string; closed: boolean } | null>(null);
   const [processNotes, setProcessNotes] = useState<ReadonlySet<Key>>(() => new Set());
   /** What a project entry copied: the post, the count, and what it skipped (each with «انسخه مجددًا»). */
@@ -317,7 +320,7 @@ export default function RequestEditor({
         if (location.pathname !== want) navigate(`${want}${location.search}`, { replace: true, state: location.state });
         const copy = readMirror(storage, userId, draft.id, mirrorBase(fresh));
         persist.current.reset(fresh);
-        setStateRaw(copy ? { ...copy, updatedAt: fresh.updatedAt, revision: fresh.revision, liveOffers: fresh.liveOffers, requestState: fresh.requestState } : fresh);
+        setStateRaw(copy ? { ...copy, assistant: fresh.assistant, updatedAt: fresh.updatedAt, revision: fresh.revision, liveOffers: fresh.liveOffers, requestState: fresh.requestState } : fresh);
         setLoad({ phase: 'ready' });
       })
       .catch((error) => alive && setLoad({ phase: 'failed', error }));
@@ -672,7 +675,18 @@ export default function RequestEditor({
     }
   };
 
+  const approveAssistant = !!s.assistant && !publishedEdit;
   const publish = async () => {
+    if (step !== 4 || publishLock.current) return;
+    publishLock.current = true;
+    try {
+      await publishReviewed();
+    } finally {
+      publishLock.current = false;
+    }
+  };
+
+  const publishReviewed = async () => {
     setPublishError(null);
     if (!publishedEdit) {
       const found = describeErrors(s, t);
@@ -688,6 +702,26 @@ export default function RequestEditor({
     }
     if (publishedEdit && s.liveOffers > 0) {
       const ok = await confirm({ title: t.saveChangesConfirmTitle, consequence: t.saveChangesConfirmBody.replace('{n}', String(s.liveOffers)), confirmLabel: t.saveChanges });
+      if (!ok) return;
+    }
+    if (approveAssistant) {
+      // Never carry consent across a save. The timestamp below belongs to
+      // the exact draft shown on this render, including its delivery options.
+      if (persistence.dirty || persistence.status === 'saving') {
+        const saved = await persistence.flush();
+        setPublishError({ text: saved ? loc('حفظنا التعديلات. راجعها قبل النشر.', 'Changes saved. Review them before publishing.', 'گۆڕانکارییەکان پاشەکەوت کران. پێش بڵاوکردنەوە بیپشکنە.') : t.saveFailed, closed: false });
+        return;
+      }
+      if (!s.updatedAt || staleApproval || s.direct) return;
+      const ok = await confirm({
+        title: loc('تنشر طلب الطباعة؟', 'Publish this print request?', 'داوای چاپەکە بڵاو دەکەیتەوە؟'),
+        consequence: loc(
+          'بموافقتك يظهر طلب «' + s.title + '» في لوحة الطلبات ويقدر التجار يقدّمون عروضهم. إذا رجعت يبقى الطلب مسودة خاصة.',
+          'Confirm to list “' + s.title + '” on the request board for sellers to quote. Going back keeps it private.',
+          'بە ڕەزامەندیت «' + s.title + '» لە تەختەی داواکارییەکان دەردەکەوێت و فرۆشیاران نرخ پێشنیار دەکەن. گەڕانەوە بە تایبەتی دەیهێڵێتەوە.'),
+        confirmLabel: loc('أوافق وأنشر الطلب', 'Approve and publish', 'ڕازیم و بڵاوی دەکەمەوە'),
+        cancelLabel: loc('الرجوع للمراجعة', 'Back to review', 'گەڕانەوە بۆ پێداچوونەوە'),
+      });
       if (!ok) return;
     }
     setPublishing(true);
@@ -708,13 +742,25 @@ export default function RequestEditor({
         unwind(() => onDone({ id, how: 'sent', chatId: sent.chat_id }));
         return;
       }
-      await editorApi.publish(id, editorBody(cur));
+      if (approveAssistant) {
+        if (!cur.assistant || cur.updatedAt !== s.updatedAt || bodyKey(s) !== bodyKey(cur) || persist.current.dirty) {
+          setPublishError({ text: t.conflictTitle, closed: false });
+          return;
+        }
+        await editorApi.approveDraft(id, s.updatedAt, { [CHAT_ACCOUNT_HEADER]: userId });
+      } else {
+        await editorApi.publish(id, editorBody(cur));
+      }
       forgetCommunityFeed('requests');
       clearMirror(storage, userId, id);
       persistence.reset(cur);
       toast.success(publishedEdit ? t.changesSaved : t.publishedToast);
       unwind(() => onDone({ id, how: publishedEdit ? 'saved' : 'published' }));
     } catch (e) {
+      if (approveAssistant && e instanceof ApiError && (e.code === 'REQUEST_APPROVAL_REQUIRED' || e.code === 'REQUEST_CHANGED')) {
+        setStaleApproval(true);
+        return;
+      }
       const closed = e instanceof ApiError && e.code === 'COMMUNITY_CLOSED';
       setPublishError({ text: closed ? t.closedNotice : apiRefusal(e, L, publishedEdit ? t.saveFailed : s.direct ? t.sendFailed : t.publishFailed), closed });
     } finally {
@@ -1044,6 +1090,12 @@ export default function RequestEditor({
       <div className="space-y-4 pb-6">
         {banners}
         {step === 1 ? stepOne : step === 2 ? stepTwo : step === 3 ? stepThree : stepFour}
+        {step === 4 && approveAssistant && staleApproval && (
+          <div role="alert" className="lv-alert lv-alert-warning text-sm" data-review-changed>
+            <p>{loc('تغيّرت المسودة. حمّل آخر نسخة وراجعها قبل النشر.', 'This draft changed. Load and review the latest version before approving.', 'ڕەشنووسەکە گۆڕاوە. نوێترین وەشان بار بکە و پێش بڵاوکردنەوە بیپشکنە.')}</p>
+            <button type="button" className="lv-button lv-button-secondary mt-2 min-h-11 px-3" onClick={() => navigate(0)}>{t.loadLatest}</button>
+          </div>
+        )}
         {step === 4 && publishError && (
           <p className={publishError.closed ? 'lv-alert lv-alert-info text-[13px]' : 'lv-field-error'} role="alert" data-editor-review-error={publishError.closed ? 'closed' : 'refused'}>
             {publishError.text}
@@ -1066,7 +1118,7 @@ export default function RequestEditor({
               {cta.note}
             </p>
           )}
-          <GoldButton size="cta" block disabled={cta.disabled} loading={cta.busy} onClick={cta.onClick} data-editor={step === 4 ? (s.direct && !publishedEdit ? 'send' : 'publish') : 'primary'}>
+          <GoldButton size="cta" block disabled={cta.disabled || (step === 4 && approveAssistant && (staleApproval || !s.updatedAt))} loading={cta.busy} onClick={cta.onClick} data-editor={step === 4 ? (s.direct && !publishedEdit ? 'send' : 'publish') : 'primary'}>
             <span className="truncate">
               <bdi>{cta.label}</bdi>
             </span>

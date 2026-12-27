@@ -58,6 +58,8 @@ export interface DraftFile {
 
 export interface DraftShape {
   id: string;
+  /** Only the server may mark the assistant origin. */
+  assistant?: boolean;
   state: string;
   revision: number;
   title: string;
@@ -201,6 +203,8 @@ export const editorApi = {
   /** `expected` refuses with 409 DRAFT_CHANGED when another window saved first. */
   save: (id: string, body: V3Body, expected?: string) =>
     api.put<{ draft: DraftShape }>(draftPath(id), expected ? { ...body, expected_updated_at: expected } : body),
+  approveDraft: (id: string, updatedAt: string, headers: Record<string, string>) =>
+    api.post<PublishResult>(`/api/marketplace/print/requests/${encodeURIComponent(id)}/publish`, { approved_updated_at: updatedAt }, { headers }),
   publish: (id: string, body: V3Body) =>
     api.post<PublishResult>(`/api/marketplace/print/requests/${encodeURIComponent(id)}/publish`, body),
   quote: (id: string, body: V3Body) => api.post<QuoteAnswer>('/api/marketplace/print/quote', { ...body, request_id: id }),

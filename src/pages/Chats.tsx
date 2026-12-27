@@ -1,15 +1,9 @@
 /**
  * Chats (integrated mandate §8; live since DECISIONS row 390).
  *
- * The two support entries at the top are PERMANENT: they render before the
- * list loads, when the list is empty, when it fails, and for a signed-out
- * visitor. They are the only guaranteed way into support from this screen.
- *
- *  1. «المساعد الآلي» → /support — the existing deterministic assistant
- *     (rules + the viewer's own data).
- *  2. «تواصل مع الدعم» → a message to the team on /api/support/tickets
- *     (src/components/chat/list/SupportSheet.tsx), which reuses the open
- *     ticket instead of filing a second one.
+ * The seller directory, support team and assistant stay available through
+ * loading, empty and error states. Opening a seller only creates or restores
+ * a conversation. The customer chooses if and when to send a message.
  *
  * THE LIST opens with what this tab last saw, then asks the server. After that
  * the live events move its rows (src/lib/chatList.ts); without a socket it is
@@ -21,38 +15,37 @@
  */
 
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { useLanguage } from '../LanguageContext';
 import { useAuth } from '../AuthContext';
 import { api } from '../lib/api';
 import { readDrafts, readList, writeList } from '../lib/chatCache';
-import { applyListEvent, type ChatListRow } from '../lib/chatList';
+import { applyListEvent, chatFilters, findChats, type ChatFilter, type ChatListRow } from '../lib/chatList';
 import { useLiveEvents, useLiveSync } from '../lib/chatLive';
 import { adoptChatUser, outbox, threadOf } from '../lib/chatRuntime';
 import ChatRow, { type RowPending } from '../components/chat/list/ChatRow';
 import { classifyError, ErrorState, EmptyState, UnauthorizedState } from '../components/ui/AsyncStates';
 import { Skeleton, SkeletonGroup } from '../components/ui/Skeleton';
 import { IconButton } from '../components/ui/Button';
-import { Search, MessageSquare, X, Bot, LifeBuoy, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Search, MessageSquare, X, Bot, LifeBuoy, Store, Ticket } from 'lucide-react';
 
+const SellerSheet = React.lazy(() => import('../components/chat/list/SellerSheet'));
 const SupportSheet = React.lazy(() => import('../components/chat/list/SupportSheet'));
 
 const STRINGS = {
   ar: {
     stale: 'تعذّر التحديث. هذه آخر نسخة محفوظة.',
     title: 'مركز المحادثات',
-    search: 'بحث في المحادثات...',
+    search: 'اسم، رقم طلب أو آخر رسالة',
     searchOpen: 'فتح البحث',
     searchClose: 'إغلاق البحث',
-    assistant: 'المساعد الآلي',
-    assistantDesc: 'إجابات فورية من بيانات حسابك وسياسات المتجر',
+    assistant: 'محادثة مع الروبوت',
     contact: 'تواصل مع الدعم',
-    contactDesc: 'محادثة مع فريق الدعم، وردّهم يصلك فيها',
     noChats: 'لا توجد محادثات بعد',
-    noChatsDesc: 'ابدأ من مدخلي الدعم أعلاه، أو راسل تاجرًا من صفحة متجره.',
+    noChatsDesc: 'اختر متجراً لمراسلة البائع، أو افتح محادثة من صفحة المنتج أو الطلب.',
     noResults: 'لا توجد نتائج',
     guestTitle: 'سجّل الدخول لعرض محادثاتك',
-    guestDesc: 'مدخلا الدعم أعلاه يعملان قبل الدخول؛ قائمة المحادثات الخاصة بك تحتاج جلسة.',
+    guestDesc: 'يمكنك تصفّح المتاجر وسؤال المساعد الآن. سجّل الدخول لمراسلة البائع أو فريق الدعم.',
     signIn: 'تسجيل الدخول',
     user: 'مستخدم',
     signInFirst: 'سجّل الدخول لمراسلة الدعم.',
@@ -60,18 +53,16 @@ const STRINGS = {
   en: {
     stale: 'Could not refresh. This is the last saved copy.',
     title: 'Chats',
-    search: 'Search chats...',
+    search: 'Name, order ID or latest message',
     searchOpen: 'Open search',
     searchClose: 'Close search',
-    assistant: 'Automated assistant',
-    assistantDesc: 'Instant answers from your own data and store policies',
+    assistant: 'Chat with the bot',
     contact: 'Contact support',
-    contactDesc: 'A conversation with the support team; their reply arrives in it',
     noChats: 'No chats yet',
-    noChatsDesc: 'Start from the two support entries above, or message a merchant from their store page.',
+    noChatsDesc: 'Choose a seller above or start a chat from a product or an order.',
     noResults: 'No results',
     guestTitle: 'Sign in to see your chats',
-    guestDesc: 'Both support entries above work before signing in; your own chat list needs a session.',
+    guestDesc: 'Browse stores or ask the assistant now. Sign in to message a seller or the team.',
     signIn: 'Sign in',
     user: 'User',
     signInFirst: 'Sign in to message support.',
@@ -79,18 +70,16 @@ const STRINGS = {
   ckb: {
     stale: 'نوێ نەکرایەوە. ئەمە دوایین وەشانی پاشەکەوتکراوە.',
     title: 'ناوەندی گفتوگۆ',
-    search: 'گەڕان لە گفتوگۆکان...',
+    search: 'ناو، ژمارەی داواکاری یان کۆتا نامە',
     searchOpen: 'کردنەوەی گەڕان',
     searchClose: 'داخستنی گەڕان',
-    assistant: 'یاریدەدەری خۆکار',
-    assistantDesc: 'وەڵامی خێرا لە داتای هەژمارەکەت و سیاسەتەکانی فرۆشگا',
+    assistant: 'گفتوگۆ لەگەڵ ڕۆبۆت',
     contact: 'پەیوەندی بە پشتگیری',
-    contactDesc: 'گفتوگۆ لەگەڵ تیمی پشتگیری، وەڵامەکەیان هەر لەوێ دەگات',
     noChats: 'هێشتا گفتوگۆ نییە',
-    noChatsDesc: 'لە دوو دەروازەی پشتگیری سەرەوە دەست پێبکە، یان لە پەڕەی فرۆشگا نامە بۆ فرۆشیار بنێرە.',
+    noChatsDesc: 'فرۆشیارێک هەڵبژێرە یان لە پەڕەی بەرهەم یان داواکاری گفتوگۆ دەست پێ بکە.',
     noResults: 'هیچ ئەنجامێک نییە',
     guestTitle: 'بچۆ ژوورەوە بۆ بینینی گفتوگۆکانت',
-    guestDesc: 'هەردوو دەروازەی پشتگیری پێش چوونەژوورەوە کار دەکەن؛ لیستی گفتوگۆکانت پێویستی بە دانیشتن هەیە.',
+    guestDesc: 'دەتوانیت فرۆشگاکان ببینیت و لە یاریدەدەر بپرسیت. بۆ نامەناردن بۆ فرۆشیار یان پشتگیری بچۆ ژوورەوە.',
     signIn: 'چوونەژوورەوە',
     user: 'بەکارهێنەر',
     signInFirst: 'بچۆ ژوورەوە بۆ نامەناردن بۆ پشتگیری.',
@@ -109,6 +98,7 @@ function useChatRows(uid: string | null) {
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const live = useRef({ uid, rows, news: 0 });
 
+  const latestRead = useRef<symbol | null>(null);
   const keep = useCallback((next: ChatListRow[]) => {
     live.current.rows = next;
     setRows(next);
@@ -118,12 +108,14 @@ function useChatRows(uid: string | null) {
   const load = useCallback(async () => {
     const who = live.current.uid;
     if (!who) return;
+    const request = Symbol();
+    latestRead.current = request;
     try {
       // An event that arrives while the list is on its way is newer than the list: ask once more.
       for (let i = 0; i < 3; i++) {
         const news = live.current.news;
         const data = await api.get<{ chats: ChatListRow[] }>('/api/chats', { mascot: 'silent' });
-        if (live.current.uid !== who) return;
+        if (live.current.uid !== who || request !== latestRead.current) return;
         if (news !== live.current.news && i < 2) continue;
         keep(data.chats || []);
         break;
@@ -132,7 +124,7 @@ function useChatRows(uid: string | null) {
     } catch (e) {
       // An expired session, a dropped connection and a server fault are three
       // different states; none of them is "you have no chats".
-      if (live.current.uid === who) setError(e);
+      if (live.current.uid === who && request === latestRead.current) setError(e);
     }
   }, [keep]);
 
@@ -143,6 +135,7 @@ function useChatRows(uid: string | null) {
     void load();
     const pending = timers.current;
     return () => {
+      latestRead.current = null;
       for (const t of pending.values()) clearTimeout(t);
       pending.clear();
     };
@@ -175,11 +168,34 @@ function useChatRows(uid: string | null) {
 }
 
 export default function Chats() {
-  const navigate = useNavigate();
-  const { t, dir, lang } = useLanguage();
   const { user, isAuthenticated, isLoaded } = useAuth();
-  const s = STRINGS[lang];
   const uid = isLoaded && isAuthenticated ? user?.id ?? null : null;
+  // Unmount every sheet, draft, typing timer and cached row on an account switch.
+  return <ChatCenter key={uid ?? 'guest'} uid={uid} isLoaded={isLoaded} />;
+}
+
+function ChatCenter({ uid, isLoaded }: { uid: string | null; isLoaded: boolean }) {
+  const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
+  const { dir, lang, loc } = useLanguage();
+  const s = STRINGS[lang];
+  const isAuthenticated = !!uid;
+  const sellers = params.get('start') === 'seller';
+  const selected = chatFilters.find(f => f === params.get('view')) ?? 'all';
+  const setFilter = (filter: ChatFilter) => {
+    const next = new URLSearchParams(params);
+    if (filter === 'all') next.delete('view');
+    else next.set('view', filter);
+    setParams(next, { replace: true });
+  };
+  const filters = {
+    all: loc('الكل', 'All', 'هەموو'),
+    unread: loc('غير مقروءة', 'Unread', 'نەخوێندراوە'),
+    buying: loc('مشترياتي', 'Buying', 'کڕینەکانم'),
+    selling: loc('مبيعاتي', 'Selling', 'فرۆشتنەکانم'),
+    orders: loc('الطلبات', 'Orders', 'داواکارییەکان'),
+    direct: loc('شخصية', 'Personal', 'کەسی'),
+  };
   const { rows, error, typing, load } = useChatRows(uid);
   const [showSearch, setShowSearch] = useState(false);
   const [search, setSearch] = useState('');
@@ -219,15 +235,18 @@ export default function Chats() {
   }, [top, warm]);
 
   const openSupportSheet = () => {
-    if (!isAuthenticated) return navigate(`/auth?next=${encodeURIComponent('/chats')}`);
+    if (!isAuthenticated) return navigate(`/auth?next=${encodeURIComponent('/support?tab=team')}`);
     setSupport('open');
   };
 
-  const q = search.trim().toLowerCase();
+  const q = search.trim();
   const nameOf = (c: ChatListRow) => c.other_name || c.other_username || s.user;
-  const filtered = !rows || !q ? rows ?? [] : rows.filter((c) => nameOf(c).toLowerCase().includes(q) || (c.last_message || '').toLowerCase().includes(q));
+  const expired = !!error && classifyError(error) === 'unauthorized';
+  const filtered = findChats(rows ?? [], selected, q);
+  const unread = rows?.filter(row => row.unread > 0).length ?? 0;
+  const narrowed = !!q || selected !== 'all';
 
-  const Chevron = dir === 'rtl' ? ChevronLeft : ChevronRight;
+  const shortcut = 'flex min-h-11 min-w-0 items-center justify-center gap-1.5 rounded-xl border border-border-subtle bg-surface px-1 py-1.5 text-xs font-bold text-text-primary hover:bg-surface-selected active:bg-surface-selected focus-visible:ring-2 focus-visible:ring-focus sm:text-sm';
 
   // ------------------------------------------------------------- list body
   let listBody: React.ReactNode;
@@ -284,8 +303,13 @@ export default function Chats() {
       <div className="px-4">
         <EmptyState
           icon={<MessageSquare aria-hidden="true" className="w-6 h-6" />}
-          title={q ? s.noResults : s.noChats}
-          description={q ? undefined : s.noChatsDesc}
+          title={narrowed ? s.noResults : s.noChats}
+          description={narrowed ? undefined : s.noChatsDesc}
+          action={narrowed ? (
+            <button className="lv-button lv-button-secondary" type="button" onClick={() => { setFilter('all'); setSearch(''); }}>
+              {loc('عرض كل المحادثات', 'Show all chats', 'هەموو گفتوگۆکان پیشان بدە')}
+            </button>
+          ) : undefined}
         />
       </div>
     );
@@ -334,12 +358,12 @@ export default function Chats() {
   */
   return (
     <div
-      className="w-full min-h-screen flex flex-col font-sans text-text-secondary"
+      className="w-full max-w-2xl mx-auto min-h-screen flex flex-col font-sans text-text-secondary"
       dir={dir}
     >
       {/* Header */}
       <div className="sticky top-0 z-40 px-4 py-3 flex items-center justify-between border-b bg-canvas border-border-subtle/60">
-        <h1 className="font-bold text-2xl text-text-primary">{t('webCenter') || s.title}</h1>
+        <h1 className="font-bold text-2xl text-text-primary">{s.title}</h1>
         <IconButton
           onClick={() => {
             setShowSearch((v) => !v);
@@ -356,7 +380,7 @@ export default function Chats() {
         <div className="px-4 py-2 border-b bg-canvas border-border-subtle">
           <input
             className="lv-input min-h-11 rounded-full px-4 text-sm"
-            type="text"
+            type="search"
             autoFocus
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -366,46 +390,54 @@ export default function Chats() {
         </div>
       )}
 
-      {/* PERMANENT support entries — rendered before, during and after every
-          list state, and for signed-out visitors too. */}
-      <div className="px-4 pt-3 pb-1">
-        <div className="lv-surface overflow-hidden divide-y divide-border-subtle">
-        <button
-          type="button"
-          data-testid="chats-assistant"
-          onClick={() => navigate('/support')}
-          className="w-full min-h-[64px] flex items-center gap-3 px-4 py-3 text-start transition-colors hover:bg-white/5 active:bg-[var(--clay-well-bg)]"
-        >
-          <span className="size-11 rounded-md bg-gold/15 border border-gold/30 flex items-center justify-center shrink-0">
-            <Bot aria-hidden="true" className="w-5 h-5 text-gold" />
-          </span>
-          <span className="flex-1 min-w-0">
-            <span className="block font-bold text-[15px] text-text-primary">{s.assistant}</span>
-            <span className="block text-[12px] truncate text-text-secondary">{s.assistantDesc}</span>
-          </span>
-          <Chevron aria-hidden="true" className="w-5 h-5 text-text-muted shrink-0" />
+      <div className="grid grid-cols-3 gap-2 px-4 pt-3 pb-1" role="group" data-chat-shortcuts
+        aria-label={loc('بدء محادثة', 'Start a chat', 'دەستپێکردنی گفتوگۆ')}>
+        <button type="button" data-testid="chats-sellers" className={shortcut}
+          aria-label={loc('تواصل مع البائعين', 'Contact sellers', 'پەیوەندی بە فرۆشیاران')}
+          onClick={() => setParams(next => { next.set('start', 'seller'); return next; })}>
+          <Store className="size-4 shrink-0 text-gold" aria-hidden="true" />
+          {loc('البائعين', 'Sellers', 'فرۆشیاران')}
         </button>
-
-        <button
-          type="button"
-          data-testid="chats-contact"
-          onClick={openSupportSheet}
-          className="w-full min-h-[64px] flex items-center gap-3 px-4 py-3 text-start transition-colors hover:bg-white/5 active:bg-[var(--clay-well-bg)]"
-        >
-          <span className="size-11 rounded-md bg-olive/20 border border-olive/40 flex items-center justify-center shrink-0">
-            <LifeBuoy aria-hidden="true" className="w-5 h-5 text-text-primary" />
-          </span>
-          <span className="flex-1 min-w-0">
-            <span className="block font-bold text-[15px] text-text-primary">{s.contact}</span>
-            <span className="block text-[12px] truncate text-text-secondary">{s.contactDesc}</span>
-          </span>
-          <Chevron aria-hidden="true" className="w-5 h-5 text-text-muted shrink-0" />
+        <button type="button" data-testid="chats-contact" className={shortcut} aria-label={s.contact} onClick={openSupportSheet}>
+          <LifeBuoy className="size-4 shrink-0 text-text-secondary" aria-hidden="true" />
+          {loc('الدعم', 'Support', 'پشتگیری')}
         </button>
-        </div>
-        {!isAuthenticated && isLoaded ? (
-          <p className="mt-2 text-[12px] text-text-muted px-1">{s.signInFirst}</p>
-        ) : null}
+        <button type="button" data-testid="chats-assistant" className={shortcut} aria-label={s.assistant} onClick={() => navigate('/support')}>
+          <Bot className="size-4 shrink-0 text-gold" aria-hidden="true" />
+          {loc('الروبوت', 'Bot', 'ڕۆبۆت')}
+        </button>
       </div>
+      {uid && !expired && <div className="px-4">
+        <div className="flex gap-2 items-center justify-between">
+          <h2 className="text-text-primary text-sm font-bold">{loc('محادثاتي', 'My chats', 'گفتوگۆکانم')}</h2>
+          <Link to="/support?tab=tickets" data-support-history className="flex gap-1.5 items-center min-h-11 text-xs font-bold text-text-secondary">
+            <Ticket aria-hidden="true" className="size-4" />
+            {loc('متابعة الدعم', 'Support history', 'بەدواداچوونی پشتگیری')}
+          </Link>
+        </div>
+        {(!!rows?.length || narrowed) && (
+          <div className="flex flex-wrap gap-1 py-1" role="group" aria-label={loc('تصفية المحادثات', 'Filter chats', 'پاڵاوتنی گفتوگۆکان')}>
+            {chatFilters.filter(f => {
+              if (selected === f) return true;
+              if (f === 'selling') return rows?.some(r => r.store?.mine);
+              if (f === 'direct') return rows?.some(r => !r.store && !r.order_id);
+              return true;
+            }).map(f => (
+              <button key={f} type="button" data-chat-filter={f} aria-pressed={selected === f}
+                onClick={() => setFilter(f)}
+                className={`shrink-0 min-h-11 rounded-full px-2.5 text-xs font-bold focus-visible:ring-2 focus-visible:ring-focus ${selected === f ? 'bg-surface-selected border border-border-subtle text-text-primary' : 'text-text-secondary hover:bg-surface-raised'}`}>
+                {filters[f]}{f === 'unread' && unread > 0 ? ' · ' + unread : ''}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>}
+      {sellers && isLoaded && (
+        <Suspense fallback={<p role="status" className="text-center">{s.search}</p>}>
+          <SellerSheet uid={uid} initial={(params.get('q') ?? '').slice(0, 60)}
+            onClose={() => setParams(next => { next.delete('start'); next.delete('q'); return next; }, { replace: true })} />
+        </Suspense>
+      )}
 
       <div className="flex-1 pt-2">{listBody}</div>
 

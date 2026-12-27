@@ -35,12 +35,17 @@ import AttachmentThumb from '../components/support/AttachmentThumb';
 import type { ThreadTarget } from '../components/support/TicketsTab';
 import { AssistWaiting, FadeBox, RevealText } from '../components/support/AssistWaiting';
 import { likelyLookup } from '../lib/assistWait';
+import { questionToSend, shoppingShortcuts, supportTeamRequested } from '../components/support/assistantActions';
 
 /**
  * The + sheet (gallery, camera, voice note) is its own chunk, fetched the
  * first time the + is pressed: a customer who only asks questions never
  * downloads the recorder.
  */
+import { readPrintFields } from '../components/support/printBrief';
+
+const PrintDraftCard = lazy(() => import('../components/support/PrintDraftCard'));
+const CommunityResults = lazy(() => import('../components/support/CommunityResults'));
 const AssistAttach = lazy(() => import('../components/support/AssistAttach'));
 
 /**
@@ -48,6 +53,7 @@ const AssistAttach = lazy(() => import('../components/support/AssistAttach'));
  * composer are for somebody who has a ticket, and most visitors only ask.
  */
 const TicketsTab = lazy(() => import('../components/support/TicketsTab'));
+const SupportSheet = lazy(() => import('../components/chat/list/SupportSheet'));
 
 /**
  * The words of an estimated price (packages/contracts/src/priceEstimates.ts),
@@ -106,6 +112,9 @@ interface AsstTable {
 }
 interface AsstReply {
   intent: string;
+  printKey?: string;
+  /** A fresh response can request an authenticated community lookup. Never restored from chat history. */
+  discovery?: import('../components/support/CommunityResults').CommunityQuery;
   text: string;
   cards?: AsstCard[];
   choices?: AsstChoice[];
@@ -185,10 +194,10 @@ interface DeviceOption {
 const STRINGS = {
   ar: {
     title: 'الدعم والمساعدة',
-    tabAssistant: 'المساعد',
+    tabAssistant: 'المساعد الآلي',
     tabTickets: 'تذاكري',
     greeting:
-      'مرحبًا! وياك Levo General Support، المساعد الذكي لـ Levonis (ذكاء اصطناعي). يجاوبك من معلومات المحل وأسعار الموقع الحالية وبيانات حسابك، وإذا سؤالك يحتاج موظف يحوّله للفريق. اختر موضوعًا أو اكتب سؤالك:',
+      'هلا بيك! وياك Levo General Support، مساعد ليفو الآلي. شنو تحتاج من المجتمع؟ جرّب «منو يطبع ريزن ببغداد؟» أو «أريد أنشر مشروعي». أقدر أساعدك هم بالمنتجات ومتابعة الطلبات.',
     inputPlaceholder: 'اكتب سؤالك...',
     send: 'إرسال',
     waitThinking: 'يفكر…',
@@ -219,7 +228,7 @@ const STRINGS = {
     stateWaitingCustomer: 'بانتظار ردك',
     stateWaitingStaff: 'بانتظار الفريق',
     stateResolved: 'محلولة',
-    ticketsEmpty: 'لا توجد تذاكر بعد. استخدم المساعد لفتح تذكرة عند الحاجة.',
+    ticketsEmpty: 'لا توجد تذاكر بعد. اختر «الدعم» لمراسلة الفريق.',
     ticketsSignIn: 'سجّل الدخول لعرض تذاكرك وفتح تذاكر جديدة.',
     signIn: 'تسجيل الدخول',
     replyPlaceholder: 'اكتب ردك...',
@@ -288,7 +297,7 @@ const STRINGS = {
     tabAssistant: 'Assistant',
     tabTickets: 'My tickets',
     greeting:
-      'Hello! This is Levo General Support, the LEVONIS smart assistant (AI). It answers from the shop’s information, the site’s current prices and your account data, and passes your question to the team when it needs a person. Pick a topic or type your question:',
+      'Hi! I’m Levo General Support, your automated assistant. Ask me about the community, products or orders. Try “Who prints resin in Baghdad?” or “How do I share my project?”',
     inputPlaceholder: 'Type your question...',
     send: 'Send',
     waitThinking: 'Thinking…',
@@ -319,7 +328,7 @@ const STRINGS = {
     stateWaitingCustomer: 'Waiting for you',
     stateWaitingStaff: 'Waiting for staff',
     stateResolved: 'Resolved',
-    ticketsEmpty: 'No tickets yet. Use the assistant to open one when needed.',
+    ticketsEmpty: 'No tickets yet. Choose Support to message the team.',
     ticketsSignIn: 'Sign in to view your tickets and open new ones.',
     signIn: 'Sign in',
     replyPlaceholder: 'Write your reply...',
@@ -375,7 +384,7 @@ const STRINGS = {
     tabAssistant: 'یاریدەدەر',
     tabTickets: 'تیکێتەکانم',
     greeting:
-      'سڵاو! ئەمە Levo General Supportە، یاریدەدەری زیرەکی Levonis (زیرەکی دەستکرد). لە زانیارییەکانی فرۆشگا و نرخە ئێستاکانی ماڵپەڕ و داتای هەژمارەکەت وەڵام دەداتەوە، و ئەگەر پرسیارەکەت پێویستی بە کارمەند بوو بۆ تیمەکەی دەنێرێت. بابەتێک هەڵبژێرە یان پرسیارەکەت بنووسە:',
+      'سڵاو! من Levo General Support، یاریدەدەری خۆکاری لیڤۆم. دەتوانیت لەبارەی کۆمەڵگا، بەرهەم و داواکارییەکانت بپرسیت. بۆ نموونە «فرۆشگا لە هەولێر».',
     inputPlaceholder: 'پرسیارەکەت بنووسە...',
     send: 'ناردن',
     waitThinking: 'بیر دەکاتەوە…',
@@ -406,7 +415,7 @@ const STRINGS = {
     stateWaitingCustomer: 'چاوەڕوانی وەڵامی تۆیە',
     stateWaitingStaff: 'چاوەڕوانی تیمەکەیە',
     stateResolved: 'چارەسەرکراوە',
-    ticketsEmpty: 'هێشتا هیچ تیکێتێک نییە. لە کاتی پێویستدا یاریدەدەرەکە بەکاربهێنە بۆ کردنەوەی تیکێت.',
+    ticketsEmpty: 'هێشتا تیکێتت نییە. بۆ ناردنی پەیام بۆ تیمەکە «پشتگیری» هەڵبژێرە.',
     ticketsSignIn: 'بچۆ ژوورەوە بۆ بینینی تیکێتەکانت و کردنەوەی تیکێتی نوێ.',
     signIn: 'چوونەژوورەوە',
     replyPlaceholder: 'وەڵامەکەت بنووسە...',
@@ -878,6 +887,14 @@ function storedReply(v: unknown): AsstReply | undefined {
   const said = text(v.text);
   if (intent === null || said === null) return undefined;
   const out: AsstReply = { intent, text: said };
+  // Only the validated print brief survives a reload or a trip to sign in.
+  // The key identifies an attempt to save, never a request or an approval.
+  const wait = v.expects;
+  if (intent === 'community_help' && typeof v.printKey === 'string' && /^[a-zA-Z0-9_-]{12,100}$/.test(v.printKey)
+      && isRecord(wait) && wait.intent === intent && wait.slot === 'q' && isRecord(wait.params) && wait.params.topic === 'print') {
+    out.printKey = v.printKey;
+    out.expects = { intent, slot: 'q', params: { topic: 'print', ...readPrintFields(wait.params) } };
+  }
   const link = (l: unknown): AsstLink | null => {
     if (!isRecord(l)) return null;
     const label = text(l.label, 200);
@@ -958,7 +975,7 @@ export default function Support() {
   const navigate = useNavigate();
   const { state, key: locationKey } = useLocation();
   const { lang, dir, loc } = useLanguage();
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, isLoaded, user } = useAuth();
   const { signIn } = useSignInPrompt();
   const s: SupportStrings = STRINGS[lang] ?? STRINGS.ar;
 
@@ -985,12 +1002,14 @@ export default function Support() {
   const qTab = searchParams.get('tab');
   const qTicket = searchParams.get('ticket') ?? '';
   const qComplaint = searchParams.get('complaint') ?? '';
+  const team = supportTeamRequested(qTab, qTicket, qComplaint);
   const [tab, setTab] = useState<'assistant' | 'tickets'>(qTab === 'tickets' || qTicket || qComplaint ? 'tickets' : 'assistant');
   const [threadTarget, setThreadTarget] = useState<ThreadTarget | null>(null);
   useEffect(() => {
-    if (qTab === 'tickets' || qTicket || qComplaint) setTab('tickets');
+    setTab(qTab === 'tickets' || qTicket || qComplaint ? 'tickets' : 'assistant');
     if (qTicket) setThreadTarget((prev) => ({ kind: 'ticket', id: qTicket, nonce: (prev?.nonce ?? 0) + 1 }));
     else if (qComplaint) setThreadTarget((prev) => ({ kind: 'complaint', id: qComplaint, nonce: (prev?.nonce ?? 0) + 1 }));
+    else setThreadTarget(null);
     // `locationKey` and not only the values: every reply on one ticket carries
     // the SAME link, so a second tap in the bell (after the thread was closed,
     // or from the assistant tab) changes no search param — only the key of
@@ -1010,12 +1029,15 @@ export default function Support() {
   /** Photos, clips and voice notes waiting for the ticket «تحدث مع الفريق» opens. */
   const [attachments, setAttachments] = useState<AssistAttachment[]>(restored.attachments);
   const [attachOpen, setAttachOpen] = useState(false);
+  // An order or warranty form never inherits another question's photos.
+  const [linkedFiles, setLinkedFiles] = useState<AssistAttachment[]>([]);
   const attachedSinceOpen = useRef(0);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   /** Photos Claude is reading right now (DECISIONS row 349): the waiting line shows for them too. */
   const [photoReads, setPhotoReads] = useState(0);
-  const waiting = busy || photoReads > 0;
+  const [savingPrint, setSavingPrint] = useState(false);
+  const waiting = busy || photoReads > 0 || savingPrint;
   /** The turn being waited for names an error code: the waiting line includes the wiki lookup (src/lib/assistWait.ts). */
   const [lookupWait, setLookupWait] = useState(false);
   /** A new waiting bubble per turn, so its phases start again. */
@@ -1039,7 +1061,12 @@ export default function Support() {
   const askedByLink = searchParams.get('ask') === 'price_estimate';
   useEffect(() => {
     if (hasPrefill && isAuthenticated && !askedByLink) setShowTicketForm(true);
-  }, [hasPrefill, isAuthenticated, askedByLink]);
+    else setShowTicketForm(false);
+    setLinkedFiles([]);
+    setAttachOpen(false);
+  }, [hasPrefill, isAuthenticated, askedByLink, locationKey]);
+  const linked = hasPrefill && isAuthenticated && !askedByLink && showTicketForm;
+  const formFiles = linked ? linkedFiles : attachments;
 
   // Greeting + main menu are client-side (button-first); every answer after
   // that comes from the server. A conversation already under way is kept on
@@ -1064,7 +1091,7 @@ export default function Support() {
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages, showTicketForm]);
+  }, [messages, showTicketForm, team, tab]);
 
   /**
    * ONE TURN OF MEMORY, HELD IN A REF.
@@ -1076,7 +1103,7 @@ export default function Support() {
    * question, so a stale «اكتب اسم الطابعة» cannot capture a message three
    * turns later.
    */
-  const pendingRef = useRef<AsstReply['expects']>(undefined);
+  const pendingRef = useRef<AsstReply['expects']>(restored.messages.at(-1)?.reply?.expects);
   /**
    * THE CONVERSATION CONTEXT (which printer, where the triage is), kept for
    * the tab. Replaced only by a reply that carries one: an answer from an
@@ -1084,7 +1111,8 @@ export default function Support() {
    */
   const contextRef = useRef<unknown>(loadAssistContext());
   /** The latest handoff draft, so the ticket form opens filled in. */
-  const [draft, setDraft] = useState<TicketPrefill | undefined>(restored.draft);
+  const [assistantDraft, setDraft] = useState<TicketPrefill | undefined>(restored.draft);
+  const draft = linked ? undefined : assistantDraft;
 
   /**
    * ANOTHER IDENTITY, A NEW CONVERSATION. The auth layer drops the stored
@@ -1098,8 +1126,13 @@ export default function Support() {
       contextRef.current = undefined;
       setDraft(undefined);
       setAttachments([]);
+      setLinkedFiles([]);
       setShowTicketForm(false);
       setTicketJustOpened(false);
+      setInput('');
+      setAttachOpen(false);
+      setThreadTarget(null);
+      setSavingPrint(false);
       setMessages(greetingRef.current());
     };
     window.addEventListener(ASSIST_CLEARED_EVENT, reset);
@@ -1111,13 +1144,26 @@ export default function Support() {
     saveAssistState({
       messages: messages.slice(-TRANSCRIPT_KEEP).map((m) => ({ ...m, reply: m.reply ? storedReply(m.reply) : undefined })),
       attachments,
-      draft,
+      draft: assistantDraft,
     });
-  }, [messages, attachments, draft]);
+  }, [messages, attachments, assistantDraft]);
+
+  const openPrintDraft = (key: string, id: string) => {
+    // Replace this turn with a link, including in the tab copy before navigation.
+    // Going back must reopen the same job, never reapply AI fields over edits.
+    const label = loc('عرض طلبي', 'View request', 'داواکارییەکەم ببینە');
+    const next = messages.map(m => m.reply?.printKey === key
+      ? { ...m, reply: { ...m.reply, printKey: undefined, expects: undefined, links: [{ label, to: '/requests/' + encodeURIComponent(id) }] } }
+      : m);
+    pendingRef.current = undefined;
+    saveAssistState({ messages: next.slice(-TRANSCRIPT_KEEP).map(m => ({ ...m, reply: m.reply && storedReply(m.reply) })), attachments, draft: assistantDraft });
+    setMessages(next);
+    navigate('/requests/new/' + encodeURIComponent(id) + '?step=4');
+  };
 
   const send = useCallback(
     async (payload: AssistPayload, label: string, again = false) => {
-      if (busy) return;
+      if (busy || savingPrint) return;
       const sent: ChatMsg = { role: 'user', text: label, ...(payload.text !== undefined ? { typed: true } : {}) };
       // «إعادة المحاولة»: the question is already on screen; only the failed bubble goes.
       setMessages((prev) => (again ? prev.filter((m) => !m.retry) : [...prev, sent]));
@@ -1141,6 +1187,10 @@ export default function Support() {
            */
           ...(payload.text !== undefined ? { history: chatHistory(messagesRef.current) } : {}),
         }, { timeoutMs: ASSIST_CLIENT_TIMEOUT_MS });
+        if (d.reply.intent === 'community_help' && d.reply.expects?.params?.topic === 'print') {
+          d.reply.printKey = newIdempotencyKey();
+          d.reply.links = d.reply.links?.filter(link => link.to !== '/requests/new');
+        }
         pendingRef.current = d.reply.expects;
         if (d.reply.context !== undefined) {
           contextRef.current = d.reply.context;
@@ -1180,7 +1230,7 @@ export default function Support() {
         setBusy(false);
       }
     },
-    [busy, lang, isAuthenticated, s.netError, s.fromChat]
+    [busy, savingPrint, lang, isAuthenticated, s.netError, s.fromChat]
   );
 
   /**
@@ -1191,6 +1241,10 @@ export default function Support() {
    * on, so «تحدث مع الفريق» is still one tap away.
    */
   const onAttached = (a: AssistAttachment) => {
+    if (linked) {
+      setLinkedFiles(prev => prev.some(file => file.key === a.key) ? prev : [...prev, a].slice(0, ATTACH_MAX));
+      return;
+    }
     attachedSinceOpen.current += 1;
     setAttachments((prev) => (prev.some((x) => x.key === a.key) ? prev : [...prev, a].slice(0, ATTACH_MAX)));
     setMessages((prev) => [...prev, { role: 'user', text: '', attachments: [a] }]);
@@ -1238,7 +1292,7 @@ export default function Support() {
       return [...prev, { role: 'assistant', text: s.attachAck, reply: { intent: 'attach_ack', text: s.attachAck, ...(choices ? { choices } : {}) } }];
     });
   };
-  const removeAttachment = (key: string) => setAttachments((prev) => prev.filter((a) => a.key !== key));
+  const removeAttachment = (key: string) => (linked ? setLinkedFiles : setAttachments)((prev) => prev.filter((a) => a.key !== key));
 
   /**
    * `/support?ask=choose_printer` — «ساعدني أختار» on the home page opens the
@@ -1251,6 +1305,7 @@ export default function Support() {
   const askedRef = useRef<string | null>(null);
   useEffect(() => {
     if (qAsk !== 'choose_printer') return;
+    if (team || qTicket || qComplaint || qTab === 'tickets') return;
     const key = `${qAsk}:${locationKey}`;
     if (askedRef.current === key) return;
     askedRef.current = key;
@@ -1274,6 +1329,7 @@ export default function Support() {
    */
   useEffect(() => {
     if (qAsk !== 'price_estimate') return;
+    if (team || qTicket || qComplaint || qTab === 'tickets') return;
     const key = `${qAsk}:${locationKey}`;
     if (askedRef.current === key) return;
     askedRef.current = key;
@@ -1290,8 +1346,8 @@ export default function Support() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [qAsk, locationKey]);
 
-  const sendText = () => {
-    const q = input.trim();
+  const sendText = (composing = false) => {
+    const q = questionToSend(input, waiting, composing);
     if (!q) return;
     setInput('');
     send({ text: q }, q);
@@ -1299,6 +1355,11 @@ export default function Support() {
 
   const onTicketCreated = (t: Ticket) => {
     setShowTicketForm(false);
+    if (linked) {
+      setTicketJustOpened(true);
+      navigate('/support?tab=tickets&ticket=' + encodeURIComponent(t.id), { replace: true });
+      return;
+    }
     setDraft(undefined);
     // The files went with the ticket; the next ticket starts empty.
     setAttachments([]);
@@ -1321,7 +1382,17 @@ export default function Support() {
   // Keeping only the latest assistant reply avoids a wall of duplicate chips
   // and gives the server room to return context-specific next actions.
   const latestAssistant = [...messages].reverse().find((message) => message.role === 'assistant');
-  const activeChoices = latestAssistant?.reply?.choices ?? [];
+  const reply = latestAssistant?.reply;
+  const { promoted, remaining: activeChoices } = shoppingShortcuts(
+    reply?.choices ?? [], messages.length === 1 && reply?.intent === 'menu',
+  );
+  const communityActions = [
+    ['print', loc('طلب طباعة', 'Print request', 'داوای چاپ')],
+    ['menu', loc('استكشف المجتمع', 'Explore community', 'گەڕان لە کۆمەڵگا')],
+    ['offers', loc('عروض طلباتي', 'My quotes', 'پێشنیارەکانم')],
+  ];
+  const contactSeller = loc('تواصل مع بائع', 'Message a seller', 'پەیام بۆ فرۆشیار');
+  const view = team || linked ? 'team' : tab;
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col text-text-secondary" data-support-layout>
@@ -1369,25 +1440,45 @@ export default function Support() {
 
       {/* tabs */}
       <div className="shrink-0 px-4 pt-3">
-        <div className="mx-auto flex max-w-3xl rounded-full lv-well border border-border-subtle p-1" role="tablist" aria-label={s.title}>
-          {(['assistant', 'tickets'] as const).map((tabId) => (
+        <div className="mx-auto flex max-w-3xl rounded-full lv-well border border-border-subtle p-1" role="group" aria-label={s.title}>
+          {(['assistant', 'team', 'tickets'] as const).map((tabId) => (
             <button
               key={tabId}
               type="button"
-              role="tab"
-              aria-selected={tab === tabId}
-              onClick={() => setTab(tabId)}
-              className={`min-h-10 flex-1 rounded-full border px-3 py-2 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
-                tab === tabId ? TAB_ON : TAB_OFF
+              data-support-view={tabId}
+              aria-pressed={view === tabId}
+              aria-haspopup={tabId === 'team' && isAuthenticated ? 'dialog' : undefined}
+              onClick={() => {
+                if (view !== tabId) navigate(tabId === 'assistant' ? '/support' : '/support?tab=' + tabId, { replace: true });
+              }}
+              className={`min-h-11 min-w-0 flex-1 rounded-full border px-1 py-2 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+                view === tabId ? TAB_ON : TAB_OFF
               }`}
             >
-              {tabId === 'assistant' ? s.tabAssistant : s.tabTickets}
+              {tabId === 'assistant' ? s.tabAssistant : tabId === 'tickets' ? s.tabTickets : loc('الدعم', 'Support', 'پشتگیری')}
             </button>
           ))}
         </div>
       </div>
 
-      {tab === 'tickets' ? (
+      {team ? (
+        <div className="min-h-0 flex-1 overflow-y-auto p-4" data-support-team>
+          {!isLoaded ? (
+            <p role="status" className="py-8 text-center text-text-muted">{s.loading}</p>
+          ) : !isAuthenticated ? (
+            <div className="lv-surface mx-auto max-w-3xl space-y-3 px-4 py-12 text-center text-sm">
+              <p>{loc('سجّل الدخول حتى تراسل فريق ليفو وتشوف الرد هنا.', 'Sign in to message the Levo team and see their reply here.', 'بچۆ ژوورەوە بۆ ناردنی پەیام بۆ تیمی لیڤۆ و بینینی وەڵامەکەیان لێرە.')}</p>
+              <button type="button" onClick={() => signIn()} className="lv-button lv-button-primary px-4">{s.signIn}</button>
+            </div>
+          ) : (
+            <ChunkBoundary>
+              <Suspense fallback={<p role="status" className="py-8 text-center text-text-muted">{s.loading}</p>}>
+                <SupportSheet key={user?.id} open onClose={() => navigate('/support?tab=tickets', { replace: true })} />
+              </Suspense>
+            </ChunkBoundary>
+          )}
+        </div>
+      ) : tab === 'tickets' ? (
         /* THE TAB IS A COLUMN, NOT A SCROLLER. `TicketsTab` owns its own
            scrolling now, because an open thread has to put a scrolling message
            list and a `shrink-0` composer side by side inside this height —
@@ -1405,7 +1496,7 @@ export default function Support() {
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" data-support-conversation>
             <div className="mx-auto max-w-3xl space-y-3 p-4 pb-5">
             {/* A chat log: a screen reader hears each new line once (a fresh reply whole, never letter by letter). */}
-            <div className="space-y-3" role="log" aria-live="polite" aria-relevant="additions">
+            <div hidden={linked} className="space-y-3" role="log" aria-live="polite" aria-relevant="additions">
             {messages.map((m, i) => (
               <div key={i} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
                 <FadeBox fade={!!m.fresh && m.role === 'assistant'} className="max-w-[92%] space-y-2 sm:max-w-[82%]">
@@ -1471,7 +1562,28 @@ export default function Support() {
                     <ReplyTable table={m.reply.table} bestLabel={s.bestCell} />
                   )}
 
-                  {m.reply?.links && m.reply.links.length > 0 && (
+                  {i === messages.length - 1 && m.reply?.printKey && m.reply.expects?.params && !linked && (
+                    <ChunkBoundary compact>
+                      <Suspense fallback={null}>
+                        <PrintDraftCard
+                          key={m.reply.printKey}
+                          fields={m.reply.expects.params}
+                          clientId={m.reply.printKey}
+                          onReady={() => bottomRef.current?.scrollIntoView({ block: 'nearest' })}
+                          onBusy={setSavingPrint}
+                          onSaved={id => openPrintDraft(m.reply!.printKey!, id)}
+                        />
+                      </Suspense>
+                    </ChunkBoundary>
+                  )}
+                  {i === messages.length - 1 && m.reply?.discovery && (
+                    <ChunkBoundary compact>
+                      <Suspense fallback={null}>
+                        <CommunityResults query={m.reply.discovery} onReady={() => bottomRef.current?.scrollIntoView({ block: 'nearest' })} />
+                      </Suspense>
+                    </ChunkBoundary>
+                  )}
+                  {(!m.reply?.printKey || i === messages.length - 1) && m.reply?.links && m.reply.links.length > 0 && (
                     <div className="flex flex-wrap gap-2">
                       {/* AN EXTERNAL LINK IS AN ANCHOR, NOT A ROUTE.
                           LEVO Studio is served from its own subdomain, and
@@ -1527,7 +1639,35 @@ export default function Support() {
             ))}
             </div>
 
-            {waiting && (
+            {promoted.length > 0 && !showTicketForm && (
+              <div data-support-commerce className="grid grid-cols-2 gap-2">
+                {communityActions.map(([topic, label]) => (
+                  <button key={topic} type="button" data-support-community={topic} disabled={waiting}
+                    onClick={() => void send({ intent: 'community_help', params: { topic } }, label)}
+                    className="lv-button lv-button-secondary min-h-11 min-w-0 px-2 py-2 text-xs">
+                    {label}
+                  </button>
+                ))}
+                <button type="button" data-support-seller onClick={() => navigate('/chats?start=seller')}
+                  className="lv-button lv-button-secondary min-h-11 min-w-0 px-2 py-2 text-xs">
+                  {contactSeller}
+                </button>
+                {promoted.map(choice => (
+                  <button
+                    key={choice.intent}
+                    data-support-intent={choice.intent}
+                    type="button"
+                    onClick={() => void send({ intent: choice.intent, params: choice.params }, choice.label)}
+                    disabled={waiting}
+                    className="lv-button lv-button-secondary min-h-11 min-w-0 px-2 py-2 text-xs"
+                  >
+                    {choice.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {!linked && waiting && !savingPrint && (
               <AssistWaiting
                 key={waitTurn}
                 lookup={photoReads > 0 || lookupWait}
@@ -1538,13 +1678,17 @@ export default function Support() {
 
             {showTicketForm && (
               <TicketForm
+                key={locationKey}
                 s={s}
                 lang={lang}
                 loc={loc}
                 initial={draft ?? prefill}
-                attachments={attachments}
+                attachments={formFiles}
                 onRemoveAttachment={removeAttachment}
-                onClose={() => setShowTicketForm(false)}
+                onClose={() => {
+                  setShowTicketForm(false);
+                  if (linked) navigate('/support', { replace: true });
+                }}
                 onCreated={onTicketCreated}
               />
             )}
@@ -1563,8 +1707,8 @@ export default function Support() {
                     key={`${choice.intent}:${index}`}
                     type="button"
                     onClick={() => send({ intent: choice.intent, params: choice.params }, choice.label)}
-                    disabled={busy}
-                    className="shrink-0 rounded-full border border-border-subtle bg-surface px-3 py-1.5 text-xs font-bold text-text-secondary transition-colors hover:bg-surface-selected hover:text-text-primary disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    disabled={waiting}
+                    className="min-h-11 shrink-0 rounded-full border border-border-subtle bg-surface px-3 py-1.5 text-xs font-bold text-text-secondary transition-colors hover:bg-surface-selected hover:text-text-primary disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   >
                     {choice.label}
                   </button>
@@ -1574,7 +1718,7 @@ export default function Support() {
             {attachOpen && isAuthenticated && (
               <ChunkBoundary compact>
                 <Suspense fallback={null}>
-                  <AssistAttach lang={lang} remaining={ATTACH_MAX - attachments.length} onAttached={onAttached} onClose={closeAttach} />
+                  <AssistAttach lang={lang} remaining={ATTACH_MAX - formFiles.length} onAttached={onAttached} onClose={closeAttach} />
                 </Suspense>
               </ChunkBoundary>
             )}
@@ -1585,35 +1729,40 @@ export default function Support() {
               <button
                 type="button"
                 onClick={() => (isAuthenticated ? (attachOpen ? closeAttach() : setAttachOpen(true)) : signIn())}
-                disabled={busy}
-                className="lv-button lv-button-secondary w-12 shrink-0 px-0"
+                disabled={busy || savingPrint}
+                className={linked ? 'lv-button lv-button-secondary w-full px-3 text-xs' : 'lv-button lv-button-secondary w-12 shrink-0 px-0'}
                 aria-label={isAuthenticated ? s.attachAdd : s.attachSignIn}
                 title={isAuthenticated ? s.attachAdd : s.attachSignIn}
                 aria-expanded={isAuthenticated ? attachOpen : undefined}
                 data-assist-attach-button
               >
                 <Plus className="w-4 h-4" />
+                {linked && s.attachAdd}
               </button>
-              <input
-                className="lv-input flex-1 min-w-0 text-sm"
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') sendText();
-                }}
-                maxLength={500}
-                placeholder={s.inputPlaceholder}
-                aria-label={s.inputPlaceholder}
-              />
-              <button
-                type="button"
-                onClick={sendText}
-                disabled={busy || input.trim().length === 0}
-                className="lv-button lv-button-primary w-12 shrink-0 px-0"
-                aria-label={s.send}
-              >
-                <Send className={`w-4 h-4 ${dir === 'rtl' ? 'rotate-180' : ''}`} />
-              </button>
+              {!linked && (
+                <>
+                  <input
+                    className="lv-input flex-1 min-w-0 text-sm"
+                    value={input}
+                    onChange={(e) => setInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') sendText(e.nativeEvent.isComposing);
+                    }}
+                    maxLength={500}
+                    placeholder={s.inputPlaceholder}
+                    aria-label={s.inputPlaceholder}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => sendText()}
+                    disabled={waiting || input.trim().length === 0}
+                    className="lv-button lv-button-primary w-12 shrink-0 px-0"
+                    aria-label={s.send}
+                  >
+                    <Send className={`w-4 h-4 ${dir === 'rtl' ? 'rotate-180' : ''}`} />
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>

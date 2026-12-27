@@ -72,7 +72,7 @@ test('an existing account is asked once — only where nothing has been chosen',
 });
 
 test('never on a route where an interruption costs something', () => {
-  for (const path of ['/checkout', '/checkout/pay', '/cart', '/welcome', '/auth', '/edit-profile']) {
+  for (const path of ['/checkout', '/checkout/pay', '/cart', '/welcome', '/auth', '/edit-profile', '/chat/abc', '/chats', '/support']) {
     assert.equal(isQuietRoute(path), true, path);
     assert.equal(show({ profileStep: 'closed', quiet: isQuietRoute(path) }), false, path);
   }

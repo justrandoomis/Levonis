@@ -52,6 +52,8 @@ import type { AppContext } from '../lib/types';
 import { HttpError, badRequest, conflict, notFound, requireAuth, requireMainHost, str } from '../lib/http';
 import { requireCommunityOpen } from '../lib/communityGate';
 import { rateLimit } from '../lib/ratelimit';
+import { assertSameAccount } from '../lib/chatAccount';
+import { ASSISTANT_ENTRY, assistantSeed } from '../lib/assistantRequest';
 import { newId } from '../lib/crypto';
 import { audit } from '../lib/audit';
 import { DRAFT_TTL_DAYS } from '../lib/requestRevisions';
@@ -81,7 +83,7 @@ export const SEED_MODEL_BODY = {
   parts: [{ process: 'unsure', quantity: 1, materials: [{ material_id: 'unsure', colors: [{ mode: 'any' }] }] }],
 } as const;
 
-const ENTRY_KINDS = ['blank', 'project', 'product', 'store'] as const;
+const ENTRY_KINDS = ['blank', 'project', 'product', 'store', 'assistant'] as const;
 type EntryKind = (typeof ENTRY_KINDS)[number];
 type Lang = 'ar' | 'en' | 'ckb';
 type Skipped = Array<{ name: string; code: string; post_file_id: string }>;
@@ -120,7 +122,7 @@ async function idleDraft(db: D1Database, customerId: string, note: string, direc
 async function bornDraft(
   c: Context<AppContext>,
   p: { title: string; note: string; direct: DirectStore | null; seed: Record<string, unknown> }
-): Promise<string> {
+): Promise<Born> {
   const user = c.get('user')!;
   const id = newId('req');
   const ts = new Date().toISOString();
@@ -135,13 +137,27 @@ async function bornDraft(
       .bind(id, user.id, p.title, ts, expires, ts, p.note, p.direct.merchantId)
       .run();
   } else {
-    await c.env.DB.prepare(
+    // Keep the replay check and insert in one write. A retry must never
+    // re-seed a draft the customer has edited or re-open a submitted job.
+    const once = p.note.startsWith(ASSISTANT_ENTRY);
+    const inserted = await c.env.DB.prepare(
       `INSERT INTO community_requests
          (id, customer_id, title, description, status, state, visibility, created_at, expires_at, updated_at, customer_notes, notes)
-       VALUES (?, ?, ?, '', 'closed', 'draft', 'public', ?, ?, ?, '', ?)`
+       SELECT ?, ?, ?, '', 'closed', 'draft', 'public', ?, ?, ?, '', ?
+       ${once ? 'WHERE NOT EXISTS (SELECT 1 FROM community_requests WHERE customer_id = ? AND notes = ?)' : ''}`
     )
-      .bind(id, user.id, p.title, ts, expires, ts, p.note)
+      .bind(id, user.id, p.title, ts, expires, ts, p.note, ...(once ? [user.id, p.note] : []))
       .run();
+    if (once && !inserted.meta.changes) {
+      const existing = await c.env.DB.prepare(
+        `SELECT r.id, r.state, p.schema_version FROM community_requests r
+         LEFT JOIN community_print_requests p ON p.request_id = r.id
+         WHERE r.customer_id = ? AND r.notes = ? AND r.visibility = 'public' LIMIT 1`
+      ).bind(user.id, p.note).first<{ id: string; state: string; schema_version: number | null }>();
+      if (existing && existing.state !== 'draft') throw conflict('This request is no longer a draft', 'REQUEST_NOT_DRAFT');
+      if (!existing || existing.schema_version !== 3) throw conflict('This draft is still being prepared. Retry shortly.', 'DRAFT_IN_PROGRESS');
+      return { id: existing.id, replayed: true };
+    }
   }
   try {
     await saveDraft(c.env, user.id, id, p.seed);
@@ -153,7 +169,7 @@ async function bornDraft(
       .catch(() => undefined);
     throw e;
   }
-  return id;
+  return { id, replayed: false };
 }
 
 /** Untouched since the entry: the replay's own test (see the header). */
@@ -322,7 +338,7 @@ async function projectEntry(c: Context<AppContext>, postId: string): Promise<Bor
   const idle = await idleDraft(c.env.DB, user.id, note, null);
   if (idle) return { id: idle, replayed: true };
   const title = String(post.title ?? '').trim().slice(0, 140);
-  const id = await bornDraft(c, { title, note, direct: null, seed: { ...SEED_MODEL_BODY, title } });
+  const { id } = await bornDraft(c, { title, note, direct: null, seed: { ...SEED_MODEL_BODY, title } });
   const files = (await projectFiles(c, post, null)).slice(0, REQUEST_FILE_LIMITS.maxFiles + 4);
   const { copied, skipped } = await copyProjectFiles(c, id, post, files);
   if (copied.length) await saveDraft(c.env, user.id, id, projectSeed(title, copied));
@@ -363,7 +379,7 @@ async function productEntry(c: Context<AppContext>, productId: string, storeSlug
         parts: [{ ...SEED_MODEL_BODY.parts[0], source_ids: ['tmp_product'] }],
       }
     : { ...SEED_MODEL_BODY, title };
-  const id = await bornDraft(c, { title, note, direct: store, seed });
+  const { id } = await bornDraft(c, { title, note, direct: store, seed });
   // The link is the product's: provenance that a URL edit drops (requestModel.ts readModelInput).
   if (url) {
     await c.env.DB.prepare(`UPDATE community_request_sources SET origin_id = ?, origin_ref = 'product', origin_meta = ? WHERE request_id = ? AND kind = 'link'`)
@@ -411,7 +427,7 @@ async function storeEntry(c: Context<AppContext>, merchantId: string): Promise<B
   const note = originNote('store', store.merchantId);
   const idle = await idleDraft(c.env.DB, user.id, note, store.merchantId);
   if (idle) return { id: idle, replayed: true };
-  const id = await bornDraft(c, { title: '', note, direct: store, seed: { ...SEED_MODEL_BODY } });
+  const { id } = await bornDraft(c, { title: '', note, direct: store, seed: { ...SEED_MODEL_BODY } });
   await markUntouched(c.env.DB, id);
   return { id, replayed: false };
 }
@@ -434,8 +450,15 @@ requestEntryRoutes.post('/requests', requireMainHost, requireCommunityOpen, requ
     born = await productEntry(c, str(entry.product_id, 'product_id', { min: 1, max: 64 }), str(entry.store, 'store', { min: 1, max: 64 }), lang);
   } else if (kind === 'store') {
     born = await storeEntry(c, str(entry.merchant_id, 'merchant_id', { min: 1, max: 60 }));
+  } else if (kind === 'assistant') {
+    assertSameAccount(c);
+    const clientId = str(entry.client_id, 'client_id', { min: 12, max: 100 });
+    if (!/^[A-Za-z0-9_-]+$/.test(clientId) || Object.keys(entry).some(k => k !== 'kind' && k !== 'client_id')) {
+      throw badRequest('Invalid assistant entry', 'INVALID_PRINT_BRIEF');
+    }
+    born = await bornDraft(c, { title: '', note: originNote(kind, clientId), direct: null, seed: assistantSeed(body?.brief) });
   } else {
-    born = { id: await bornDraft(c, { title: '', note: '', direct: null, seed: { ...SEED_MODEL_BODY } }), replayed: false };
+    born = await bornDraft(c, { title: '', note: '', direct: null, seed: { ...SEED_MODEL_BODY } });
   }
   if (!born.replayed) await audit(c.env.DB, user.id, 'print.request_entry', born.id, { kind });
   const draft = await draftShape(c.env, born.id);

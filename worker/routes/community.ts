@@ -305,7 +305,7 @@ communityRoutes.get('/products', async (c) => {
  * until a reviewer approved them and they opened a store. A merchant-PAUSED
  * store stays listed and says it is closed (C10).
  */
-const MERCHANT_SEARCH = ['cm.name', 'cm.bio', 's.name', 's.tagline'] as const;
+const MERCHANT_SEARCH = ['cm.name', 'cm.bio', 's.name', 's.slug', 's.tagline'] as const;
 
 /** The directory's rows, columns and visibility rule — shared with the public API, like the feed's. */
 export const COMMUNITY_DIRECTORY_FROM = 'FROM community_merchants cm JOIN merchant_stores s ON s.merchant_id = cm.id';

@@ -37,6 +37,8 @@ import {
 } from '../lib/requestFilePolicy';
 import { resolveModelLink, parseModelLink } from '../lib/externalModels';
 import { governorateName, normalizeGovernorate } from '../lib/iraqGovernorates';
+import { ASSISTANT_ENTRY } from '../lib/assistantRequest';
+import { assertSameAccount } from '../lib/chatAccount';
 import { getMediaObject, putMediaObject } from '../lib/mediaStorage';
 import { communityClosedRefusal, communityMayEnter, readCommunityGate, requireCommunityOpen } from '../lib/communityGate';
 // Product and post viewer links (§9.4): the same viewer, a second token table.
@@ -1445,9 +1447,21 @@ export async function publishRequest(
     throw conflict('This request is for one store — send it to the store in your conversation', 'REQUEST_IS_DIRECT');
   }
   const firstPublish = state === 'draft';
+  const fromAssistant = String(request.notes ?? '').startsWith(ASSISTANT_ENTRY);
+  const approval = fromAssistant && firstPublish;
+  if (approval) {
+    if (!request.updated_at || input?.approved_updated_at !== request.updated_at) {
+      throw conflict('Review this version of the draft before publishing', 'REQUEST_APPROVAL_REQUIRED');
+    }
+    // All changes must already have passed through the private draft save.
+    // Read the complete saved v3 model, never values appended to an approval.
+    input = { schema_version: 3 };
+  } else if (fromAssistant && input?.approved_updated_at !== undefined) {
+    throw conflict('This request was already published', 'REQUEST_NOT_DRAFT');
+  }
   // A draft may be born empty (the editor's entry door, row 268); the board
   // never shows one without a title and a description.
-  if (firstPublish && opts.requireText) assertRequestText(request);
+  if (firstPublish && (opts.requireText || approval)) assertRequestText(request);
   if (!firstPublish && isPast(request.expires_at as string | null)) {
     throw conflict('This request has expired', 'REQUEST_EXPIRED');
   }
@@ -1550,14 +1564,15 @@ export async function publishRequest(
       // added in between moved its revision and this publish refuses.
       env.DB.prepare(
         `UPDATE community_requests SET ${sets.join(', ')}
-          WHERE id = ? AND customer_id = ? AND state IN ('open','receiving_offers','draft') AND revision = ?`
-      ).bind(...vals, requestId, userId, readRevision),
+          WHERE id = ? AND customer_id = ? AND state IN ('open','receiving_offers','draft') AND revision = ?
+          ${approval ? "AND state = 'draft' AND updated_at = ?" : ''}`
+      ).bind(...vals, requestId, userId, readRevision, ...(approval ? [String(request.updated_at)] : [])),
       // Nothing below is written unless the line above really was.
       env.DB.prepare(
         `UPDATE community_requests
-            SET updated_at = CASE WHEN updated_at = ?2 THEN updated_at ELSE NULL END
+            SET updated_at = CASE WHEN changes() = 1 THEN updated_at ELSE NULL END
           WHERE id = ?1`
-      ).bind(requestId, ts),
+      ).bind(requestId),
       // A review that landed after this publish read the model is never undone by it (P1-05).
       ...(model ? reviewFenceStatement(env.DB, model.before) : []),
       printRowStatement(env.DB, requestId, w, quote, completeness, ts),
@@ -1675,6 +1690,7 @@ export async function publishRequest(
 }
 
 printRequestRoutes.post('/requests/:id/publish', requireCommunityOpen, requireAuth, async (c) => {
+  assertSameAccount(c);
   await rateLimit(c, 'print-publish', 20, 3600);
   const user = c.get('user')!;
   const requestId = str(c.req.param('id'), 'id', { min: 1, max: 60 });
@@ -1736,8 +1752,9 @@ export async function saveDraft(
 ): Promise<DraftShape> {
   const request = await ownedRequest({ env }, requestId, userId);
   if (request.state !== 'draft') throw conflict('Only a draft can be saved this way', 'REQUEST_NOT_DRAFT');
+  const assistant = String(request.notes ?? '').startsWith(ASSISTANT_ENTRY);
   const expected = body.expected_updated_at === undefined || body.expected_updated_at === null
-    ? undefined
+    ? (assistant ? String(request.updated_at) : undefined)
     : str(body.expected_updated_at, 'expected_updated_at', { min: 1, max: 40 });
   const changedElsewhere = async () =>
     new HttpError(409, 'This draft was changed in another window — load the latest', 'DRAFT_CHANGED', {
@@ -1759,7 +1776,10 @@ export async function saveDraft(
   const title = body.title === undefined ? undefined : str(body.title, 'title', { min: 0, max: 140, required: false });
   const description = body.description === undefined ? undefined : str(body.description, 'description', { min: 0, max: 6000, required: false });
   const sets: string[] = ['quantity = ?', 'material = ?', 'color = ?', 'expires_at = ?', 'updated_at = ?'];
-  const ts = new Date().toISOString();
+  // Two consecutive saves in the same millisecond still require two different
+  // approval stamps. The comparison inside the update fences concurrent saves.
+  const previous = assistant ? Date.parse(String(request.updated_at)) : NaN;
+  const ts = new Date(Number.isFinite(previous) ? Math.max(Date.now(), previous + 1) : Date.now()).toISOString();
   const vals: Array<string | number | null> = [
     w.spec.quantity,
     w.choices.materialUnsure ? '' : (mats.find((m) => m.id === w.spec.material_id)?.name_en ?? w.spec.material_id),
@@ -1862,6 +1882,7 @@ export async function draftShape(env: Env, requestId: string) {
     state: String(r?.state ?? ''),
     revision: Number(r?.revision ?? 1),
     updated_at: String(r?.updated_at ?? ''),
+    ...(String(r?.notes ?? '').startsWith(ASSISTANT_ENTRY) ? { assistant: true as const } : {}),
     direct,
     title: String(r?.title ?? ''),
     description: String(r?.description ?? ''),

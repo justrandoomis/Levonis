@@ -40,7 +40,7 @@ export type ProfileStep = 'pending' | 'open' | 'closed' | 'none';
 export type ThemeIntroRecord = 'owed' | 'seen' | null;
 
 /** Routes where an interruption costs the person something. Both sheets wait them out. */
-export const FIRST_RUN_QUIET_ROUTES = ['/auth', '/welcome', '/checkout', '/cart', '/edit-profile'];
+export const FIRST_RUN_QUIET_ROUTES = ['/auth', '/welcome', '/checkout', '/cart', '/edit-profile', '/chat', '/chats', '/support'];
 
 export function isQuietRoute(pathname: string): boolean {
   return FIRST_RUN_QUIET_ROUTES.some((p) => pathname === p || pathname.startsWith(`${p}/`));

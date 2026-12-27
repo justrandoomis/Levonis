@@ -53,6 +53,7 @@ import { notifyStoreOrderComplaint } from '../lib/merchantNotify';
 import type { Context } from 'hono';
 import type { AppContext, SessionUser } from '../lib/types';
 import { safeParse } from '../lib/types';
+import { communityAnswer } from '../lib/assist/community';
 import { communityMayEnter, readCommunityGate } from '../lib/communityGate';
 import { pricingCtx, resolveProductCards } from '../lib/catalog/cardsRead';
 import { handleTurn, ownedPrinterNamed } from '../lib/assist/orchestrator';
@@ -2979,6 +2980,22 @@ supportRoutes.post('/assistant', async (c) => {
   if (freeText && typeof body.intent !== 'string' && ERROR_CODE_MENTION.test(freeText)) {
     const ai = await consultClaude(c, freeText, loc, user ?? null, body.history, { codeOnly: true });
     if (ai?.kind === 'reply') return c.json({ success: true, reply: { ...ai.reply, context } });
+  }
+
+  // Community questions are resolved locally before the site catalogue or optional AI.
+  // A new explicit tap always wins over any earlier prompt.
+  const community = communityAnswer({ intent: body.intent, params, text: freeText, expects: body.expects }, loc);
+  if (community) {
+    const open = communityMayEnter(await readCommunityGate(c.env.DB), user);
+    const reply = open ? community : {
+      intent: 'community_help',
+      text: loc === 'ar' ? 'المجتمع مغلق حالياً. تگدر تراسل فريق الدعم.' :
+        loc === 'ckb' ? 'کۆمەڵگا ئێستا داخراوە. دەتوانیت پەیام بۆ پشتگیری بنێریت.' :
+          'The community is closed right now. You can message Support.',
+      choices: menuChoices(loc, ['human_handoff']),
+    };
+    // A previous printer fault or comparison should not claim the next reply.
+    return c.json({ success: true, reply: { ...reply, context: { v: 1 } } });
   }
 
   const chipIntent = typeof body.intent === 'string' && (INTENTS as readonly string[]).includes(body.intent) ? body.intent : null;

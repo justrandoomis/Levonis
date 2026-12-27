@@ -153,7 +153,7 @@ export function ReviewStep({
   lang: EditorLang;
   t: EditorStrings;
 }) {
-  const { dir } = useLanguage();
+  const { dir, loc } = useLanguage();
   const rs = requestStrings(lang);
   const edit = isPublishedEdit(s);
   const direct = !!s.direct;
@@ -167,6 +167,12 @@ export function ReviewStep({
 
   return (
     <div className="space-y-3" data-editor-review>
+      {s.assistant && !edit && (
+        <div className="lv-well rounded-xl px-3 py-2.5 text-[13px] text-text-secondary" data-review-private>
+          <strong className="block text-text-primary">{loc('مسودة خاصة من محادثتك', 'Private draft from your chat', 'ڕەشنووسی تایبەت لە گفتوگۆکەت')}</strong>
+          {loc('راجع التفاصيل وعدّل أي حقل قبل الموافقة. لا تظهر محادثتك للتجار.', 'Check each field before approving. Sellers cannot see your chat.', 'پێش ڕەزامەندی وردەکارییەکان بپشکنە. فرۆشیاران گفتوگۆکەت نابینن.')}
+        </div>
+      )}
       <KitCard as="div" raised flush>
         <button
           type="button"
@@ -177,7 +183,12 @@ export function ReviewStep({
         >
           {picture ? <SourceThumb kind="image" url={picture.url} size={72} alt="" /> : <SourceThumb kind={s.files.some((f) => f.kind === 'model') ? 'model' : 'document'} size={72} />}
           <span className="min-w-0 flex-1">
-            <bdi className="line-clamp-2 text-[17px] font-bold text-text-primary">{s.title.trim() || t.untitledDraft}</bdi>
+            <bdi className="break-words text-[17px] font-bold text-text-primary">{s.title.trim() || t.untitledDraft}</bdi>
+            {s.description.trim() && (
+              <span dir="auto" className="mt-1 block whitespace-pre-wrap break-words text-[13px] leading-relaxed text-text-secondary" data-review-description>
+                {s.description.trim()}
+              </span>
+            )}
           </span>
           <Onward aria-hidden="true" className="h-5 w-5 shrink-0 text-text-secondary" />
         </button>
@@ -270,6 +281,9 @@ export function ReviewStep({
             </ul>
           </div>
         )}
+        {s.parts.flatMap(p => [p.notes, p.assembly, ...p.materials.map(m => m.requirements)]).filter(Boolean).map((note, i) => (
+          <p key={i} className="mt-2 whitespace-pre-wrap break-words text-sm text-text-secondary" dir="auto">{note}</p>
+        ))}
       </SectionCard>
 
       <SectionCard title={t.deliveryCard} data-review-card="delivery" trailing={<EditLink section={t.deliveryCard} onClick={() => onEdit({ step: 3, focus: 'editor-governorate' })} t={t} />}>
@@ -280,6 +294,7 @@ export function ReviewStep({
           <Fact label={t.neededBy} icon={<CalendarDays className="h-5 w-5" />}>
             {day ? fill(t.neededByDate, { date: day }) : t.flexibleTiming}
           </Fact>
+          {d.notes && <p className="whitespace-pre-wrap break-words text-sm text-text-secondary" dir="auto">{d.notes}</p>}
         </div>
       </SectionCard>
 

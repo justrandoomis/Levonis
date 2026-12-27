@@ -133,6 +133,7 @@ export interface DeliveryFields {
 
 export interface EditorState {
   requestId: string;
+  assistant?: boolean;
   requestState: string;
   updatedAt: string;
   revision: number;
@@ -247,6 +248,7 @@ export function hydrate(d: DraftShape): EditorState {
   const quality = QUALITIES.includes(m?.job.quality as Quality) ? (m!.job.quality as Quality) : 'standard';
   return {
     requestId: d.id,
+    ...(d.assistant ? { assistant: true } : {}),
     requestState: d.state,
     updatedAt: d.updated_at ?? '',
     revision: d.revision,

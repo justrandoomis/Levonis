@@ -22,7 +22,13 @@ interface Props {
 }
 
 export default memo(function ChatRow({ row, name, typing, draft, pending, onWarm }: Props) {
-  const { lang } = useLanguage();
+  const { lang, loc } = useLanguage();
+  const context = row.order_id
+    ? loc('طلب', 'Order', 'داواکاری')
+    : row.context_type === 'request'
+      ? loc('طلب مخصص', 'Custom request', 'داواکاریی تایبەت')
+      : row.store?.mine ? loc('زبون', 'Customer', 'کڕیار')
+        : row.store ? loc('متجر', 'Store', 'فرۆشگا') : null;
   const w = useChatWords();
   const p = listPreview(row);
   const mine = !!row.last_mine;
@@ -77,6 +83,12 @@ export default memo(function ChatRow({ row, name, typing, draft, pending, onWarm
               {listTime(pending?.at ?? row.last_at, lang)}
             </time>
           </span>
+          {context && (
+            <span className="block text-[11px] text-text-muted truncate" data-chat-row-context>
+              {context}{row.order_id && <> <bdi dir="ltr">#{row.order_id}</bdi></>}
+              {row.store?.mine && <> · <bdi>{row.store.name}</bdi></>}
+            </span>
+          )}
           <span className="flex items-center gap-2 mt-1">
             <span className={`flex-1 min-w-0 text-[14px] truncate ${unread ? 'text-text-primary' : 'text-text-secondary'}`}>{line}</span>
             {unread && (

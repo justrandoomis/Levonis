@@ -126,7 +126,7 @@ export default function SupportSheet({ open, onClose }: { open: boolean; onClose
       onClose();
       navigate(`/support?tab=tickets&ticket=${encodeURIComponent(id)}`);
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) return navigate(`/auth?next=${encodeURIComponent('/chats')}`);
+      if (err instanceof ApiError && err.status === 401) return navigate(`/auth?next=${encodeURIComponent('/support?tab=team')}`);
       setFormError(err instanceof Error ? err.message : s.failed);
     } finally {
       lock.current = false;

@@ -16,11 +16,40 @@ export interface ChatListRow {
   other_username: string | null;
   other_name: string | null;
   context_type?: string | null;
+  order_id?: string | null;
   store?: { name: string; logoUrl: string | null; mine: boolean } | null;
   /** Absent from a server older than row 390. */
   last_kind?: string | null;
   last_mine?: boolean;
   last_read?: boolean;
+}
+
+export const chatFilters = ['all', 'unread', 'buying', 'selling', 'orders', 'direct'] as const;
+export type ChatFilter = typeof chatFilters[number];
+
+export function chatSide(row: ChatListRow): 'buying' | 'selling' | 'direct' | 'orders' {
+  if (row.store) return row.store.mine ? 'selling' : 'buying';
+  return row.order_id ? 'orders' : 'direct';
+}
+
+export function inChatFilter(row: ChatListRow, filter: ChatFilter): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'unread') return row.unread > 0;
+  if (filter === 'orders') return !!row.order_id || row.context_type === 'store_order';
+  return chatSide(row) === filter;
+}
+
+// Match names, order ids and previews without requiring the same Arabic keyboard.
+export function chatSearchKey(text: string) {
+  return text.trim().toLowerCase().replace(/^[@#]/, '')
+    .replace(/[أإآٱ]/g, 'ا').replace(/[\u064B-\u065F\u0640]/g, '')
+    .replace(/[٠-٩۰-۹]/g, digit => String(digit.charCodeAt(0) & 15));
+}
+export function findChats(rows: ChatListRow[], filter: ChatFilter, text: string) {
+  const key = chatSearchKey(text);
+  return rows.filter(row => inChatFilter(row, filter) && (!key ||
+    [row.other_name, row.other_username, row.store?.name, row.order_id, row.last_message]
+      .some(value => !!value && chatSearchKey(value).includes(key))));
 }
 
 const MEDIA = new Set(['text', 'image', 'video', 'audio', 'file']);

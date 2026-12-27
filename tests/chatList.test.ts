@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { ChatLiveEvent } from '../packages/contracts/src/chatLive';
-import { applyListEvent, listPreview, subjectOf, type ChatListRow } from '../src/lib/chatList';
+import { applyListEvent, findChats, listPreview, subjectOf, type ChatListRow } from '../src/lib/chatList';
 import type { ChatLine } from '../src/lib/chatThread';
 import { SWIPE_COMMIT, SWIPE_MAX, swipeOffset } from '../src/components/chat/thread/useBubbleGestures';
 import { panLimit, viewerStep } from '../src/components/chat/thread/PhotoViewer';
@@ -71,6 +71,32 @@ test('a row names an attachment in words and keeps its caption', () => {
   assert.deepEqual(listPreview(row('a', 1, { last_kind: undefined, last_message: '🎤' })), { what: '', text: '🎤' }, 'an older server');
 });
 
+test('one user can buy, sell, contact the team and keep a personal thread apart', () => {
+  const store = { name: 'متجر أحمد', mine: false, logoUrl: null };
+  const buyer = row('purchase', 9, { store, order_id: 'ORD-123', unread: 1, context_type: 'store_order' });
+  const seller = row('sale', 7, { store: { ...store, mine: true }, other_username: 'moh', context_type: 'request' });
+  const dm = row('personal', 5, { last_message: 'متـى التّسليم؟', unread: 2 });
+  const team = row('platform', 2, { order_id: 'ORD-98', context_type: '' });
+  const list = [buyer, seller, dm, team];
+  assert.deepEqual(findChats(list, 'buying', 'احمد'), [buyer]);
+  assert.deepEqual(findChats(list, 'selling', '@MOH'), [seller]);
+  assert.deepEqual(findChats(list, 'selling', 'ORD-123'), []);
+  assert.deepEqual(findChats(list, 'orders', ''), [buyer, team]);
+  assert.deepEqual(findChats(list, 'orders', '#ord-١٢٣'), [buyer]);
+  assert.deepEqual(findChats(list, 'direct', ''), [dm]);
+  assert.deepEqual(findChats(list, 'unread', ''), [buyer, dm]);
+  assert.deepEqual(findChats(list, 'all', 'متى التسليم'), [dm]);
+  assert.deepEqual(findChats(list, 'unread', 'ORD-98'), []);
+  assert.deepEqual(findChats(list, 'all', ' '), list);
+});
+
+test('quick replies fill the draft and require the send button', () => {
+  const widget = readFileSync('src/components/chat/thread/Composer.tsx', 'utf8');
+  const section = widget.slice(widget.indexOf('data-chat-suggestions'), widget.indexOf('data-chat-reply='));
+  assert.match(section, /change\(s\)/);
+  assert.doesNotMatch(section, /onSend\(/);
+});
+
 test('a support message names itself', () => {
   assert.equal(subjectOf('  الطابعة لا تعمل \n رقم الطلب 12'), 'الطابعة لا تعمل');
   assert.equal(subjectOf('hi\nmy printer is broken'), 'hi my printer is broken', 'a first line too short for the API takes the next');
@@ -121,8 +147,9 @@ test('every word of the conversation is written in all three languages, and no S
 
 test('the list keeps its permanent support entries and never files a second ticket', () => {
   const page = readFileSync('src/pages/Chats.tsx', 'utf8');
-  const entries = page.indexOf('data-testid="chats-assistant"');
-  assert.ok(entries > 0 && page.indexOf('data-testid="chats-contact"') > entries && page.indexOf('{listBody}') > entries, 'above the list, outside its states');
+  const entries = ['sellers', 'contact', 'assistant'].map(key => page.indexOf(`data-testid="chats-${key}"`));
+  assert.ok(entries[0] > 0 && entries[0] < entries[1] && entries[1] < entries[2] && entries[2] < page.indexOf('{listBody}'),
+    'sellers, support and bot stay above every list state');
   const sheet = readFileSync('src/components/chat/list/SupportSheet.tsx', 'utf8');
   assert.match(sheet, /find\(\(t\) => t\.state !== 'resolved'\)/, 'the open ticket is reused');
   assert.match(sheet, /if \(lock\.current\) return;/, 'a double tap is one message');
