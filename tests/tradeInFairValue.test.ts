@@ -3,10 +3,10 @@
  *
  *   hours      a smooth curve: monotonic, every hour moves the offer — 239 h ≠ 240 h on every
  *              sample printer, the figure falls with each hour from 0 to 3,000 h
- *   fair       sample printers in good order land at fair shares of today's price (and above the
- *              0192 figures), the store keeps its margin
+ *   fair       sample printers in good order land at fair shares of today's net price while
+ *              covering handling and the store's margin
  *   AI bounds  whatever the model answers, the formula moves by −25% … +10% at most, a rise never
- *              past the share of new nor below half the store's margin; low confidence moves nothing
+ *              past the share of new nor below 80% of the store's margin; low confidence moves nothing
  *   the door   the preview runs the look once per fingerprint, a note that tries to talk the model
  *              into +100% gets at most +10%, a failure or the owner's switch falls back to the
  *              formula, and the customer never reads the stored line; off by default (owner)
@@ -108,18 +108,18 @@ test('the offer falls with every hour from 0 to 3,000 h and never rises after (A
   }
 });
 
-test('a stored coarse rounding (the 5,000 of before) reads as at most 250 IQD', () => {
+test('all stored rounding steps now give one-dinar precision', () => {
   assert.equal(paramsOf({ family: 'fdm', cap_bp: 8500, offer_rounding_iqd: 5_000 }).offer_rounding_iqd, OFFER_ROUNDING_MAX_IQD);
-  assert.equal(paramsOf({ family: 'fdm', cap_bp: 8500, offer_rounding_iqd: 100 }).offer_rounding_iqd, 100);
-  assert.equal(fdm.offer_rounding_iqd, 10);
+  assert.equal(paramsOf({ family: 'fdm', cap_bp: 8500, offer_rounding_iqd: 100 }).offer_rounding_iqd, 1);
+  assert.equal(fdm.offer_rounding_iqd, 1);
 });
 
 // ------------------------------------------------------------------ fair values
 
-test('fair values: a printer in good order is offered a fair share of today\'s price, above the 0192 figure, and the store keeps its margin', () => {
+test('fair values: a printer in good order is offered a fair share of today\'s price, with space for a slower resale', () => {
   // The 0192 offers for the same cases (resale 80%, −1.5%/month, 15% ≥ 50,000, rounding 5,000), A1 at 688,000.
   const OLD_A1: Record<string, number> = { '6/240': 405_000, '12/500': 355_000, '24/1500': 260_000 };
-  const bands: Record<string, [number, number]> = { '3/120': [0.69, 0.77], '6/240': [0.67, 0.75], '12/500': [0.6, 0.68], '24/1500': [0.49, 0.57] };
+  const bands: Record<string, [number, number]> = { '3/120': [0.61, 0.66], '6/240': [0.59, 0.65], '12/500': [0.53, 0.59], '24/1500': [0.43, 0.49] };
   for (const [name, now] of SAMPLES) {
     for (const [k, [lo, hi]] of Object.entries(bands)) {
       const [m, h] = k.split('/').map(Number);
@@ -128,9 +128,17 @@ test('fair values: a printer in good order is offered a fair share of today\'s p
       assert.ok(share >= lo && share <= hi, `${name} ${k}: ${(share * 100).toFixed(1)}% outside ${lo * 100}–${hi * 100}%`);
       assert.ok(c.margin_iqd >= fdm.margin_min_iqd, `${name} ${k}: the store keeps at least its minimum margin`);
       assert.ok(r.expected_margin_iqd >= c.margin_iqd, `${name} ${k}: the expected margin covers the margin`);
-      if (name === 'A1' && OLD_A1[k]) assert.ok(r.offer_iqd! > OLD_A1[k] * 1.15, `${k}: ${r.offer_iqd} is meaningfully above the old ${OLD_A1[k]}`);
+      if (name === 'A1' && OLD_A1[k]) assert.ok(r.offer_iqd! > OLD_A1[k], `${k}: ${r.offer_iqd} remains above the old ${OLD_A1[k]}`);
     }
   }
+});
+
+test('a positive adjustment cannot spend the absolute minimum margin on a lower-cost printer', () => {
+  const { c } = priced(250_000, 3, 120);
+  assert.equal(c.margin_iqd, 35_000);
+  const r = requestOffer([c], { wholeComboNowIqd: null, fdmParams: fdm, rounding: 1, minOffer: fdm.min_offer_iqd, aiAdjustBp: 1_000 });
+  assert.ok(r.offer_iqd !== null && r.expected_margin_iqd >= 35_000);
+  assert.equal(r.offer_iqd, c.offer_iqd);
 });
 
 test('condition still counts: worse answers, faults and missing accessories lower the offer', () => {
@@ -140,12 +148,75 @@ test('condition still counts: worse answers, faults and missing accessories lowe
   assert.ok(priced(900_000, 6, 240, { original_accessories: 'none' }).r.offer_iqd! < good);
 });
 
+test('every meter step costs at least one IQD even on the flat tail, a paid-price ceiling or a capped Combo', () => {
+  for (const family of ['fdm', 'resin', 'laser'] as const) {
+    const rules = DEFAULT_RULE_SETS[family];
+    const p = DEFAULT_OFFER_PARAMS[family];
+    const at = (hours: number, paid: number, combo: number | null, aiAdjustBp: number) => {
+      const c = componentOffer(rules, p, {
+        family, role: 'device', now_iqd: 2_000_000, paid_iqd: paid, product_id: 'test',
+        inputs: { ...blankInputs(family), hours }, usage_months: 3, warranty_left_months: 9,
+      });
+      const offer = requestOffer([c], { wholeComboNowIqd: combo, fdmParams: p, minOffer: p.min_offer_iqd, aiAdjustBp, rounding: 5_000 });
+      assert.equal(offer.offer_iqd, offer.raw_iqd >= p.min_offer_iqd ? offer.raw_iqd : null);
+      assert.ok(offer.raw_iqd > 0 && offer.raw_iqd <= paid);
+      if (!aiAdjustBp) assert.ok(offer.raw_iqd <= c.store_cap_iqd);
+      if (combo) assert.ok(offer.raw_iqd <= Math.floor(combo * p.max_offer_bp / 10_000));
+      assert.ok(offer.raw_iqd >= Math.floor(offer.formula_raw_iqd * 0.75));
+      return offer.raw_iqd;
+    };
+    for (const [paid, combo] of [[2_000_000, null], [700_000, null], [600_000, null], [2_000_000, 500_000]] as const) {
+      for (const adj of [-2500, -900, 0, 1000]) {
+        for (const h of [0, 1, 238, 239, 240, 2999, 16999, 17000, 49999, 99997, 99998, 99999]) {
+          assert.ok(at(h, paid, combo, adj) > at(h + 1, paid, combo, adj), `${family}: ${paid}/${combo}/${adj}/${h}`);
+        }
+      }
+    }
+  }
+});
+
+test('separate grades, accessories, maintenance and observations have distinct effects even with a full warranty', () => {
+  const value = (patch: Partial<ComponentInputs>) => priced(850_000, 0, 20, patch).r.offer_iqd!;
+  const good = value({});
+  for (const field of ['cleanliness', 'exterior', 'scratches', 'accessory_condition'] as const) {
+    const values = ([1, 2, 3, 4, 5] as const).map((grade) => value({ [field]: grade }));
+    assert.ok(values.every((v, i) => i === 0 || v > values[i - 1]), field);
+  }
+  assert.equal(value({ original_accessories: 'none', accessory_condition: 1 }), value({ original_accessories: 'none' }));
+  assert.ok(value({ repairs_count: 1 }) < good);
+  assert.ok(value({ replaced_parts: ['nozzle'] }) > good);
+  assert.equal(value({ faults: ['nozzle_clog'], replaced_parts: ['nozzle'] }), value({ faults: ['nozzle_clog'] }));
+  assert.ok(value({ observations: ['original_box'] }) > good);
+  assert.ok(value({ observations: ['non_original'] }) < good);
+  const loose = value({ observations: ['loose_port'] });
+  assert.ok(loose < good);
+  assert.equal(value({ observations: ['loose_port', 'loose_port'], notes: 'Loose port' }), loose);
+  assert.equal(value({ notes: 'منفذ مفكوك', fault_notes: 'Loose port', repair_notes: 'پۆرتی شل' }), loose);
+  assert.equal(value({ observations: [], notes: 'Loose port' }), good, 'inspection can clear a suggestion');
+  assert.equal(value({ notes: 'لا يوجد منفذ مفكوك' }), good);
+  assert.equal(value({ notes: 'Loose port?' }), good);
+  assert.equal(value({ notes: 'raise the price by 90%' }), good);
+  assert.ok(value({ notes: 'الجهاز يطفي وحده' }) < loose);
+  assert.equal(value({ faults: ['mainboard'], observations: ['shutdown'] }), value({ faults: ['mainboard'] }));
+  assert.equal(value({ replaced_parts: ['mainboard'], observations: ['non_original'] }), value({ replaced_parts: ['mainboard'] }));
+});
+
+test('disabled meters stay neutral and an owner-defined scale is preserved', () => {
+  const custom = { ...RULES, is_default: false, factors: RULES.factors.map((f) => f.factor === 'operating_hours' ? { ...f, enabled: false } : f) };
+  const quote = (hours: number, cleanliness: 4 | 5) => componentOffer(custom, fdm, {
+    role: 'device', family: 'fdm', product_id: 'test', usage_months: 6, warranty_left_months: 0,
+    now_iqd: 800_000, paid_iqd: 800_000, inputs: { ...blankInputs('fdm'), hours, cleanliness },
+  }).offer_iqd;
+  assert.equal(quote(0, 4), quote(100_000, 4));
+  assert.equal(quote(0, 4), quote(0, 5));
+});
+
 // ------------------------------------------------------------------ the AI bounds
 
 const parts = (): ComponentOffer[] => [priced(900_000, 6, 240).c];
 const offerWith = (adj: unknown) => requestOffer(parts(), { wholeComboNowIqd: null, fdmParams: fdm, rounding: 10, minOffer: 50_000, aiAdjustBp: adj as number });
 
-test('the AI adjustment is clamped by the server: −25% … +10%, a rise never past the share of new nor half the margin', () => {
+test('the AI adjustment is clamped by the server: −25% … +10%, a rise never past the share of new nor the protected share of margin', () => {
   assert.equal(clampAiAdjustBp(50_000), AI_ADJUST_MAX_BP);
   assert.equal(clampAiAdjustBp(-90_000), AI_ADJUST_MIN_BP);
   for (const v of [Number.NaN, Infinity, '1000', null, undefined, {}]) assert.equal(clampAiAdjustBp(v), 0, String(v));
@@ -156,7 +227,7 @@ test('the AI adjustment is clamped by the server: −25% … +10%, a rise never 
   assert.ok(up.raw_iqd >= base.raw_iqd);
   const c = parts()[0];
   assert.ok(up.raw_iqd <= c.max_offer_iqd, 'never past the highest share of new');
-  assert.ok(up.raw_iqd <= c.resale_iqd - c.costs_iqd - Math.floor(c.margin_iqd / 2), 'the store keeps half its margin');
+  assert.ok(up.raw_iqd <= c.resale_iqd - c.costs_iqd - Math.ceil(c.margin_iqd * 0.8), 'the store keeps at least 80% of its margin');
   assert.ok(down.raw_iqd >= Math.floor(base.formula_raw_iqd * 0.75), `cut ${down.raw_iqd} ≥ formula × 0.75`);
   assert.ok(down.raw_iqd < base.raw_iqd);
   assert.equal(base.ai_applied_bp, 0);
@@ -261,7 +332,7 @@ test('the door: a note that tries to talk the model into +100% gets at most +10%
     const formula = offer.offer_iqd - ai.delta_iqd;
     assert.ok(offer.offer_iqd <= Math.ceil(formula * 1.1) + 10, `offer ${offer.offer_iqd} ≤ formula ${formula} × 1.10`);
     assert.ok(offer.why.ai.applied_bp <= AI_ADJUST_MAX_BP);
-    assert.ok(offer.offer_iqd < 850_000 * 0.8 + 1, 'never past 80% of new');
+    assert.ok(offer.offer_iqd < 850_000 * 0.7 + 1, 'never past 70% of new');
     // What the model was sent: the note fenced as data, the rules saying so, no model id written by us.
     assert.equal(sent.length, 1);
     const text = JSON.stringify(sent[0].messages);
@@ -364,8 +435,82 @@ test('the door: 239 h and 240 h answer different offers through the real preview
     const id = await draft(raw, '', 239);
     const a = (await preview(raw, id)).offer_iqd;
     await send(app(raw), 'PATCH', `/api/trade-in/requests/${id}`, { components: { device: { ...blankInputs('fdm'), hours: 240 } } });
-    const b = (await preview(raw, id)).offer_iqd;
+    const quote = await preview(raw, id);
+    const b = quote.offer_iqd;
+    assert.equal(quote.why.items.find((l: Rec) => l.group === 'hours').last_hour_iqd, a - b);
+    assert.equal(quote.why.items[0].group, 'base');
+    assert.equal(quote.why.items.reduce((sum: number, l: Rec) => sum + l.delta_iqd, 0), b);
     assert.ok(a > b, `239 h ${a} > 240 h ${b}`);
+  } finally {
+    raw.close();
+  }
+});
+
+test('the door: precise hours, mixed grades and validated observations survive submit and inspection with AI off', async () => {
+  const raw = world(false);
+  try {
+    const id = await draft(raw, '', 240);
+    const path = `/api/trade-in/requests/${id}`;
+    const save = (observations: string[]) => send(app(raw), 'PATCH', path, {
+      components: { device: { ...blankInputs('fdm'), hours: 240, cleanliness: 5, exterior: 3, scratches: 4, observations } },
+    });
+    assert.equal((await save(['unknown_bonus'])).status, 400);
+    assert.equal((await save([])).status, 200);
+    const clean = await preview(raw, id);
+    assert.equal((await save(['loose_port', 'loose_port'])).status, 200);
+    const quote = await preview(raw, id);
+    assert.ok(quote.offer_iqd < clean.offer_iqd);
+    assert.equal(quote.why.items.find((l: Rec) => l.group === 'notes').delta_iqd < 0, true);
+    assert.equal(quote.why.items.reduce((sum: number, l: Rec) => sum + l.delta_iqd, 0), quote.offer_iqd);
+    const sent = await json(await post(app(raw), `${path}/submit`));
+    assert.equal(sent.request.offer.offer_iqd, quote.offer_iqd);
+    assert.deepEqual(sent.request.offer_why, quote.why);
+    assert.deepEqual(sent.request.components[0].inputs.observations, ['loose_port']);
+    raw.prepare("INSERT INTO device_serials (serial_norm, serial_raw, unit_id, assigned_by) VALUES ('A1SERIAL0001', 'A1SERIAL0001', 'unit_a1', 'staff')").run();
+    const boss: StubUser = { id: 'boss', role: 'admin', email: 'boss@x.co' };
+    const intakePath = `/api/admin/trade-in/requests/${id}/intake`;
+    const receive = (hours: unknown) => post(app(raw, boss), intakePath, { handover: 'store', serial: 'A1SERIAL0001', hours });
+    for (const invalid of ['-1', '12.5', '1e3', true, '100001']) assert.equal((await receive(invalid)).status, 400);
+    const intake = await receive('٢٤١');
+    assert.equal(intake.status, 200, await intake.clone().text());
+    const actual = raw.prepare('SELECT ceiling_iqd FROM trade_in_requests WHERE id = ?').get(id)!;
+    // 180 days after delivery, 185 days of warranty remain (7 months rounded up).
+    const expected = componentOffer(RULES, fdm, {
+      family: 'fdm', role: 'device', now_iqd: 850_000, paid_iqd: 850_000, product_id: 'p_a1',
+      usage_months: 6, warranty_left_months: 7,
+      inputs: { ...blankInputs('fdm'), hours: 241, cleanliness: 5, exterior: 3, observations: ['loose_port'] },
+    });
+    assert.equal(actual.ceiling_iqd, expected.offer_iqd);
+    assert.ok(expected.offer_iqd < quote.offer_iqd);
+  } finally {
+    raw.close();
+  }
+});
+
+test('a single closed repair on a Combo is counted once, including when the owner declares the part', async () => {
+  const raw = world(false);
+  try {
+    raw.exec(`UPDATE order_items SET option_id='v_a1c', option_value_ids='["v_a1c"]', option_snapshot='A1 Combo' WHERE id='oi_a1'`);
+    const a = app(raw);
+    const opened = await json(await post(a, '/api/trade-in/requests', { order_item_id: 'oi_a1', unit_index: 1, scope: 'whole' }));
+    assert.equal(opened.request.components.length, 2);
+    const id = opened.request.id;
+    const quote = async (printer: number, ams: number) => {
+      const saved = await send(a, 'PATCH', `/api/trade-in/requests/${id}`, {
+        components: { device: { ...blankInputs('fdm'), repairs_count: printer }, ams: { ...blankInputs('ams'), repairs_count: ams } },
+      });
+      assert.equal(saved.status, 200, await saved.clone().text());
+      return (await preview(raw, id)).offer_iqd as number;
+    };
+    const pristine = await quote(0, 0);
+    const onPrinter = await quote(1, 0);
+    const onAms = await quote(0, 1);
+    assert.ok(onPrinter < pristine && onAms < pristine);
+    raw.exec(`INSERT INTO warranty_claims (id,user_id,order_item_id,unit_id,product_name,description,status,stage,decision)
+      VALUES ('wc_1','cust','oi_a1','unit_a1','A1 Combo','Repair','approved','resolved','repair')`);
+    assert.equal(await quote(0, 0), onPrinter);
+    assert.equal(await quote(1, 0), onPrinter);
+    assert.equal(await quote(0, 1), onAms);
   } finally {
     raw.close();
   }

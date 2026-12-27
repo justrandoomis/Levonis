@@ -19,6 +19,7 @@ import { timeLeftWords, warrantyTimeLeft } from '../../../packages/pricing/src/w
 import { STAGE_LABELS } from '../../../packages/pricing/src/tradeIn';
 import { useT } from './useT';
 import { ErrorLine } from './parts';
+import { DeviceHoursEstimate } from './HoursEstimate';
 import { TradeInSteps } from './HowItWorksSheet';
 import { dateText, isOpenRequest, stageTone, triText, unitGroup, type EligibleUnit, type RequestSummary, type UnitGroup } from './model';
 import type { CopyKey } from './copy';
@@ -245,6 +246,7 @@ export default function DeviceList({
                             </span>
                             {actionable ? <Chevron className="h-5 w-5 shrink-0 text-text-muted" aria-hidden /> : null}
                           </button>
+                          <DeviceHoursEstimate unit={u} />
                         </li>
                       );
                     })}

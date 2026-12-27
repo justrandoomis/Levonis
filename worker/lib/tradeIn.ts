@@ -92,9 +92,8 @@ import { sanitizeUserText } from './walletNotify';
 import { auditStatements } from './audit';
 import { catalogIndexFor, productTypeOf, type CatalogIndex } from './catalogPresentation';
 import { parseProductRow } from './productModel';
-import { resolveUnitPrice } from './pricing';
-import { applyRelations, capacityFrom, loadRelationsView, snapshotFrom } from './productOverlay';
-import { isPrinterProduct, printerProductIds } from './printerIdentity';
+import { loadDirectTargets } from './tradeInTargetPrice';
+import { printerProductIds } from './printerIdentity';
 import { closedClaimSql, parseOpsPolicy } from './deviceOps';
 import { loadOrdersPaidNet } from './paidNet';
 import type { MoneyGrant } from './moneyAuthority';
@@ -103,7 +102,6 @@ import { membershipDiscountAtLine } from './orderMembership';
 import { effectiveBaseMonths } from './warrantyPlans';
 import { serialAssignmentsInstalled } from './serialPolicy';
 import { MAX_REPLACEMENT_HOPS, liveUnitOfSlot } from './deviceCustody';
-import { benefitFallbackFor, pricingCtxForUser, quoteOptionValueIds, saleAvailability } from '../routes/products';
 import {
   FACTOR_IDS,
   REQUIRED_PHOTOS,
@@ -113,6 +111,7 @@ import {
   stageOf,
   TRADE_IN_FAMILIES,
   blankInputs,
+  familyCountsHours,
   canTransition,
   checklistLabelCkb,
   checklistOf,
@@ -649,7 +648,7 @@ export function paidPerUnit(line: Pick<LineRow, 'unit_price_iqd' | 'qty' | 'warr
 /** Units per line shown for trade-in: a line of 30 printers is a reseller, not this screen. */
 const MAX_UNITS_PER_LINE = 10;
 
-async function buildEligibility(env: Env, userId: string, lines: LineRow[], nowIso: string): Promise<EligibleUnit[]> {
+async function buildEligibility(env: Env, userId: string, lines: LineRow[], nowIso: string, ownDraftId?: string): Promise<EligibleUnit[]> {
   if (lines.length === 0) return [];
   const db = env.DB;
   const idx = await catalogIndexFor(db);
@@ -829,7 +828,10 @@ async function buildEligibility(env: Env, userId: string, lines: LineRow[], nowI
       const serviceOpen = claimedLines.has(line.item_id) || slotUnits.some((id) => claimedUnits.has(id));
       const linkedElsewhere = !!holder && holder !== userId;
       const unitClaims = (claims.results ?? []).filter((c) => c.order_item_id === line.item_id && c.unit_index === unitIndex);
-      const claimedParts = new Set(unitClaims.map((c) => c.part));
+      // A read-only estimate from an existing draft must recheck every
+      // blocker while allowing that same draft to hold its own parts.
+      const claimedParts = new Set(unitClaims.filter((c) =>
+        !(c.request_id === ownDraftId && c.user_id === userId && c.status === 'draft')).map((c) => c.part));
       const ownOpen = unitClaims.find((c) => c.user_id === userId && !isTerminal(c.status) && c.status !== 'completed');
       const deviceBase = isCombo ? paid - split.ams_base_iqd : paid;
       const scopeList: TradeInScope[] = isCombo ? ['whole', 'printer_only', 'ams_only'] : ['whole'];
@@ -985,11 +987,11 @@ export async function listEligible(env: Env, userId: string, nowIso = new Date()
  * query: `o.user_id = ?1`. A line of another customer's order returns no row,
  * which is a 404 — the same answer as an id that does not exist.
  */
-export async function resolveUnit(env: Env, userId: string, orderItemId: string, unitIndex: number, nowIso = new Date().toISOString()): Promise<EligibleUnit> {
+export async function resolveUnit(env: Env, userId: string, orderItemId: string, unitIndex: number, nowIso = new Date().toISOString(), ownDraftId?: string): Promise<EligibleUnit> {
   const line = await env.DB.prepare(`${LINE_SQL} AND oi.id = ?2`).bind(userId, orderItemId).first<LineRow>();
   if (!line) throw notFoundTI('Order item not found');
   if (line.status !== 'delivered') throw refuse('TRADE_IN_NOT_DELIVERED');
-  const units = await buildEligibility(env, userId, [line], nowIso);
+  const units = await buildEligibility(env, userId, [line], nowIso, ownDraftId);
   if (units.length === 0) throw refuse('TRADE_IN_NOT_ELIGIBLE');
   const unit = units.find((u) => u.unit_index === unitIndex);
   if (!unit) throw notFoundTI('Order item not found');
@@ -1457,54 +1459,13 @@ export async function priceTarget(env: Env, userId: string, sel: TargetSelection
   const idx = await catalogIndexFor(db);
   const family = familyOfProduct(row, idx);
   if (!family || family === 'accessory') throw refuse('TRADE_IN_TARGET_UNAVAILABLE', { reason: 'not_a_device' });
-  const [relations, ctx, isPrinter] = await Promise.all([
-    loadRelationsView(db, sel.product_id, row.inventory_mode),
-    pricingCtxForUser(db, userId),
-    isPrinterProduct(db, sel.product_id),
-  ]);
-  const doc = applyRelations(parsed, relations);
-  const known = new Set(doc.options.filter((o) => o.active !== false && !o.merged_into).map((o) => o.id));
-  if (!sel.option_value_ids.every((id) => known.has(id))) throw refuse('TRADE_IN_TARGET_UNAVAILABLE', { reason: 'option' });
-  const optionValueIds = quoteOptionValueIds(sel.option_value_ids, null, relations);
-  const color = sel.color_id ? doc.colors.find((c) => c.id === sel.color_id && c.active !== false) ?? null : null;
-  if (sel.color_id && !color) throw refuse('TRADE_IN_TARGET_UNAVAILABLE', { reason: 'color' });
-  const resolved = resolveUnitPrice({
-    product: doc,
-    optionId: optionValueIds[0] ?? null,
-    // The whole selection names the exact SKU whose stored engine price (0183, FX-7) applies.
-    optionValueIds,
-    colorId: color?.id ?? null,
-    transportMethod: null,
-    fulfillmentType: 'direct_sale',
-    warrantyPlanId: null,
-    tier: ctx.tier,
-    tierActive: ctx.tierActive,
-    proPolicy: ctx.proPolicy,
-    transportDefaults: ctx.transportDefaults,
-    memberFallback: benefitFallbackFor(ctx, doc),
-    isPrinter,
-  });
-  if (resolved.errors.length > 0) throw refuse('TRADE_IN_TARGET_UNAVAILABLE', { reason: 'price', errors: resolved.errors });
-  const availability = saleAvailability(doc, {
-    optionValueIds,
-    colorId: color?.id ?? null,
-    qty: 1,
-    transportDefaults: ctx.transportDefaults,
-    inventory: snapshotFrom(relations, {
-      stock: doc.stock,
-      reserved: Number(row.stock_reserved ?? 0),
-      low_stock_threshold: (row.low_stock_threshold as number | null) ?? null,
-    }),
-    links: relations.links,
-    preferredType: 'direct_sale',
-    capacity: capacityFrom(relations, optionValueIds),
-    transportMethod: null,
-  });
-  const direct = availability.modes.find((m) => m.type === 'direct_sale');
-  if (!availability.selection.complete) throw refuse('TRADE_IN_TARGET_UNAVAILABLE', { reason: 'selection', errors: availability.selection.errors });
-  if (!direct || !direct.usable) throw refuse('TRADE_IN_TARGET_UNAVAILABLE', { reason: direct?.reason ?? 'no_direct_sale' });
-  const price = Math.trunc(resolved.unit_subtotal_iqd);
-  if (!(price > 0)) throw refuse('TRADE_IN_TARGET_UNAVAILABLE', { reason: 'price' });
+  const target = (await loadDirectTargets(db, userId, [row])).get(sel.product_id);
+  if (!target) throw refuse('TRADE_IN_TARGET_UNAVAILABLE', { reason: 'no_direct_sale' });
+  const quote = target.quote(sel.option_value_ids, sel.color_id);
+  if (!quote.ok) throw refuse('TRADE_IN_TARGET_UNAVAILABLE', { reason: quote.reason, ...(quote.errors ? { errors: quote.errors } : {}) });
+  const { doc } = target;
+  const { price, optionValueIds } = quote;
+  const color = sel.color_id ? doc.colors.find((c) => c.id === sel.color_id) ?? null : null;
   return {
     price_iqd: price,
     selection: { product_id: sel.product_id, option_value_ids: optionValueIds, color_id: color?.id ?? null },
@@ -1661,11 +1622,16 @@ export function estimateFor(
  * customer is told which questions are on and the choices of the two
  * checklists, by id and label; the Worker values the answers.
  */
+export function supportsHoursEstimate(r: TradeInRuleSet): boolean {
+  return familyCountsHours(r.family) && r.factors.some((f) => f.factor === 'operating_hours' && f.enabled && f.weight_bp > 0);
+}
+
 export interface TradeInQuestions {
   family: TradeInFamily;
   version: number;
   /** The factors the owner turned on: which questions the wizard shows. */
   asked: FactorId[];
+  can_estimate_hours: boolean;
   faults: Array<{ id: string; label_ar: string; label_en: string; label_ckb?: string }>;
   replaced_parts: Array<{ id: string; label_ar: string; label_en: string; label_ckb?: string }>;
 }
@@ -1681,6 +1647,7 @@ export function publicQuestions(r: TradeInRuleSet): TradeInQuestions {
   return {
     family: r.family,
     version: r.version,
+    can_estimate_hours: supportsHoursEstimate(r),
     asked: r.factors.filter((f) => f.enabled).map((f) => f.factor),
     faults: choices('faults'),
     replaced_parts: choices('replaced_parts'),
@@ -1725,6 +1692,42 @@ export const TRADE_IN_PREVIEW_PER_REQUEST = 20;
 export const TRADE_IN_PREVIEW_PER_DAY = 60;
 const PREVIEW_DAY_MS = 24 * 3600 * 1000;
 
+type HoursSelection = { requestId: string } | { orderItemId: string; unitIndex: number; scope: TradeInScope };
+
+function publicBasis(o: Awaited<ReturnType<typeof offerFor>>): number | null {
+  if (o.now_price_iqd === null || o.paid_net_iqd === null) return null;
+  return o.parts.reduce((sum, part) => sum + part.base_iqd, 0);
+}
+
+/** Non-binding, no draft, claim, saved answers, photos or AI assessment. The
+ * customer's purchase, dates and documented repairs still come from the store. */
+export async function estimateHours(env: Env, userId: string, selection: HoursSelection, hours: number) {
+  const db = env.DB;
+  const nowIso = new Date().toISOString();
+  const draft = 'requestId' in selection ? await ownRequest(db, userId, selection.requestId) : null;
+  if (draft && (draft.status !== 'draft' || (draft.valuation_version ?? 1) < 2)) throw refuse('TRADE_IN_NOT_EDITABLE');
+  const { orderItemId, unitIndex, scope } = 'orderItemId' in selection ? selection : {
+    orderItemId: draft!.order_item_id, unitIndex: draft!.unit_index, scope: draft!.scope,
+  };
+  const unit = await resolveUnit(env, userId, orderItemId, unitIndex, nowIso, draft?.id);
+  const choice = unit.scopes.find((s) => s.scope === scope);
+  if (!choice || scope === 'ams_only' || !familyCountsHours(unit.family)) throw refuse('TRADE_IN_SCOPE_UNAVAILABLE');
+  if (!choice.available) throw refuse(choice.reason ?? 'TRADE_IN_NOT_ELIGIBLE');
+  if (await heldInShopElsewhere(db, draft?.id ?? '', orderItemId, unitIndex, scope)) throw refuse('TRADE_IN_DEVICE_IN_SHOP');
+  const [book, slot] = await Promise.all([loadRuleBook(db), slotOf(db, orderItemId, unitIndex)]);
+  if (!supportsHoursEstimate(book[unit.family])) throw refuse('TRADE_IN_SCOPE_UNAVAILABLE');
+  const o = await offerFor(env, {
+    req: draft ?? {
+      scope, order_item_id: orderItemId, source_product_id: unit.product_id,
+      source_snapshot_json: JSON.stringify({ delivered_at: unit.delivered_at, warranty_end_at: unit.warranty_end_at }),
+    },
+    unit, comps: choice.components, book, phase: 'preview', nowIso, slotUnitIds: slot.unitIds, lastPaidFallback: true,
+    inputsOf: (c) => c.role === 'device' ? { ...blankInputs(c.family), hours } : blankInputs(c.family),
+  });
+  if (o.no_offer_reason === 'scope_unavailable') throw refuse('TRADE_IN_SCOPE_UNAVAILABLE');
+  return { hours, offer_iqd: o.offer_iqd, now_price_iqd: o.now_price_iqd, basis_iqd: publicBasis(o), no_offer_reason: o.no_offer_reason };
+}
+
 /** Counted estimates on one request (the log lines `previewDraft` writes). */
 export async function previewCount(db: D1Database, requestId: string): Promise<number> {
   const row = await db
@@ -1750,6 +1753,7 @@ export interface PreviewOffer {
   offer_iqd: number | null;
   no_offer_reason?: 'no_price_today' | 'below_minimum';
   now_price_iqd: number | null;
+  basis_iqd: number | null;
   target_price_iqd: number | null;
   difference_iqd: number | null;
   excess_iqd: number;
@@ -1786,6 +1790,13 @@ export async function previewDraft(
     const sel = parseTargetSelection(body.target);
     if (!sel) throw refuse('TRADE_IN_TARGET_UNAVAILABLE', { reason: 'selection' });
     targetPrice = (await priceTarget(env, userId, sel)).price_iqd;
+  } else if (req.target_product_id) {
+    // The saved choice may predate a discount or its expiry. Quote it as at submission.
+    targetPrice = (await priceTarget(env, userId, {
+      product_id: req.target_product_id,
+      option_value_ids: safeParse<string[]>(req.target_option_value_ids, []),
+      color_id: req.target_color_id,
+    })).price_iqd;
   }
   const now = new Date();
   // Trade-in v2: the store-safe offer (owner decision 1). The old `estimate.total_iqd` key answers the
@@ -1821,6 +1832,7 @@ export async function previewDraft(
       offer_iqd: o.offer_iqd,
       ...(o.no_offer_reason ? { no_offer_reason: o.no_offer_reason } : {}),
       now_price_iqd: o.now_price_iqd,
+      basis_iqd: publicBasis(o),
       target_price_iqd: targetPrice ?? null,
       difference_iqd: s ? s.difference_iqd : targetPrice ?? null,
       excess_iqd: s ? s.excess_iqd : 0,

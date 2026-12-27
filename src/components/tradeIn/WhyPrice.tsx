@@ -14,6 +14,9 @@ import { aiReasonText, type OfferWhy, type WhyLine } from './model';
 import type { CopyKey } from './copy';
 
 const LABEL: Record<WhyLine['group'], CopyKey> = {
+  base: 'why.base',
+  notes: 'why.notes',
+  repairs: 'why.repairs',
   age: 'why.age',
   hours: 'why.hours',
   condition: 'why.condition',
@@ -27,23 +30,37 @@ export default function WhyPrice({ why }: { why: OfferWhy | null | undefined }) 
   const { t } = useT();
   const { lang } = useLanguage();
   if (!why) return null;
+  // Historical requests retain their original independent comparisons.
+  const sequential = why.items[0]?.group === 'base';
   const ai = why.ai;
   // The reader's own language only (a look before 2026-12-15 has no Sorani: a ckb reader sees none).
   const reason = ai ? aiReasonText(ai, lang, 'none') : '';
   return (
     <details className="lv-surface group p-4" data-why-price>
-      <summary className="cursor-pointer list-none text-[14px] font-bold text-text-primary">{t('why.title')}</summary>
-      <p className="mt-2 text-[12.5px] leading-5 text-text-secondary">{t('why.intro')}</p>
+      <summary className="cursor-pointer text-[14px] font-bold text-text-primary">{t('why.title')}</summary>
+      <p className="mt-2 text-[12.5px] leading-5 text-text-secondary">{t(sequential ? 'why.running' : 'why.intro')}</p>
       <dl className="mt-2 divide-y divide-border-subtle text-[13px]">
         {why.items.map((l) => (
           <div key={l.group} className="flex items-baseline justify-between gap-3 py-2" data-why={l.group}>
             <dt className="min-w-0 text-text-secondary">
-              {t(LABEL[l.group], { n: l.value ?? 0 })}
-              {l.group === 'hours' && l.delta_iqd !== 0 ? <span className="block text-[11.5px] text-text-muted">{t('why.hoursHint')}</span> : null}
+              {t(sequential && l.group === 'faults' ? 'why.faultsOnly' : LABEL[l.group], { n: l.value ?? 0 })}
+              {l.group === 'hours' && l.last_hour_iqd != null && l.last_hour_iqd > 0 ? (
+                <span className="mt-1 block text-[12px] font-semibold text-text-secondary" data-last-hour>
+                  {t('why.lastHour')} <Money iqd={-l.last_hour_iqd} signed />
+                </span>
+              ) : null}
             </dt>
-            <dd className="shrink-0 tabular-nums text-text-primary">{l.delta_iqd === 0 ? t('why.none') : <Money iqd={l.delta_iqd} signed />}</dd>
+            <dd className={`shrink-0 tabular-nums ${l.group !== 'base' && l.delta_iqd > 0 ? 'text-success' : 'text-text-primary'}`}>
+              {l.delta_iqd === 0 && l.group !== 'base' ? t('why.none') : <Money iqd={l.delta_iqd} signed={l.group !== 'base'} />}
+            </dd>
           </div>
         ))}
+        {sequential ? (
+          <div className="flex items-baseline justify-between gap-3 pt-3 font-bold text-text-primary">
+            <dt>{t('why.total')}</dt>
+            <dd><Money iqd={why.items.reduce((sum, item) => sum + item.delta_iqd, 0)} /></dd>
+          </div>
+        ) : null}
       </dl>
       {ai ? (
         <div className="mt-3 rounded-xl bg-surface p-3" data-why-ai>

@@ -1,6 +1,6 @@
 /**
- * SCREEN 5 — «عرضك» (trade-in design B.2, spec §10.1.5): THE ONLY PLACE A FIGURE FOR THE OLD
- * DEVICE APPEARS, and it is ONE figure — «حتى X», the store-safe offer the server works out for
+ * SCREEN 5 — «عرضك» (trade-in design B.2, spec §10.1.5): THE OFFER FOR THE DECLARED CONDITION
+ * is one figure — «حتى X», the store-safe offer the server works out for
  * these answers and today's prices (POST /requests/:id/preview, counted: asked once when the
  * screen opens and again only on «حدّث العرض»). Then the new device, what the credit takes off,
  * what is left to pay, how long the offer holds if sent now, the two promises (the final value
@@ -22,6 +22,7 @@ import { ErrorLine, RadioGroup, useErrText } from './parts';
 import { dateText, nameOf, withFee, type PreviewOffer, type RequestView } from './model';
 import { countText } from './copy';
 import WhyPrice from './WhyPrice';
+import { NewPriceReference } from './HoursEstimate';
 
 /** The offer and the send may wait on the AI look at the photos (row 369): the server's call is 40 s at most. */
 const AI_LOOK_TIMEOUT_MS = 60_000;
@@ -171,6 +172,7 @@ export default function OfferScreen({
         ) : askError ? (
           <ErrorLine>{askError}</ErrorLine>
         ) : null}
+        {!noOffer && x !== null ? <NewPriceReference iqd={offer?.now_price_iqd} basis={offer?.basis_iqd} /> : null}
         {!noOffer && left !== 0 ? (
           <div className="mt-2 flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
             <Button variant="ghost" size="sm" icon={<RefreshCw className="h-4 w-4" aria-hidden />} onClick={() => void ask()} loading={asking} data-offer-refresh>
@@ -215,6 +217,7 @@ export default function OfferScreen({
             </div>
             <div className="flex justify-end py-1.5 text-[12px] text-text-muted">{t('offer.delivery')}</div>
           </dl>
+          <p className="text-[12px] leading-5 text-text-muted">{t('offer.discounts')}</p>
           {offer ? (
             <p className="mt-1 text-[12.5px] font-semibold text-text-secondary">
               {t('offer.valid', {
@@ -283,8 +286,8 @@ export default function OfferScreen({
       ) : null}
 
       <ErrorLine>{sendError}</ErrorLine>
-      {proofError ? (
-        <Button variant="secondary" block onClick={onBackToCondition}>
+      {proofError || offer || noOffer ? (
+        <Button variant="secondary" block disabled={asking || handoverBusy || cancelling} onClick={onBackToCondition} data-edit-condition>
           {t('offer.backToCondition')}
         </Button>
       ) : null}

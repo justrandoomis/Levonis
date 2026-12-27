@@ -45,7 +45,7 @@ import {
 } from '../../../packages/pricing/src/tradeIn';
 
 /** The owner's offer parameters (0192), per family: NULL = the code default the server sends beside them. */
-const PARAM_KEYS = ['resale_bp', 'handling_iqd', 'warranty_reserve_bp', 'margin_bp', 'margin_min_iqd', 'max_offer_bp', 'offer_rounding_iqd', 'min_offer_iqd'] as const;
+const PARAM_KEYS = ['resale_bp', 'handling_iqd', 'warranty_reserve_bp', 'margin_bp', 'margin_min_iqd', 'max_offer_bp', 'min_offer_iqd'] as const;
 type ParamKey = (typeof PARAM_KEYS)[number];
 type OfferParams = Partial<Record<ParamKey, number | null>>;
 type Stored = TradeInRuleSet & { id: string; note: string; created_at: string; offer_params?: OfferParams };
@@ -227,7 +227,7 @@ export default function RulesEditor() {
             invalid={bad('cap_bp') || bad('floor_above_cap')}
           />
           <Num
-            label={L('التقريب (للأسفل)', 'Round down to', 'خڕکردنەوە (بۆ خوارەوە)')}
+            label={L('تقريب التقدير القديم', 'Legacy rounding', 'خڕکردنەوەی کۆن')}
             suffix="د.ع"
             value={draft.rounding_iqd}
             onChange={(v) => setDraft({ ...draft, rounding_iqd: v ?? 0 })}
@@ -367,7 +367,7 @@ export default function RulesEditor() {
 /**
  * «معاملات العرض» — the store-safe offer's parameters for this family (spec §4.4): resale share,
  * handling, warranty reserve per month left, margin and its minimum, the highest share of the new
- * price, the rounding and the minimum offer. Empty = the default shown under each field.
+ * price, and the minimum offer. The server fixes precision at one dinar. Empty = the default shown under each field.
  */
 function OfferParamsPanel({
   params,
@@ -388,8 +388,7 @@ function OfferParamsPanel({
     ['warranty_reserve_bp', L('احتياطي الضمان لكل شهر', 'Warranty reserve per month', 'پاشەکەوتی گەرەنتی بۆ هەر مانگێک'), 'pct'],
     ['margin_bp', L('هامش المتجر', 'Store margin', 'پەراوێزی فرۆشگا'), 'pct'],
     ['margin_min_iqd', L('أدنى هامش', 'Minimum margin', 'کەمترین پەراوێز'), 'iqd'],
-    ['max_offer_bp', L('أعلى نسبة من سعر الجديد', 'Highest share of the new price', 'بەرزترین ڕێژە لە نرخی نوێ'), 'pct'],
-    ['offer_rounding_iqd', L('التقريب للأسفل إلى', 'Round down to', 'خڕکردنەوە بۆ خوارەوە بۆ'), 'iqd'],
+    ['max_offer_bp', L('أعلى نسبة من سعر التقييم الأساسي', 'Maximum share of the valuation basis', 'بەرزترین ڕێژە لە نرخی بنەڕەتی هەڵسەنگاندن'), 'pct'],
     ['min_offer_iqd', L('أدنى عرض', 'Minimum offer', 'کەمترین پێشنیار'), 'iqd'],
   ];
   const show = (k: ParamKey, kind: 'pct' | 'iqd', v: number) => (kind === 'pct' ? `${v / 100}%` : v.toLocaleString('en-US'));
@@ -398,9 +397,9 @@ function OfferParamsPanel({
       <h3 className="text-[15px] font-bold">{L('معاملات العرض لهذا النوع', 'Offer parameters for this family', 'پارامەترەکانی پێشنیار بۆ ئەم جۆرە')}</h3>
       <p className={`text-[12.5px] ${T.text3}`}>
         {L(
-          'فارغ = القيمة الافتراضية. تُحفظ مع القواعد كنسخة جديدة.',
-          'Empty = the default. Saved with the rules as a new version.',
-          'بەتاڵ = بنەڕەتی. لەگەڵ یاساکان وەک وەشانێکی نوێ پاشەکەوت دەکرێت.'
+          'تُحسب العروض الجديدة بدقة دينار واحد. اترك الحقل فارغًا لاستخدام القيمة الافتراضية. يُنشئ الحفظ نسخة جديدة.',
+          'New offers use 1 IQD precision. Leave a field blank to use its default. Saving creates a new version.',
+          'پێشنیارە نوێیەکان بە وردیی یەک دینار حیساب دەکرێن. بۆ بەکارهێنانی بەهای بنەڕەتی خانەکە بە بەتاڵی بهێڵەوە. پاشەکەوتکردن وەشانێکی نوێ دروست دەکات.'
         )}
       </p>
       <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -488,6 +487,13 @@ function ConfigEditor({ factor, config, onChange, bad }: { factor: string; confi
     case 'hours':
       return (
         <div className="mt-3 space-y-2">
+          <p className={`text-[12.5px] ${T.text3}`}>
+            {L(
+              'تحتسب العروض الجديدة كل ساعة بحسب وزن التأثير. الشرائح أدناه للتقدير القديم فقط.',
+              'New offers count each hour using the impact weight. These bands apply only to legacy estimates.',
+              'پێشنیارە نوێیەکان هەر کاتژمێرێک بە ڕێژەی کاریگەری حیساب دەکەن. ئەم مەودایانە تەنها بۆ خەمڵاندنی کۆنن.'
+            )}
+          </p>
           {config.bands.map((b, i) => (
             <div key={i} className="grid grid-cols-[1fr_1fr_auto] gap-2 items-end">
               {i === config.bands.length - 1 ? (
@@ -726,7 +732,7 @@ function Calculator({ family, rules }: { family: TradeInFamily; rules: TradeInRu
     <section className={`${T.surface} p-3 space-y-2`} data-rules-calculator>
       <h3 className="text-[13px] font-bold flex items-center gap-1.5">
         <CalcIcon className="w-4 h-4" aria-hidden />
-        {L('جرّب القواعد', 'Test the rules', 'یاساکان تاقی بکەرەوە')}
+        {L('اختبار التقدير القديم', 'Test legacy estimates', 'تاقیکردنەوەی خەمڵاندنی کۆن')}
       </h3>
       <div className="grid grid-cols-2 gap-2">
         <Num label={L('السعر المدفوع', 'Price paid', 'نرخی دراو')} suffix="د.ع" value={base} onChange={setBase} />

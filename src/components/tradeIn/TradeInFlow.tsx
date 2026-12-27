@@ -150,7 +150,9 @@ export default function TradeInFlow({
         const mine = own(cached.inputs as Partial<Record<ComponentRole, Inputs[ComponentRole]>>);
         setInputs(Object.fromEntries(Object.entries(server).map(([r, v]) => [r, mine[r as ComponentRole] ? { ...v, ...mine[r as ComponentRole] } : v])) as Inputs);
         setDamage(own(cached.damage));
-        setAnswered(seen ? Object.fromEntries(d.request.components.map((c) => [c.role, { overall: true, accessories: true, hours: true }])) : own(cached.answered));
+        // An edit after the first save may have cleared or invalidated the meter.
+        const savedAnswers = seen ? { overall: true, accessories: true, hours: true } : {};
+        setAnswered(Object.fromEntries(d.request.components.map(({ role }) => [role, { ...savedAnswers, ...cached.answered?.[role] }])));
         setRole(d.request.components[0]?.role ?? 'device');
         return;
       }

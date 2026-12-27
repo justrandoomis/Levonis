@@ -103,59 +103,62 @@ async function fingerprint() {
  * margin 10%, rounding to 10 IQD). The old «never above 10c6541a's paid-price figure» bound no longer
  * holds exactly (resin-worn 259,790 against 255,000): the owner ruled for the customer, so the guard
  * now allows 5% over it and still asserts every offer stays below today's new price.
+ *
+ * Current baseline: use the lower net basis across the resale and margin
+ * calculation. Keep every dinar of the resulting credit and amount due.
  */
 const BASE_FIGURES: Record<string, unknown> | null = {
   "resin-blank": {
     "estimate": {
-      "total": 317460,
+      "total": 282062,
       "parts": [],
       "settlement": null
     },
-    "estimated_iqd": 317460
+    "estimated_iqd": 282062
   },
   "resin-worn": {
     "estimate": {
-      "total": 259790,
+      "total": 230352,
       "parts": [],
       "settlement": null
     },
-    "estimated_iqd": 259790
+    "estimated_iqd": 230352
   },
   "resin-worn-p1s": {
     "estimate": {
-      "total": 259790,
+      "total": 230352,
       "parts": [],
       "settlement": {
         "target_price_iqd": 1500000,
-        "trade_in_value_iqd": 259790,
-        "credit_iqd": 259790,
-        "difference_iqd": 1240210,
+        "trade_in_value_iqd": 230352,
+        "credit_iqd": 230352,
+        "difference_iqd": 1269648,
         "excess_iqd": 0
       }
     },
-    "estimated_iqd": 259790
+    "estimated_iqd": 230352
   },
   "combo": {
     "estimate": {
-      "total": 711940,
+      "total": 588615,
       "parts": [],
       "settlement": null
     },
-    "estimated_iqd": 711940
+    "estimated_iqd": 588615
   },
   "combo-p1s": {
     "estimate": {
-      "total": 611820,
+      "total": 502328,
       "parts": [],
       "settlement": {
         "target_price_iqd": 1500000,
-        "trade_in_value_iqd": 611820,
-        "credit_iqd": 611820,
-        "difference_iqd": 888180,
+        "trade_in_value_iqd": 502328,
+        "credit_iqd": 502328,
+        "difference_iqd": 997672,
         "excess_iqd": 0
       }
     },
-    "estimated_iqd": 611820
+    "estimated_iqd": 502328
   }
 };
 

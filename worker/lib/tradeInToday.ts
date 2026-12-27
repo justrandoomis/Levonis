@@ -17,16 +17,31 @@
  * `regular_adjust_iqd`, `pricing_legacy_snapshots` — the archive of old dinar
  * prices and the writer's rollback copies are not today's price.
  *
- * Stock is not required: a model out of stock still has a public price.
+ * Include live public offers on each route before comparing. Stock is not
+ * required for a catalogue reference, but an automatic direct-sale coupon
+ * requires an available, firm selection, just as it does on the product page.
+ * Never apply a buyer's personal code, rewards or a trade-in credit here.
  */
+import { isU1Selection } from '@levonis/pricing/automaticCoupon';
 import type { Env } from './types';
 import { listing } from './listing';
 import { parseProductRow } from './productModel';
 import { resolveUnitPrice } from './pricing';
-import { applyRelations, loadRelationsView } from './productOverlay';
+import { applyRelations, capacityFrom, snapshotFrom, type ProductRelationsView } from './productOverlay';
+import { selectionEstimated } from './commercialState';
+import { offerKey, subjectOf, type OfferView } from './offers';
 import { isPrinterProduct } from './printerIdentity';
 import { skuLevelSelections } from './skuLevels';
-import { benefitFallbackFor, pricingCtxForUser, quoteOptionValueIds, type PricingCtx } from '../routes/products';
+import {
+  benefitFallbackFor,
+  guestWindowAllows,
+  pricingCtxForUser,
+  quoteOptionValueIds,
+  saleAvailability,
+  shelfInputs,
+  withLiveOffer,
+  type PricingCtx,
+} from '../routes/products';
 
 export type NowChannel = 'direct_sale' | 'pre_order_air' | 'pre_order_sea' | 'pre_order_land';
 export interface TodayPrice {
@@ -44,7 +59,10 @@ const CHANNELS: ReadonlyArray<{ channel: NowChannel; fulfillmentType: 'direct_sa
 export interface ListedProduct {
   id: string;
   doc: ReturnType<typeof parseProductRow>;
-  relations: Awaited<ReturnType<typeof loadRelationsView>>;
+  relations: ProductRelationsView;
+  reserved: number;
+  offer?: OfferView;
+  now: number;
   isPrinter: boolean;
 }
 
@@ -73,8 +91,11 @@ export class TodayReader {
         const row = await db.prepare(`SELECT * FROM products WHERE id = ? AND ${await this.sellableClause}`).bind(productId).first<Record<string, unknown>>();
         if (!row) return null;
         const parsed = parseProductRow(row);
-        const [relations, isPrinter] = await Promise.all([loadRelationsView(db, productId, row.inventory_mode), isPrinterProduct(db, productId)]);
-        return { id: productId, doc: applyRelations(parsed, relations), relations, isPrinter };
+        const [shelf, isPrinter, ctx] = await Promise.all([shelfInputs(db, [row]), isPrinterProduct(db, productId), this.guest()]);
+        const relations = shelf.views.get(productId);
+        const offer = shelf.offers.get(offerKey(subjectOf(productId)));
+        if (!relations || shelf.pooled.has(productId) || shelf.usedUp.has(productId) || !guestWindowAllows(offer, ctx, shelf.now)) return null;
+        return { id: productId, doc: applyRelations(parsed, relations), relations, isPrinter, reserved: Number(row.stock_reserved ?? 0), offer, now: shelf.now };
       })();
       this.products.set(productId, p);
     }
@@ -98,19 +119,22 @@ export class TodayReader {
     const candidates = skus.length ? skus.map((s) => ({ ids: s.option_value_ids, color: s.color_id })) : [{ ids: [] as string[], color: null }];
     let best: TodayPrice | null = null;
     for (const c of candidates) {
-      const p = priceOnChannels(loaded, ctx, c.ids, c.color);
+      const p = await priceOnChannels(loaded, ctx, c.ids, c.color);
       if (p && (!best || p.iqd < best.iqd)) best = p;
     }
     return best;
   }
 }
 
-function priceOnChannels(loaded: ListedProduct, ctx: PricingCtx, optionValueIdsIn: readonly string[], colorIdIn: string | null): TodayPrice | null {
+async function priceOnChannels(loaded: ListedProduct, ctx: PricingCtx, optionValueIdsIn: readonly string[], colorIdIn: string | null): Promise<TodayPrice | null> {
   const { doc, relations } = loaded;
   const known = new Set(doc.options.filter((o) => o.active !== false && !o.merged_into).map((o) => o.id));
   if (!optionValueIdsIn.every((id) => known.has(id))) return null;
   const optionValueIds = quoteOptionValueIds([...optionValueIdsIn], null, relations);
   const color = colorIdIn ? doc.colors.find((c) => c.id === colorIdIn && c.active !== false) ?? null : null;
+  if (colorIdIn && !color) return null;
+  // An unconfirmed supplier estimate cannot anchor a used-device offer.
+  if (selectionEstimated(doc, optionValueIds, colorIdIn)) return null;
   let best: TodayPrice | null = null;
   for (const ch of CHANNELS) {
     const r = resolveUnitPrice({
@@ -129,8 +153,26 @@ function priceOnChannels(loaded: ListedProduct, ctx: PricingCtx, optionValueIdsI
       memberFallback: benefitFallbackFor(ctx, doc),
       isPrinter: loaded.isPrinter,
     });
-    const iqd = Math.trunc(r.unit_subtotal_iqd);
-    if (r.errors.length > 0 || !(iqd > 0)) continue;
+    const priced = withLiveOffer(r, doc, ctx, loaded.offer, loaded.now);
+    let iqd = priced.unit_subtotal_iqd;
+    if (priced.errors.length || !Number.isSafeInteger(iqd) || iqd <= 0) continue;
+    if (ch.channel === 'direct_sale' && !doc.composition && isU1Selection(doc.id, optionValueIds, colorIdIn)) {
+      const available = saleAvailability(doc, {
+        optionValueIds,
+        colorId: colorIdIn,
+        qty: 1,
+        transportDefaults: ctx.transportDefaults,
+        inventory: snapshotFrom(relations, { stock: doc.stock, reserved: loaded.reserved, low_stock_threshold: null }),
+        links: relations.links,
+        preferredType: 'direct_sale',
+        capacity: capacityFrom(relations, optionValueIds),
+      });
+      if (available.selection.complete && available.qty_ok && available.modes.some((m) => m.type === 'direct_sale' && m.usable)) {
+        const { id, brand_id, category_id, sub_category_id } = doc;
+        const promotion = await ctx.promotion?.({ id, brand_id, category_id, sub_category_id }, optionValueIds, colorIdIn, priced);
+        iqd = promotion?.after_iqd ?? iqd;
+      }
+    }
     if (!best || iqd < best.iqd) best = { iqd, channel: ch.channel };
   }
   return best;

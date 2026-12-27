@@ -2,7 +2,7 @@
  * «عرض آمن للمتجر» — THE STORE-SAFE TRADE-IN OFFER (owner decision 1, DECISIONS
  * rows 223 and 238; Services V2 S-P2 spec §4).
  *
- * PURE, INTEGERS ONLY. No I/O, no clock, no float: every product of two large
+ * No I/O or clock. Curve rates are quantized to ppm. Every product of large
  * figures is a BigInt, every division rounds DOWN (against the store never, for
  * the store always — an offer that rounds up promises a dinar the rules did not
  * give). The Worker (worker/lib/tradeInOffer.ts) gathers the facts — today's
@@ -17,21 +17,19 @@
  * ─── ONE COMPONENT ─────────────────────────────────────────────────────────
  *
  *   base   = min(paid_c, now_c)                       never more than what was paid, nor than new today
- *   v      = the condition engine (valuateComponent) on that base, with no
- *            floor and no «market» factor, clamped to cap_bp
- *   q_bp   = (base + Σ factor amounts) / base         the condition as a share of new
- *   cond   = v.value_iqd                              the condition value
- *   E      = now × resale_bp × q_bp / 10^8            what the shop expects to resell it for
- *   K      = handling + now × warranty_reserve_bp × warranty months left / 10^4
+ *   q      = 1 − net age + weighted condition + observations − hour curve
+ *   cond   = base × q, limited by the family's condition ceiling
+ *   E      = min(base, base × resale × q)               expected resale
+ *   K      = handling + base × warranty_reserve_bp × warranty months left / 10^4
  *   M      = max(E × margin_bp / 10^4, margin_min)    the store's margin
  *   cap    = E − K − M                                the most the shop can pay without a loss
- *   maxo   = now × max_offer_bp / 10^4                never more than this share of new
- *   offer  = max(0, min(cond, cap, maxo))
+ *   maxo   = base × max_offer_bp / 10^4               share of the lower net price
+ *   offer  = lowest applicable ceiling, less linear meter wear, at least zero
  *
  * ─── THE REQUEST ───────────────────────────────────────────────────────────
  *
- *   raw    = Σ offer_c   (a whole Combo also ≤ combo_now × max_offer_bp)
- *   offer  = raw rounded DOWN to `offer_rounding_iqd`; below `min_offer_iqd` → no offer.
+ *   Apply the whole Combo ceiling before the linear meter term. Include it
+ *   once per request and settle in whole IQD. Below min_offer_iqd → no offer.
  *
  * ─── SMART VALUE (owner, 2026-11-18; DECISIONS row 353) ──────────────────────
  *
@@ -40,8 +38,8 @@
  *               (`learnedResaleBp`: k phantom sales at the family's share, so a
  *               few sales move it a little); a newer generation on sale lowers it
  *               by `superseded_bp`.
- *   age         the age line is reduced by the share today's new price already
- *               fell below what was paid — the fall IS the age, not twice.
+ *   age         a cheaper replacement partly offsets age. Relief scales
+ *               with remaining quality, so a sale cannot inflate resale.
  *   hours       (superseded by the fair model below: every hour counts, no allowance).
  *
  * ─── THE FAIR MODEL (owner, 2026-11-26: «the trade-in gives the customer very low
@@ -58,15 +56,14 @@
  *   q      = 1 + Σ condition answers (the owner's rule set: cleanliness, exterior,
  *            scratches, faults, repairs, parts, accessories, warranty left)
  *            − age(months)  − hours(h)                          (parts per million)
- *   age(m) = A × (1 − e^(−m / τa)) × the rule's weight, less the share today's new
- *            price already fell (smart value: the fall IS the age)
+ *   age(m) = A × (1 − e^(−m / τa)) × the rule's weight, less bounded overlap
+ *            with the drop in replacement cost
  *   hours  = H × (1 − e^(−h / τh)) × the rule's weight — smooth, strictly rising in
  *            every hour, flattening towards H (a 3,000 h printer is not worth zero)
- *   E      = now × resale × q                                  what it resells for
+ *   E      = base × resale × q                                  what it resells for
  *   K      = handling + warranty reserve                        what readying it costs
- *   M      = max(E × margin, margin_min)                        THE STORE'S MARGIN (10% ≥ 30,000 FDM)
- *   offer  = min(E − K − M, now × max_offer, cond), rounded DOWN to ≤ 250 (10 by
- *            default) — so one hour moves the figure.
+ *   M      = max(E × margin, margin_min)                        THE STORE'S MARGIN (15% ≥ 35,000 FDM)
+ *   offer  = the binding limit less metered wear, down to one dinar.
  *
  *   FAIR_CURVES and DEFAULT_OFFER_PARAMS below are the whole of it, in one place.
  *   The rule set's `usage_age` / `operating_hours` FACTORS keep their switch and
@@ -75,6 +72,7 @@
  */
 import {
   blankInputs,
+  pricedObservations,
   valuateComponent,
   type ComponentInputs,
   type ComponentRole,
@@ -94,7 +92,7 @@ export interface OfferParams {
   margin_bp: number;
   /** … and never less than this, dinars. */
   margin_min_iqd: number;
-  /** The offer never exceeds this share of today's new price (≤ 9,500 by CHECK). */
+  /** The offer never exceeds this share of the lower net price (≤ 9,500 by CHECK). */
   max_offer_bp: number;
   /** The condition engine's ceiling (the rule set's existing `cap_bp`). */
   cap_bp: number;
@@ -140,33 +138,28 @@ const P = (
   min_offer_iqd: number
 ): OfferParams => ({ resale_bp, handling_iqd, warranty_reserve_bp, margin_bp, margin_min_iqd, max_offer_bp, cap_bp, offer_rounding_iqd: OFFER_ROUNDING_DEFAULT_IQD, min_offer_iqd });
 
-/**
- * THE FINAL ROUNDING. Default 10 IQD; the owner may set any step up to 250 IQD — a coarser
- * step would swallow the hour curve again (one hour on a 700,000 printer is ~50 IQD).
- */
-export const OFFER_ROUNDING_DEFAULT_IQD = 10;
-export const OFFER_ROUNDING_MAX_IQD = 250;
+// V2 offers settle in whole dinars. A stored legacy step must never swallow an hour.
+export const OFFER_ROUNDING_DEFAULT_IQD = 1;
+export const OFFER_ROUNDING_MAX_IQD = 1;
 
 /**
- * THE DEFAULTS until the owner saves a version of a family (the fair model, row 369; the 0192
- * figures were resale 80%, margin 15% ≥ 50,000, highest offer 70%, rounding 5,000).
+ * Defaults for a slower used market. Saved family settings and a model's
+ * resale history still take priority. All price-based limits use the lower
+ * of net purchase and net replacement cost, with discounts applied once.
  *
- *   resale      a mint unit of the model resold by the shop, as a share of new: 88% for FDM
- *               (Bambu-class printers hold their price — import makes new ones dear)
+ *   resale      estimated mint resale as a share of that basis
  *   handling    inspection, cleaning, a test print, photos and listing
  *   reserve     warranty the resold unit still carries, per month left
  *   margin      THE STORE'S MARGIN on the resale, and its floor in dinars
- *   max_offer   never more than this share of today's new price, however new the unit
+ *   max_offer   never more than this share of the net basis, however new the unit
  *
  * P(resale, handling, reserve per month, margin, margin min, max offer, condition cap, min offer).
  */
 export const DEFAULT_OFFER_PARAMS: Readonly<Record<TradeInFamily, OfferParams>> = {
-  // Owner, 2026-11-26: «Higher for customer» — margin 10% (30,000 at least, so a cheap printer such as
-  // an A1 mini is not eaten by the floor), highest offer 80% of new; the other families −2 / +5 points.
-  fdm: P(8_800, 25_000, 25, 1_000, 30_000, 8_000, 8_500, 50_000),
-  resin: P(8_000, 25_000, 25, 1_100, 30_000, 7_500, 8_000, 50_000),
-  laser: P(8_400, 30_000, 25, 1_100, 30_000, 7_700, 8_000, 50_000),
-  ams: P(8_800, 10_000, 25, 1_000, 15_000, 8_000, 8_000, 20_000),
+  fdm: P(8_200, 25_000, 25, 1_500, 35_000, 7_000, 8_500, 50_000),
+  resin: P(7_600, 25_000, 25, 1_600, 35_000, 6_500, 8_000, 50_000),
+  laser: P(8_000, 30_000, 25, 1_600, 35_000, 6_800, 8_000, 50_000),
+  ams: P(8_200, 10_000, 25, 1_500, 15_000, 7_000, 8_000, 20_000),
   accessory: P(7_000, 5_000, 0, 1_300, 10_000, 6_500, 7_000, 10_000),
 };
 
@@ -213,7 +206,7 @@ export function paramsOf(rules: StoredRuleSetLike): OfferParams {
     const [lo, hi] = OFFER_PARAM_RANGES[k];
     if (isInt(v) && v >= lo && v <= hi) out[k] = v;
   }
-  // Row 369: every hour moves the offer — a stored coarser step (a 5,000 from before) reads as 250.
+  // Keep historic versions readable without reapplying their coarse rounding.
   out.offer_rounding_iqd = Math.min(out.offer_rounding_iqd, OFFER_ROUNDING_MAX_IQD);
   return out;
 }
@@ -245,16 +238,12 @@ const mulDiv = (a: number, b: number, c: number, d: number): number => {
   if (a <= 0 || b <= 0 || c <= 0) return 0;
   return Number((big(a) * big(b) * big(c)) / big(d));
 };
-const floorTo = (n: number, step: number) => {
-  const s = Math.max(1, Math.trunc(step) || 1);
-  return n <= 0 ? 0 : Math.floor(n / s) * s;
-};
 
 // ============================================================ one component
 
 /**
  * THE FAMILY'S SMART-VALUE KNOBS (owner-only; 0238 `trade_in_smart_params`, NULL = this default).
- *   hours_allowance_per_month  hours a normal owner prints a month (only the hours beyond count)
+ *   hours_allowance_per_month  example usage for the owner's comparison table only
  *   last_price_decay_bp        a model off sale today: what was paid, less this per month since delivery …
  *   last_price_max_decay_bp    … at most this much
  *   superseded_bp              a newer generation of the model is on sale: the resale share less this
@@ -396,7 +385,7 @@ export function lastPaidNowIqd(paidIqd: number, months: number, p: Pick<SmartPar
  * repair / replaced part, every accessory, no warranty left) — the difference to the real
  * offer is what that group moved it by.
  */
-export const WHY_GROUPS = ['age', 'hours', 'condition', 'faults', 'accessories', 'warranty'] as const;
+export const WHY_GROUPS = ['age', 'warranty', 'condition', 'faults', 'repairs', 'accessories', 'notes', 'hours'] as const;
 export type WhyGroup = (typeof WHY_GROUPS)[number];
 
 export interface ComponentFacts {
@@ -432,6 +421,7 @@ export interface ComponentOffer {
   resale_iqd: number;
   costs_iqd: number;
   margin_iqd: number;
+  margin_min_iqd?: number;
   store_cap_iqd: number;
   max_offer_iqd: number;
   offer_iqd: number;
@@ -443,6 +433,31 @@ export interface ComponentOffer {
   /** The fair model's curves, after the rule's weight (owner only): age (after the credit) and hours. */
   age_loss_ppm: number;
   hours_loss_ppm: number;
+  /** Active meter only. Kept on the private valuation for combined ceilings. */
+  metered_hours: number;
+  /** Ceiling before the per-hour dinar minimum, including the condition of the unit. */
+  before_meter_iqd: number;
+}
+
+// New offers distinguish the two best grades and acknowledge routine
+// consumable replacement. The owner edits these same rates on the first save.
+// Never rewrite saved custom factors or the seeded v1 valuation history.
+export function offerRules(rules: TradeInRuleSet): TradeInRuleSet {
+  if (!rules.is_default) return rules;
+  return {
+    ...rules,
+    factors: rules.factors.map((f) => {
+      const c = f.config;
+      if (f.enabled && c.kind === 'scale' && c.effects_bp[4] === 0 && c.effects_bp[3] === 0) {
+        const [a, b, d, e] = c.effects_bp;
+        return { ...f, config: { ...c, effects_bp: [a, b, d, e, 25] } };
+      }
+      if (f.factor === 'replaced_parts' && c.kind === 'checklist') {
+        return { ...f, config: { ...c, items: c.items.map((item) => item.effect_bp === 0 ? { ...item, effect_bp: 25 } : item) } };
+      }
+      return f;
+    }),
+  };
 }
 
 /**
@@ -455,7 +470,9 @@ export function conditionRules(rules: TradeInRuleSet, p: OfferParams): TradeInRu
     ...rules,
     floor_bp: 0,
     cap_bp: p.cap_bp,
-    factors: rules.factors.map((f) => (f.factor === 'market' || f.factor === 'usage_age' || f.factor === 'operating_hours' ? { ...f, enabled: false } : f)),
+    factors: offerRules(rules).factors.map((f) =>
+      f.factor === 'market' || f.factor === 'usage_age' || f.factor === 'operating_hours' ? { ...f, enabled: false } : f
+    ),
   };
 }
 
@@ -467,13 +484,41 @@ function curveWeight(rules: TradeInRuleSet, id: 'usage_age' | 'operating_hours')
 
 /** The answers with the `neutral` groups set to their neutral value. */
 function neutralised(inputs: ComponentInputs, neutral: ReadonlySet<WhyGroup> | undefined): ComponentInputs {
-  if (!neutral || neutral.size === 0) return inputs;
   const out = { ...inputs };
+  if (!neutral?.size) return out;
   if (neutral.has('hours') && out.hours !== null) out.hours = 0;
   if (neutral.has('condition')) Object.assign(out, { cleanliness: 4, exterior: 4, scratches: 4 });
-  if (neutral.has('faults')) Object.assign(out, { faults: [], repairs_count: 0, replaced_parts: [] });
+  if (neutral.has('faults')) out.faults = [];
+  if (neutral.has('repairs')) Object.assign(out, { repairs_count: 0, replaced_parts: [] });
+  if (neutral.has('notes')) out.observations = [];
   if (neutral.has('accessories')) Object.assign(out, { accessory_condition: 4, original_accessories: 'all' });
   return out;
+}
+
+// Additional facts absent from the old checklist. A lower rate than the
+// mainboard / power-supply / connector fault applies when the cause is unknown.
+// Count only the unpriced difference if a related condition is already present.
+function observationEffectBp(inputs: ComponentInputs, rules: TradeInRuleSet, faultBp: number): number {
+  const ids = new Set(pricedObservations(inputs));
+  const faultRule = rules.factors.find((f) => f.factor === 'faults' && f.enabled);
+  let effect = 0;
+  if (faultRule?.config.kind === 'checklist') {
+    const { items } = faultRule.config;
+    const related = (keys: string[]) => items.reduce((loss, item) =>
+      keys.includes(item.id) && inputs.faults.includes(item.id) ? Math.max(loss, -item.effect_bp) : loss, 0);
+    const port = ids.has('loose_port') ? Math.max(0, 150 - related(['port', 'connector', 'loose_port'])) : 0;
+    const power = ids.has('shutdown') ? Math.max(0, 500 - related(['shutdown', 'mainboard', 'power_supply', 'heating_error', 'not_working', 'partial'])) : 0;
+    const remaining = Math.max(0, mulDiv(-faultRule.config.max_total_bp, faultRule.weight_bp, 1, 10_000) + Math.min(0, faultBp));
+    effect -= Math.min(remaining, mulDiv(port + power, faultRule.weight_bp, 1, 10_000));
+  }
+  const parts = rules.factors.find((f) => f.factor === 'replaced_parts' && f.enabled);
+  if (ids.has('non_original') && parts?.config.kind === 'checklist') {
+    const charged = parts.config.items.reduce((sum, item) => sum + (inputs.replaced_parts.includes(item.id) ? Math.max(0, -item.effect_bp) : 0), 0);
+    effect -= mulDiv(Math.max(0, Math.min(200, -parts.config.max_total_bp) - charged), parts.weight_bp, 1, 10_000);
+  }
+  const accessories = rules.factors.find((f) => f.factor === 'original_accessories' && f.enabled);
+  if (ids.has('original_box') && accessories) effect += mulDiv(50, accessories.weight_bp, 1, 10_000);
+  return effect;
 }
 
 export function componentOffer(rules: TradeInRuleSet, p: OfferParams, f: ComponentFacts): ComponentOffer {
@@ -484,34 +529,65 @@ export function componentOffer(rules: TradeInRuleSet, p: OfferParams, f: Compone
   const months = neutral?.has('warranty') ? 0 : Math.max(0, Math.trunc(f.warranty_left_months));
   const used = neutral?.has('age') ? 0 : Math.max(0, Math.trunc(f.usage_months));
   const inputs = neutralised(f.inputs ?? blankInputs(f.family), neutral);
-  // The fall of today's new price below what was paid, as a share of WHAT WAS PAID (not of the base:
-  // the smaller credit of the two, for the store) — the age deduction already taken by the market.
+  // Keep the observed drop for the valuation record. Only part of it overlaps age.
   const ageCredit = f.smart && paid > now && paid > 0 ? Number((big(paid - now) * 10_000n) / big(paid)) : 0;
+  // A missing accessory has no separate condition to charge for.
+  if (inputs.original_accessories === 'none') inputs.accessory_condition = 4;
+  const effective = conditionRules(rules, p);
+  // No maintenance bonus for a consumable that still has its matching fault.
+  const consumables: Record<string, string> = { nozzle: 'nozzle_clog', fep: 'fep_film', lens: 'lens', ptfe: 'ptfe_tubes' };
+  if (inputs.faults.length && inputs.replaced_parts.length) {
+    const config = effective.factors.find((x) => x.factor === 'replaced_parts')?.config;
+    if (config?.kind === 'checklist') inputs.replaced_parts = inputs.replaced_parts.filter((id) =>
+      !inputs.faults.includes(consumables[id]) || !config.items.some((item) => item.id === id && item.effect_bp > 0));
+  }
   const v = valuateComponent(
-    conditionRules(rules, p),
+    effective,
     { base_iqd: base, usage_months: used, warranty_remaining_months: months, product_id: f.product_id },
     inputs
   );
-  const raw = v.lines.filter((l) => l.factor !== 'clamp' && l.factor !== 'rounding').reduce((n, l) => n + l.amount_iqd, 0);
-  // THE FAIR CURVES (row 369): age after the market's own fall, then every hour.
   const curves = FAIR_CURVES[f.family];
   const ageGross = Math.floor((wearLossPpm(used, curves.age) * curveWeight(rules, 'usage_age')) / 10_000);
-  const ageLoss = Math.max(0, ageGross - ageCredit * 100);
-  const hoursLoss =
-    curves.hours && inputs.hours !== null ? Math.floor((wearLossPpm(inputs.hours, curves.hours) * curveWeight(rules, 'operating_hours')) / 10_000) : 0;
-  const answersPpm = base > 0 && raw > 0 ? Number((big(raw) * 1_000_000n) / big(base)) : 0;
-  // The answers and the age are capped at «as new» FIRST, and the hours come off after: a warranty
-  // bonus can never hide an hour (the 239 h / 240 h rule holds on a three-month-old printer too).
-  const q_ppm = base > 0 ? Math.max(0, Math.min(1_000_000, answersPpm - ageLoss) - hoursLoss) : 0;
+  const weight = curveWeight(rules, 'operating_hours');
+  const hours = curves.hours && weight ? Math.max(0, Math.trunc(inputs.hours ?? 0)) : 0;
+  const hoursLoss = curves.hours ? Math.floor((wearLossPpm(hours, curves.hours) * weight) / 10_000) : 0;
+
+  // Use the weighted rates directly. Converting each line to IQD and back
+  // to ppm first introduces a different error for every purchase price.
+  const rate = (id: string) => v.lines.find((l) => l.factor === id)?.effect_bp ?? 0;
+  const warranty = rate('warranty_remaining') * 100;
+  const condition = v.lines.reduce((sum, l) =>
+    l.factor === 'clamp' || l.factor === 'rounding' || l.factor === 'warranty_remaining' ? sum : sum + l.effect_bp, 0);
+  const notes = observationEffectBp(inputs, effective, rate('faults'));
+  // Warranty offsets age only. Wear and defects still count on a warranted device.
+  const netAge = Math.max(0, ageGross - warranty);
+  // Baseline = good. Exceptional condition can outprice good by up to 2.5%,
+  // still subject to the price paid, resale, margin and new-price ceilings.
+  const premiumLimit = 250;
+  const adjustment = Math.min(premiumLimit, condition + notes);
+  const quality = Math.max(0, 1_000_000 - netAge + adjustment * 100 - hoursLoss);
+  // Adding every point of a discount to quality could raise an older
+  // printer's offer when the new printer went on sale. Share the overlap:
+  // at most half the relative fall times remaining quality, limited to age.
+  // Before that limit, resale scales with x * (1 + (1 - x) / 2), increasing
+  // in x = replacement / paid. Use the original ratio, not rounded bp.
+  const relief = f.smart && paid > now ? Math.min(netAge, mulDiv(quality, paid - now, 1, paid * 2)) : 0;
+  const ageLoss = ageGross - relief;
+  const q_ppm = base > 0 ? quality + relief : 0;
   const q_bp = Math.floor(q_ppm / 100);
-  const cond = Math.max(0, Math.min(mulDiv(base, q_ppm, 1, 1_000_000), mulDiv(base, p.cap_bp, 1, 10_000)));
+  const cond = Math.min(mulDiv(base, q_ppm, 1, 1_000_000), mulDiv(base, p.cap_bp, 1, 10_000));
   const resaleBp = isInt(f.resale_bp) && f.resale_bp >= 0 && f.resale_bp <= 10_000 ? f.resale_bp : p.resale_bp;
-  const E = mulDiv(now, resaleBp, q_ppm, 10_000_000_000);
-  const K = p.handling_iqd + mulDiv(now, p.warranty_reserve_bp, months, 10_000);
+  const E = Math.min(base, mulDiv(base, resaleBp, q_ppm, 10_000_000_000));
+  const K = p.handling_iqd + mulDiv(base, p.warranty_reserve_bp, months, 10_000);
   const M = Math.max(mulDiv(E, p.margin_bp, 1, 10_000), p.margin_min_iqd);
   const cap = E - K - M;
-  const maxo = mulDiv(now, p.max_offer_bp, 1, 10_000);
-  const offer = Math.max(0, Math.min(cond, cap, maxo));
+  const maxo = mulDiv(base, p.max_offer_bp, 1, 10_000);
+  // Apply the same relative condition to a binding paid/share ceiling.
+  // This is a competing limit, never a second deduction from the resale cap.
+  const relative = Math.max(0, 10_000 - premiumLimit + adjustment);
+  const limit = Math.min(mulDiv(base, p.cap_bp, 1, 10_000), maxo);
+  const beforeMeter = Math.max(0, Math.min(cond, cap, mulDiv(limit, relative, 1, 10_000)));
+  const offer = meteredOffer(beforeMeter, hours);
   return {
     role: f.role,
     family: f.family,
@@ -524,6 +600,7 @@ export function componentOffer(rules: TradeInRuleSet, p: OfferParams, f: Compone
     resale_iqd: E,
     costs_iqd: K,
     margin_iqd: M,
+    margin_min_iqd: p.margin_min_iqd,
     store_cap_iqd: cap,
     max_offer_iqd: maxo,
     offer_iqd: offer,
@@ -532,6 +609,8 @@ export function componentOffer(rules: TradeInRuleSet, p: OfferParams, f: Compone
     hours_allowance: 0,
     age_loss_ppm: ageLoss,
     hours_loss_ppm: hoursLoss,
+    metered_hours: hours,
+    before_meter_iqd: beforeMeter,
   };
 }
 
@@ -561,7 +640,7 @@ export interface RequestOffer {
  */
 export const AI_ADJUST_MIN_BP = -2_500;
 export const AI_ADJUST_MAX_BP = 1_000;
-export const AI_MARGIN_KEEP_BP = 5_000;
+export const AI_MARGIN_KEEP_BP = 8_000;
 
 /** Any value → an integer adjustment inside the bounds (not a finite number → 0). */
 export function clampAiAdjustBp(v: unknown): number {
@@ -569,27 +648,43 @@ export function clampAiAdjustBp(v: unknown): number {
   return Math.max(AI_ADJUST_MIN_BP, Math.min(AI_ADJUST_MAX_BP, Math.trunc(v)));
 }
 
+// The exponential curve can flatten and a cap can bind. Keep one linear
+// component of wear outside those limits. At the largest allowed reduction
+// (-25%) 4/3 IQD before adjustment leaves exactly 1 IQD per hour. Compute
+// both steps together so intermediate rounding can never hide an hour.
+function meteredOffer(before: number, hours: number, cutBp = 0): number {
+  const retained = 10_000 + AI_ADJUST_MIN_BP;
+  const scaled = big(before) * big(retained) - big(hours) * 10_000n;
+  return scaled <= 0n ? 0 : Number((scaled * big(10_000 + cutBp)) / (10_000n * big(retained)));
+}
+
 export function requestOffer(
   parts: readonly ComponentOffer[],
   o: { wholeComboNowIqd: number | null; fdmParams: Pick<OfferParams, 'max_offer_bp'>; rounding: number; minOffer: number; aiAdjustBp?: number }
 ): RequestOffer {
-  let raw = parts.reduce((n, c) => n + c.offer_iqd, 0);
+  const hours = parts.reduce((n, c) => n + (c.metered_hours ?? 0), 0);
+  const sum = parts.reduce((n, c) => n + (c.before_meter_iqd ?? c.offer_iqd), 0);
   const comboCap = o.wholeComboNowIqd !== null && o.wholeComboNowIqd > 0 ? mulDiv(o.wholeComboNowIqd, o.fdmParams.max_offer_bp, 1, 10_000) : null;
-  if (comboCap !== null) raw = Math.min(raw, comboCap);
-  const formulaRaw = raw;
+  const before = Math.min(sum, comboCap ?? sum);
+  const formulaRaw = meteredOffer(before, hours);
+  let raw = formulaRaw;
   const adj = clampAiAdjustBp(o.aiAdjustBp ?? 0);
   if (adj < 0 && raw > 0) {
-    // Down: the deduction rounds UP (for the store), never below 0.
-    raw = Math.max(0, raw - Math.ceil((raw * -adj) / 10_000));
+    raw = meteredOffer(before, hours, adj);
   } else if (adj > 0 && raw > 0) {
     const share = parts.reduce((n, c) => n + c.max_offer_iqd, 0);
-    const keep = parts.reduce((n, c) => n + (c.resale_iqd - c.costs_iqd) - mulDiv(c.margin_iqd, AI_MARGIN_KEEP_BP, 1, 10_000), 0);
-    const upper = Math.min(share, comboCap ?? share, keep);
+    const keep = parts.reduce((n, c) => {
+      const reserve = Math.max(c.margin_min_iqd ?? 0, c.margin_iqd - mulDiv(c.margin_iqd, 10_000 - AI_MARGIN_KEEP_BP, 1, 10_000));
+      return n + c.resale_iqd - c.costs_iqd - reserve;
+    }, 0);
+    const paid = parts.reduce((n, c) => n + c.base_iqd, 0);
+    const upper = meteredOffer(Math.min(share, comboCap ?? share, keep, paid), hours);
     raw = Math.max(raw, Math.min(raw + mulDiv(raw, adj, 1, 10_000), upper));
   }
   const applied = formulaRaw > 0 ? Math.trunc(((raw - formulaRaw) * 10_000) / formulaRaw) : 0;
-  const rounded = floorTo(raw, o.rounding);
-  const offer = rounded > 0 && rounded >= Math.max(0, o.minOffer) ? rounded : null;
+  // The legacy rounding option is accepted for existing callers but has
+  // no further effect. Every operation above already returns whole IQD.
+  const offer = raw > 0 && raw >= Math.max(0, o.minOffer) ? raw : null;
   const kept = parts.reduce((n, c) => n + (c.resale_iqd - c.costs_iqd), 0) - (offer ?? 0);
   return {
     offer_iqd: offer,

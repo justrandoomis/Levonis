@@ -22,13 +22,10 @@ import type { Env } from './types';
 import { listing } from './listing';
 import { isEstimateRow } from './priceEstimateLabel';
 import { parseProductRow } from './productModel';
-import { resolveUnitPrice } from './pricing';
-import { applyRelations, loadRelationsViews } from './productOverlay';
-import { printerProductIds } from './printerIdentity';
+import { loadDirectTargets, type DirectTarget } from './tradeInTargetPrice';
 import { skuLevelSelections } from './skuLevels';
 import { catalogIndexFor } from './catalogPresentation';
 import { familyOfProduct } from './tradeIn';
-import { benefitFallbackFor, pricingCtxForUser, type PricingCtx } from '../routes/products';
 import type { TradeInFamily } from '@levonis/pricing/tradeIn';
 import { likePattern } from './sqlLike';
 
@@ -50,28 +47,13 @@ const coverOf = (doc: ReturnType<typeof parseProductRow>): string => {
 };
 
 /** This customer's lowest direct-sale price over the product's SKUs, or null. */
-function lowestDirect(doc: ReturnType<typeof parseProductRow>, relations: Parameters<typeof skuLevelSelections>[1], ctx: PricingCtx, isPrinter: boolean): number | null {
-  const skus = skuLevelSelections(doc, relations).filter((s) => s.transport_method === null);
-  const selections = skus.length ? skus.map((s) => ({ ids: s.option_value_ids, color: s.color_id })) : [{ ids: [] as string[], color: null as string | null }];
+function lowestDirect(target: DirectTarget): number | null {
+  const skus = skuLevelSelections(target.doc, target.relations).filter((s) => s.transport_method === null);
+  const selections = skus.length ? skus : [{ option_value_ids: [], color_id: null }];
   let best: number | null = null;
   for (const sel of selections) {
-    const r = resolveUnitPrice({
-      product: doc,
-      optionId: sel.ids[0] ?? null,
-      optionValueIds: sel.ids,
-      colorId: sel.color,
-      transportMethod: null,
-      fulfillmentType: 'direct_sale',
-      warrantyPlanId: null,
-      tier: ctx.tier,
-      tierActive: ctx.tierActive,
-      proPolicy: ctx.proPolicy,
-      transportDefaults: ctx.transportDefaults,
-      memberFallback: benefitFallbackFor(ctx, doc),
-      isPrinter,
-    });
-    const p = Math.trunc(r.unit_subtotal_iqd);
-    if (r.errors.length === 0 && p > 0 && (best === null || p < best)) best = p;
+    const quote = target.quote(sel.option_value_ids, sel.color_id);
+    if (quote.ok && (best === null || quote.price < best)) best = quote.price;
   }
   return best;
 }
@@ -124,10 +106,8 @@ export async function searchTargets(env: Env, userId: string, q: { q: string; fa
   const nextCursor = searching && more && last ? `${Number(last.display_order) || 0}|${String(last.id)}` : null;
   if (!devices.length) return { targets: [], next_cursor: nextCursor };
   const ids = devices.map((d) => String(d.row.id));
-  const [ctx, views, printers, groups, values, colors] = await Promise.all([
-    pricingCtxForUser(db, userId),
-    loadRelationsViews(db, devices.map((d) => ({ id: String(d.row.id), inventory_mode: d.row.inventory_mode }))),
-    printerProductIds(db, ids),
+  const [priced, groups, values, colors] = await Promise.all([
+    loadDirectTargets(db, userId, devices.map((d) => d.row)),
     db
       .prepare('SELECT id, product_id, name_en, sort FROM product_option_groups WHERE product_id IN (SELECT value FROM json_each(?1)) AND active = 1 ORDER BY sort')
       .bind(JSON.stringify(ids))
@@ -147,9 +127,10 @@ export async function searchTargets(env: Env, userId: string, q: { q: string; fa
   const targets = [];
   for (const { row, family } of devices) {
     const pid = String(row.id);
-    const view = views.get(pid);
-    const doc = view ? applyRelations(parseProductRow(row), view) : parseProductRow(row);
-    const from = lowestDirect(doc, view, ctx, printers.has(pid));
+    const target = priced.get(pid);
+    if (!target) continue;
+    const { doc } = target;
+    const from = lowestDirect(target);
     if (from === null) continue;
     targets.push({
       product_id: pid,

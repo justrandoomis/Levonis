@@ -48,6 +48,7 @@ export interface EligibleUnit {
   open_request_id: string | null;
   /** A trade-in received it: the device is with the shop. Older servers omit it. */
   in_shop?: boolean;
+  can_estimate_hours?: boolean;
   /** Where its open trade-in stands. Older servers omit it. */
   stage?: TradeInStage | null;
 }
@@ -57,6 +58,7 @@ export interface TradeInQuestions {
   family: TradeInFamily;
   version: number;
   asked: string[];
+  can_estimate_hours?: boolean;
   faults: Array<{
     id: string;
     label_ar: string;
@@ -258,6 +260,7 @@ export interface RequestSummary {
 
 /** POST /api/trade-in/requests/:id/preview — the one figure (v2). */
 export interface PreviewOffer {
+  basis_iqd?: number | null;
   offer_iqd: number | null;
   no_offer_reason?: string;
   now_price_iqd: number | null;
@@ -272,7 +275,8 @@ export interface PreviewOffer {
 
 /** One line of «why this price»: what that group of answers moved the offer by (signed dinars). */
 export interface WhyLine {
-  group: 'age' | 'hours' | 'condition' | 'faults' | 'accessories' | 'warranty' | 'ai';
+  group: 'base' | 'age' | 'hours' | 'condition' | 'faults' | 'repairs' | 'accessories' | 'notes' | 'warranty' | 'ai';
+  last_hour_iqd?: number;
   delta_iqd: number;
   value?: number;
 }

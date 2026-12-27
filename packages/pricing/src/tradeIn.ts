@@ -220,6 +220,42 @@ export const MAX_REPAIRS = 20;
 export const MAX_CHECKLIST_ITEMS = 30;
 export const MAX_NOTE_CHARS = 1000;
 
+// The meter is a whole number. Stripping punctuation would turn 12.5 into 125.
+export function parseOperatingHours(raw: string): number | null {
+  const digits = raw.trim().replace(/[٠-٩۰-۹]/g, (d) => String(d.charCodeAt(0) & 15));
+  if (!/^[0-9]+$/.test(digits)) return null;
+  const hours = Number(digits);
+  return hours <= MAX_HOURS ? hours : null;
+}
+
+export const OBSERVATION_LABELS = {
+  loose_port: { ar: 'منفذ مرتخٍ', en: 'Loose port', ckb: 'پۆرتی شل' },
+  shutdown: { ar: 'الجهاز ينطفئ تلقائياً', en: 'Device shuts down unexpectedly', ckb: 'ئامێرەکە لەناکاو دەکوژێتەوە' },
+  non_original: { ar: 'قطعة داخلية غير أصلية', en: 'Non-original internal part', ckb: 'پارچەی ناوەوەی ناڕەسەن' },
+  original_box: { ar: 'العلبة الأصلية موجودة', en: 'Original box included', ckb: 'سندووقی ڕەسەنی لەگەڵە' },
+} satisfies Record<string, Trilingual>;
+export type ObservationId = keyof typeof OBSERVATION_LABELS;
+export const OBSERVATION_IDS = Object.keys(OBSERVATION_LABELS) as ObservationId[];
+
+function noteKey(text: string): string {
+  return text.trim().toLowerCase().replace(/[\u064b-\u065fـ]/g, '').replace(/[أإآ]/g, 'ا').replace(/\s+/g, ' ').replace(/[.!۔]+$/, '');
+}
+
+// Only complete, unambiguous statements. A negation, question or longer
+// description is for inspection. Never assign a price per word or character.
+const NOTE_ALIASES: Record<ObservationId, string[]> = {
+  loose_port: ['منفذ مرتخي', 'منفذ مفكوك', 'loose connector'],
+  shutdown: ['ينطفئ تلقائيا', 'الجهاز يطفى وحده', 'الجهاز يطفي وحده', 'random shutdowns'],
+  non_original: ['قطعة غير أصلية', 'قطعة غير اصلية مركبة', 'non-original part'],
+  original_box: ['مع الكرتون الأصلي', 'الكارتون الأصلي موجود', 'with original box'],
+};
+
+export function pricedObservations(input: ComponentInputs): ObservationId[] {
+  if (Array.isArray(input.observations)) return OBSERVATION_IDS.filter((id) => input.observations!.includes(id));
+  const notes = new Set([input.notes, input.fault_notes, input.repair_notes].map((n) => noteKey(n ?? '')));
+  return OBSERVATION_IDS.filter((id) => [...Object.values(OBSERVATION_LABELS[id]), ...NOTE_ALIASES[id]].some((phrase) => notes.has(noteKey(phrase))));
+}
+
 export interface ChecklistItem {
   /** Stable id, `[a-z0-9_]{2,40}` — what a customer's answer stores. */
   id: string;
@@ -317,6 +353,8 @@ export interface ComponentInputs {
   accessory_condition: Score;
   original_accessories: 'all' | 'partial' | 'none';
   /** Free text: the fault in their own words, what was repaired, anything else. */
+  /** Explicit choices supersede any suggestions from the three note fields. */
+  observations?: ObservationId[];
   fault_notes: string;
   repair_notes: string;
   notes: string;
@@ -935,6 +973,7 @@ export function validateInputs(raw: unknown, rules: TradeInRuleSet): Result<Comp
   };
   const faults = list(o.faults ?? [], faultIds, 'faults');
   const parts = list(o.replaced_parts ?? [], partIds, 'replaced_parts');
+  const observations = o.observations === undefined ? undefined : list(o.observations, new Set(OBSERVATION_IDS), 'observations');
   if (!inRange(o.repairs_count, 0, MAX_REPAIRS)) errors.push('repairs_count');
   const acc = o.original_accessories;
   if (acc !== 'all' && acc !== 'partial' && acc !== 'none') errors.push('original_accessories');
@@ -951,6 +990,7 @@ export function validateInputs(raw: unknown, rules: TradeInRuleSet): Result<Comp
       replaced_parts: parts,
       accessory_condition: o.accessory_condition as Score,
       original_accessories: acc as ComponentInputs['original_accessories'],
+      ...(observations ? { observations: OBSERVATION_IDS.filter((id) => observations.includes(id)) } : {}),
       fault_notes: cleanText(o.fault_notes, MAX_NOTE_CHARS),
       repair_notes: cleanText(o.repair_notes, MAX_NOTE_CHARS),
       notes: cleanText(o.notes, MAX_NOTE_CHARS),

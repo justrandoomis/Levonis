@@ -70,6 +70,12 @@ test('frozen unit membership changes only its own deduction; warranty, coupon an
 for (const cap of ['per_unit', 'per_order'] as const) {
   test(`trade-in values a real ${cap} membership checkout exactly once`, async () => {
     const { raw, customer, item, order } = await checkout(cap);
+    const results = await json(await get(customer, '/api/trade-in/targets?product_id=p_printer'));
+    assert.equal(results.targets[0]?.from_price_iqd, 360000, JSON.stringify(results));
+    const quote = await json(await post(customer, '/api/trade-in/target-quote', {
+      target: { product_id: 'p_printer', option_value_ids: [], color_id: null },
+    }));
+    assert.equal(quote.target?.price_iqd, 360000, JSON.stringify(quote));
     assert.equal(item.membership_discount_iqd, 80000);
     assert.equal(item.unit_price_iqd, cap === 'per_unit' ? 360000 : 400000);
     const snapshot = JSON.parse(String(order.benefit_snapshot));

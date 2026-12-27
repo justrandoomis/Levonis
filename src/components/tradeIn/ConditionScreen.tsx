@@ -5,7 +5,7 @@
  *   hours           a number, and the photograph of the hours screen it is bound to (required:
  *                   `proves = 'hours'`, G14);
  *   overall         three chips — Excellent / Good / Needs care — that set cleanliness, exterior
- *                   and scratches to 5 / 4 / 2;
+ *                   and scratches to 5 / 4 / 2, then let each be corrected;
  *   damage          «لا يوجد ضرر» or the family's faults as chips, each ticked one asking for its
  *                   own close-up (`proves = <fault id>`);
  *   replaced parts  when the owner's rule set asks;
@@ -27,13 +27,21 @@ import {
   HOURS_PHOTO,
   MAX_DAMAGE_PHOTOS,
   MAX_HOURS,
+  MAX_REPAIRS,
+  parseOperatingHours,
   MAX_PHOTOS_PER_ANGLE,
   OPTIONAL_PHOTO,
+  OBSERVATION_IDS,
+  OBSERVATION_LABELS,
+  pricedObservations,
   REQUIRED_PHOTOS,
   familyCountsHours,
   type PhotoAngle,
 } from '../../../packages/pricing/src/tradeIn';
 import { useT } from './useT';
+import { BODY_FACTORS, ConditionGrade } from './ConditionGrade';
+import { TextArea } from './controls';
+import { HoursEstimate } from './HoursEstimate';
 import { Choice, ErrorLine, PhotoButton, RadioGroup, Thumb, Uploading, useErrText } from './parts';
 import { uploadTradeInPhoto } from './photoUpload';
 import { labelOf, type ComponentInputs, type ComponentRole, type ComponentView, type PhotoView, type RequestView } from './model';
@@ -68,6 +76,8 @@ export interface Answered {
   overall?: boolean;
   accessories?: boolean;
   hours?: boolean;
+  /** Unsaved meter text for correction. Never sent as a component answer. */
+  invalidHours?: string;
 }
 
 /** What one part still lacks before «متابعة», in the customer's words. `damage` undefined: not answered yet. */
@@ -85,7 +95,10 @@ export function missingFor(
   const out: string[] = [];
   const v2 = version >= 2;
   const damageYes = damage === true;
-  if (familyCountsHours(c.family) && inputs?.hours !== null && inputs?.hours !== undefined && !answered.hours) out.push(t('missing.hours'));
+  const hours = inputs?.hours;
+  if (familyCountsHours(c.family) && (!answered.hours || answered.invalidHours || typeof hours !== 'number' || !Number.isInteger(hours) || hours < 0 || hours > MAX_HOURS)) {
+    out.push(t('missing.hours'));
+  }
   if (hoursPhotoAsked(c, version) && inputs?.hours !== null && !hasHoursPhoto(c)) out.push(t('photo.hoursBound'));
   if (!answered.overall) out.push(t('missing.condition'));
   if (faultsAsked && damage === undefined) out.push(t('missing.damagePick'));
@@ -139,6 +152,42 @@ export function blockerLines(
   return [...new Set(out)];
 }
 
+function HoursInput({ role, value, invalid, onChange }: {
+  role: ComponentRole;
+  value: string;
+  invalid?: string;
+  onChange: (raw: string) => void;
+}) {
+  const { t } = useT();
+  return (
+    <>
+      <div className="relative" dir="ltr">
+        <input
+          id={`hours-input-${role}`}
+          className="lv-input pe-16 text-lg font-bold tabular-nums"
+          inputMode="numeric"
+          pattern="[0-9٠-٩۰-۹]*"
+          dir="ltr"
+          value={invalid ?? value}
+          placeholder="0"
+          onChange={(e) => onChange(e.target.value)}
+          aria-invalid={!!invalid}
+          aria-describedby={invalid ? `hours-error-${role}` : `hours-hint-${role}`}
+          data-hours
+        />
+        <span className="pointer-events-none absolute inset-y-0 end-3 flex items-center text-[12.5px] text-text-muted">{t('hours.unit')}</span>
+      </div>
+      {invalid ? (
+        <ErrorLine id={`hours-error-${role}`}>{t('quick.invalid', { max: MAX_HOURS })}</ErrorLine>
+      ) : (
+        <p id={`hours-hint-${role}`} className="text-[12px] leading-5 text-text-muted">
+          {t('hours.hint')}
+        </p>
+      )}
+    </>
+  );
+}
+
 export default function ConditionScreen({
   req,
   role,
@@ -153,7 +202,7 @@ export default function ConditionScreen({
   onPhotoRemoved,
   doneRoles = [],
 }: {
-  req: RequestView;
+  req: Pick<RequestView, 'id' | 'components' | 'questions' | 'valuation_version'>;
   role: ComponentRole;
   onRole: (r: ComponentRole) => void;
   inputs: Inputs;
@@ -197,11 +246,14 @@ export default function ConditionScreen({
       }))
     : [];
   const answered = answeredAll[comp.role] ?? {};
-  const answer = (k: keyof Answered) => setAnswered((cur) => ({ ...cur, [comp.role]: { ...(cur[comp.role] ?? {}), [k]: true } }));
+  const answer = (k: 'overall' | 'accessories') => setAnswered((cur) => ({ ...cur, [comp.role]: { ...(cur[comp.role] ?? {}), [k]: true } }));
   const overall = answered.overall ? overallOf(value) : null;
   const damageAnswer = damage[comp.role] ?? (value.faults.length > 0 ? true : undefined);
   const damageYes = damageAnswer === true;
-  const hoursAsked = familyCountsHours(comp.family) && value.hours !== null;
+  const observations = pricedObservations(value);
+  const hoursAsked = familyCountsHours(comp.family);
+  const bodyFactors = BODY_FACTORS.filter((factor) => questions?.asked.includes(factor));
+  const repairsAsked = questions?.asked.includes('repairs');
 
   const upload = async (slot: string, file: File, angle: string, proves?: string) => {
     const key = `${comp.role}:${slot}:${file.name}:${file.size}`;
@@ -307,31 +359,26 @@ export default function ConditionScreen({
           <label id={`hours-${comp.role}`} htmlFor={`hours-input-${comp.role}`} className="block text-[15px] font-bold text-text-primary">
             {t(comp.family === 'laser' ? 'hours.qLaser' : 'hours.q')}
           </label>
-          {/* One direction for the figure and its unit: the digits never run under «ساعة». */}
-          <div className="relative" dir="ltr">
-            <input
-              id={`hours-input-${comp.role}`}
-              className="lv-input pe-16 text-lg font-bold tabular-nums"
-              inputMode="numeric"
-              pattern="[0-9]*"
-              dir="ltr"
-              value={answered.hours ? String(value.hours ?? 0) : ''}
-              placeholder="0"
-              onChange={(e) => {
-                const digits = e.target.value.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[^0-9]/g, '');
-                set({
-                  hours: Math.min(MAX_HOURS, digits ? Number(digits) : 0),
-                });
-                setAnswered((cur) => ({ ...cur, [comp.role]: { ...(cur[comp.role] ?? {}), hours: digits !== '' } }));
-              }}
-              aria-describedby={`hours-hint-${comp.role}`}
-              data-hours
-            />
-            <span className="pointer-events-none absolute inset-y-0 end-3 flex items-center text-[12.5px] text-text-muted">{t('hours.unit')}</span>
-          </div>
-          <p id={`hours-hint-${comp.role}`} className="text-[12px] leading-5 text-text-muted">
-            {t('hours.hint')}
-          </p>
+          <HoursInput
+            role={comp.role}
+            value={answered.hours ? String(value.hours ?? 0) : ''}
+            invalid={answered.invalidHours}
+            onChange={(raw) => {
+              const hours = parseOperatingHours(raw);
+              if (hours !== null) set({ hours });
+              setAnswered((cur) => ({
+                ...cur,
+                [comp.role]: {
+                  ...cur[comp.role],
+                  hours: hours !== null,
+                  invalidHours: hours === null && raw.trim() ? raw : undefined,
+                },
+              }));
+            }}
+          />
+          {version >= 2 && comp.role === 'device' && questions?.can_estimate_hours !== false ? (
+            <HoursEstimate source={{ request_id: req.id }} hours={answered.hours && !answered.invalidHours ? value.hours : null} />
+          ) : null}
           {hoursPhotoAsked(comp, version)
             ? proofRow(
                 'hours',
@@ -369,7 +416,20 @@ export default function ConditionScreen({
             </Choice>
           ))}
         </RadioGroup>
-        {overall ? <p className="text-[12.5px] text-text-secondary">{t(`cond.${overall}Hint` as CopyKey)}</p> : null}
+        {answered.overall && bodyFactors.length ? (
+          <div className="space-y-2" data-condition-details>
+            <p className="text-[12.5px] leading-5 text-text-secondary">
+              {overall
+                ? loc('عدّل كل تفصيل حسب حالة جهازك.', 'Adjust each detail to match your device.', 'هەر وردەکارییەک بەپێی دۆخی ئامێرەکەت بگۆڕە.')
+                : loc('حالة مخصّصة. اختيار حالة عامة يعيد ضبط التفاصيل.', 'Custom ratings. Picking a preset resets these details.', 'هەڵسەنگاندنی تایبەت. هەڵبژاردنی دۆخی گشتی ئەم وردەکارییانە دەگۆڕێت.')}
+            </p>
+            {bodyFactors.map((factor) => (
+              <ConditionGrade key={factor} factor={factor} value={value[factor]} onChange={(score) => set({ [factor]: score })} />
+            ))}
+          </div>
+        ) : overall ? (
+          <p className="text-[12.5px] text-text-secondary">{t(`cond.${overall}Hint` as CopyKey)}</p>
+        ) : null}
       </section>
 
       {faults.length > 0 ? (
@@ -424,6 +484,14 @@ export default function ConditionScreen({
               ) : null}
             </div>
           ) : null}
+          {(damageYes || value.fault_notes) && questions?.asked.includes('faults') ? (
+            <TextArea
+              name={`fault-notes-${comp.role}`}
+              label={loc('تفاصيل العطل (اختياري)', 'Fault details (optional)', 'وردەکاریی تێکچوون (ئارەزوومەندانە)')}
+              value={value.fault_notes}
+              onChange={(fault_notes) => set({ fault_notes })}
+            />
+          ) : null}
         </section>
       ) : null}
 
@@ -456,6 +524,32 @@ export default function ConditionScreen({
         </section>
       ) : null}
 
+      {repairsAsked || (replaced.length > 0 && (value.replaced_parts.length > 0 || value.repair_notes)) ? (
+        <section className="lv-surface space-y-3 p-4">
+          {repairsAsked ? (
+            <label className="grid grid-cols-3 items-center gap-2 text-[15px] font-bold text-text-primary">
+              <span className="col-span-2">{loc('عدد الإصلاحات السابقة', 'Previous repairs', 'ژمارەی چاککردنەوەکانی پێشوو')}</span>
+              <select
+                className="lv-input min-w-0 tabular-nums"
+                value={value.repairs_count}
+                onChange={(e) => set({ repairs_count: Number(e.target.value) })}
+                data-repairs
+              >
+                {Array.from({ length: MAX_REPAIRS + 1 }, (_, n) => <option key={n} value={n}>{n}</option>)}
+              </select>
+            </label>
+          ) : null}
+          {value.repairs_count > 0 || value.replaced_parts.length > 0 || value.repair_notes ? (
+            <TextArea
+              name={`repair-notes-${comp.role}`}
+              label={loc('تفاصيل الإصلاح والقطع (اختياري)', 'Repair and part details (optional)', 'وردەکاریی چاککردنەوە و پارچەکان (ئارەزوومەندانە)')}
+              value={value.repair_notes}
+              onChange={(repair_notes) => set({ repair_notes })}
+            />
+          ) : null}
+        </section>
+      ) : null}
+
       <section className="lv-surface space-y-3 p-4">
         <h3 className="text-[15px] font-bold text-text-primary">{t('acc.q')}</h3>
         <RadioGroup aria-label={t('acc.q')} className="grid grid-cols-3 gap-2">
@@ -471,7 +565,7 @@ export default function ConditionScreen({
               radio
               on={!!answered.accessories && value.original_accessories === id}
               onClick={() => {
-                set({ original_accessories: id });
+                set({ original_accessories: id, accessory_condition: id === 'none' ? 4 : value.accessory_condition });
                 answer('accessories');
               }}
               data-accessories={id}
@@ -480,6 +574,9 @@ export default function ConditionScreen({
             </Choice>
           ))}
         </RadioGroup>
+        {answered.accessories && value.original_accessories !== 'none' && questions?.asked.includes('accessory_condition') ? (
+          <ConditionGrade factor="accessory_condition" value={value.accessory_condition} onChange={(accessory_condition) => set({ accessory_condition })} />
+        ) : null}
       </section>
 
       <section className="lv-surface space-y-3 p-4" aria-labelledby={`photos-${comp.role}`}>
@@ -525,6 +622,28 @@ export default function ConditionScreen({
           value={value.notes}
           onChange={(e) => set({ notes: e.target.value })}
         />
+        {version >= 2 ? (
+          <fieldset className="mt-4 min-w-0 space-y-2">
+            <legend className="text-[14px] font-bold text-text-primary">{t('notes.observed')}</legend>
+            <p className="text-[12.5px] leading-5 text-text-secondary">{t('notes.guide')}</p>
+            <div className="flex flex-wrap gap-2">
+              {OBSERVATION_IDS.map((id) => {
+                const label = OBSERVATION_LABELS[id];
+                const on = observations.includes(id);
+                return (
+                  <Choice
+                    key={id}
+                    on={on}
+                    data-observation={id}
+                    onClick={() => set({ observations: on ? observations.filter((x) => x !== id) : [...observations, id] })}
+                  >
+                    {loc(label.ar, label.en, label.ckb)}
+                  </Choice>
+                );
+              })}
+            </div>
+          </fieldset>
+        ) : null}
       </section>
 
       <ErrorLine>{error}</ErrorLine>

@@ -30,9 +30,24 @@ import Spinner from '../ui/Spinner';
 import { Button, IconButton } from '../ui/Button';
 import { toast } from '../ui/Toast';
 import { DetailPane } from '../adminKit';
-import { checklistOf, familyCountsHours, type TradeInFamily } from '../../../packages/pricing/src/tradeIn';
+import {
+  MAX_HOURS,
+  MAX_REPAIRS,
+  OBSERVATION_IDS,
+  OBSERVATION_LABELS,
+  blankInputs,
+  checklistOf,
+  familyCountsHours,
+  parseOperatingHours,
+  pricedObservations,
+  type ComponentInputs,
+  type FactorId,
+  type ObservationId,
+  type TradeInFamily,
+} from '../../../packages/pricing/src/tradeIn';
+import { BODY_FACTORS, ConditionGrade } from '../tradeIn/ConditionGrade';
 import { uploadTradeInPhoto } from '../tradeIn/photoUpload';
-import { labelOf, type PhotoView } from '../tradeIn/model';
+import { labelOf, triText, type PhotoView } from '../tradeIn/model';
 import type { ScanRead } from '../scanner/BarcodeScanner';
 import { useA } from './useA';
 import type { AdminRequestView } from './types';
@@ -43,9 +58,13 @@ const BarcodeScanner = React.lazy(() => import('../scanner/BarcodeScanner'));
 
 type Overall = 'excellent' | 'good' | 'care';
 const PRESET: Record<Overall, 5 | 4 | 2> = { excellent: 5, good: 4, care: 2 };
+const SCORE_FIELDS = [...BODY_FACTORS, 'accessory_condition'] as const;
 interface PartInput {
-  overall: Overall | null;
+  scores: Pick<ComponentInputs, (typeof SCORE_FIELDS)[number]>;
+  observations: ObservationId[];
   faults: string[];
+  repairs_count: number;
+  replaced_parts: string[];
   original_accessories: 'all' | 'partial' | 'none';
 }
 type Step = 'serial' | 'hours' | 'condition' | 'photos' | 'notes' | 'review';
@@ -65,13 +84,19 @@ interface Draft {
  */
 export const intakeRefusalText = (e: unknown, lang: Lang, fallback: string): string => estimateRefusalText(e, lang) ?? apiRefusal(e, lang, fallback);
 
-/** The customer's own answers as the preset nearest them (a score of 5 / 4 / 2 or below). */
-function initialPart(inputs: Record<string, unknown> | undefined): PartInput {
-  const i = (inputs ?? {}) as { cleanliness?: number; exterior?: number; scratches?: number; faults?: string[]; original_accessories?: PartInput['original_accessories'] };
-  const scores = [i.cleanliness, i.exterior, i.scratches].filter((x): x is number => typeof x === 'number');
-  const low = scores.length ? Math.min(...scores) : null;
-  const overall: Overall | null = low === null ? null : low >= 5 ? 'excellent' : low >= 4 ? 'good' : 'care';
-  return { overall, faults: Array.isArray(i.faults) ? i.faults : [], original_accessories: i.original_accessories ?? 'all' };
+// A mixed set of scores must survive a confirmation exactly. Only an explicit quick
+// choice replaces all three surface scores, and the accessories stay independent.
+function initialPart(c: AdminRequestView['components'][number]): PartInput {
+  const i = { ...blankInputs(c.family), ...c.inputs };
+  const { cleanliness, exterior, scratches, accessory_condition } = i;
+  return {
+    scores: { cleanliness, exterior, scratches, accessory_condition },
+    observations: pricedObservations(i),
+    faults: i.faults,
+    repairs_count: i.repairs_count,
+    replaced_parts: i.replaced_parts,
+    original_accessories: i.original_accessories,
+  };
 }
 
 function readDraft(key: string): Partial<Draft> | null {
@@ -92,10 +117,9 @@ export default function IntakeSheet({ req, ownerScope, onDone, onClose }: { req:
   const [hours, setHours] = useState(kept?.hours ?? '');
   const [findings, setFindings] = useState(kept?.findings ?? '');
   const [handover, setHandover] = useState<'store' | 'pickup'>(kept?.handover ?? req.handover ?? 'store');
-  const [parts, setParts] = useState<Record<string, PartInput>>(() => ({
-    ...Object.fromEntries(req.components.map((c) => [c.role, initialPart(c.inputs as Record<string, unknown>)])),
-    ...(kept?.parts ?? {}),
-  }));
+  const [parts, setParts] = useState<Record<string, PartInput>>(() =>
+    Object.fromEntries(req.components.map((c) => [c.role, { ...initialPart(c), ...kept?.parts?.[c.role] }]))
+  );
   const [overrideReason, setOverrideReason] = useState(kept?.overrideReason ?? '');
   const [photos, setPhotos] = useState<Array<PhotoView & { proves?: string }>>(req.intake_photos ?? []);
   const [photoPart, setPhotoPart] = useState<string>(req.components[0]?.role ?? 'device');
@@ -118,7 +142,9 @@ export default function IntakeSheet({ req, ownerScope, onDone, onClose }: { req:
     const h = (req.components.find((c) => c.role === 'device')?.inputs as { hours?: unknown } | undefined)?.hours;
     return typeof h === 'number' && Number.isFinite(h) ? h : null;
   })();
+  const observedHours = countsHours ? parseOperatingHours(hours) : null;
   const hoursMissing = countsHours && hours.trim() === '';
+  const hoursInvalid = countsHours && !hoursMissing && observedHours === null;
   const expected = req.expected_serial ?? null;
   const scanned = normalizeSerial(serial);
   /** Said before the receipt is sent: the server would refuse the desk (TRADE_IN_SERIAL_MISMATCH). */
@@ -135,11 +161,19 @@ export default function IntakeSheet({ req, ownerScope, onDone, onClose }: { req:
     }
   }, [draftKey, serial, hours, findings, handover, parts, overrideReason, step]);
 
-  const faultsOf = (family: TradeInFamily) => {
-    const q = req.questions?.[family]?.faults;
+  const asked = (family: TradeInFamily, factor: FactorId) => {
+    const rules = req.rules?.[family] as Parameters<typeof checklistOf>[0] | undefined;
+    return req.questions?.[family]?.asked.includes(factor) ?? rules?.factors.some((f) => f.factor === factor && f.enabled) ?? true;
+  };
+  const itemsOf = (family: TradeInFamily, factor: 'faults' | 'replaced_parts') => {
+    const q = req.questions?.[family]?.[factor];
     if (q) return q;
     const rules = req.rules?.[family] as Parameters<typeof checklistOf>[0] | undefined;
-    return rules ? checklistOf(rules, 'faults') : [];
+    return rules ? checklistOf(rules, factor) : [];
+  };
+  const itemNames = (family: TradeInFamily, factor: 'faults' | 'replaced_parts', ids: string[]) => {
+    const items = itemsOf(family, factor);
+    return items.filter((item) => ids.includes(item.id)).map((item) => labelOf(item, loc)).join('، ');
   };
   const partName = (role: string) => a(role === 'ams' ? 'part.ams' : 'part.device');
   const two = req.components.length > 1;
@@ -150,7 +184,7 @@ export default function IntakeSheet({ req, ownerScope, onDone, onClose }: { req:
       ...(role === 'device' && !amsOnly ? [{ id: 'serial', label: a('proves.serial') }] : []),
       ...(role === 'device' && countsHours ? [{ id: 'hours', label: a('proves.hours') }] : []),
     ];
-    return [...base, ...faultsOf(family).map((f) => ({ id: f.id, label: labelOf(f, loc) }))];
+    return [...base, ...itemsOf(family, 'faults').map((f) => ({ id: f.id, label: labelOf(f, loc) }))];
   };
   const captionOf = (p: { component: string; proves?: string }) => {
     const label = provesOptions(p.component).find((o) => o.id === (p.proves ?? ''))?.label ?? a('proves.general');
@@ -189,6 +223,7 @@ export default function IntakeSheet({ req, ownerScope, onDone, onClose }: { req:
   };
 
   const submit = async () => {
+    if (countsHours && observedHours === null) return;
     setBusy(true);
     setError('');
     try {
@@ -197,14 +232,19 @@ export default function IntakeSheet({ req, ownerScope, onDone, onClose }: { req:
         const p = parts[c.role];
         if (!p) continue;
         components[c.role] = {
-          ...(p.overall ? { cleanliness: PRESET[p.overall], exterior: PRESET[p.overall], scratches: PRESET[p.overall] } : {}),
+          ...p.scores,
+          accessory_condition: p.original_accessories === 'none' ? 4 : p.scores.accessory_condition,
+          // An explicit empty list also clears a finding inferred from an older note.
+          ...(p.observations.length || initialPart(c).observations.length ? { observations: p.observations } : {}),
           faults: p.faults,
+          repairs_count: p.repairs_count,
+          replaced_parts: p.replaced_parts,
           original_accessories: p.original_accessories,
         };
       }
       const d = await api.post<{ request: AdminRequestView }>(`/api/admin/trade-in/requests/${encodeURIComponent(req.id)}/intake`, {
         serial: serial.trim(),
-        hours: countsHours ? Number(hours) : null,
+        hours: observedHours,
         components,
         findings: findings.trim(),
         handover,
@@ -243,11 +283,12 @@ export default function IntakeSheet({ req, ownerScope, onDone, onClose }: { req:
     if (s === 'serial' && serialOff && !ownerScope) return 'intake.mismatchOwner';
     if (s === 'serial' && serialOff && ownerScope && overrideReason.trim().length < 5) return 'intake.needOverride';
     if (s === 'hours' && hoursMissing) return 'intake.hoursRequired';
-    if (s === 'condition' && req.components.some((c) => !parts[c.role]?.overall)) return 'intake.needCondition';
+    if (s === 'hours' && hoursInvalid) return 'intake.hoursInvalid';
+    if (s === 'condition' && req.components.some((c) => SCORE_FIELDS.some((k) => !parts[c.role]?.scores[k]))) return 'intake.needCondition';
     return null;
   };
   const firstBlocked = steps.find((s) => s !== 'review' && blockerOf(s));
-  const canSubmit = !(hoursMissing || busy || uploading > 0 || !!firstBlocked);
+  const canSubmit = !(hoursMissing || hoursInvalid || busy || uploading > 0 || !!firstBlocked);
   const stepLabel = (s: Step) => a(`step.${s}` as AdminKey);
 
   const footer =
@@ -277,53 +318,81 @@ export default function IntakeSheet({ req, ownerScope, onDone, onClose }: { req:
       </div>
     );
 
+  const scoreSummary = (p: PartInput) =>
+    SCORE_FIELDS.filter((k) => k !== 'accessory_condition' || p.original_accessories !== 'none')
+      .map((k) => `${a(`f.${k}`)} ${a('f.score', { n: p.scores[k] })}`)
+      .join(' · ');
+  const observationSummary = (p: PartInput) => p.observations.map((id) => triText(OBSERVATION_LABELS[id], loc)).join(' · ');
   const part = (c: AdminRequestView['components'][number]) => {
-    const p = parts[c.role] ?? initialPart(undefined);
+    const said = initialPart(c);
+    const p = parts[c.role] ?? said;
     const set = (patch: Partial<PartInput>) => setParts((cur) => ({ ...cur, [c.role]: { ...p, ...patch } }));
-    const faults = faultsOf(c.family);
-    const said = initialPart(c.inputs as Record<string, unknown>);
+    const checklist = (field: 'faults' | 'replaced_parts') => {
+      const list = itemsOf(c.family, field);
+      if (!asked(c.family, field) || !list.length) return null;
+      const title = a(field === 'faults' ? 'intake.faults' : 'f.replaced_parts');
+      return (
+        <>
+          <p className="adm-ti-label">{title}</p>
+          <div className="adm-chips" role="group" aria-label={title}>
+            <button type="button" className="adm-chip" aria-pressed={p[field].length === 0} onClick={() => set({ [field]: [] })}>
+              {a(field === 'faults' ? 'intake.noFaults' : 'vt.none')}
+            </button>
+            {list.map((item) => {
+              const on = p[field].includes(item.id);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="adm-chip"
+                  aria-pressed={on}
+                  onClick={() => set({ [field]: on ? p[field].filter((id) => id !== item.id) : [...p[field], item.id] })}
+                  data-intake-fault={field === 'faults' ? item.id : undefined}
+                  data-intake-replaced={field === 'replaced_parts' ? item.id : undefined}
+                  data-declared={said[field].includes(item.id) || undefined}
+                >
+                  {labelOf(item, loc)}
+                </button>
+              );
+            })}
+          </div>
+          {said[field].length ? <p className="adm-muted adm-small">{a('intake.customerSaid', { x: itemNames(c.family, field, said[field]) || '—' })}</p> : null}
+        </>
+      );
+    };
+    const grade = (factor: (typeof SCORE_FIELDS)[number]) => (
+      <ConditionGrade key={factor} factor={factor} value={p.scores[factor]} onChange={(score) => set({ scores: { ...p.scores, [factor]: score } })} />
+    );
     return (
       <fieldset key={c.role} className="adm-fg adm-ti-part" data-intake-part={c.role}>
         {two ? <legend>{partName(c.role)}</legend> : <legend className="sr-only">{partName(c.role)}</legend>}
         <p className="adm-ti-label">{a('intake.condition')}</p>
         <div className="adm-chips" role="group" aria-label={a('intake.condition')}>
           {(['excellent', 'good', 'care'] as const).map((o) => (
-            <button key={o} type="button" className="adm-chip" aria-pressed={p.overall === o} onClick={() => set({ overall: o })} data-intake-overall={o}>
+            <button
+              key={o}
+              type="button"
+              className="adm-chip"
+              aria-pressed={BODY_FACTORS.every((k) => p.scores[k] === PRESET[o])}
+              onClick={() => set({ scores: { ...p.scores, cleanliness: PRESET[o], exterior: PRESET[o], scratches: PRESET[o] } })}
+              data-intake-overall={o}
+            >
               {a(`cond.${o}` as AdminKey)}
             </button>
           ))}
         </div>
-        {said.overall ? <p className="adm-muted adm-small">{a('intake.customerSaid', { x: a(`cond.${said.overall}` as AdminKey) })}</p> : null}
-        {faults.length ? (
-          <>
-            <p className="adm-ti-label">{a('intake.faults')}</p>
-            <div className="adm-chips">
-              <button type="button" className="adm-chip" aria-pressed={p.faults.length === 0} onClick={() => set({ faults: [] })}>
-                {a('intake.noFaults')}
-              </button>
-              {faults.map((f) => {
-                const on = p.faults.includes(f.id);
-                return (
-                  <button
-                    key={f.id}
-                    type="button"
-                    className="adm-chip"
-                    aria-pressed={on}
-                    onClick={() => set({ faults: on ? p.faults.filter((x) => x !== f.id) : [...p.faults, f.id] })}
-                    data-intake-fault={f.id}
-                    data-declared={said.faults.includes(f.id) || undefined}
-                  >
-                    {labelOf(f, loc)}
-                  </button>
-                );
-              })}
-            </div>
-            {said.faults.length ? (
-              <p className="adm-muted adm-small">
-                {a('intake.customerSaid', { x: said.faults.map((id) => faults.find((f) => f.id === id)).filter(Boolean).map((f) => labelOf(f!, loc)).join('، ') || '—' })}
-              </p>
-            ) : null}
-          </>
+        {BODY_FACTORS.map(grade)}
+        <p className="adm-muted adm-small">{a('intake.customerSaid', { x: scoreSummary(said) })}</p>
+        {checklist('faults')}
+        {checklist('replaced_parts')}
+        {asked(c.family, 'repairs') ? (
+          <label className="adm-ti-field">
+            <span>{a('f.repairs_count')}</span>
+            <select className="lv-input adm-num adm-ti-short" value={p.repairs_count} onChange={(e) => set({ repairs_count: Number(e.target.value) })} data-intake-repairs>
+              {Array.from({ length: MAX_REPAIRS + 1 }, (_, n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+            <small className="adm-muted">{a('intake.customerSaid', { x: said.repairs_count })}</small>
+          </label>
         ) : null}
         <p className="adm-ti-label">{a('intake.accessories')}</p>
         <div className="adm-chips">
@@ -339,6 +408,27 @@ export default function IntakeSheet({ req, ownerScope, onDone, onClose }: { req:
             </button>
           ))}
         </div>
+        {p.original_accessories !== 'none' ? grade('accessory_condition') : null}
+        <p className="adm-ti-label">{a('f.observations')}</p>
+        <div className="adm-chips" role="group" aria-label={a('f.observations')}>
+          {OBSERVATION_IDS.map((id) => {
+            const on = p.observations.includes(id);
+            return (
+              <button
+                key={id}
+                type="button"
+                className="adm-chip"
+                aria-pressed={on}
+                onClick={() => set({ observations: on ? p.observations.filter((x) => x !== id) : [...p.observations, id] })}
+                data-intake-observation={id}
+                data-declared={said.observations.includes(id) || undefined}
+              >
+                {triText(OBSERVATION_LABELS[id], loc)}
+              </button>
+            );
+          })}
+        </div>
+        {said.observations.length ? <p className="adm-muted adm-small">{a('intake.customerSaid', { x: observationSummary(said) })}</p> : null}
       </fieldset>
     );
   };
@@ -442,13 +532,14 @@ export default function IntakeSheet({ req, ownerScope, onDone, onClose }: { req:
               aria-required="true"
               aria-describedby="ti-hours-hint"
               value={hours}
-              onChange={(e) => setHours(e.target.value.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[^0-9]/g, ''))}
+              aria-invalid={hoursInvalid}
+              onChange={(e) => setHours(e.target.value)}
               data-intake-hours
             />
-            <small id="ti-hours-hint" className={hoursMissing ? 'adm-ti-warn-text' : 'adm-muted'} data-intake-hours-hint>
+            <small id="ti-hours-hint" className={hoursMissing || hoursInvalid ? 'adm-ti-warn-text' : 'adm-muted'} data-intake-hours-hint>
               {declaredHours !== null ? a('intake.hoursDeclared', { n: declaredHours }) : null}
-              {declaredHours !== null && hoursMissing ? ' · ' : null}
-              {hoursMissing ? a('intake.hoursRequired') : null}
+              {declaredHours !== null && (hoursMissing || hoursInvalid) ? ' · ' : null}
+              {hoursMissing ? a('intake.hoursRequired') : hoursInvalid ? a('intake.hoursInvalid', { n: MAX_HOURS }) : null}
             </small>
           </label>
         ) : null}
@@ -552,23 +643,25 @@ export default function IntakeSheet({ req, ownerScope, onDone, onClose }: { req:
                 <dt>{a('intake.hours')}</dt>
                 <dd>
                   <bdi dir="ltr" className="adm-num">
-                    {hours || '—'}
+                    {observedHours ?? '—'}
                   </bdi>
                 </dd>
               </div>
             ) : null}
             {req.components.map((c) => {
               const p = parts[c.role];
-              const faults = faultsOf(c.family);
               return (
                 <div key={c.role}>
                   <dt>{two ? partName(c.role) : a('intake.condition')}</dt>
                   <dd>
-                    {p?.overall ? a(`cond.${p.overall}` as AdminKey) : '—'}
+                    {scoreSummary(p)}
                     {' · '}
-                    {p?.faults.length ? p.faults.map((id) => faults.find((f) => f.id === id)).filter(Boolean).map((f) => labelOf(f!, loc)).join('، ') : a('intake.noFaults')}
+                    {itemNames(c.family, 'faults', p.faults) || a('intake.noFaults')}
+                    {asked(c.family, 'repairs') ? ` · ${a('f.repairs_count')} ${p.repairs_count}` : null}
+                    {p.replaced_parts.length ? ` · ${a('f.replaced_parts')} ${itemNames(c.family, 'replaced_parts', p.replaced_parts)}` : null}
                     {' · '}
-                    {a(p?.original_accessories === 'partial' ? 'acc.some' : p?.original_accessories === 'none' ? 'acc.none' : 'acc.all')}
+                    {a(p.original_accessories === 'partial' ? 'acc.some' : p.original_accessories === 'none' ? 'acc.none' : 'acc.all')}
+                    {p.observations.length ? ` · ${observationSummary(p)}` : null}
                   </dd>
                 </div>
               );
@@ -592,7 +685,7 @@ export default function IntakeSheet({ req, ownerScope, onDone, onClose }: { req:
           </dl>
         ) : null}
 
-        {step !== 'review' && blockerOf(step) && step !== 'serial' ? <p className="adm-muted adm-small">{a(blockerOf(step)!)}</p> : null}
+        {step !== 'review' && blockerOf(step) && step !== 'serial' && step !== 'hours' ? <p className="adm-muted adm-small">{a(blockerOf(step)!)}</p> : null}
         {step === 'review' && firstBlocked ? (
           <p className="adm-ti-warn-text" role="status">
             {a('intake.blockedAt', { step: stepLabel(firstBlocked) })}

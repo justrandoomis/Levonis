@@ -38,7 +38,7 @@ import { createMessage, keyState, type ContentBlock, type Transport } from './cr
 import { readProviderSettings } from './creative/settings';
 import { loadPhoto } from './assist/ai/photo';
 import { takeSlot, slotsUsed } from './assist/ai/budget';
-import { FACTOR_LABELS, checklistOf, type ComponentInputs, type TradeInFamily, type TradeInRuleSet, type Trilingual } from '@levonis/pricing/tradeIn';
+import { FACTOR_LABELS, OBSERVATION_LABELS, pricedObservations, checklistOf, type ComponentInputs, type TradeInFamily, type TradeInRuleSet, type Trilingual } from '@levonis/pricing/tradeIn';
 import { AI_ADJUST_MAX_BP, AI_ADJUST_MIN_BP, clampAiAdjustBp } from '@levonis/pricing/tradeInOffer';
 
 // ============================================================ the owner's switch
@@ -301,6 +301,7 @@ export function answersText(c: AssessComponent): string {
     i.hours !== null ? `Operating hours entered: ${i.hours}` : '',
     `${FACTOR_LABELS.cleanliness.en}: ${SCORE_WORDS[i.cleanliness]}; ${FACTOR_LABELS.exterior.en}: ${SCORE_WORDS[i.exterior]}; ${FACTOR_LABELS.scratches.en}: ${SCORE_WORDS[i.scratches]}; ${FACTOR_LABELS.accessory_condition.en}: ${SCORE_WORDS[i.accessory_condition]}`,
     `Faults ticked: ${label('faults', i.faults)}`,
+    `Observations already accounted for (do not adjust again): ${pricedObservations(i).map((id) => OBSERVATION_LABELS[id].en).join(', ') || 'none'}`,
     `Repairs: ${i.repairs_count}; replaced parts: ${label('replaced_parts', i.replaced_parts)}`,
     `Original accessories: ${i.original_accessories}`,
   ]

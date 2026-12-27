@@ -26,6 +26,7 @@ import { TodayReader, type NowChannel, type TodayPrice } from './tradeInToday';
 import type { ComponentRow, EligibleUnit, RequestRow, RuleBook, StoredRuleSet } from './tradeIn';
 import {
   blankInputs,
+  pricedObservations,
   validateInputs,
   warrantyMonthsLeft,
   wholeMonthsBetween,
@@ -232,9 +233,10 @@ export interface OfferOutcome {
   why: WhyLine[];
 }
 
-/** One line of «why this price»: the offer with this group at its neutral answer, minus the real one (signed, dinars). */
+/** Starting offer or the signed change from adding the next group of answers. */
 export interface WhyLine {
-  group: WhyGroup | 'ai';
+  group: WhyGroup | 'ai' | 'base';
+  last_hour_iqd?: number;
   delta_iqd: number;
   /** The figure the line names: months, hours, months of warranty left. */
   value?: number;
@@ -340,10 +342,14 @@ export async function offerFor(
   const deviceNow = nows.device.now_iqd;
   const [paidAms, paidDevice] = unit.is_combo && !nows.split_unavailable ? splitPaid(unit.paid_iqd, [amsNow, deviceNow]) : [0, unit.paid_iqd];
   const nowOf = (role: ComponentRole) => (role === 'ams' ? nows.ams : nows.device);
-  const facts: Array<{ rules: RuleBook[TradeInFamily]; p: OfferParams; f: ComponentFacts }> = comps.map((c) => {
+  // Warranty claims are recorded against the unit, not each Combo part.
+  // Honour the declared allocation first. Assign only unreported claims once.
+  const declared = comps.map((c) => args.inputsOf(c));
+  const unreported = Math.max(0, repairs - declared.reduce((n, input) => n + input.repairs_count, 0));
+  const facts: Array<{ rules: RuleBook[TradeInFamily]; p: OfferParams; f: ComponentFacts }> = comps.map((c, index) => {
     const rules = book[c.family];
-    const asked = args.inputsOf(c);
-    const inputs: ComponentInputs = { ...asked, repairs_count: Math.max(asked.repairs_count, repairs) };
+    const asked = declared[index];
+    const inputs: ComponentInputs = { ...asked, repairs_count: asked.repairs_count + (c === primary ? unreported : 0) };
     return {
       rules,
       p: offerParamsOf(rules),
@@ -371,17 +377,30 @@ export async function offerFor(
   const parts: ComponentOffer[] = priced();
   const r = requestOffer(parts, { ...offerOpts, aiAdjustBp: args.aiAdjustBp ?? 0 });
   const formulaOffer = requestOffer(parts, offerOpts).offer_iqd;
-  // «Why this price»: each group at its neutral answer, the formula alone — the difference is that group's effect.
+  // Walk from the same neutral offer to the actual one. Independent
+  // counterfactuals do not add up when the binding ceiling changes.
   const why: WhyLine[] = [];
   if (args.why && r.offer_iqd !== null) {
-    const device = facts.find((x) => x.f.role === 'device') ?? facts[0];
+    const neutral = new Set<WhyGroup>(WHY_GROUPS);
+    let previous = requestOffer(priced(neutral), offerOpts).raw_iqd;
+    why.push({ group: 'base', delta_iqd: previous });
+    const meter = facts.find((x) => x.f.inputs.hours !== null);
     for (const g of WHY_GROUPS) {
-      if (g === 'hours' && !facts.some((x) => x.f.inputs.hours !== null)) continue;
-      const without = requestOffer(priced(new Set([g])), offerOpts).raw_iqd;
-      const delta = r.formula_raw_iqd - without;
-      const value = g === 'age' ? usage : g === 'warranty' ? left : g === 'hours' ? (device?.f.inputs.hours ?? undefined) : undefined;
-      // Age and hours are always named (the customer asked how they count); the rest only when they moved it.
-      if (delta !== 0 || g === 'hours' || g === 'age') why.push({ group: g, delta_iqd: delta, ...(value !== undefined && value !== null ? { value } : {}) });
+      neutral.delete(g);
+      if (g === 'hours' && !meter) continue;
+      const current = neutral.size ? requestOffer(priced(neutral), offerOpts).raw_iqd : r.formula_raw_iqd;
+      const delta = current - previous;
+      previous = current;
+      const value = g === 'age' ? usage : g === 'warranty' ? left : g === 'hours' ? meter?.f.inputs.hours : null;
+      const line: WhyLine = { group: g, delta_iqd: delta, ...(value != null ? { value } : {}) };
+      if (g === 'hours' && meter && value != null && value > 0) {
+        // Last hour only. Hold all other answers and the assessment fixed.
+        const earlier = facts.map((x, i) => x === meter
+          ? componentOffer(x.rules, x.p, { ...x.f, inputs: { ...x.f.inputs, hours: value - 1 } })
+          : parts[i]);
+        line.last_hour_iqd = requestOffer(earlier, { ...offerOpts, aiAdjustBp: args.aiAdjustBp }).raw_iqd - r.raw_iqd;
+      }
+      if (delta !== 0 || g === 'hours' || g === 'age' || (g === 'notes' && facts.some((x) => pricedObservations(x.f.inputs).length))) why.push(line);
     }
     if (r.raw_iqd !== r.formula_raw_iqd) why.push({ group: 'ai', delta_iqd: r.raw_iqd - r.formula_raw_iqd });
   }

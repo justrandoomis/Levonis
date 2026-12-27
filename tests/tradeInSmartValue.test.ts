@@ -107,6 +107,23 @@ test('age is not counted twice: a price that fell since purchase is credited bac
   assert.equal(young.q_bp, youngOld.q_bp);
 });
 
+test('an active sale on new stock cannot make an otherwise identical used printer more valuable', () => {
+  for (const usage_months of [0, 6, 9, 12, 24, 48]) {
+    for (const scratches of [2, 4] as const) {
+      let previous = Infinity;
+      for (const now_iqd of [1_699_000, 1_650_000, 1_599_000, 1_500_000, 1_350_000]) {
+        const c = componentOffer(fdm, p, facts({
+          smart: DEFAULT_SMART_PARAMS.fdm, paid_iqd: 1_699_000, now_iqd, usage_months,
+          warranty_left_months: Math.max(0, 12 - usage_months), inputs: { ...blankInputs('fdm'), hours: 240, scratches },
+        }));
+        assert.equal(c.base_iqd, now_iqd);
+        assert.ok(c.offer_iqd > 0 && c.offer_iqd < previous, JSON.stringify({ usage_months, scratches, now_iqd }));
+        previous = c.offer_iqd;
+      }
+    }
+  }
+});
+
 test('hours (fair model, row 369): every hour counts from the first — no allowance — and a print farm is still a print farm', () => {
   const smart = DEFAULT_SMART_PARAMS.fdm;
   const heavy = { inputs: { ...blankInputs('fdm'), hours: 900 } };
@@ -159,7 +176,7 @@ test('the value table: every printer model with today’s price, its share and w
   assert.deepEqual(ids, ['p_a1', 'p_p1s']);
   const p1s = body.rows.find((r: { product_id: string }) => r.product_id === 'p_p1s');
   assert.equal(p1s.now_iqd, 1_500_000);
-  assert.deepEqual([p1s.resale.source, p1s.resale.resale_bp], ['family', 8_800]);
+  assert.deepEqual([p1s.resale.source, p1s.resale.resale_bp], ['family', 8_200]);
   const offers = p1s.offers.map((o: { offer_iqd: number }) => o.offer_iqd);
   assert.equal(offers.length, 4);
   for (let i = 1; i < offers.length; i++) assert.ok(offers[i] <= offers[i - 1], `older is never worth more: ${offers}`);
@@ -197,7 +214,7 @@ test('a model no longer on sale: no offer unless the OWNER switched it on — th
     const res = await post(a, `/api/trade-in/requests/${id}/preview`, { components: { device: blankInputs('fdm') } });
     const body = await json(res);
     assert.equal(res.status, 200, JSON.stringify(body));
-    return (body.offer ?? body.estimate) as Record<string, any>;
+    return (body.offer ?? body.estimate) as Record<string, unknown>;
   };
   // Hidden for a day to be re-priced is not «off sale»: no offer, as before.
   const off = await preview();
@@ -209,6 +226,11 @@ test('a model no longer on sale: no offer unless the OWNER switched it on — th
   assert.ok(Number(on.offer_iqd) > 0, JSON.stringify(on));
   assert.ok(Number(on.offer_iqd) < 850_000);
   assert.equal(on.now_price_iqd ?? null, null, 'a private figure is not «today’s price»');
+  assert.equal(on.basis_iqd, null);
+  const quick = await json(await post(a, '/api/trade-in/hours-estimate', { request_id: id, hours: 120 }));
+  assert.ok(quick.estimate?.offer_iqd > 0, JSON.stringify(quick));
+  assert.equal(quick.estimate.now_price_iqd, null);
+  assert.equal(quick.estimate.basis_iqd, null);
 });
 
 test('offered at a real price, the model hidden before intake: the offer stands as the ceiling (F-14), never re-valued from what was paid', async () => {

@@ -71,6 +71,7 @@ import {
   ownRequest,
   parseTargetSelection,
   priceTarget,
+  estimateHours,
   previewDraft,
   publicQuestions,
   publicRules,
@@ -80,6 +81,7 @@ import {
   saveRuleSet,
   setHandover,
   stampCustomerPrompt,
+  supportsHoursEstimate,
   submitRequest,
 } from '../lib/tradeIn';
 import { requireTradeInV2, tradeInV2Installed } from '../lib/tradeInSchema';
@@ -97,6 +99,7 @@ import { listMyDevices } from '../lib/services/myDevices';
 import type { DeviceFacts } from '../../packages/contracts/src/myDevices';
 import {
   MAX_DAMAGE_PHOTOS,
+  parseOperatingHours,
   MAX_PHOTOS_PER_ANGLE,
   MAX_PHOTOS_PER_REQUEST,
   OPTIONAL_PHOTO,
@@ -112,7 +115,7 @@ import {
   valuateComponent,
   type TradeInFamily,
 } from '@levonis/pricing/tradeIn';
-import { DEFAULT_OFFER_PARAMS, OFFER_PARAM_RANGES } from '@levonis/pricing/tradeInOffer';
+import { DEFAULT_OFFER_PARAMS, OFFER_PARAM_RANGES, offerRules } from '@levonis/pricing/tradeInOffer';
 
 
 const REQ_ID_RE = /^tin_[0-9a-f]{20}$/;
@@ -229,14 +232,18 @@ tradeInRoutes.get('/eligible', async (c) => {
   const units = await run(() => listEligible(c.env, user.id));
   const book = await loadRuleBook(c.env.DB);
   // S-P2: where each device is and the stage of its open trade-in, from the device service.
-  const facts = (await tradeInV2Installed(c.env.DB)) ? new Map((await listMyDevices(c.env, user.id)).map((f) => [f.key, f])) : new Map<string, DeviceFacts>();
+  const v2 = await tradeInV2Installed(c.env.DB);
+  const facts = v2 ? new Map((await listMyDevices(c.env, user.id)).map((f) => [f.key, f])) : new Map<string, DeviceFacts>();
   return c.json({
     success: true,
     // Never the AMS split or the bases it priced from: on a Combo they carry
     // the owner's private AMS reference (DECISIONS row 220, `publicUnit`).
     units: units.map((u) => {
       const f = facts.get(u.key);
-      return publicUnit(u, f ? { in_shop: f.in_shop, stage: f.open.trade_in?.stage ?? null } : undefined);
+      return {
+        ...publicUnit(u, f ? { in_shop: f.in_shop, stage: f.open.trade_in?.stage ?? null } : undefined),
+        can_estimate_hours: v2 && supportsHoursEstimate(book[u.family]),
+      };
     }),
     // What the wizard asks for each family — never the numbers the answers
     // are valued with (DECISIONS row 220): the Worker prices the answers
@@ -280,6 +287,31 @@ tradeInRoutes.get('/entry', async (c) => {
     ITEM_ID_RE.test(productId) ? isListedDeviceTarget(c.env, productId) : Promise.resolve(false),
   ]);
   return c.json({ success: true, eligible_units: units.filter((u) => u.available).length, target_ok: targetOk });
+});
+
+tradeInRoutes.post('/hours-estimate', async (c) => {
+  const user = c.get('user')!;
+  await requireTradeInV2(c.env.DB);
+  await rateLimit(c, 'trade_in_hours', 60, 86_400);
+  const body = await c.req.json<Record<string, unknown>>().catch(() => null);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw badRequest('Invalid estimate');
+  const hours = typeof body.hours === 'number' || typeof body.hours === 'string' ? parseOperatingHours(String(body.hours)) : null;
+  if (hours === null) throw badRequest('Invalid operating hours');
+  const keys = 'request_id' in body ? ['request_id', 'hours'] : ['order_item_id', 'unit_index', 'scope', 'hours'];
+  if (Object.keys(body).some((key) => !keys.includes(key))) throw badRequest('Unexpected estimate fields');
+  c.header('Cache-Control', 'private, no-store');
+  if ('request_id' in body) {
+    const requestId = str(body.request_id, 'request_id', { min: 1, max: 80 });
+    if (!REQ_ID_RE.test(requestId)) throw notFound('Trade-in request not found');
+    const estimate = await run(() => estimateHours(c.env, user.id, { requestId }, hours));
+    return c.json({ success: true, estimate });
+  }
+  const orderItemId = str(body.order_item_id, 'order_item_id', { min: 1, max: 80 });
+  if (!ITEM_ID_RE.test(orderItemId)) throw notFound('Order item not found');
+  const unitIndex = int(body.unit_index, 'unit_index', { min: 1, max: 500 });
+  const scope = oneOf(body.scope, 'scope', ['whole', 'printer_only'] as const);
+  const estimate = await run(() => estimateHours(c.env, user.id, { orderItemId, unitIndex, scope }, hours));
+  return c.json({ success: true, estimate });
 });
 
 tradeInRoutes.post('/target-quote', async (c) => {
@@ -606,7 +638,9 @@ adminTradeInRoutes.post('/requests/:id/intake', async (c) => {
   const current = await adminRequest(c);
   const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   const serial = str(body.serial, 'serial', { max: 80, required: false });
-  const hours = body.hours === null || body.hours === undefined || body.hours === '' ? null : int(body.hours, 'hours', { min: 0, max: 1_000_000 });
+  const hasHours = body.hours != null && body.hours !== '';
+  const hours = typeof body.hours === 'number' || typeof body.hours === 'string' ? parseOperatingHours(String(body.hours)) : null;
+  if (hasHours && hours === null) throw badRequest('Invalid operating hours');
   const handover = oneOf(body.handover ?? current.handover ?? 'store', 'handover', ['store', 'pickup'] as const);
   const findings = str(body.findings, 'findings', { max: 1000, required: false });
   const components = typeof body.components === 'object' && body.components !== null && !Array.isArray(body.components) ? (body.components as Record<string, unknown>) : {};
@@ -800,7 +834,7 @@ adminTradeInRoutes.get('/rules', requireCostRead, async (c) => {
   const history = Object.fromEntries(await Promise.all(TRADE_IN_FAMILIES.map(async (f) => [f, await ruleSetHistory(c.env.DB, f)] as const)));
   return c.json({
     success: true,
-    rules: Object.fromEntries(TRADE_IN_FAMILIES.map((f) => [f, { ...publicRules(book[f]), id: book[f].id, note: book[f].note, created_at: book[f].created_at, offer_params: book[f].offer_params ?? {} }])),
+    rules: Object.fromEntries(TRADE_IN_FAMILIES.map((f) => [f, { ...offerRules(publicRules(book[f])), id: book[f].id, note: book[f].note, created_at: book[f].created_at, offer_params: book[f].offer_params ?? {} }])),
     // The owner's offer parameters (0192): what each family stores (NULL = the default below), the
     // code defaults and the CHECK ranges — read here, with the costs, never shipped in a bundle.
     offer_defaults: DEFAULT_OFFER_PARAMS,

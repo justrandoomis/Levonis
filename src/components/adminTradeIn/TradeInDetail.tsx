@@ -24,7 +24,18 @@ import { createPortal } from 'react-dom';
 import { AlertTriangle, ChevronLeft, ChevronRight, ExternalLink, Info, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { api } from '../../lib/api';
 import { refusalLang, refusalText } from '../../lib/refusalStrings';
-import { FAMILY_LABELS, OPTIONAL_PHOTO, REQUIRED_PHOTOS, anglesFor, checklistOf, type TradeInFamily } from '../../../packages/pricing/src/tradeIn';
+import {
+  FAMILY_LABELS,
+  OBSERVATION_LABELS,
+  OPTIONAL_PHOTO,
+  REQUIRED_PHOTOS,
+  anglesFor,
+  blankInputs,
+  checklistOf,
+  pricedObservations,
+  type ComponentInputs,
+  type TradeInFamily,
+} from '../../../packages/pricing/src/tradeIn';
 import { timeLeftWords, warrantyTimeLeft } from '../../../packages/pricing/src/warrantyTime';
 import VariantImg from '../ui/VariantImg';
 import { IconButton } from '../ui/Button';
@@ -82,8 +93,13 @@ const ANSWER_LABELS: Record<string, AdminKey> = {
   fault_notes: 'f.fault_notes',
   repair_notes: 'f.repair_notes',
   notes: 'f.notes',
+  observations: 'f.observations',
 };
 const ANSWER_ORDER = Object.keys(ANSWER_LABELS);
+function withObservations(family: TradeInFamily, answers: Partial<ComponentInputs> = {}): Record<string, unknown> {
+  const observations = pricedObservations({ ...blankInputs(family), ...answers });
+  return { ...answers, ...(observations.length ? { observations } : {}) };
+}
 const SCORES = new Set(['cleanliness', 'exterior', 'scratches', 'accessory_condition']);
 const ORDER_STATUSES = new Set(['pending', 'confirmed', 'processing', 'shipped', 'delivered', 'cancelled', 'returned']);
 const STATUSES = new Set(['draft', 'submitted', 'under_review', 'approved_as_estimated', 'value_changed', 'customer_accepted', 'customer_rejected', 'awaiting_payment', 'completed', 'cancelled']);
@@ -182,7 +198,8 @@ export default function TradeInDetail({
     if (v === null || v === undefined || v === '') return '—';
     const family = r?.components.find((c) => c.role === role)?.family;
     if (Array.isArray(v)) {
-      if (!v.length) return a('intake.noFaults');
+      if (field === 'observations') return v.map((id: keyof typeof OBSERVATION_LABELS) => triText(OBSERVATION_LABELS[id], loc)).join(' · ') || '—';
+      if (!v.length) return field === 'faults' ? a('intake.noFaults') : '—';
       const list = family && (field === 'faults' || field === 'replaced_parts') ? listOf(family, field) : undefined;
       return v.map((id) => list?.find((x) => x.id === id)).map((x, i) => (x ? labelOf(x, loc) : String(v[i]))).join('، ');
     }
@@ -392,7 +409,7 @@ export default function TradeInDetail({
         value: r.credit_expired ? <StatusPill tone="danger">{a('value.creditExpired', { date: dateText(r.credit_expires_at, lang) })}</StatusPill> : dateText(r.credit_expires_at, lang),
       });
     if (r.reissue) rows.push({ id: 'reissue', label: a('ev.credit_reissued'), value: a('value.reissueUntil', { date: dateText(r.reissue.ends_at, lang) }) });
-    const why = r.offer_why?.items?.filter((x) => x.delta_iqd !== 0) ?? [];
+    const why = r.offer_why?.items ?? [];
     return (
       <Panel title={a('value.title')} as="h3" className="adm-ti-value">
         <KeyValueList items={rows} />
@@ -402,9 +419,16 @@ export default function TradeInDetail({
             <ul>
               {why.map((w, i) => (
                 <li key={`${w.group}-${i}`}>
-                  <span>{a(`why.${w.group}` as AdminKey)}</span>
+                  <span className="adm-stack adm-ti-tight">
+                    <span>{a(`why.${w.group}`)}{w.group === 'hours' && w.value != null ? ` · ${w.value}` : ''}</span>
+                    {w.last_hour_iqd != null ? (
+                      <small className="adm-muted">
+                        {a('why.lastHour')} <bdi dir="ltr" className="adm-num">{signed(-w.last_hour_iqd)}</bdi>
+                      </small>
+                    ) : null}
+                  </span>
                   <bdi dir="ltr" className="adm-num" data-down={w.delta_iqd < 0 || undefined}>
-                    {signed(w.delta_iqd)}
+                    {w.group === 'base' ? money(w.delta_iqd) : signed(w.delta_iqd)}
                   </bdi>
                 </li>
               ))}
@@ -480,8 +504,8 @@ export default function TradeInDetail({
       <Panel title={a('cond.title')} subtitle={seenAny ? a('declaredVsSeen') : a('cond.declaredOnly')} as="h3">
         <div className="adm-stack">
           {r.components.map((c) => {
-            const declared = (c.inputs ?? {}) as Record<string, unknown>;
-            const seen = (c.intake_inputs ?? {}) as Record<string, unknown>;
+            const declared = withObservations(c.family, c.inputs);
+            const seen = withObservations(c.family, c.intake_inputs);
             const fields = ANSWER_ORDER.filter((k) => k in declared || k in seen);
             if (!fields.length) return null;
             return (
