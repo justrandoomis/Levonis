@@ -529,6 +529,10 @@ export function lineDevicePolicy(opsPolicy: unknown, productId: string | null | 
   return { ...base, serialized: ctx.catalog.get(pid) === 'required' };
 }
 
+export const printerProductSql = (pid: string) => `EXISTS (SELECT 1 FROM product_catalogs spc
+                       JOIN catalogs spcc ON spcc.id = spc.catalog_id AND spcc.is_printer_catalog = 1
+                      WHERE spc.product_id = ${pid})`;
+
 /** The product's own `serialized` word in SQL: 1, 0, or NULL (silent). */
 const serializedWordSql = (ops: string) => `(CASE WHEN json_valid(${ops}) THEN json_extract(${ops}, '$.serialized') END)`;
 
@@ -539,9 +543,7 @@ const serializedWordSql = (ops: string) => `(CASE WHEN json_valid(${ops}) THEN j
  */
 export function serializedProductSql(pid: string, ops: string, withCatalog: boolean): string {
   const ser = serializedWordSql(ops);
-  const printer = `EXISTS (SELECT 1 FROM product_catalogs spc
-                       JOIN catalogs spcc ON spcc.id = spc.catalog_id AND spcc.is_printer_catalog = 1
-                      WHERE spc.product_id = ${pid})`;
+  const printer = printerProductSql(pid);
   const required = withCatalog ? ` OR ${catalogSerialPolicySql(pid)} = 2` : '';
   return `(${ser} = 1 OR (${ser} IS NOT 0 AND (${printer}${required})))`;
 }

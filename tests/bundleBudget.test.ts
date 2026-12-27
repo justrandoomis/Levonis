@@ -131,6 +131,20 @@ const OPERATIONS_CSS_BUDGET = 10.5 * KB;
  * users, trade-in, price reports, reviews): about 2 KB each at most.
  */
 const ADMIN_CSS_BUDGET = 16 * KB;
+
+/** The till, including the thermal printer, loads only on the explicit sale
+ * action. No existing budget includes headroom for a second admin screen.
+ * Require an isolated, bounded chunk and fail closed on a rename or merge. */
+const POS_CSS_BUDGET = 6 * KB;
+function posCssFile(): string {
+  const files = readdirSync(ASSETS).filter(f => /^WarehouseSale-[\w-]+\.css$/.test(f));
+  assert.equal(files.length, 1, 'WarehouseSale must have one private sheet');
+  const file = files[0];
+  const styles = readFileSync(join(ASSETS, file), 'utf8');
+  assert.ok(styles.includes('.wp-shell') && styles.includes('.wp-thermal'), 'missing POS controls or printer');
+  return file;
+}
+
 const ADMIN_SHEET = { file: /^Admin-[\w-]+\.css$/, root: /html\[data-adm\]\{/ } as const;
 function adminCssFile(): string {
   const files = readdirSync(ASSETS).filter((f) => f.endsWith('.css') && ADMIN_SHEET.file.test(f) && ADMIN_SHEET.root.test(readFileSync(join(ASSETS, f), 'utf8')));
@@ -924,19 +938,19 @@ test('the community scope costs no more than the figures DECISIONS row 270 accep
 });
 
 test('the stylesheets stay under their budget', async () => {
-  // Keep the existing 60 KiB gate for every stylesheet except the three new,
-  // named operations sheets. They have a separate 7.5 KiB combined gate, and
-  // the test below proves they cannot enter a customer's static CSS closure.
-  // A new/renamed/merged stylesheet stays in the original gate; this is not a
-  // blanket exclusion for admin files or an increase to the public budget.
-  // The one named admin console sheet (ADMIN_SHEET, its own gate) is the
-  // other exception, proved lazy and admin-only by the test after the next.
+  // The same 60 KiB budget still covers all existing/public styles. Only
+  // named and independently capped private sheets can leave this total.
+  // Each needs an isolation proof below, including the on-demand POS sheet.
   const css = readdirSync(ASSETS).filter((f) => f.endsWith('.css'));
   assert.ok(css.length > 0, 'no stylesheet was emitted at all');
   const each = css.map((f) => ({ f, bytes: gz(join(ASSETS, f)) })).sort((a, b) => b.bytes - a.bytes);
   const operations = operationsCssFiles();
   const admin = adminCssFile();
-  const baseline = each.filter((x) => !operations.has(x.f) && x.f !== admin);
+  const pos = posCssFile();
+  const posBytes = gz(join(ASSETS, pos));
+  console.log(`bundle: private warehouse sale css ${posBytes} B gzip, limit ${POS_CSS_BUDGET} B`);
+  assert.ok(posBytes <= POS_CSS_BUDGET, `the POS stylesheet is ${posBytes} B gzip, over ${POS_CSS_BUDGET} B`);
+  const baseline = each.filter((x) => !operations.has(x.f) && x.f !== admin && x.f !== pos);
   const feature = each.filter((x) => operations.has(x.f));
   // Every community sheet a build does not carry yet ships with the first page that imports it: count it now.
   const pending = await pendingCommunityCss(css.map((f) => readFileSync(join(ASSETS, f), 'utf8')));
@@ -951,6 +965,27 @@ test('the stylesheets stay under their budget', async () => {
   const adminBytes = gz(join(ASSETS, admin));
   console.log(`bundle: admin console css ${adminBytes} B gzip (${admin}), limit ${kb(ADMIN_CSS_BUDGET)}`);
   assert.ok(adminBytes <= ADMIN_CSS_BUDGET, `the admin console stylesheet is ${kb(adminBytes)} gzip, over ${kb(ADMIN_CSS_BUDGET)}`);
+});
+
+test('only opening the admin warehouse sale loads its code and thermal receipt sheet', () => {
+  type Entry = { file: string; imports?: string[]; dynamicImports?: string[]; css?: string[]; isDynamicEntry?: boolean };
+  const manifest = JSON.parse(readFileSync(join(DIST, '.vite', 'manifest.json'), 'utf8')) as Record<string, Entry>;
+  const key = 'src/components/adminOrders/WarehouseSale.tsx';
+  const entry = manifest[key];
+  assert.equal(entry?.isDynamicEntry, true, 'POS must be its own dynamic entry');
+  const sheet = 'assets/' + posCssFile();
+  assert.deepEqual(entry.css, [sheet], 'only the POS entry should own the sheet');
+  // Disallow a single static edge anywhere, which also rules out transitive
+  // imports into the initial page, storefront, merchant and admin bundles.
+  const launchers: string[] = [];
+  for (const [source, item] of Object.entries(manifest)) {
+    if (source === key) continue;
+    assert.ok(!item.imports?.includes(key), `POS is a static dependency of ${source}`);
+    assert.ok(!item.css?.includes(sheet), `POS styles are shared with ${source}`);
+    if (item.dynamicImports?.includes(key)) launchers.push(source);
+  }
+  assert.deepEqual(launchers, ['src/components/adminOrders/OrdersBoard.tsx']);
+  assert.ok(!readFileSync(join(DIST, 'index.html'), 'utf8').includes(sheet), 'the homepage directly links POS styles');
 });
 
 test('the admin console stylesheet belongs to the lazy Admin route and stays outside every public static closure', () => {

@@ -78,7 +78,9 @@ const ReturnExceptionPanel = React.lazy(() => import('./ReturnExceptionPanel'));
  * line sold at an estimated price waits for its final price — the order then
  * stays at «تم استلام الطلب» (trigger T8). Absent from an older server.
  */
-type EstimateOrderDetail = AdminOrderDetail & { price_estimate_open?: boolean; seller_type?: string };
+type EstimateOrderDetail = AdminOrderDetail & {
+  price_estimate_open?: boolean; seller_type?: string; sales_channel?: 'web' | 'pos'; sold_by?: { name: string } | null;
+};
 
 /**
  * The order fulfilment screen.
@@ -239,6 +241,7 @@ export default function OrderDetailModal({ orderId, onClose }: { orderId: string
   };
 
   const addr = detail?.address ?? {};
+  const counter = detail?.sales_channel === 'pos';
   const govId = String(addr.governorate ?? '');
   const govLabel = govId ? GOVERNORATE_LABELS[govId]?.[lang === 'en' ? 'en' : lang === 'ckb' ? 'ckb' : 'ar'] ?? govId : '';
   const fin = detail?.financial;
@@ -353,7 +356,7 @@ export default function OrderDetailModal({ orderId, onClose }: { orderId: string
           <div className="flex items-center justify-between gap-3 p-4 pb-3">
             <div className="min-w-0">
               <h2 id="order-detail-title" className="text-text-primary font-black text-lg truncate">
-                {loc('تجهيز الطلب', 'Prepare order', 'ئامادەکردنی داواکاری')}
+                {counter ? loc('بيع من المخزن', 'Warehouse sale', 'فرۆشتن لە کۆگا') : loc('تجهيز الطلب', 'Prepare order', 'ئامادەکردنی داواکاری')}
               </h2>
               <p className="text-[12px] font-mono text-text-muted truncate">{orderId}</p>
             </div>
@@ -372,7 +375,7 @@ export default function OrderDetailModal({ orderId, onClose }: { orderId: string
               ['order', ClipboardList, loc('معلومات الطلب', 'Order', 'زانیاری داواکاری')],
               ['stages', Truck, loc('المراحل', 'Stages', 'قۆناغەکان')],
               ['chat', MessageSquare, loc('المحادثة', 'Chat', 'گفتوگۆ')],
-            ] as const).map(([id, Icon, label]) => (
+            ] as const).filter(([id]) => !counter || id === 'order').map(([id, Icon, label]) => (
               <button
                 key={id}
                 role="tab"
@@ -566,7 +569,7 @@ export default function OrderDetailModal({ orderId, onClose }: { orderId: string
                   (توصيل عادي)» / «(توصيل شخصي)») — the courier company and the
                   shop's own driver collect on different sheets. */}
               <CopyField
-                label={loc('المتبقي عند التسليم', 'Outstanding on delivery', 'ماوە لە گەیاندن')}
+                label={counter ? loc('المقبوض نقدًا', 'Cash received', 'پارەی وەرگیراو') : loc('المتبقي عند التسليم', 'Outstanding on delivery', 'ماوە لە گەیاندن')}
                 value={String(collectIqd)}
                 hint={<DeliveryMethodBadge method={detail.delivery_method} lang={lang} />}
                 emphasis
@@ -741,7 +744,8 @@ export default function OrderDetailModal({ orderId, onClose }: { orderId: string
               </h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {/* The name copies ALONE — it goes in its own box on a courier form. */}
-                <CopyField label={loc('الاسم', 'Name', 'ناو')} value={String(addr.name ?? detail.customer.name ?? '')} />
+                <CopyField label={loc('الاسم', 'Name', 'ناو')} value={String(addr.name || detail.customer.name || '')} />
+                {counter && <CopyField label={loc('موظف المبيعات', 'Sold by', 'فرۆشیار')} value={detail.sold_by?.name ?? ''} />}
                 {/* The local form a courier types — 07…, never +964 (localPhone.ts). */}
                 <CopyField label={loc('الرقم', 'Phone', 'ژمارە')} value={localIraqiPhone(String(addr.phone ?? ''))} mono />
                 <CopyField label={loc('المحافظة', 'Governorate', 'پارێزگا')} value={govLabel} />
@@ -1065,7 +1069,7 @@ export default function OrderDetailModal({ orderId, onClose }: { orderId: string
                 loc('وصل الضمان', 'Warranty receipt', 'پسوولەی گەرەنتی'), true],
               ['label', `/api/admin/orders/${orderId}/label?print=1`, Tag,
                 loc('ستيكر التوصيل', 'Delivery label', 'ستیکەری گەیاندن'), false],
-            ] as const).map(([id, href, Icon, label, deviceOnly]) => (
+            ] as const).filter(([id]) => !counter || id !== 'label').map(([id, href, Icon, label, deviceOnly]) => (
               <a
                 key={id}
                 href={href}

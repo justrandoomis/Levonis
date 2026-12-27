@@ -93,6 +93,9 @@ export const cancelReturnsMoney = (order: Record<string, unknown>) =>
  * A community-store order's cancel has its own rule (`storeCancelMovesMoney`); only its walk-back is asked here.
  */
 export function orderMoveAuthority(c: Context<AppContext>, order: Record<string, unknown>, toLegacy: string): OrderMoveAuthority | null {
+  // This handover already collected cash and activated the devices. Reopening
+  // the shipping flow would replay customer-only grants without a buyer.
+  if (order.origin === 'pos') throw conflict('تم تسليم البيع الحضوري وتحصيل قيمته.', 'POS_ALREADY_DELIVERED');
   const from = String(order.status ?? '');
   if (from === 'delivered' && toLegacy !== 'delivered') return { kind: 'walk_back', grant: assertMoneyAuthority(c, { act: 'order_walk_back_delivered' }) };
   if (toLegacy !== 'cancelled' || from === 'cancelled' || String(order.seller_type ?? '') === 'merchant') return null;
@@ -114,7 +117,7 @@ export async function auditOrderMove(db: D1Database, actorId: string, order: Rec
 }
 
 /** The finance activity row for a delivery marked by a person (rule 7). */
-export async function auditDeliveryMark(db: D1Database, actorId: string, orderId: string, markId: string, door: 'status' | 'stage') {
+export async function auditDeliveryMark(db: D1Database, actorId: string, orderId: string, markId: string, door: 'status' | 'stage' | 'pos') {
   const mark = await readDeliveryMark(db, markId);
   const { statements } = await auditStatements(db, actorId, 'finance.order_delivered', orderId, {
     order_id: orderId, door, ...(mark ? { mark_id: mark.id, marked_at: mark.marked_at, self_benefit: mark.self_benefit === 1 } : {}),

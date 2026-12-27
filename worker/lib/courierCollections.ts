@@ -56,7 +56,7 @@ export interface CollectionInput {
 }
 export type CollectionPlan = { already: true } | { already: false; statements: D1PreparedStatement[] };
 
-export async function planCollection(db: D1Database, input: CollectionInput): Promise<CollectionPlan> {
+export async function planCollection(db: D1Database, input: CollectionInput, newlyInsertedPickup = false): Promise<CollectionPlan> {
   const { id, orderId, payer, amount, fee, day } = input;
   const src = await systemSourceSql(db);
   if (fee > amount) throw badRequest('أجرة الشركة تتجاوز المبلغ الإجمالي');
@@ -69,7 +69,12 @@ export async function planCollection(db: D1Database, input: CollectionInput): Pr
       throw conflict('عملية التحصيل مستخدمة لمحتوى مختلف');
     return { already: true };
   }
-  const order = await db
+  // Counter sales first become visible inside the transaction. Verify those
+  // new orders with a SQL fence after the insert instead of a preflight read.
+  if (newlyInsertedPickup && (payer !== 'customer' || fee !== 0 || amount <= 0)) throw badRequest('Invalid pickup collection');
+  const order = newlyInsertedPickup
+    ? { status: 'delivered', due_on_delivery_iqd: amount, gini_paid_iqd: 0, seller_type: 'levonis' }
+    : await db
     .prepare('SELECT status,due_on_delivery_iqd,gini_paid_iqd,seller_type FROM orders WHERE id=?')
     .bind(orderId)
     .first<{ status: string; due_on_delivery_iqd: number; gini_paid_iqd: number; seller_type: string }>();
@@ -98,6 +103,13 @@ export async function planCollection(db: D1Database, input: CollectionInput): Pr
       [orderId, payer === 'bank' ? 1 : 0, collected, `sale:${orderId}`, salePosted ? 1 : 0, orderId, orderId, giniRefunds],
     ),
   ];
+  if (newlyInsertedPickup) {
+    statements.push(...fence(db, `EXISTS (SELECT 1 FROM orders o JOIN warehouse_sales s ON s.order_id=o.id
+      WHERE o.id=? AND s.actor_id=? AND o.user_id IS NULL AND o.origin='pos' AND o.seller_type='levonis'
+        AND o.status='delivered' AND o.delivery_method_id='pickup' AND o.payment_method_id='cash'
+        AND o.due_on_delivery_iqd=? AND o.total_iqd=? AND o.gini_paid_iqd=0 AND o.wallet_applied_iqd=0)`,
+      [orderId, input.actor, amount, amount]));
+  }
   if (expense) {
     if (!input.categoryId) throw badRequest('اختر تصنيف مصروف أجرة التوصيل');
     statements.push(

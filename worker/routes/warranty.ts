@@ -495,7 +495,7 @@ warrantyAdminRoutes.get('/orders/:orderId', async (c) => {
       status: order.status,
       delivered_at: order.delivered_at ?? null,
       created_at: order.created_at,
-      invoice_no: order.invoice_no ?? null,
+      invoice_no: order.user_id === null ? order.id : order.invoice_no ?? null,
       customer: {
         name: String(address.name ?? order.user_name ?? ''),
         phone: String(address.phone ?? ''),
@@ -700,7 +700,11 @@ warrantyAdminRoutes.post('/', async (c) => {
       body.purchase_price_iqd === undefined || body.purchase_price_iqd === null || body.purchase_price_iqd === ''
         ? (typeof unit.unit_price_iqd === 'number' ? unit.unit_price_iqd : null)
         : int(body.purchase_price_iqd, 'purchase_price_iqd', { min: 0, max: 1_000_000_000 }),
-    order_receipt_no: str(body.order_receipt_no, 'order_receipt_no', { required: false, max: 60 }) || String(unit.invoice_no ?? unit.order_id ?? ''),
+    // Counter sales always identify the order itself, even when an old
+    // desk sends the number of an internal invoice.
+    order_receipt_no: unit.owner_user_id === null && unit.order_id
+      ? String(unit.order_id)
+      : str(body.order_receipt_no, 'order_receipt_no', { required: false, max: 60 }) || String(unit.invoice_no ?? unit.order_id ?? ''),
   };
   if (!doc.customer_name) {
     throw badRequest('اسم الزبون ناقص في الطلب — أكمله قبل الإصدار. / The order carries no customer name; complete it before issuing.', 'CUSTOMER_INCOMPLETE');

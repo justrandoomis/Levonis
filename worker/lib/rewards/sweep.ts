@@ -87,6 +87,7 @@ async function catchUp(env: Env, nowIso: string, report: RewardSweepReport): Pro
     .prepare(
       `SELECT o.id FROM orders o
         WHERE o.status = 'delivered' AND o.delivered_at >= ?1
+          AND o.user_id IS NOT NULL
           AND COALESCE(o.seller_type, 'levonis') <> 'merchant'
           AND NOT EXISTS (SELECT 1 FROM reward_grants g WHERE g.order_id = o.id AND g.source = 'printer')
           AND EXISTS (SELECT 1 FROM order_items oi

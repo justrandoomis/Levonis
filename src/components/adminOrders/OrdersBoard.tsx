@@ -96,7 +96,7 @@
  *  * NO `new Date(day)`. `new Date('2026-09-23')` is UTC midnight, which a
  *    browser west of Baghdad renders as the 22nd. The server sends the label.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { createKeyedQueue } from '../../lib/keyedQueue';
 import { Archive, RefreshCw, Tag } from 'lucide-react';
 import { loc as locOutside, useLanguage } from '../../LanguageContext';
@@ -123,6 +123,7 @@ import { gateRefusalOf } from './serials/SerialGateRefusal';
 /** Unchanged from the board this replaces: thirty rows and their items in two
  *  queries, rather than two hundred rows and two hundred and one. */
 const PAGE_SIZE = 30;
+const WarehouseSale = lazy(() => import('./WarehouseSale'));
 
 /** The four journeys, as the server's `type` values, plus «الكل» — which is
  *  the ABSENCE of a journey rather than one of them. See the header note. */
@@ -169,6 +170,7 @@ const OPEN_STATUSES: Array<{ id: OrderStatus; ar: string; en: string; ckb: strin
  * reads as "no such order".
  */
 type BoardResponse = AdminOrdersResponse & {
+  can_sell_pos?: boolean;
   price_estimate?: boolean;
   price_estimate_count?: number;
 };
@@ -209,6 +211,10 @@ export default function OrdersBoard({ pendingOnly = false }: { pendingOnly?: boo
   const loadSeq = useRef(0);
   const [status, setStatus] = useState<'' | OrderStatus>(pendingOnly ? 'pending' : '');
   const [archive, setArchive] = useState(false);
+  const [selling, setSelling] = useState(false);
+  // The search box owns its draft. Remount only for a newly completed sale.
+  const [saleLookup, setSaleLookup] = useState('');
+  const [channel, setChannel] = useState<'' | 'web' | 'pos'>('');
   /** «بانتظار موافقة الزبون على السعر» (0140) — narrows whatever else is chosen. */
   const [priceHold, setPriceHold] = useState(false);
   /**
@@ -314,6 +320,7 @@ export default function OrdersBoard({ pendingOnly = false }: { pendingOnly?: boo
       if (status) params.set('status', status);
     }
     if (query) params.set('q', query);
+    if (channel) params.set('sales_channel', channel);
     if (priceHold && !archive) params.set('price_hold', '1');
     if (priceEstimate && !archive) params.set('price_estimate', '1');
     if (service) params.set('service', service);
@@ -330,7 +337,7 @@ export default function OrdersBoard({ pendingOnly = false }: { pendingOnly?: boo
     } finally {
       if (seq === loadSeq.current) setLoading(false);
     }
-  }, [archive, archiveScope, archiveSort, journey, status, query, page, lang, priceHold, priceEstimate, service]);
+  }, [archive, archiveScope, archiveSort, journey, status, query, page, lang, priceHold, priceEstimate, service, channel]);
 
   useEffect(() => {
     loadOrders();
@@ -500,8 +507,51 @@ export default function OrdersBoard({ pendingOnly = false }: { pendingOnly?: boo
         </div>
       </div>
 
+      {data?.can_sell_pos === true && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button type="button" data-warehouse-sale className="lv-button lv-button-primary press-scale" onClick={() => setSelling(true)}>
+            ＋ {loc('بيع من المخزن', 'Warehouse sale', 'فرۆشتن لە کۆگا')}
+          </button>
+          <select className="lv-input min-w-0" style={{ width: 'auto', maxWidth: '100%' }}
+            aria-label={loc('مصدر البيع', 'Sales channel', 'سەرچاوەی فرۆشتن')}
+            value={channel} onChange={event => {
+              const value = event.target.value;
+              setChannel(value === 'web' || value === 'pos' ? value : '');
+              setPage(0);
+              if (value === 'pos') {
+                setArchive(true);
+                setArchiveScope('delivered');
+                setJourney('all');
+                setService('');
+              }
+            }}>
+            <option value="">{loc('كل المصادر', 'All sources', 'هەموو سەرچاوەکان')}</option>
+            <option value="web">{loc('الموقع', 'Website', 'ماڵپەڕ')}</option>
+            <option value="pos">{loc('المخزن', 'Warehouse', 'کۆگا')}</option>
+          </select>
+        </div>
+      )}
+      {selling && (
+        <Suspense fallback={<p role="status">{loc('جارٍ فتح البيع…', 'Opening till…', 'فرۆشتن دەکرێتەوە…')}</p>}>
+          <WarehouseSale onClose={() => setSelling(false)}
+            onSaved={id => {
+              setChannel('');
+              setService('');
+              setPriceHold(false);
+              setPriceEstimate(false);
+              setArchive(true);
+              setArchiveScope('delivered');
+              setJourney('all');
+              setSaleLookup(id);
+              commitSearch(id);
+            }}
+            onOpenOrder={id => { setSelling(false); setOpenOrderId(id); }} />
+        </Suspense>
+      )}
+
       {/* ---------------------------------------------------- 2. THE ONE BOX */}
       <OrderSearchField
+        key={saleLookup}
         value={query}
         onCommit={commitSearch}
         kind={data?.search_kind ?? 'none'}

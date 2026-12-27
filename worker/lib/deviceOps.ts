@@ -227,7 +227,7 @@ export async function createUnitsOnDelivery(
   }
   const order = await env.DB.prepare('SELECT id, user_id FROM orders WHERE id = ?')
     .bind(orderId)
-    .first<{ id: string; user_id: string }>();
+    .first<{ id: string; user_id: string | null }>();
   if (!order) return { serialized_items: 0, planned_units: 0, created: 0 };
 
   // A bundle PARENT is never a device of its own (landing round 3, F7): it
@@ -576,7 +576,7 @@ export interface UnitRow extends Record<string, unknown> {
   order_id: string;
   order_item_id: string;
   product_id: string | null;
-  owner_user_id: string;
+  owner_user_id: string | null;
   unit_index: number;
   delivered_at: string | null;
   warranty_base_months: number | null;

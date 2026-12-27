@@ -160,10 +160,13 @@ import { INSPECTION_NOT_DONE_MESSAGE, isInspectionGateAbort, openInspectionBlock
 import { orderBreakdown } from '../lib/orderBreakdown';
 import { auditDeliveryMark, auditOrderMove, deliveryMarkStatements, orderMoveAuthority } from '../lib/deliveryMarks';
 import { pickupPaymentStatements } from '../lib/pickupPayment';
+import { posAvailable, posRoutes, posSerialsByItem } from './adminPos';
+import { normalizeSerial as normalizeCounterSerial } from '@levonis/catalog/deviceSerials';
 import { boardServiceFacts, boardServiceCounts, BOARD_SERVICE_FILTERS, boardServiceClause, drawPrizeItemIds, isPhysicalLine, receiptServiceNotes, ENDED_ORDER_STATUSES } from '../lib/orderServiceBoard';
 
 export const adminRoutes = new Hono<AppContext>();
 adminRoutes.use('*', requireAdmin);
+adminRoutes.route('/pos', posRoutes);
 // Investment administration exposes capital and profit amounts, even in the
 // legacy manual register: COST, the owner's alone (owner decision 2).
 // Personal earnings have their own owner-scoped router.
@@ -2298,6 +2301,14 @@ adminRoutes.get('/orders', async (c) => {
   const weekEnd = baghdadDay(nowMs, 7);
 
   const search = classifyOrderSearch(q, nowMs);
+  const channel = c.req.query('sales_channel');
+  const counter = await posAvailable(c);
+  // A physical device can be looked up even after a return. The order
+  // reference is restricted to the same staff allowed to see its history.
+  const sn = q && counter && q.length >= 4 ? normalizeCounterSerial(q) : '';
+  const serialMatch = sn && await c.env.DB.prepare(
+    'SELECT 1 FROM serial_assignments WHERE serial_norm=? AND order_id IS NOT NULL LIMIT 1'
+  ).bind(sn).first();
 
   /**
    * AN EXPLICIT LOOKUP PIERCES THE BOARD; A BROWSE DOES NOT.
@@ -2313,7 +2324,7 @@ adminRoutes.get('/orders', async (c) => {
    * respects the scope and every narrowing parameter beside it. The screen is
    * told which happened (`search_kind`, `search.pierced`) so it can say so.
    */
-  const pierces = search.kind === 'order_id' || search.kind === 'phone';
+  const pierces = !!serialMatch || search.kind === 'order_id' || search.kind === 'phone';
   /**
    * «خدمات الطابعة» ON THE BOARD (DECISIONS row 364): one optional filter — orders with a serviced printer,
    * an inspection still to do, a store pickup, Levo Care, an Academy session to schedule, a membership
@@ -2369,6 +2380,7 @@ adminRoutes.get('/orders', async (c) => {
     facetParams.push(...bind);
   };
 
+  if (channel === 'pos' || channel === 'web') bothWheres(channel === 'pos' ? "o.origin='pos'" : "o.origin<>'pos'");
   if (acrossScopes) {
     clauses.push("o.status <> 'cancelled'");
   } else if (!pierces) {
@@ -2457,7 +2469,10 @@ adminRoutes.get('/orders', async (c) => {
     }
   }
 
-  if (search.kind === 'order_id') {
+  if (serialMatch) {
+    clauses.push('o.id IN (SELECT order_id FROM serial_assignments WHERE serial_norm=?)');
+    params.push(sn);
+  } else if (search.kind === 'order_id') {
     // A PREFIX match on the primary key, with no COLLATE NOCASE: ids are
     // `ORD-` + uppercase hex, the classifier has already upper-cased what was
     // typed, and a NOCASE comparison would throw away the primary-key index
@@ -2763,6 +2778,7 @@ adminRoutes.get('/orders', async (c) => {
           }
         : {}),
       ...orderPublic(o, byOrder.get(String(o.id)) ?? [], undefined, adminMystery, 'admin'),
+      sales_channel: o.origin === 'pos' ? 'pos' : 'web',
       email: o.email,
       username: o.username,
       user_id: o.user_id,
@@ -2776,7 +2792,7 @@ adminRoutes.get('/orders', async (c) => {
        * the least useful thing to put in front of someone packing a box, and
        * nothing new should be built on it.
        */
-      customer_name: o.user_name ?? '',
+      customer_name: o.origin === 'pos' ? safeParse<{name?:string}>(o.address_snapshot, {}).name || 'زبون حضوري' : o.user_name ?? '',
       customer_phone: o.user_phone ?? null,
       /** Merchant orders share this table and are BADGED, never counted as ours. */
       seller_type: o.seller_type ?? 'levonis',
@@ -2855,6 +2871,7 @@ adminRoutes.get('/orders', async (c) => {
     /** «عدد بجانب كل خيار» — null during a pierced lookup. See the facet note. */
     options,
     search_kind: search.kind,
+    can_sell_pos: counter,
     search:
       search.kind === 'none'
         ? null
@@ -3051,6 +3068,10 @@ adminRoutes.get('/orders/:id', async (c) => {
     success: true,
     order: {
       ...orderPublic(o, items, snaps.get(id), await mysteryViewFor(c.env.DB, [id], 'admin'), 'admin'),
+      sales_channel: o.origin === 'pos' ? 'pos' : 'web',
+      ...(o.origin === 'pos' ? { sold_by: await c.env.DB.prepare(
+        'SELECT u.name FROM warehouse_sales s LEFT JOIN users u ON u.id=s.actor_id WHERE s.order_id=?'
+      ).bind(id).first() } : {}),
       seller_type: o.seller_type ?? 'levonis',
       /** «بانتظار الفحص قبل الإرسال» (row 364): an inspection bought on this order is still open — it cannot be handed over. */
       inspection_open: serviceTasks.some((t) => t.kind === 'inspection' && t.status === 'open'),
@@ -3077,7 +3098,7 @@ adminRoutes.get('/orders/:id', async (c) => {
       membership_purchases: (await orderMembershipPurchases(c.env.DB, id)).map((p) => ({ id: p.id, ...orderMembershipPublic(p) })),
       customer: {
         id: o.user_id,
-        name: o.user_name ?? null,
+        name: o.origin === 'pos' ? address.name || 'زبون حضوري' : o.user_name ?? null,
         username: o.username ?? null,
         email: o.email ?? null,
         // The account's own verified phone, which may differ from the one on
@@ -3469,6 +3490,8 @@ async function receiptDataFor(c: Context<AppContext>, id: string) {
   const coupon = safeParse<{ code?: string; discount_iqd?: number; pool?: unknown[] } | null>(o.coupon_snapshot, null);
   // Several reward coupons on one order (0225): their count, where one coupon says its code.
   const couponPoolSize = Array.isArray(coupon?.pool) ? coupon.pool.length : 0;
+  const pos = o.origin === 'pos';
+  const counterSerials = pos ? await posSerialsByItem(c.env.DB, id) : null;
   const shippingType = asShippingType(o.shipping_type);
   // The named parts of the total (row 364): the code apart from the Levo Care part discount, and the
   // member's discount — so the paper adds up like the screen (worker/lib/orderBreakdown.ts).
@@ -3486,9 +3509,9 @@ async function receiptDataFor(c: Context<AppContext>, id: string) {
     physical_count: (items ?? []).filter((it) => !it.bundle_parent_item_id && isPhysicalLine(it)).reduce((n, it) => n + (Number(it.qty) || 0), 0),
     data: {
       order_id: String(o.id),
-      invoice_no: invoice?.invoice_no ?? null,
+      invoice_no: pos ? null : invoice?.invoice_no ?? null,
       created_at: String(o.created_at ?? ''),
-      customer_name: String(address.name ?? ''),
+      customer_name: String(address.name || (pos ? 'زبون حضوري' : '')),
       phone: String(address.phone ?? ''),
       governorate: String(address.governorate ?? ''),
       area: String(address.area ?? ''),
@@ -3506,6 +3529,7 @@ async function receiptDataFor(c: Context<AppContext>, id: string) {
             (k) => String(k.bundle_parent_item_id ?? '') === String(it.id)
           );
           const notes = receiptServiceNotes(it, typeof it.services_snapshot === 'string' && it.services_snapshot ? orderServicesView(it.services_snapshot) : null, careByItem.get(String(it.id)) ?? 0);
+          for (const sn of counterSerials?.get(String(it.id)) ?? []) notes.push({ ar: 'السيريال ' + sn, en: 'S/N ' + sn });
           return {
             name: String(it.name_snapshot ?? ''),
             variant: String(it.option_snapshot ?? ''),
@@ -3550,7 +3574,7 @@ async function receiptDataFor(c: Context<AppContext>, id: string) {
       subtotal_iqd: Number(o.subtotal_iqd) || 0,
       shipping_iqd: Number(o.shipping_iqd) || 0,
       total_iqd: Number(o.total_iqd) || 0,
-      due_on_delivery_iqd: Number(o.due_on_delivery_iqd) || 0,
+      due_on_delivery_iqd: pos ? 0 : Number(o.due_on_delivery_iqd) || 0,
       payment_method: String(o.payment_method_id ?? ''),
       /**
        * WHERE THIS ORDER STANDS WITH THE BANK — on the sheet staff work from.

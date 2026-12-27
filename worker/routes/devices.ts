@@ -804,7 +804,9 @@ deviceRoutes.post('/register', async (c) => {
   // typed number alone must never be enough to take a device its buyer never
   // let go of, nor to read the buyer's receipt through it.
   const released = !!row.reg_user_id && !!row.revoked_at;
-  if (row.owner_user_id !== user.id && !released) throw SERIAL_NO_MATCH();
+  // A walk-in sale has no account owner who could authorise a transfer.
+  // Even a stale registration must never let a public scan claim the unit.
+  if (!row.owner_user_id || (row.owner_user_id !== user.id && !released)) throw SERIAL_NO_MATCH();
   if (row.reg_user_id && row.reg_user_id !== user.id && !row.revoked_at) throw SERIAL_NO_MATCH();
 
   // Idempotent. Registration NEVER touches warranty dates: an expired device
@@ -2321,7 +2323,7 @@ deviceRoutes.post('/admin/units/:unitId/replace', requireMoneyAuthority('warrant
         WHERE unit_id = ?4 AND status IN ('draft','active') AND ${guard}`
     ).bind(newUnitId, reason, nowIso, unitId),
   ];
-  if (activeReg) {
+  if (unit.owner_user_id && activeReg) {
     // The customer already activated the old device; the replacement stays
     // activated for them (registration never affects any clock).
     stmts.push(

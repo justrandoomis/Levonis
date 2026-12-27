@@ -491,6 +491,9 @@ export interface ApplyOptions {
    * SIMULATED `reserved`: the SQL guards still decide at commit.
    */
   reservedCredit?: ReadonlyMap<string, number>;
+  /** Holds planned earlier in the SAME batch. Only affects the deduction's
+   * preflight. Both real writes must still pass their SQL ledger fences. */
+  precedingReserve?: ReadonlyMap<string, number>;
 }
 
 /**
@@ -796,7 +799,11 @@ export async function planInventory(
       rejected.push({ line_id: w.move.line_id, scope: w.target.scope, scope_id: w.target.scope_id, reason: 'ROW_MISSING' });
       continue;
     }
-    const cur = sim.get(key) ?? { stock: row.stock, reserved: Math.max(0, row.reserved - (opts.reservedCredit?.get(key) ?? 0)) };
+    const cur = sim.get(key) ?? {
+      stock: row.stock,
+      reserved: Math.max(0, row.reserved - (opts.reservedCredit?.get(key) ?? 0)) +
+        (opts.kind === 'deduct' ? opts.precedingReserve?.get(key) ?? 0 : 0),
+    };
     if (!guardHolds(opts.kind, w.move.qty, { stock: cur.stock, reserved: cur.reserved })) {
       rejected.push({
         line_id: w.move.line_id,

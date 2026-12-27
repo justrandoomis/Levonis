@@ -335,7 +335,7 @@ async function issue(env: Env, orderId: string, nowIso: string): Promise<IssueRe
     .prepare('SELECT id, user_id, status, seller_type FROM orders WHERE id = ?')
     .bind(orderId)
     .first<{ id: string; user_id: string; status: string; seller_type: string | null }>();
-  if (!order) return { issued: 0, reason: 'order_not_found' };
+  if (!order?.user_id) return { issued: 0, reason: 'order_not_found' };
   if (String(order.seller_type ?? '') === 'merchant') return { issued: 0, reason: 'merchant_order' };
   if (order.status !== 'delivered') return { issued: 0, reason: 'not_delivered' };
 

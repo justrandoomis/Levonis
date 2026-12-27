@@ -27,7 +27,7 @@ export async function sweepAutomaticReviews(
       `SELECT o.user_id, o.id AS order_id, oi.id AS order_item_id, oi.product_id
          FROM orders o
          JOIN order_items oi ON oi.order_id = o.id
-        WHERE oi.product_id IS NOT NULL
+        WHERE oi.product_id IS NOT NULL AND o.user_id IS NOT NULL
           AND (o.status = 'delivered' OR o.delivered_at IS NOT NULL)
           AND COALESCE(o.delivered_at, o.updated_at, o.created_at) <= ?
           AND NOT EXISTS (

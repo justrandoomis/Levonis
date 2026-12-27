@@ -105,6 +105,24 @@ export function orderInsertStatement(db: D1Database, o: OrderRow, extra?: Extra)
   );
 }
 
+/** A paid handover never enters the shipping queue. Keep the website writer
+ * above strictly account-bound. As with ordinary cash pickups, due_on_delivery
+ * is the original cash basis, settled exactly once in the same transaction. */
+export function warehouseOrderStatement(db: D1Database, o: {
+  id: string; name: string; amount: number; at: string; exchangeRate: number;
+}) {
+  return db.prepare(`INSERT INTO orders (
+    id, user_id, origin, status, stage, stage_source, stage_changed_at, delivered_at, created_at, updated_at,
+    address_snapshot, delivery_method_id, delivery_method_snapshot, delivery_rule, payment_method_id,
+    subtotal_iqd, merchandise_iqd, total_iqd, due_on_delivery_iqd, exchange_rate
+  ) VALUES (?1,NULL,'pos','delivered','delivered','manual',?2,?2,?2,?2,
+    ?3,'pickup',?4,'pickup','cash',?5,?5,?5,?5,?6)`).bind(
+    o.id, o.at, JSON.stringify({name:o.name}), JSON.stringify({
+      id:'pickup', name:'Warehouse pickup', name_ar:'استلام من المخزن', name_ku:'وەرگرتن لە کۆگا',
+    }), o.amount, o.exchangeRate,
+  );
+}
+
 export interface OrderItemRow {
   id: string;
   /** NULL for a MYSTERY SPOOL, on purpose (§7.7): the `ORDER_ITEMS_SELECT`

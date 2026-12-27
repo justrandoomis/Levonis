@@ -210,7 +210,7 @@ export const deductEvidenceSql = (orderExpr: string, itemExpr: string) =>
 
 export interface OrderFacts {
   id: string;
-  user_id: string;
+  user_id: string | null;
   status: string;
   stage: string;
   shipping_type: string;
@@ -544,7 +544,7 @@ interface Binding {
   order_id: string;
   order_item_id: string;
   unit_index: number;
-  owner_user_id: string;
+  owner_user_id: string | null;
   delivered_at: string | null;
   warranty_start_at: string | null;
   warranty_end_at: string | null;
@@ -731,6 +731,7 @@ export interface LinkFormat {
 type LiveRow = AssignmentRow & { o_status: string | null; o_remote: string; o_stage: string | null; o_shipping: string | null };
 
 interface LinkContext {
+  counterSale: boolean;
   order: OrderFacts | null;
   line: LineFacts | null;
   slots: SerialSlot[];
@@ -805,12 +806,17 @@ export async function legacyAliases(db: D1Database, norm: string): Promise<Legac
   return [...out].map(([serial_norm, open]) => ({ serial_norm, open }));
 }
 
-async function readLinkContext(db: D1Database, req: LinkRequest, norm: string, boxSn: string): Promise<LinkContext> {
-  const { order, lines, slots } = await serialRequiredSlots(db, req.orderId);
+async function readLinkContext(
+  db: D1Database, req: LinkRequest, norm: string, boxSn: string,
+  sale?: { order: OrderFacts; lines: LineFacts[]; slots: SerialSlot[] }
+): Promise<LinkContext> {
+  const { order, lines, slots } = sale ?? await serialRequiredSlots(db, req.orderId);
   const line = lines.find((l) => l.id === req.orderItemId) ?? null;
   const part = req.part ?? 'device';
   const partIndex = req.partIndex ?? 1;
-  const originSchema = await unitOriginsInstalled(db);
+  // POS allocations and tracked origin slots do not exist until the sale
+  // batch runs. Their checks run in that batch (posSerials.ts), not here.
+  const originSchema = !sale && await unitOriginsInstalled(db);
   const [asset, boxOwner, boxIsSerial, live, slotLive, binding, receipt, serialLot, lots, variant, ledger, lastReleased, legacy, origin, pendingOrigins, knownOrigin] = await Promise.all([
     db
       .prepare('SELECT serial_norm, serial_raw, product_id, variant_id, voided_at, box_sn, source FROM serial_inventory WHERE serial_norm = ?')
@@ -851,9 +857,9 @@ async function readLinkContext(db: D1Database, req: LinkRequest, norm: string, b
       .bind(norm)
       .first<{ id: string; unit_id: string; order_id: string | null }>(),
     serialLotOf(db, norm),
-    lineLots(db, req.orderItemId),
+    sale ? Promise.resolve([]) : lineLots(db, req.orderItemId),
     line ? resolveLineVariant(db, line) : Promise.resolve(null),
-    db
+    sale ? Promise.resolve({ reserved: false, deducted: false, latest: null }) : db
       .prepare(
         `SELECT EXISTS (SELECT 1 FROM inventory_ledger WHERE order_id = ?1 AND kind = 'reserve' AND instr(idempotency_key, ':' || ?2 || ':') > 0) AS reserved,
                 EXISTS (SELECT 1 FROM inventory_ledger WHERE order_id = ?1 AND kind = 'deduct' AND instr(idempotency_key, ':' || ?2 || ':') > 0) AS deducted,
@@ -886,6 +892,7 @@ async function readLinkContext(db: D1Database, req: LinkRequest, norm: string, b
       .first<NonNullable<LinkContext['knownOrigin']>>().then((r) => r ?? null) : Promise.resolve(null),
   ]);
   return {
+    counterSale: !!sale,
     order,
     line,
     slots,
@@ -1034,7 +1041,7 @@ async function classifyLink(
   if (sameSlot) return { already: sameSlot } as LinkPlan;
 
   // ---- the window (S1) --------------------------------------------------
-  const inWindow = serialScanWindow(order.shipping_type, order.stage, order.status);
+  const inWindow = ctx.counterSale || serialScanWindow(order.shipping_type, order.stage, order.status);
   if (order.seller_type === 'merchant') throw refuse(409, 'ORDER_NOT_PREPARABLE', { stage: order.stage, status: order.status });
   if (ov === 'outside_window') {
     if (order.status === 'cancelled' || order.status === 'delivered') {
@@ -1324,7 +1331,6 @@ export async function linkSerial(env: Env, actor: SerialActor, req: LinkRequest)
   const opId = String(req.opId ?? '').trim();
   if (!/^[A-Za-z0-9_.:-]{8,80}$/.test(opId)) throw new HttpError(400, 'op_id is required (8–80 characters)', 'OP_ID_REQUIRED');
   const part = req.part ?? 'device';
-  const partIndex = req.partIndex ?? 1;
   const key = `scan:${opId}`;
 
   // §23 + H1: the one canonicaliser, then the companions of the same read —
@@ -1342,6 +1348,38 @@ export async function linkSerial(env: Env, actor: SerialActor, req: LinkRequest)
   const ctx = await readLinkContext(db, req, norm, boxSn);
   const plan = await classifyLink(db, ctx, req, actor, norm, ean, boxSn, rule);
   if (plan.already) return answer(db, actor, plan.already, 'already', []);
+  const { stmts, id, assetIndex, format } = await linkStatements(db, actor, req, ctx, plan, rule, { key, norm, raw, ean, boxSn });
+  let results: D1Result[];
+  try {
+    results = await db.batch(stmts);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (/serial_assignments\.idempotency_key/.test(msg)) {
+      const again = await db.prepare(`SELECT ${ASSIGNMENT_COLS} FROM serial_assignments WHERE idempotency_key = ?`).bind(key).first<AssignmentRow>();
+      if (again) return replayAnswer(db, actor, again, req, norm, part);
+    }
+    if (!isLostRace(e) && !/UNIQUE constraint failed|CHECK constraint failed/.test(msg)) throw e;
+    // Re-read and classify: the honest reason, or the same link already made.
+    const fresh = await readLinkContext(db, req, norm, boxSn);
+    const second = await classifyLink(db, fresh, req, actor, norm, ean, boxSn, rule);
+    if (second.already) return answer(db, actor, second.already, 'already', []);
+    throw refuse(409, 'SERIAL_RACE');
+  }
+  const created = Number(results[assetIndex]?.meta?.changes ?? 0) === 1;
+  const row = await db.prepare(`SELECT ${ASSIGNMENT_COLS} FROM serial_assignments WHERE id = ?`).bind(id).first<AssignmentRow>();
+  return answer(db, actor, row!, created ? 'created' : 'existing', plan.warnings, format ? { rule_id: format.rule_id, rule_version: format.rule_version, warnings: plan.format } : null);
+}
+
+/** Both the preparation desk and an immediate counter sale use the same asset,
+ * adoption, assignment, conflict and audit statements. Only the order fence
+ * and lot resolution differ when the order is itself part of this batch. */
+async function linkStatements(
+  db: D1Database, actor: SerialActor, req: LinkRequest, ctx: LinkContext, plan: LinkPlan, rule: SerialRule,
+  scan: { key: string; norm: string; raw: string; ean: string; boxSn: string }
+) {
+  const { key, norm, raw, ean, boxSn } = scan;
+  const part = req.part ?? 'device';
+  const partIndex = req.partIndex ?? 1;
   const format = formatAudit(rule, plan.format);
   const order = ctx.order!;
   const line = ctx.line!;
@@ -1390,7 +1428,13 @@ export async function linkSerial(env: Env, actor: SerialActor, req: LinkRequest)
   }
 
   // S1 — the window, the line and the unit, re-asserted inside the batch.
-  if (plan.staffWindow) {
+  if (ctx.counterSale) {
+    stmts.push(...fence(db, `EXISTS (SELECT 1 FROM orders o JOIN order_items oi ON oi.order_id = o.id
+      WHERE o.id = ? AND oi.id = ? AND oi.product_id = ? AND ? BETWEEN 1 AND min(oi.qty, 500)
+        AND o.status = 'delivered' AND o.seller_type = 'levonis' AND o.user_id IS NULL
+        AND o.origin = 'pos' AND o.delivery_method_id = 'pickup' AND ${deductEvidenceSql('o.id', 'oi.id')})`,
+    [order.id, line.id, line.product_id, req.unitIndex]));
+  } else if (plan.staffWindow) {
     stmts.push(
       ...fence(
         db,
@@ -1604,25 +1648,42 @@ export async function linkSerial(env: Env, actor: SerialActor, req: LinkRequest)
     );
   }
 
-  let results: D1Result[];
-  try {
-    results = await db.batch(stmts);
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    if (/serial_assignments\.idempotency_key/.test(msg)) {
-      const again = await db.prepare(`SELECT ${ASSIGNMENT_COLS} FROM serial_assignments WHERE idempotency_key = ?`).bind(key).first<AssignmentRow>();
-      if (again) return replayAnswer(db, actor, again, req, norm, part);
-    }
-    if (!isLostRace(e) && !/UNIQUE constraint failed|CHECK constraint failed/.test(msg)) throw e;
-    // Re-read and classify: the honest reason, or the same link already made.
-    const fresh = await readLinkContext(db, req, norm, boxSn);
-    const second = await classifyLink(db, fresh, req, actor, norm, ean, boxSn, rule);
-    if (second.already) return answer(db, actor, second.already, 'already', []);
-    throw refuse(409, 'SERIAL_RACE');
+  return { stmts, id, assetIndex, format };
+}
+
+/** Plan one seller-entered scan before its order rows exist. No override or
+ * claim is available here. The caller supplies the already-resolved slots
+ * and must run the planned origin and FIFO checks in the same transaction. */
+export async function planCounterSerial(
+  db: D1Database, actorId: string, order: OrderFacts, line: LineFacts, slot: SerialSlot,
+  code: string, rule: SerialRule, unitId: string, coverage: NewSaleCoverage
+) {
+  const actor: SerialActor = { id: actorId, owner: false, fullSerial: true, orderRefs: false, cost: false };
+  const req: LinkRequest = {
+    orderId: order.id, orderItemId: line.id, unitIndex: slot.unit_index, source: 'manual',
+    opId: `pos:${order.id}:${line.id}:${slot.unit_index}`, code,
+  };
+  const { norm, raw, viaBox } = await canonicalSerial(db, code, rule);
+  const ctx = await readLinkContext(db, req, norm, '', { order, lines: [line], slots: [slot] });
+  const plan = await classifyLink(db, ctx, req, actor, norm, '', '', rule);
+  if (plan.already) throw refuse(409, 'SERIAL_RACE');
+  const { id, stmts } = await linkStatements(db, actor, req, ctx, plan, rule, {
+    key: `scan:${req.opId}`, norm, raw, ean: '', boxSn: '',
+  });
+  if (viaBox) {
+    const scan = classifyScanInput(code, rule);
+    const box = scan.kind === 'box_sn' ? scan.box : scan.kind === 'serial' ? scan.norm : null;
+    stmts.push(...fence(db, 'EXISTS (SELECT 1 FROM serial_inventory WHERE serial_norm=? AND box_sn=?)', [norm, box]));
   }
-  const created = Number(results[assetIndex]?.meta?.changes ?? 0) === 1;
-  const row = await db.prepare(`SELECT ${ASSIGNMENT_COLS} FROM serial_assignments WHERE id = ?`).bind(id).first<AssignmentRow>();
-  return answer(db, actor, row!, created ? 'created' : 'existing', plan.warnings, format ? { rule_id: format.rule_id, rule_version: format.rule_version, warnings: plan.format } : null);
+  // A returned/traded-in serial must still be attached to the same prior
+  // unit, even if a concurrent sale and return happened in the meantime.
+  stmts.push(...fence(db, '(SELECT unit_id FROM device_serials WHERE serial_norm = ?) IS ?', [norm, ctx.binding?.unit_id ?? null]));
+  const activation = await activationStatements(db, {
+    id, serial_norm: norm, serial_raw: raw, order_item_id: line.id, linked_by: actorId,
+    override_kind: null, prior_unit_id: plan.priorUnitId, warranty_mode: plan.mode,
+    lot_id: plan.lotId, lot_source: plan.lotSource,
+  }, unitId, order.id, coverage);
+  return { id, norm, raw, stmts, activation, linkedLotId: plan.lotId, resale: SOLD_AND_BACK(ctx.binding) };
 }
 
 async function replayAnswer(db: D1Database, actor: SerialActor, row: AssignmentRow, req: LinkRequest, norm: string, part: string): Promise<LinkResult> {
@@ -1964,7 +2025,32 @@ async function bumpAttempt(db: D1Database, id: string) {
 }
 
 async function activateOne(db: D1Database, a: AssignmentRow, unitId: string, orderId: string): Promise<boolean> {
-  const now = nowIso();
+  const stmts = await activationStatements(db, a, unitId, orderId);
+  try {
+    await db.batch(stmts);
+  } catch (e) {
+    // The fence (the row did not activate: a conflict, or a concurrent run
+    // got there first) is not a failure to log; anything else is.
+    if (!isLostRace(e)) console.error('serial activation failed', a.id, e instanceof Error ? e.message : String(e));
+  }
+  const after = await db.prepare('SELECT activated_at FROM serial_assignments WHERE id = ?').bind(a.id).first<{ activated_at: string | null }>();
+  return !!after?.activated_at;
+}
+
+type ActivationAssignment = Pick<AssignmentRow, 'id' | 'serial_norm' | 'serial_raw' | 'order_item_id' | 'linked_by'
+  | 'override_kind' | 'prior_unit_id' | 'warranty_mode' | 'lot_id' | 'lot_source'>;
+interface NewSaleCoverage {
+  warranty_ext_months: number;
+  delivered_at: string;
+  policy_version: string;
+  condition_doc: string | null;
+  soldByServices: boolean;
+}
+
+async function activationStatements(
+  db: D1Database, a: ActivationAssignment, unitId: string, orderId: string, sale?: NewSaleCoverage
+): Promise<D1PreparedStatement[]> {
+  const now = sale?.delivered_at ?? nowIso();
   const prior = a.prior_unit_id
     ? await db
         .prepare(`SELECT u.*, ${tradedInSql('u')} AS traded_in_at FROM order_item_units u WHERE u.id = ?`)
@@ -2039,8 +2125,8 @@ async function activateOne(db: D1Database, a: AssignmentRow, unitId: string, ord
   // the new line's extension is never added twice.
   // A unit on a printer-services line keeps what THAT sale bought (owner, 2026-11-20; row 365): nothing is
   // carried onto it, so it stays exactly as the delivery hook wrote it (`ownUnitWindow`).
-  if ((a.warranty_mode === 'carry' || a.warranty_mode === 'restart') && prior && prior.id !== unitId && !(await soldByServices(db, a.order_item_id))) {
-    const fresh = await db
+  if ((a.warranty_mode === 'carry' || a.warranty_mode === 'restart') && prior && prior.id !== unitId && !(sale ? sale.soldByServices : await soldByServices(db, a.order_item_id))) {
+    const fresh = sale ?? await db
       .prepare(
         `SELECT u.warranty_ext_months, u.delivered_at, u.policy_version, p.condition_doc
            FROM order_item_units u LEFT JOIN products p ON p.id = u.product_id WHERE u.id = ?`
@@ -2100,7 +2186,7 @@ async function activateOne(db: D1Database, a: AssignmentRow, unitId: string, ord
     );
   }
   // AR re-delivery of a unit an undone-delivery cancel closed
-  stmts.push(...reopenUnitStatements(db, unitId, a.serial_norm, ACT, { order_id: orderId, assignment_id: a.id, via: 'scan' }));
+  if (!sale) stmts.push(...reopenUnitStatements(db, unitId, a.serial_norm, ACT, { order_id: orderId, assignment_id: a.id, via: 'scan' }));
   // A5 the verified lot — never an inferred one (L12)
   if (a.lot_id && a.lot_source === 'serial_link') {
     stmts.push(db.prepare(`UPDATE order_item_units SET inventory_lot_id = ? WHERE id = ? AND inventory_lot_id IS NULL AND ${ACT}`).bind(a.lot_id, unitId));
@@ -2118,15 +2204,7 @@ async function activateOne(db: D1Database, a: AssignmentRow, unitId: string, ord
       )
       .bind(a.serial_norm, a.id, orderId, a.warranty_mode, a.lot_id, a.prior_unit_id, unitId)
   );
-  try {
-    await db.batch(stmts);
-  } catch (e) {
-    // The fence (the row did not activate: a conflict, or a concurrent run
-    // got there first) is not a failure to log; anything else is.
-    if (!isLostRace(e)) console.error('serial activation failed', a.id, e instanceof Error ? e.message : String(e));
-  }
-  const after = await db.prepare('SELECT activated_at FROM serial_assignments WHERE id = ?').bind(a.id).first<{ activated_at: string | null }>();
-  return !!after?.activated_at;
+  return stmts;
 }
 
 /**

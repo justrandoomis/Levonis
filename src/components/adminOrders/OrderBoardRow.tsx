@@ -143,7 +143,8 @@ export default function OrderBoardRow({
   const govLabel = gov ? loc(gov.ar, gov.en, gov.ckb) : '';
   // The parcel's name, then the account holder's, then nothing — never the
   // email, which is what this row used to lead with.
-  const name = order.address?.name || order.customer_name || '';
+  const fromWarehouse = 'sales_channel' in order && order.sales_channel === 'pos';
+  const name = order.address?.name || order.customer_name || (fromWarehouse ? loc('زبون حضوري', 'Walk-in', 'کڕیاری ئامادە') : '');
   const items = itemsSummary(order, latin, loc);
 
   return (
@@ -171,6 +172,7 @@ export default function OrderBoardRow({
           <ProBadge order={order} />
           <PriceHoldBadge order={order} loc={loc} />
           <OrderKindBadge order={order} loc={loc} />
+          {fromWarehouse && <span className="text-[12px] font-bold text-text-secondary" data-pos-order>{loc('بيع من المخزن', 'Warehouse sale', 'فرۆشتن لە کۆگا')}</span>}
           <ServiceBadges order={order} loc={loc} />
         </div>
 

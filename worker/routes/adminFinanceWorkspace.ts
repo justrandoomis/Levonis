@@ -565,7 +565,8 @@ async function selectOrders(db:D1Database,r:{from:string;to:string},opts:{q?:str
   // A stage label, prepayment or stale delivery timestamp cannot make an
   // undelivered/cancelled order a sale; return facts still reduce each sale.
   // `kind` narrows the list to what made the order (0174 order_kind, D15).
-  const condition="o.seller_type='levonis' AND o.status='delivered' AND date(o.delivered_at,'+3 hours') BETWEEN ? AND ? AND (?='' OR instr(lower(o.id||' '||COALESCE(u.name,'')),lower(?))>0) AND (?='' OR COALESCE(o.order_kind,'normal')=?)";
+  const customer="CASE WHEN o.origin='pos' THEN json_extract(o.address_snapshot,'$.name') ELSE u.name END";
+  const condition=`o.seller_type='levonis' AND o.status='delivered' AND date(o.delivered_at,'+3 hours') BETWEEN ? AND ? AND (?='' OR instr(lower(o.id||' '||COALESCE(${customer},'')),lower(?))>0) AND (?='' OR COALESCE(o.order_kind,'normal')=?)`;
   const args=[r.from,r.to,q,q,kind,kind];
   // The ids and the count: one batch, one round trip (DECISIONS row 397).
   const wave=new ReadWave(db);

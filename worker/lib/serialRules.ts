@@ -156,6 +156,11 @@ const RULE_MATCH = (pid: string) =>
      OR (r.scope = 'brand' AND r.brand_id IS NOT NULL AND r.brand_id = p.brand_id))`;
 const RULE_RANK = `(r.scope <> 'product')`;
 
+/** Active format rule at commit time for a product aliased as p. The
+ * generic fallback has no stored row and therefore no revision. */
+export const serialRuleRevisionSql = `(SELECT r.id || ':' || r.version FROM serial_brand_rules r
+  WHERE ${RULE_MATCH('p.id')} ORDER BY ${RULE_RANK} LIMIT 1)`;
+
 /**
  * THE rule that judges a serial filed under this product: its own rule, else
  * its brand's, else GENERIC_RULE. No product (Bulk Add without one, an
