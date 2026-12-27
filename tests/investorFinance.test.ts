@@ -391,7 +391,10 @@ test('partial restock allocates the sale expense and COGS correction to the reta
   // A previous calculation waits for the regular correction path. A replay posts nothing.
   assert.ok(!initial.source_fingerprint?.includes('retained-units-v1'));
   assert.ok(split.source_fingerprint && split.source_fingerprint.includes('retained-units-v1'));
-  const old=split.source_fingerprint.replace(',"retained-units-v1"','');
+  // SQLite may embed the order facts as an array or as escaped JSON text.
+  // Remove only the last fact, preserving the engine's encoding of every other input.
+  const old=split.source_fingerprint.replace(/,\\*"retained-units-v1\\*"/,'');
+  assert.ok(!old.includes('retained-units-v1'),'the fixture must actually represent the old calculation');
   s.raw.prepare("UPDATE investor_allocation_results SET snapshot=json_set(snapshot,'$.source_fingerprint',?)").run(old);
   assert.equal(await available(),0);
   await syncInvestorOrder(s.db,'order');
