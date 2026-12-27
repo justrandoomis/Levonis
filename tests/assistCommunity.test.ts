@@ -8,6 +8,12 @@ import { asD1, freshDb, json, post, stubApp } from './fixtures/app';
 const say = (text: string, expects?: unknown) => communityAnswer({ text, expects }, 'ar');
 const start = (topic: string) => communityAnswer({ intent: 'community_help', params: { topic } }, 'ar');
 
+test('maker names in a product search are not community creator requests', () => {
+  assert.equal(say('do you have a snapmaker nozzle?'), null);
+  assert.equal(say('اكو نوزل Snapmaker؟'), null);
+  assert.equal(say('find makers')?.expects?.params.topic, 'creators');
+});
+
 test('a handle and a free-form store name are searched without carrying the whole question', () => {
   for (const [text, term] of [['أريد أحچي ويا البائع @ali3d', 'ali3d'], ['دورلي متجر Ali 3D', 'Ali 3D']]) {
     const r = say(text)!;

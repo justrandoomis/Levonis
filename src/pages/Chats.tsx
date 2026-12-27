@@ -246,7 +246,7 @@ function ChatCenter({ uid, isLoaded }: { uid: string | null; isLoaded: boolean }
   const unread = rows?.filter(row => row.unread > 0).length ?? 0;
   const narrowed = !!q || selected !== 'all';
 
-  const shortcut = 'flex min-h-11 min-w-0 items-center justify-center gap-1.5 rounded-xl border border-border-subtle bg-surface px-1 py-1.5 text-xs font-bold text-text-primary hover:bg-surface-selected active:bg-surface-selected focus-visible:ring-2 focus-visible:ring-focus sm:text-sm';
+  const shortcut = 'lv-button lv-button-secondary min-w-0 gap-1.5 px-1 py-1.5 text-xs sm:text-sm';
 
   // ------------------------------------------------------------- list body
   let listBody: React.ReactNode;

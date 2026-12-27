@@ -69,7 +69,7 @@ function requested(text: string, hasPlace: boolean): Topic | undefined {
   if (/ملفات (?:للطباعه|طباعه|stl)|ملف (?:stl|للطباعه) (?:جاهز|للتحميل)|موديلات (?:للطباعه|جاهزه)|download (?:a )?(?:model|stl)|printable (?:files|models)/.test(text)) return 'models';
   if (/اطلب طباعه|(?:جهزلي|جهز|سويلي|انشئ|حضر|اريد|قدم) (?:لي |انشر )?طلب طباعه|اريد اطبع|اريد طباعه|submit a print request|custom print|^(?:please |i want to )?print (?:a |an |my )|print (?:a |my )?(?:request|model)|داواي چاپ/.test(text)) return 'print';
   if (/^(?:منو |اكو )?(?:احد |شخص )?يطبع|يطبعلي|يصمملي|who can print/.test(text) && !seller.test(text)) return 'stores';
-  if (/صناع(?: |$)|صانع|مصمم|مبدع|makers?\b|creators?\b|designers?\b|دروستكهر/.test(text) && !seller.test(text)) return 'creators';
+  if (/صناع(?: |$)|صانع|مصمم|مبدع|\b(?:makers?|creators?|designers?)\b|دروستكهر/.test(text) && !seller.test(text)) return 'creators';
   if (/مشاريع|منشورات|ابحث عن مشروع|دورلي مشروع|\b(?:projects|posts)\b|پڕۆژهكان/.test(text)) return 'projects';
   if (directory.test(text) && /منتج|شراء|اشتري|بضاعه|products?|buy|بهرههم/.test(text)) return 'products';
   if (switchTopic.test(text)) return;
