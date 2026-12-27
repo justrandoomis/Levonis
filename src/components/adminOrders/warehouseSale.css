@@ -308,6 +308,7 @@ dialog.wp-shell {
 .wp-shell .wp-product .wp-noImage { min-height:96px; display:grid; place-items:center; color:var(--muted); }
 .wp-shell .wp-product .wp-noImage svg { width:44px; height:44px; }
 .wp-shell .wp-opt button { overflow-wrap:anywhere; white-space:normal; line-height:1.45; }
+.wp-shell .wp-opt button small { white-space:nowrap; }
 .wp-shell .wp-dot { flex:none; }
 .wp-shell :is(.wp-cartline,.wp-billitem) b, .wp-shell .wp-cartline strong { overflow-wrap:anywhere; }
 .wp-shell .wp-serials input { margin:0; flex:1; }
