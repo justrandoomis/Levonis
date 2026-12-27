@@ -3,7 +3,7 @@
  * Search and commit share one projection. Only the latter builds order snapshots
  * and guards. Stock movements and serial claims belong to the order batch.
  */
-import { posPrinterLabel, type PosLineInput, type PosPrinterChoice, type PosPrinterOffer, type PosProduct, type PosVariant } from '@levonis/contracts/pos';
+import type { PosLineInput, PosPrinterChoice, PosPrinterOffer, PosProduct, PosVariant } from '@levonis/contracts/pos';
 import {
   anchorDefaultSelection, EMPTY_SELECTION, encodeSelection, parseSelection, servicesAtCheckout, servicesOffer,
   type PrinterClasses, type PrinterServicesConfig, type ServiceSelection,
@@ -216,13 +216,12 @@ async function catalogue(db: D1Database, rows: Row[], lang: string, inputs?: Pos
         const model = optionValueIds.filter(id => id !== colorTag?.id);
         const labels = model.map(id => label(doc.options.find(o => o.id === id) ?? { id }, lang));
         const modelLabel = labels.join(' / ') || null;
-        if (choice) labels.push(posPrinterLabel(choice, lang));
         const color = colorTag && (doc.colors.find(c => c.id === colorTag.id) ?? doc.options.find(o => o.id === colorTag.id));
         const targets = stock.targets.map(t => ({ key: stockRowKey(doc.id, t), available: Math.max(0, (t.stock ?? 0) - t.reserved) }));
         const variant: PosVariant = {
-          option_value_ids: optionValueIds, option_key: JSON.stringify(model), option_label: labels.join(' / ') || null,
+          option_value_ids: optionValueIds, option_key: JSON.stringify(model), option_label: modelLabel,
           ...(choice && printer && resolved.services ? {
-            model_label: modelLabel, services_offer: printer.offer, services: choice,
+            services_offer: printer.offer, services: choice,
             printer_base_iqd: price - resolved.services.fee_iqd,
           } : {}),
           color_id: colorId, color_label: color ? label(color, lang) : colorTag?.name ?? null, color_hex: colorTag?.hex || null,

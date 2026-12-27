@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Check, SlidersHorizontal, X } from 'lucide-react';
-import { posPrinterLabel, type PosPrinterChoice, type PosPrinterOffer, type PosVariant } from '@levonis/contracts/pos';
+import type { PosPrinterChoice, PosPrinterOffer, PosVariant } from '@levonis/contracts/pos';
 import { useLanguage } from '../../LanguageContext';
-import { configurePrinter } from './posCart';
+import { configurePrinter, posPrinterLabel } from './posCart';
 import { Money } from './WarehouseReceipt';
 
 type Props = {
@@ -21,7 +21,7 @@ export default function WarehousePrinterOptions(props: Props) {
   const active = choice.package === 'smart';
   const reset = () => {
     if (!smart || active) return;
-    const next = configurePrinter(variant, { ...choice, ...smart.includes, package: 'smart', ack_no_warranty: false }, lang);
+    const next = configurePrinter(variant, { ...choice, ...smart.includes, package: 'smart', ack_no_warranty: false });
     if (next) onChange(next);
   };
   return <div className="wp-block">
@@ -39,7 +39,7 @@ export default function WarehousePrinterOptions(props: Props) {
 }
 
 function OptionsDialog({ name, variant, offer, choice, onChange, onClose }: Props & { onClose: () => void }) {
-  const { loc, lang } = useLanguage();
+  const { loc } = useLanguage();
   const ref = useRef<HTMLDialogElement>(null);
   const [draft, setDraft] = useState(choice);
   useLayoutEffect(() => {
@@ -54,7 +54,7 @@ function OptionsDialog({ name, variant, offer, choice, onChange, onClose }: Prop
     const same = next.warranty === choice.warranty && next.care === choice.care && next.packaging === choice.packaging;
     setDraft({ ...next, package: same ? choice.package : 'custom' });
   };
-  const preview = configurePrinter(variant, draft, lang);
+  const preview = configurePrinter(variant, draft);
   const needsAck = draft.warranty === 'none' && !draft.ack_no_warranty;
   const close = loc('إلغاء', 'Cancel', 'هەڵوەشاندنەوە');
   const field = (id: string, label: string, fee: number | null | undefined, selected: boolean, apply: () => void) =>
@@ -69,7 +69,7 @@ function OptionsDialog({ name, variant, offer, choice, onChange, onClose }: Prop
     </div>
     <div style={{ padding: '14px 16px' }}>
       <div className="wp-between wp-wrap">
-        <strong dir="auto">{[name, variant.model_label, variant.color_label].filter(Boolean).join(' · ')}</strong>
+        <strong dir="auto">{[name, variant.option_label, variant.color_label].filter(Boolean).join(' · ')}</strong>
         {variant.printer_base_iqd != null && <small>{loc('سعر الطابعة', 'Base price', 'نرخی پرینتەر')} <Money amount={variant.printer_base_iqd} /></small>}
       </div>
       <h3 id="wp-warranty-label" className="wp-block wp-cap">{loc('الضمان التجاري', 'Commercial warranty', 'گەرەنتی بازرگانی')}</h3>

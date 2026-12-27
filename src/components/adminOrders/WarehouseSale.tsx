@@ -14,7 +14,6 @@ import './warehouseSale.css';
 
 const BarcodeScanner = lazy(() => import('../scanner/BarcodeScanner'));
 const optionKey = (v: PosVariant) => v.option_key;
-const modelLabel = (v: PosVariant) => v.services_offer ? v.model_label : v.option_label;
 const PAGE = 3;
 
 function CameraRead({ product, onClose, onCode }: {
@@ -291,13 +290,13 @@ export default function WarehouseSale({ onClose, onSaved, onOpenOrder }: Props) 
                 <span className="wp-cap">{options.length > 1 && shown.includes(product) ? loc('الخيار', 'Option', 'هەڵبژاردە') : product.name}</span>
                 <small>{loc('سعر القطعة', 'Unit price', 'نرخی دانە')} <b><Money amount={variant.unit_price_iqd} /></b></small>
               </div>
-              {(options.length > 1 || modelLabel(variant)) && <div className="wp-opt">
+              {(options.length > 1 || variant.option_label) && <div className="wp-opt">
                 {options.map(key => {
                   const list = product.variants.filter(v => optionKey(v) === key);
                   const selected = optionKey(variant) === key;
                   const current = selected ? variant : list.find(v => v.color_label === variant.color_label) ?? list.find(v => v.available > 0) ?? list[0];
                   return <button key={key} aria-pressed={selected} onClick={() => chooseVariant(current)}>
-                    <bdi>{modelLabel(current) || product.name}</bdi> <small dir="ltr">{current.unit_price_iqd.toLocaleString('en-US')}</small>
+                    <bdi>{current.option_label || product.name}</bdi> <small dir="ltr">{current.unit_price_iqd.toLocaleString('en-US')}</small>
                   </button>;
                 })}
               </div>}
@@ -357,7 +356,7 @@ export default function WarehouseSale({ onClose, onSaved, onOpenOrder }: Props) 
               </button>
             </>}
             {added && <div id="wp-added" className="wp-notice wp-block" role="status">
-              <Check />{loc('أُضيف إلى الوصل', 'On receipt', 'لە پسوولەدا')} <bdi>{added.product.name}</bdi> {description(added.variant)} × {added.qty}
+              <Check />{loc('أُضيف إلى الوصل', 'On receipt', 'لە پسوولەدا')} <bdi>{added.product.name}</bdi> {description(added.variant, lang)} × {added.qty}
               <br /><small>{loc('المتبقي بعد البيع', 'Remaining after sale', 'ماوە دوای فرۆشتن')} <b>{remaining(added.variant, rows)}</b></small>
             </div>}
           </section>
@@ -375,7 +374,7 @@ export default function WarehouseSale({ onClose, onSaved, onOpenOrder }: Props) 
                     <div className="wp-between wp-wrap">
                       <strong dir="auto">{row.product.name}</strong><span className="wp-money"><Money amount={lineAmount(row)} /></span>
                     </div>
-                    <small>{description(row.variant) && <><bdi>{description(row.variant)}</bdi> · </>}
+                    <small>{description(row.variant, lang) && <><bdi>{description(row.variant, lang)}</bdi> · </>}
                       <bdi dir="ltr">{row.qty} × {row.variant.unit_price_iqd.toLocaleString('en-US')}</bdi>
                     </small>
                     {!!row.serials.length && <small>{loc('السيريالات المسجّلة', 'Serials entered', 'زنجیرەی تۆمارکراو')} {row.serials.length}</small>}

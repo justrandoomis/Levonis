@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { posPrinterFee, posPrinterLabel, type PosProduct, type PosLineInput, type PosPrinterChoice } from '@levonis/contracts/pos';
+import type { PosProduct, PosLineInput, PosPrinterChoice } from '@levonis/contracts/pos';
+import { description, posPrinterFee, posPrinterLabel } from '../src/components/adminOrders/posCart';
 import { parsePosServices, resolvePosLines, searchPosCatalog } from '../worker/lib/posCatalog';
 import type { Env } from '../worker/lib/types';
 import { pricingWorld } from './fixtures/procurementPricing';
@@ -61,9 +62,9 @@ test('a printer needs one serial per unit and defaults to the published Smart pa
   assert.deepEqual(printer.variants[0]!.serial_labels, ['S/N']);
   assert.equal(printer.variants[0]!.unit_price_iqd, 884_000);
   assert.equal(printer.variants[0]!.printer_base_iqd, 840_000);
-  assert.match(printer.variants[0]!.option_label ?? '', /الاختيار الذكي.*Levo Care/);
+  assert.match(description(printer.variants[0]!), /الاختيار الذكي.*Levo Care/);
   assert.doesNotMatch(JSON.stringify(printer), /labor_iqd|membership_tier|store_bundles|live_whatsapp|kits|addons/);
-  assert.match(printer.variants[0]!.option_label ?? '', /12/);
+  assert.match(description(printer.variants[0]!), /12/);
   const input = line(printer, 0, 2);
   await assert.rejects(resolvePosLines(env, [{ ...input, serials: ['ONE'] }]), { code: 'POS_SERIAL_COUNT' });
   const [sale] = await resolvePosLines(env, [{ ...input, serials: ['ONE', 'TWO'] }]);
@@ -84,7 +85,7 @@ test('anchored Smart, customised and bare printers share one SKU but keep indepe
   const v = p.variants[0]!;
   assert.ok(v.services && v.services_offer);
   assert.equal(v.services.package, 'smart');
-  assert.match(v.option_label ?? '', /Smart Choice/);
+  assert.match(description(v, 'en'), /Smart Choice/);
   assert.equal(v.unit_price_iqd, 840_000);
   assert.equal(v.printer_base_iqd, 796_000);
   const services_revision = v.services_offer.revision;
@@ -104,7 +105,7 @@ test('anchored Smart, customised and bare printers share one SKU but keep indepe
   assert.deepEqual(snapshots.map(s => s.warranty_months), [12, 24, 0]);
   assert.deepEqual(snapshots.map(s => s.care_months), [12, 0, 0]);
   assert.ok(snapshots.every(s => s.selection.delivery === 'pickup' && s.delivery_fee_iqd == null));
-  assert.equal(sales[1]!.option_label, v.model_label);
+  assert.equal(sales[1]!.option_label, v.option_label);
   assert.match(posPrinterLabel(custom), /24.*حماية إضافية/);
   assert.match(posPrinterLabel(just), /بلا ضمان/);
   await assert.rejects(resolvePosLines(env, [...items, { ...items[1]!, qty: 3, serials: ['FOUR', 'FIVE', 'SIX'] }]),
@@ -139,7 +140,7 @@ test('a printer falls back to labelled custom warranty if Smart requires a pre-d
   assert.equal(v.services?.inspection, 'none');
   assert.equal(v.services_offer?.packages.smart, null);
   assert.equal(v.unit_price_iqd, 865_000);
-  assert.match(v.option_label ?? '', /مخصص/);
+  assert.match(description(v), /مخصص/);
   const [sale] = await resolvePosLines(env, [{ ...line(p), serials: ['ONE'] }]);
   assert.equal(JSON.parse(sale!.services_snapshot!).selection.package, 'custom');
   raw.close();

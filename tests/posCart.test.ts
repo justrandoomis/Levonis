@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { PosPrinterChoice, PosProduct, PosVariant } from '@levonis/contracts/pos';
-import { checkCart, cleanBuyerName, configurePrinter, newSelection, parseQuantity, quantity, remaining, salePayload, sameModel, total } from '../src/components/adminOrders/posCart';
+import { checkCart, cleanBuyerName, configurePrinter, description, newSelection, parseQuantity, quantity, remaining, salePayload, sameModel, total } from '../src/components/adminOrders/posCart';
 
 function shade(id: string, available: number): PosVariant {
   return {
@@ -61,7 +61,7 @@ test('changing the printer package preserves the model, serials and Smart defaul
     academy: 'recorded', warranty: 'w12', care: 'c12', packaging: 'standard',
   };
   const variant: PosVariant = {
-    ...green, serial_labels: ['S/N'], model_label: 'Combo', services: smart, printer_base_iqd: 800000, unit_price_iqd: 850000,
+    ...green, serial_labels: ['S/N'], option_label: 'Combo', services: smart, printer_base_iqd: 800000, unit_price_iqd: 850000,
     services_offer: {
       revision: 6, warranty: { w12: 20000, w24: 40000 }, care: { c12: 30000 },
       packaging: { standard: 0, extra: 5000 }, academy: { recorded: 0 },
@@ -71,9 +71,9 @@ test('changing the printer package preserves the model, serials and Smart defaul
   const product = { ...filament, id: 'printer', variants: [variant] };
   const original = { ...newSelection(product), serials: ['ONE'] };
   const choice: PosPrinterChoice = { ...smart, package: 'custom', warranty: 'w24', care: 'none', packaging: 'extra' };
-  const custom = configurePrinter(original.variant, choice, 'ar');
+  const custom = configurePrinter(original.variant, choice);
   assert.ok(custom);
-  assert.match(custom.option_label!, /Combo.*مخصص.*24.*حماية إضافية/);
+  assert.match(description(custom), /Combo.*مخصص.*24.*حماية إضافية/);
   assert.equal(sameModel(variant, custom), true);
   assert.equal(sameModel(white, custom), false);
   const rows = [{ ...original, variant: custom }, { ...newSelection(product), serials: ['TWO'] }];
@@ -83,6 +83,6 @@ test('changing the printer package preserves the model, serials and Smart defaul
   const body = salePayload('two-printers', '', rows);
   assert.deepEqual(body.lines.map(l => [l.serials, l.services, l.services_revision]), [[['ONE'], choice, 6], [['TWO'], smart, 6]]);
   assert.ok(!JSON.stringify(body).includes('services_offer'));
-  assert.equal(configurePrinter(custom, smart, 'ar')?.unit_price_iqd, 850000);
-  assert.equal(configurePrinter({ ...variant, services_offer: { ...variant.services_offer!, packaging: null } }, choice, 'ar'), null);
+  assert.equal(configurePrinter(custom, smart)?.unit_price_iqd, 850000);
+  assert.equal(configurePrinter({ ...variant, services_offer: { ...variant.services_offer!, packaging: null } }, choice), null);
 });

@@ -21,7 +21,7 @@ export function Brand() {
 }
 
 function Slip({ sale, saved, preview }: { sale: SaleReview; saved?: PosSaved; preview: boolean }) {
-  const { loc } = useLanguage();
+  const { loc, lang } = useLanguage();
   const stamp = new Date(saved?.created_at ?? sale.at);
   const timeZone = 'Asia/Baghdad';
   return (
@@ -46,7 +46,7 @@ function Slip({ sale, saved, preview }: { sale: SaleReview; saved?: PosSaved; pr
             <b dir="auto">{r.product.name}</b><b><Money amount={lineAmount(r)} /></b>
           </div>
           <div className="wp-small">
-            {description(r.variant) && <><bdi>{description(r.variant)}</bdi> · </>}
+            {description(r.variant, lang) && <><bdi>{description(r.variant, lang)}</bdi> · </>}
             <bdi dir="ltr">{r.qty} × {r.variant.unit_price_iqd.toLocaleString('en-US')}</bdi>
           </div>
           {(saved?.serials?.[i] ?? r.serials).map((sn, j) => (

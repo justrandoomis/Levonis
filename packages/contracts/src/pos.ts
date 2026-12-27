@@ -29,35 +29,11 @@ export interface PosPrinterOffer {
   };
 }
 
-/** For the cashier's preview. Checkout independently prices the selection from the published list. */
-export function posPrinterFee(offer: PosPrinterOffer, choice: PosPrinterChoice): number | null {
-  if (choice.package === 'smart') return offer.packages.smart?.price_iqd ?? null;
-  const warranty = choice.warranty === 'none' ? 0 : offer.warranty?.[choice.warranty];
-  const care = choice.care === 'none' ? 0 : offer.care?.c12;
-  const packaging = choice.packaging === 'standard' ? 0 : offer.packaging?.extra;
-  if (warranty == null || care == null || packaging == null) return null;
-  return warranty + care + packaging + (offer.academy?.recorded ?? 0);
-}
-
-/** The receipt preview and the immutable order line name the same configuration. */
-export function posPrinterLabel(choice: PosPrinterChoice, lang = 'ar'): string {
-  const pick = (ar: string, en: string, ckb: string) => lang === 'en' ? en : lang === 'ckb' ? ckb : ar;
-  const name = choice.package === 'smart' ? pick('الاختيار الذكي', 'Smart Choice', 'هەڵبژاردنی زیرەک')
-    : choice.package === 'just' ? pick('الطابعة فقط', 'Just Printer', 'تەنها پرینتەر')
-    : pick('مخصص', 'Custom', 'دڵخواز');
-  const months = choice.warranty === 'w12' ? 12 : choice.warranty === 'w24' ? 24 : 0;
-  const warranty = months ? pick(`ضمان ${months} شهرًا`, `${months}-month warranty`, `گەرەنتی ${months} مانگ`)
-    : pick('بلا ضمان تجاري', 'No commercial warranty', 'بێ گەرەنتی بازرگانی');
-  return [name, warranty, choice.care === 'c12' && 'Levo Care',
-    choice.packaging === 'extra' && pick('حماية إضافية', 'Extra protection', 'پاراستنی زیادە')].filter(Boolean).join(' · ');
-}
-
 export interface PosVariant {
   option_value_ids: string[];
   /** Groups all shades of the same model, including swatch option values. */
   option_key: string;
   option_label: string | null;
-  model_label?: string | null;
   services_offer?: PosPrinterOffer;
   services?: PosPrinterChoice;
   /** Goods only after any Smart anchor has been removed, before chosen services. */

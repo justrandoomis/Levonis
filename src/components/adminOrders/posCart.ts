@@ -1,4 +1,27 @@
-import { posPrinterFee, posPrinterLabel, type PosPrinterChoice, type PosProduct, type PosSubmit, type PosVariant } from '@levonis/contracts/pos';
+import type { PosPrinterChoice, PosPrinterOffer, PosProduct, PosSubmit, PosVariant } from '@levonis/contracts/pos';
+
+/** For the cashier's preview. Checkout independently prices the selection from the published list. */
+export function posPrinterFee(offer: PosPrinterOffer, choice: PosPrinterChoice): number | null {
+  if (choice.package === 'smart') return offer.packages.smart?.price_iqd ?? null;
+  const warranty = choice.warranty === 'none' ? 0 : offer.warranty?.[choice.warranty];
+  const care = choice.care === 'none' ? 0 : offer.care?.c12;
+  const packaging = choice.packaging === 'standard' ? 0 : offer.packaging?.extra;
+  if (warranty == null || care == null || packaging == null) return null;
+  return warranty + care + packaging + (offer.academy?.recorded ?? 0);
+}
+
+/** The picker, receipt and preview describe the same saved configuration. */
+export function posPrinterLabel(choice: PosPrinterChoice, lang = 'ar'): string {
+  const pick = (ar: string, en: string, ckb: string) => lang === 'en' ? en : lang === 'ckb' ? ckb : ar;
+  const name = choice.package === 'smart' ? pick('الاختيار الذكي', 'Smart Choice', 'هەڵبژاردنی زیرەک')
+    : choice.package === 'just' ? pick('الطابعة فقط', 'Just Printer', 'تەنها پرینتەر')
+    : pick('مخصص', 'Custom', 'دڵخواز');
+  const months = choice.warranty === 'w12' ? 12 : choice.warranty === 'w24' ? 24 : 0;
+  const warranty = months ? pick(`ضمان ${months} شهرًا`, `${months}-month warranty`, `گەرەنتی ${months} مانگ`)
+    : pick('بلا ضمان تجاري', 'No commercial warranty', 'بێ گەرەنتی بازرگانی');
+  return [name, warranty, choice.care === 'c12' && 'Levo Care',
+    choice.packaging === 'extra' && pick('حماية إضافية', 'Extra protection', 'پاراستنی زیادە')].filter(Boolean).join(' · ');
+}
 
 export type PosSelection = {
   product: PosProduct;
@@ -17,18 +40,16 @@ export function sameModel(a: PosVariant, b: PosVariant) {
     && a.option_value_ids.every((id, i) => id === b.option_value_ids[i]));
 }
 
-export function configurePrinter(variant: PosVariant, choice: PosPrinterChoice, lang: string): PosVariant | null {
+export function configurePrinter(variant: PosVariant, choice: PosPrinterChoice): PosVariant | null {
   const offer = variant.services_offer;
   if (!offer || variant.printer_base_iqd == null) return null;
   const fee = posPrinterFee(offer, choice);
   if (fee == null) return null;
-  return {
-    ...variant, services: choice, unit_price_iqd: variant.printer_base_iqd + fee,
-    option_label: [variant.model_label, posPrinterLabel(choice, lang)].filter(Boolean).join(' / '),
-  };
+  return { ...variant, services: choice, unit_price_iqd: variant.printer_base_iqd + fee };
 }
 
-export const description = (v: PosVariant) => [v.option_label, v.color_label].filter(Boolean).join(' • ');
+export const description = (v: PosVariant, lang = 'ar') =>
+  [v.option_label, v.color_label, v.services && posPrinterLabel(v.services, lang)].filter(Boolean).join(' • ');
 export const lineAmount = (r: PosSelection) => r.variant.unit_price_iqd * r.qty;
 export const quantity = (rows: PosSelection[]) => rows.reduce((sum, row) => sum + row.qty, 0);
 export const total = (rows: PosSelection[]) => rows.reduce((sum, row) => sum + lineAmount(row), 0);
