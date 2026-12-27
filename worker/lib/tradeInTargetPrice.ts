@@ -9,7 +9,7 @@ import { applyRelations, capacityFrom, snapshotFrom, type ProductRelationsView }
 
 type Quote =
   | { ok: true; price: number; optionValueIds: string[] }
-  | { ok: false; reason: string; errors?: string[] };
+  | { ok: false; reason: string; errors?: string[]; referencePrice?: number };
 
 export interface DirectTarget {
   doc: ReturnType<typeof parseProductRow>;
@@ -50,7 +50,8 @@ export async function loadDirectTargets(db: D1Database, userId: string, rows: Re
       });
       if (!availability.selection.complete) return { ok: false, reason: 'selection', errors: availability.selection.errors };
       const direct = availability.modes.find((m) => m.type === 'direct_sale');
-      if (!direct?.usable || !availability.qty_ok) return { ok: false, reason: direct?.reason ?? 'no_direct_sale' };
+      const available = direct?.usable && availability.qty_ok;
+      if (!available && direct?.reason !== 'OUT_OF_STOCK') return { ok: false, reason: direct?.reason ?? 'no_direct_sale' };
 
       const unit = resolveUnitPrice({
         product: doc, optionId: optionValueIds[0] ?? null, optionValueIds, colorId,
@@ -77,7 +78,11 @@ export async function loadDirectTargets(db: D1Database, userId: string, rows: Re
         }],
       }).line_discount_iqd : 0;
       const price = priced.unit_subtotal_iqd - Math.min(lineSaving, priced.applied_iqd);
-      return Number.isSafeInteger(price) && price > 0 ? { ok: true, price, optionValueIds } : { ok: false, reason: 'price' };
+      if (!Number.isSafeInteger(price) || price <= 0) return { ok: false, reason: 'price' };
+      // Search may display a priced device while it is out of stock.
+      // A reference never authorizes quoting or submitting that selection.
+      if (!available) return { ok: false, reason: 'OUT_OF_STOCK', referencePrice: price };
+      return { ok: true, price, optionValueIds };
     };
     targets.set(id, { doc, relations, quote });
   }));

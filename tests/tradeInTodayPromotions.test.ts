@@ -121,6 +121,12 @@ test('the coupon observes the stacking setting on a live sale', async () => {
   await unavailable([]);
   w.raw.exec("UPDATE product_option_values SET stock=0 WHERE id='u1'");
   await unavailable(['u1']);
+  const fromPrice = async () => (await json(await get(app, '/api/trade-in/targets?product_id=' + SNAPMAKER_U1))).targets[0]?.from_price_iqd;
+  assert.equal(await fromPrice(), 1_800_000, 'the available selection sets the advertised starting price');
+  w.raw.exec("UPDATE product_option_values SET stock=0 WHERE id='other'");
+  assert.equal(await fromPrice(), 1_649_000, 'an out-of-stock model retains its catalogue reference');
+  await unavailable(['other']);
+  w.raw.exec("UPDATE product_option_values SET stock=5 WHERE id='other'");
   w.raw.prepare("INSERT INTO ops_guards (id, ok) VALUES ('engine-price:' || ?, 1)").run(SNAPMAKER_U1);
   w.raw.prepare('UPDATE products SET price_estimate=1 WHERE id=?').run(SNAPMAKER_U1);
   w.raw.prepare("DELETE FROM ops_guards WHERE id='engine-price:' || ?").run(SNAPMAKER_U1);

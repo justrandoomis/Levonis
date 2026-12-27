@@ -51,11 +51,16 @@ function lowestDirect(target: DirectTarget): number | null {
   const skus = skuLevelSelections(target.doc, target.relations).filter((s) => s.transport_method === null);
   const selections = skus.length ? skus : [{ option_value_ids: [], color_id: null }];
   let best: number | null = null;
+  let reference: number | null = null;
   for (const sel of selections) {
     const quote = target.quote(sel.option_value_ids, sel.color_id);
-    if (quote.ok && (best === null || quote.price < best)) best = quote.price;
+    if (quote.ok) {
+      if (best === null || quote.price < best) best = quote.price;
+    } else if (quote.referencePrice !== undefined && (reference === null || quote.referencePrice < reference)) {
+      reference = quote.referencePrice;
+    }
   }
-  return best;
+  return best ?? reference;
 }
 
 export async function searchTargets(env: Env, userId: string, q: { q: string; family: TradeInFamily | null; cursor: string | null; productId?: string | null }) {
