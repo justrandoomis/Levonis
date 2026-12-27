@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { ArrowLeft, Camera, Check, ChevronLeft, ChevronRight, Package, Receipt, Search, Trash2, User } from 'lucide-react';
 import type { PosProduct, PosVariant } from '@levonis/contracts/pos';
 import { useLanguage } from '../../LanguageContext';
+import VariantImg from '../ui/VariantImg';
 import { useOptionalAuth } from '../../AuthContext';
 import { api, ApiError } from '../../lib/api';
 import { newOpId } from './serials/serialsApi';
@@ -254,7 +255,7 @@ export default function WarehouseSale({ onClose, onSaved, onOpenOrder }: Props) 
             </div>
             <div className="wp-search">
               <Search aria-hidden />
-              <input type="search" ref={search} value={query} aria-label={lookup} placeholder={lookup} autoComplete="off"
+              <input className="lv-input" type="search" ref={search} value={query} aria-label={lookup} placeholder={lookup} autoComplete="off"
                 onChange={e => { if (editing === null) setPick(null); changeQuery(e.target.value); }}
                 onKeyDown={e => { if (e.key === 'Enter') changeQuery(e.currentTarget.value, true); }} />
               <button className="wp-camera wp-zero wp-ico" aria-label={openScanner} onClick={() => setScan('product')}><Camera /></button>
@@ -267,7 +268,7 @@ export default function WarehouseSale({ onClose, onSaved, onOpenOrder }: Props) 
                 {shown.map(item => {
                   const image = (item === product && variant?.image) || item.image || item.variants[0]?.image;
                   return <button key={item.id} className="wp-product" aria-pressed={item.id === product?.id} onClick={() => choose(item)}>
-                    {image ? <img src={image} alt="" /> : <span className="wp-noImage"><Package /></span>}
+                    {image ? <VariantImg src={image} sizes="(max-width: 780px) 30vw, 200px" alt="" /> : <span className="wp-noImage"><Package /></span>}
                     <b dir="auto">{item.name}</b>
                     {item.sku && <small dir="ltr">{item.sku}</small>}
                   </button>;
@@ -310,7 +311,7 @@ export default function WarehouseSale({ onClose, onSaved, onOpenOrder }: Props) 
                 <div className="wp-row"><label htmlFor="wp-qty" className="wp-cap" style={{ margin: 0 }}>{loc('الكمية', 'Quantity', 'بڕ')}</label>
                   <div className="wp-qty">
                     <button onClick={() => changeQty(pick.qty - 1)} disabled={pick.qty <= 1} aria-label={loc('إنقاص الكمية', 'Decrease quantity', 'کەمکردنەوەی بڕ')}>−</button>
-                    <input type="text" inputMode="numeric" maxLength={4} value={pick.qty || ''} id="wp-qty"
+                    <input className="lv-input" type="text" inputMode="numeric" maxLength={4} value={pick.qty || ''} id="wp-qty"
                       onFocus={e => e.target.select()} onChange={e => changeQty(parseQuantity(e.target.value))} />
                     <button onClick={() => changeQty(pick.qty + 1)} disabled={left <= 0 || pick.qty >= 1000}
                       aria-label={loc('زيادة الكمية', 'Increase quantity', 'زیادکردنی بڕ')}>+</button>
@@ -330,7 +331,7 @@ export default function WarehouseSale({ onClose, onSaved, onOpenOrder }: Props) 
                   return <div key={id}>
                     <label htmlFor={id}>{loc('السيريال', 'Serial', 'ژمارەی زنجیرەیی')} · {variant.serial_labels[i % variant.serial_labels.length]} {unit}</label>
                     <div className="wp-row">
-                      <input className="wp-serial" id={id} dir="ltr" autoComplete="off" spellCheck={false} maxLength={160}
+                      <input className="lv-input wp-serial" id={id} dir="ltr" autoComplete="off" spellCheck={false} maxLength={160}
                         value={pick.serials[i] ?? ''} onChange={e => changeSerial(i, e.target.value)}
                         onKeyDown={e => {
                           if (e.key === 'Enter') {

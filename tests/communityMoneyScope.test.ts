@@ -16,6 +16,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { freshDb, asD1, stubApp, post, patch, get, json, count, row, type StubUser } from './fixtures/app';
 import { legacyLedgerWrite } from './fixtures/legacyLedger';
+import { setup as counterFixture } from './fixtures/printerOffers';
+import { publishSeededV2 } from './fixtures/autoPublish';
 import { adminCommunityRoutes } from '../worker/routes/adminCommunity';
 import { adminRoutes } from '../worker/routes/admin';
 import { requireFinancialScope } from '../worker/lib/walletAdjust';
@@ -205,6 +207,9 @@ const ADMIN_ROUTES: Record<string, MoneyClass> = {
   'GET /wallet-requests': 'desk',
   'POST /wallet-requests/:id/decide': 'guard',
   'POST /wallet/credit': 'handler',
+  // The POS subrouter checks canMoveMoney for both handlers before reading the request.
+  'GET /pos/products': 'handler',
+  'POST /pos/sales': 'handler',
   'GET /orders': 'none',
   'DELETE /orders/:id': 'none',
   'GET /orders/:id': 'none',
@@ -301,6 +306,39 @@ test('the guard sits on the ROUTE DECLARATION of every `guard` route — and onl
 // ------------------------------------------------ the `handler` routes, run
 
 const ADMIN_ASSISTANT: StubUser = { id: 'aide', role: 'admin', email: 'aide@x.co', admin_scope: 'assistant' };
+
+test('only a financial admin can look up counter stock and collect a walk-in sale', async t => {
+  const { raw, db } = counterFixture();
+  t.after(() => raw.close());
+  raw.exec(`INSERT INTO users (id,name,email,password_hash,role,admin_scope) VALUES
+    ('aide','Aide','aide@x.co','h','admin','assistant'), ('fin','Fin','fin@x.co','h','admin','full')`);
+  await publishSeededV2(raw);
+  const desk = (user: StubUser) => stubApp(db, user, a => a.route('/api/admin', adminRoutes));
+  const aide = desk(ASSISTANT), full = desk(FULL);
+  const products = '/api/admin/pos/products?q=PLA';
+  const sales = '/api/admin/pos/sales';
+  const body = {
+    idempotency_key: 'money-scope-counter-1', payment_method_id: 'cash', customer_name: '',
+    lines: [{ product_id: 'p_pla', option_value_ids: [], color_id: null, qty: 10, unit_price_iqd: 25000, serials: [] }],
+  };
+  for (const result of [await get(aide, products), await post(aide, sales, body)]) {
+    assert.equal(result.status, 403);
+    assert.equal((await json(result)).code, 'FORBIDDEN');
+  }
+  assert.equal(count(raw, 'SELECT COUNT(*) AS n FROM warehouse_sales'), 0);
+  assert.equal(count(raw, 'SELECT COUNT(*) AS n FROM finance_collections'), 0);
+  assert.equal(count(raw, 'SELECT COUNT(*) AS n FROM orders'), 0);
+  assert.equal(row<{ stock: number }>(raw, "SELECT stock FROM products WHERE id='p_pla'")!.stock, 50);
+
+  // The very same request must be valid, including its price and idempotency key.
+  const catalog = await json(await get(full, products));
+  assert.equal(catalog.products[0].id, 'p_pla');
+  assert.doesNotMatch(JSON.stringify(catalog), /cost_iqd|pricing_snapshot|ops_policy/);
+  const sale = await json(await post(full, sales, body));
+  assert.equal(sale.total_iqd, 250000, JSON.stringify(sale));
+  assert.doesNotMatch(JSON.stringify(sale), /cost_iqd|pricing_snapshot|ops_policy/);
+  assert.equal(count(raw, "SELECT COUNT(*) AS n FROM finance_collections WHERE actor_id='fin' AND amount_iqd=250000"), 1);
+});
 
 function seedStoreOrder() {
   const raw = freshDb();

@@ -58,7 +58,8 @@ test('0272 preserves existing orders, serials and BNPL rules, and admits only co
   assert.deepEqual(snapshot(), rows);
   assert.deepEqual(relations(), foreignKeys);
   assert.deepEqual(indexes(), keys);
-  assert.deepEqual(charge(), trigger);
+  // Wrangler requires spaces around CASE and END, unlike the original 0066.
+  assert.equal(charge()?.sql, String(trigger.sql).replace('SUM(CASE', 'SUM( CASE').replace('ELSE l.amount_iqd END)', 'ELSE l.amount_iqd END )'));
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
   assert.equal(db.prepare('PRAGMA integrity_check').get()?.integrity_check, 'ok');
   assert.throws(() => addOrder('dup', 'buyer', 'store', 'key1'), /UNIQUE/);

@@ -311,6 +311,7 @@ test('the storefront never recomputes: only the owner pricing router, the engine
   // claim's observations. They import those two helpers only, and the helpers import no price computer.
   const DECISION6: Readonly<Record<string, readonly string[]>> = {
     'worker/routes/orders.ts': ['../lib/pricingEngine/orderBasis'],
+    'worker/routes/adminPos.ts': ['../lib/pricingEngine/orderBasis'],
     'worker/routes/returns.ts': ['../lib/pricingEngine/orderBasis', '../lib/pricingEngine/protectionBasis'],
   };
   for (const [f, helpers] of Object.entries(DECISION6)) {

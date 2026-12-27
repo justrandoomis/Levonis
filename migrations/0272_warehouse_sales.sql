@@ -66,10 +66,10 @@ BEGIN
        )
   );
   SELECT RAISE(ABORT, 'BNPL_LIMIT_EXCEEDED') WHERE (
-    SELECT MAX(0, COALESCE(SUM(CASE
+    SELECT MAX(0, COALESCE(SUM( CASE
       WHEN l.kind = 'charge' THEN l.amount_iqd
       WHEN l.kind = 'repayment' THEN -l.amount_iqd
-      ELSE l.amount_iqd END), 0))
+      ELSE l.amount_iqd END ), 0))
       FROM bnpl_ledger l WHERE l.user_id = NEW.user_id
   ) + NEW.amount_iqd > (
     SELECT a.credit_limit_iqd FROM bnpl_accounts a WHERE a.user_id = NEW.user_id
@@ -84,7 +84,9 @@ CREATE TABLE IF NOT EXISTS warehouse_sales (
  created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_warehouse_sales_actor ON warehouse_sales(actor_id, created_at DESC);
-CREATE TRIGGER IF NOT EXISTS orders_guest_insert BEFORE INSERT ON orders
+-- The catalog import's BEFORE INSERT financial guard (0195) must refuse
+-- order writes first. RAISE(ABORT) here still rolls back the entire statement.
+CREATE TRIGGER IF NOT EXISTS orders_guest_insert AFTER INSERT ON orders
 WHEN (NEW.user_id IS NULL) <> (NEW.origin='pos')
  OR (NEW.origin='pos' AND (NEW.seller_type<>'levonis' OR NEW.delivery_method_id<>'pickup'
  OR NEW.status<>'delivered' OR NEW.payment_method_id<>'cash' OR NEW.delivered_at IS NULL))

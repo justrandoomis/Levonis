@@ -48,6 +48,9 @@ export default {
         // Deciding a deposit or withdrawal moves money (security round 2026-12-02; owner decision 3, row 223).
         'POST /wallet-requests/:id/decide': 'money',
         'POST /wallet/credit': 'money',
+        // The counter's shared canMoveMoney middleware runs before product lookup or cash collection.
+        'GET /pos/products': { cls: 'money', refusal: { status: 403, code: 'FORBIDDEN' } },
+        'POST /pos/sales': { cls: 'money', refusal: { status: 403, code: 'FORBIDDEN' } },
         'GET /orders': 'op',
         'DELETE /orders/:id': 'op',
         'GET /orders/:id': 'op',

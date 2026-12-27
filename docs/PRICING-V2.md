@@ -856,6 +856,9 @@ IQD, with a pre-order discount of $50 = 75,000.
   product page's trade-in entry and «سعر اليوم», the new price a valuation reads:
   `worker/lib/tradeInTargets.ts`, `worker/lib/tradeInToday.ts`), «لكيتها بمكان أرخص», the print
   calculator's materials and the stock-alert arming.
+  Warehouse sales (`worker/lib/posCatalog.ts`) also require SELLABLE. The staff picker, the
+  fresh lookup on confirmation and the transaction guard share one `sellableSql` call.
+  A counter sale requires available stock and a firm V2 direct-sale price for the selected SKU.
 - **Catalog-only** = visible and not sellable. It is derived, never stored. A database without 0189
   shows every active product catalog-only and sells nothing; one without 0184 drops both held clauses
   (`runListed` retries once per missing piece). `tests/listingPredicateGuard.test.ts` counts every

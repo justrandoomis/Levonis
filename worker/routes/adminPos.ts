@@ -50,8 +50,13 @@ export const posRoutes = new Hono<AppContext>();
 // staff actor, a non-cash settlement, a buyer account or any inventory id.
 posRoutes.use('*', async (c, next) => {
   if (!canMoveMoney(c.env, c.get('user'))) throw forbidden();
-  if (!await posAvailable(c)) throw unavailable('Warehouse sales unavailable', 'POS_UNAVAILABLE');
   c.header('Cache-Control', 'private, no-store');
+  // The board hides the launcher while migrations catch up. A previously
+  // opened tab must not offer stale stock, and a write must always fail closed.
+  if (!await posAvailable(c)) {
+    if (c.req.method === 'GET') return c.json({ products: [], available: false });
+    throw unavailable('Warehouse sales unavailable', 'POS_UNAVAILABLE');
+  }
   await next();
 });
 posRoutes.get('/products', async c => {

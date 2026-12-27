@@ -568,13 +568,22 @@ export default function OrderDetailModal({ orderId, onClose }: { orderId: string
               {/* The method rides beside the label (owner: «المتبقي عند التسليم
                   (توصيل عادي)» / «(توصيل شخصي)») — the courier company and the
                   shop's own driver collect on different sheets. */}
-              <CopyField
-                label={counter ? loc('المقبوض نقدًا', 'Cash received', 'پارەی وەرگیراو') : loc('المتبقي عند التسليم', 'Outstanding on delivery', 'ماوە لە گەیاندن')}
-                value={String(collectIqd)}
-                hint={<DeliveryMethodBadge method={detail.delivery_method} lang={lang} />}
-                emphasis
-                mono
-              />
+              {counter ? (
+                <CopyField
+                  label={loc('المقبوض نقدًا', 'Cash received', 'پارەی وەرگیراو')}
+                  value={String(detail.total_iqd)}
+                  emphasis
+                  mono
+                />
+              ) : (
+                <CopyField
+                  label={loc('المتبقي عند التسليم', 'Outstanding on delivery', 'ماوە لە گەیاندن')}
+                  value={String(collectIqd)}
+                  hint={<DeliveryMethodBadge method={detail.delivery_method} lang={lang} />}
+                  emphasis
+                  mono
+                />
+              )}
               <p data-collect-note className="text-[12px] text-text-muted mt-1.5">
                 {formatIqd(collectIqd)}
                 {collectIqd !== detail.total_iqd && (

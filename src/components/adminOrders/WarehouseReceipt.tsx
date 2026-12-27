@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Check, Pencil, Printer, ShieldCheck, X } from 'lucide-react';
 import type { PosSaved, PosSubmit } from '@levonis/contracts/pos';
 import { useLanguage } from '../../LanguageContext';
+import VariantImg from '../ui/VariantImg';
+import { PLATFORM_APP_ICON } from '../../lib/siteLogo';
 import { api, ApiError } from '../../lib/api';
 import { description, lineAmount, pieces, total, type PosSelection } from './posCart';
 
@@ -14,7 +16,7 @@ export function Money({ amount }: { amount: number }) {
 
 export function Brand() {
   return <div className="wp-center wp-brand" dir="ltr">
-    <img src="/icons/icon-192.bc80fc2b.png" alt="" /><span>Levonis</span>
+    <VariantImg src={PLATFORM_APP_ICON} sizes="36px" loading="eager" alt="" /><span>Levonis</span>
   </div>;
 }
 

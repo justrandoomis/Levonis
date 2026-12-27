@@ -64,6 +64,7 @@ const CUSTOMER_FILES = [
   // docs/ux/COLOUR-QUANTITIES.md §4.2: the add door's rules, extracted so the batch door shares them.
   'worker/lib/cartAdd.ts',
   'worker/routes/orders.ts',
+  'worker/lib/posCatalog.ts',
   'worker/lib/quickBuy/session.ts',
   'worker/lib/quickBuy/finalize.ts',
   'worker/routes/bundles.ts',
@@ -164,6 +165,7 @@ const SELLABLE_ONLY: Record<string, number> = {
   'worker/routes/cart.ts': 0,
   'worker/lib/cartAdd.ts': 1,
   'worker/routes/orders.ts': 0,
+  'worker/lib/posCatalog.ts': 0,
   'worker/lib/quickBuy/session.ts': 1,
   'worker/lib/quickBuy/finalize.ts': 0,
   'worker/lib/gifts/selection.ts': 0,
@@ -220,6 +222,8 @@ const EXPECTED_CALLS: Record<string, { visible: number; sellable: number; states
   'worker/lib/gifts/selection.ts': { visible: 0, sellable: 4, states: 0 },
   'worker/lib/homeShelves.ts': { visible: 0, sellable: 8, states: 0 },
   'worker/lib/mysteryDraw.ts': { visible: 0, sellable: 3, states: 0 },
+  // The warehouse picker, save-time lookup and transaction guard share one SELLABLE predicate.
+  'worker/lib/posCatalog.ts': { visible: 0, sellable: 1, states: 0 },
   'worker/lib/printQuote/repository.ts': { visible: 0, sellable: 2, states: 0 },
   'worker/lib/printerFits.ts': { visible: 3, sellable: 0, states: 0 },
   'worker/lib/publicApi/meta.ts': { visible: 1, sellable: 2, states: 0 },
