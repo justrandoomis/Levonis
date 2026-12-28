@@ -165,7 +165,7 @@ test('public gallery checks keep good original bytes, reject unsafe dimensions a
 
 test('dedicated Cloudflare worker is private, single-instance, isolated from storefront resources and uses the owned Dockerfile',()=>{
   const config=JSON.parse(readFileSync('worker/visual-cloud/wrangler.jsonc','utf8'));
-  assert.deepEqual(config.routes,[]);
+  for (const field of ['routes','route','custom_domains']) assert.equal(field in config,false);
   assert.equal(config.workers_dev || config.preview_urls || config.observability.enabled,false);
   assert.equal(config.containers.length,1);
   assert.equal(config.containers[0].max_instances,1);
