@@ -2,7 +2,9 @@
 
 This report accompanies [the implementation and reproduction guide](VISUAL-SEARCH.md). Measurements are local experiments. No production data, billing, deployment or production latency is represented.
 
-## Current release running cv2
+See [camera, colour and multi-product checks](VISUAL-UX.md) for the latest verification. The following results describe earlier iterations.
+
+## Original cv2 release
 
 See [Cloudflare setup and verification](VISUAL-CLOUDFLARE.md) and the [repeatable cv2 benchmark](../visual-engine/BENCHMARK.md) for protocol details. These results supersede the earlier cv1 measurements below. No independent customer phone data was used.
 

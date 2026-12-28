@@ -9,15 +9,35 @@ import { pricingCtx, visualQuotes } from '../catalog/cardsRead';
 import { visibleSql } from '../listing';
 import type { Env, AppContext } from '../types';
 
+export interface Swatch {
+  code?: string;
+  delta: number;
+  hex: string;
+  brand: string;
+  material: string;
+  finish: string;
+  multicolour: boolean;
+  source: 'official' | 'catalog' | 'label';
+  colour_name: string;
+  exact: boolean;
+}
+
 export interface Candidate {
   product_id: string;
   variant_id?: string;
   option_value_id?: string;
   color_id?: string;
-  meta?: { code?: string; delta: number; hex: string; brand: string; material: string; finish: string; multicolour: boolean };
+  meta?: Swatch;
 }
 
-export async function visualItems(c: Context<AppContext>, hits: Candidate[]) {
+type KeepSelection = (hit:Candidate, ids:string[], colour:string|null, variant?:string) => boolean;
+
+function fixedPack(title:string) {
+  const packs = title.match(/\b(?:refills?|(?:(?:with(?:out)?|no)\s+)?spools?)\b/gi);
+  return packs?.length === 1 ? packs[0] : undefined;
+}
+
+export async function visualItems(c: Context<AppContext>, hits: Candidate[], keep?: KeepSelection) {
   const ids = [...new Set(hits.map(h => h.product_id))];
   const db = c.env.DB;
   if (!ids.length) return [];
@@ -44,13 +64,24 @@ export async function visualItems(c: Context<AppContext>, hits: Candidate[]) {
     const keys = sel?.option_value_ids ?? (hit.option_value_id ? [hit.option_value_id] : []);
     const colour = sel?.color_id ?? hit.color_id ?? null;
     return quote(card,keys,colour,!!hit.meta).flatMap(row => {
+      const variant = hit.meta
+        ? ('variant_id' in row && typeof row.variant_id === 'string' ? row.variant_id : undefined)
+        : hit.variant_id;
+      if (hit.meta && hit.variant_id && hit.variant_id!==variant) return [];
+      if (keep && !keep(hit,row.ids,row.colour,variant)) return [];
       const k = JSON.stringify([hit.product_id,row.ids,row.colour]);
       if (seen.has(k)) return [];
       seen.add(k);
-      const selection = row.ids.length || row.colour || hit.variant_id
-        ? {option_value_ids:row.ids,color_id:row.colour,variant_id:hit.variant_id ?? null} : undefined;
-      const pack = /\b(refill|(?:with\s+)?spool)\b/i.exec(row.label+' '+String(card.name ?? ''))?.[1];
-      return [{product:row.product, selection, label:row.label, pack, ...hit.meta,
+      const selection = row.ids.length || row.colour || variant
+        ? {option_value_ids:row.ids,color_id:row.colour,variant_id:variant ?? null} : undefined;
+      const title = String(card.name ?? '');
+      const pack = hit.meta
+        ? ('pack' in row && typeof row.pack === 'string' && row.pack) || fixedPack(title)
+        : /\b(refill|(?:with\s+)?spool)\b/i.exec(row.label+' '+title)?.[1];
+      // An authored option name can contain an obsolete HEX. Present the selected
+      // authoritative chip, keeping the actual names, codes and pack details.
+      const label = hit.meta ? row.label.replace(/\(?#[a-f\d]{3}(?:[a-f\d]{3})?\b\)?/gi,'').replace(/\s+/g,' ').trim() : row.label;
+      return [{product:row.product, selection, label:label || hit.meta?.colour_name || '', pack, ...hit.meta,
         available:'available' in row ? row.available === true : undefined,
         preorder:'preorder' in row ? row.preorder === true : undefined}];
     });
@@ -90,28 +121,148 @@ export async function barcodeItems(c: Context<AppContext>, code: unknown, format
   return {status: items.length > 1 || results.length > 64 ? 'choose' : items.length ? 'match' : 'none', items};
 }
 
+/**
+ * A swatch belongs to its live product and selector. Public labels may
+ * explicitly contain a HEX, but SKU parts, colour names and images are
+ * never converted into colours. Product-wide HEX is safe only when no
+ * shade selector exists, including a disabled or merged former choice.
+ */
+const colorGroup = `(g.kind='color' OR (g.kind IN ('','other') AND
+  (lower(trim(g.name_en)) IN ('color','colour','colors','colours','shade','اللون','لون','ڕەنگ')
+   OR trim(g.name_ar) IN ('اللون','لون') OR trim(g.name_ckb)='ڕەنگ')))`;
+const liveOption = `v.active=1 AND v.merged_into='' AND g.id=v.group_id AND g.product_id=v.product_id AND g.active=1`;
+const label = `COALESCE(NULLIF(trim(v.name_en),''),NULLIF(trim(v.name_ar),''),NULLIF(trim(v.name_ckb),''),v.variant_label)`;
+const colorLabel = `COALESCE(NULLIF(trim(name_en),''),NULLIF(trim(name_ar),''),name_ckb)`;
+const singleShade = `NOT EXISTS (SELECT 1 FROM product_colors c WHERE c.product_id=q.id)
+  AND NOT EXISTS (SELECT 1 FROM product_option_groups g WHERE g.product_id=q.id
+    AND (g.kind NOT IN ('spool','pack','size','units') OR ${colorGroup}))
+  AND NOT EXISTS (SELECT 1 FROM product_option_value_swatches s WHERE s.product_id=q.id)`;
+const colourKeys = `('color_hex','colour_hex','material.color_hex','material.colour_hex','color.hex','colour.hex','x.color_hex','x.colour_hex')`;
+
+// Cloudflare D1 refuses a compound SELECT spanning all six sources.
+// Keep indexed selector reads separate from product and verified specs.
+export const paletteQuery = (listed:string) => `WITH selectors(product_id,id,kind,hex,label,code,source) AS MATERIALIZED (
+    SELECT product_id,id,'c',hex,${colorLabel},sku_part,'catalog'
+    FROM product_colors INDEXED BY visual_color_hex WHERE active=1 AND hex<>''
+    UNION ALL
+    SELECT product_id,id,'c',name_en||' '||name_ar||' '||name_ckb,${colorLabel},sku_part,'label'
+    FROM product_colors INDEXED BY visual_color_code WHERE active=1 AND hex=''
+      AND (name_en LIKE '%#%' OR name_ar LIKE '%#%' OR name_ckb LIKE '%#%')
+    UNION ALL
+    SELECT s.product_id,v.id,'o',s.published_hex,${label},v.sku_part,'official'
+    FROM product_option_value_swatches s INDEXED BY visual_published_hex
+    CROSS JOIN product_option_values v CROSS JOIN product_option_groups g
+    WHERE s.published_hex<>'' AND v.id=s.option_value_id AND v.product_id=s.product_id AND ${liveOption}
+    UNION ALL
+    SELECT v.product_id,v.id,'o',v.name_en||' '||v.name_ar||' '||v.name_ckb||' '||v.variant_label,${label},v.sku_part,'label'
+    FROM product_option_groups g JOIN product_option_values v ON v.group_id=g.id
+    WHERE ${liveOption} AND ${colorGroup}
+      AND (v.name_en LIKE '%#%' OR v.name_ar LIKE '%#%' OR v.name_ckb LIKE '%#%' OR v.variant_label LIKE '%#%')
+  ), colors AS (
+    SELECT * FROM selectors
+    UNION ALL
+    SELECT q.id,'','p','','','','catalog' FROM products q
+    WHERE q.spec_fields LIKE '%"color_hex"%' AND ${singleShade}
+      AND NOT EXISTS (SELECT 1 FROM product_spec_values x WHERE x.product_id=q.id
+        AND x.scope_kind='product' AND x.canonical_key IN ${colourKeys})
+    UNION ALL
+    SELECT x.product_id,x.scope_id,CASE x.scope_kind WHEN 'option_value' THEN 'o' WHEN 'variant' THEN 'v' ELSE 'p' END,
+      x.value_text,${label},v.sku_part,
+      CASE WHEN x.confidence IN ('official_variant','official_doc','official_page') THEN 'official' ELSE 'catalog' END
+    FROM products q CROSS JOIN product_spec_values x INDEXED BY ux_psv_key
+    LEFT JOIN product_option_values v ON x.scope_kind='option_value' AND v.id=x.scope_id AND v.product_id=q.id
+    LEFT JOIN product_option_groups g ON g.id=v.group_id
+    WHERE x.product_id=q.id AND x.canonical_key IN ${colourKeys} AND x.status='verified' AND x.visibility='public' AND x.conflict=''
+      AND x.confidence<>'derived' AND x.source_kind<>'derived'
+      AND x.value_text<>'' AND x.region IN ('','intl_220v')
+      AND ((x.scope_kind='option_value' AND ${liveOption}) OR
+        (x.scope_kind='product' AND x.scope_id='' AND ${singleShade}) OR
+        (x.scope_kind='variant' AND EXISTS (SELECT 1 FROM product_variants z WHERE z.id=x.scope_id AND z.product_id=q.id AND z.active=1)))
+  )
+  SELECT colors.*,p.name,p.template_family,p.category_id,p.sub_category_id,p.spec_fields,
+    COALESCE(NULLIF(b.name_en,''),b.name_ar,'') brand,
+    (SELECT MIN(value) FROM product_external_ids e WHERE e.product_id=colors.product_id
+      AND e.scope_kind=CASE colors.kind WHEN 'o' THEN 'option_value' WHEN 'v' THEN 'variant' WHEN 'p' THEN 'product' END
+      AND e.scope_id=colors.id AND e.id_type='color_code' AND e.searchable=1 HAVING COUNT(*)=1) external_code
+  FROM colors CROSS JOIN products p LEFT JOIN brands b ON b.id=p.brand_id AND b.active=1
+  WHERE p.id=colors.product_id AND p.composition='' AND `+listed;
+
+export function normalHex(value:unknown) {
+  if (typeof value!=='string') return '';
+  const m = /^#?([a-f0-9]{3}|[a-f0-9]{6})$/i.exec(value.trim());
+  if (!m) return '';
+  const rgb = m[1]!.toUpperCase();
+  return '#'+(rgb.length===3 ? rgb.replace(/./g,'$&$&') : rgb);
+}
+
+function labelHex(value:string) {
+  const values = new Set<string>();
+  const token = /(?:^|[\s(/:،,-])(?:(hex)\s*[:=]?\s*)?#([a-f0-9]{6}|[a-f0-9]{3})(?![\w-])/gi;
+  for (const match of value.matchAll(token)) {
+    // A bare "#123" on a label may be a catalogue code. A dedicated
+    // HEX field or a manual query has no such ambiguity.
+    if (!match[1] && /^\d{3}$/.test(match[2]!)) continue;
+    values.add(normalHex(match[2]));
+  }
+  return values.size===1 ? [...values][0] : '';
+}
+
+const materials = /\b(?:PLA|PETG|ABS|ASA|TPU|TPE|PVA|PPS|PA|PA6|PA12|PAHT|PCTG|PC|HIPS|PET|PPA|POM|nylon|filaments?)\b|فلمنت|فيلامنت|فلامنت/i;
+export function isFilament(name:string,family:string,category?:string,subCategory?:string) {
+  if (/\b(?:resin|dryer|holder|cutter|sensor|buffer|empty spool|reusable spool|swatches|swatch|laser)\b|ريزن|راتنج|مجفف|حامل|حساس/i.test(name)) return false;
+  return family==='filament' || category==='cat_materials_fdm' || subCategory==='cat_materials_fdm' ||
+    (family==='materials' && materials.test(name)) || /\bfilaments?\b|فلمنت|فيلامنت|فلامنت/i.test(name);
+}
+
+interface PaletteRow {
+  product_id:string; id:string; kind:'o'|'c'|'p'|'v'; hex:string; label:string|null; code:string|null;
+  external_code:string|null; source:Swatch['source']; brand:string; name:string; template_family:string;
+  category_id:string; sub_category_id:string; spec_fields:string;
+}
+
+export const scopeKey = (product:string,kind:PaletteRow['kind'],id:string) => JSON.stringify([product,kind,id]);
+export const field = (s:unknown) => typeof s==='string' ? s.trim().slice(0,80) : '';
+export function specFields(value:string): Record<string,unknown> {
+  try { return JSON.parse(value) || {}; } catch { return {}; }
+}
+
+export async function readPalette(db:D1Database,paletteSql:string) {
+  const {results} = await db.prepare(paletteSql).all<PaletteRow>();
+  const palette = new Map<string,PaletteRow & {type:string; finish:string; priority:number}>();
+  for (const r of results) {
+    const spec=specFields(r.spec_fields);
+    const type=field(spec.material_type)||field(spec.material);
+    if (!isFilament(r.name+' '+type,r.template_family,r.category_id,r.sub_category_id)) continue;
+    const hex = r.source==='label' ? labelHex(r.hex) : normalHex(r.hex || spec.color_hex);
+    if (!hex) continue;
+    const key=scopeKey(r.product_id,r.kind,r.id);
+    const priority = {official:0,catalog:10,label:20}[r.source] + {v:0,o:1,c:2,p:3}[r.kind];
+    const old=palette.get(key);
+    if (old && old.priority<=priority) continue;
+    palette.set(key,{...r,hex,type,priority,label:r.label || (r.kind==='p' ? field(spec.color_name) : ''),
+      finish:field(spec.finish)||field(spec.surface_finish)});
+  }
+  return palette;
+}
+
 export async function visualMissing(env: Env) {
-  const {results} = await env.DB.prepare(`SELECT v.id,v.product_id,v.combo_key,p.template_family,p.name,v.sku,
+  const listed=visibleSql('p',true);
+  const {results} = await env.DB.prepare(`SELECT v.id,v.product_id,v.combo_key,p.template_family,p.category_id,p.sub_category_id,p.spec_fields,p.name,v.sku,
     EXISTS (SELECT 1 FROM product_external_ids e WHERE e.product_id=v.product_id AND e.scope_kind='variant'
       AND e.scope_id=v.id AND e.searchable=1 AND e.id_type IN ('gtin','ean','upc')) AS coded
-    FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.active=1 AND `+visibleSql('p',true)).all<{
-      combo_key:string;product_id:string;name:string;template_family:string;sku:string|null;coded:number}>();
-  const colors = await env.DB.prepare(`SELECT product_id,id,'c' kind FROM product_colors WHERE active=1 AND hex<>''
-    UNION ALL SELECT product_id,option_value_id,'o' FROM product_option_value_swatches WHERE published_hex<>''`)
-    .all<{product_id:string;id:string;kind:string}>();
-  const palette = new Set(colors.results.map(r => JSON.stringify([r.product_id,r.kind,r.id])));
+    FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.active=1 AND `+listed).all<{
+      id:string;combo_key:string;product_id:string;name:string;template_family:string;category_id:string;sub_category_id:string;
+      spec_fields:string;sku:string|null;coded:number}>();
+  const palette = await readPalette(env.DB,paletteQuery(listed));
   let without_colour = 0, without_barcode = 0;
   for (const v of results) {
     if (!v.sku && !v.coded) without_barcode++;
     const choice = parseSkuComboKey(v.combo_key);
-    if (isFilament(v.name,v.template_family) && !(choice && (palette.has(JSON.stringify([v.product_id,'c',choice.color_id])) ||
-      choice.option_value_ids.some(k => palette.has(JSON.stringify([v.product_id,'o',k])))))) without_colour++;
+    const spec = specFields(v.spec_fields);
+    if (!isFilament(v.name+' '+(field(spec.material_type)||field(spec.material)),v.template_family,v.category_id,v.sub_category_id)) continue;
+    if (palette.has(scopeKey(v.product_id,'p','')) || palette.has(scopeKey(v.product_id,'v',v.id))) continue;
+    if (!(choice && ((choice.color_id && palette.has(scopeKey(v.product_id,'c',choice.color_id))) ||
+      choice.option_value_ids.some(k => palette.has(scopeKey(v.product_id,'o',k)))))) without_colour++;
   }
   return { variants:results.length, without_colour, without_barcode };
-}
-
-const materials = /\b(?:PLA|PETG|ABS|ASA|TPU|TPE|PVA|PPS|PA6|PA12|PAHT|PCTG|PC|HIPS|PET|PPA|POM|nylon|filament)\b|فلمنت|فيلامنت/i;
-export function isFilament(name:string,family:string) {
-  return (family === 'materials' || family === 'filament' || /\bfilament\b/i.test(name))
-    && materials.test(name) && !/\b(resin|dryer|holder|cutter|sensor|buffer|empty spool)\b/i.test(name);
 }

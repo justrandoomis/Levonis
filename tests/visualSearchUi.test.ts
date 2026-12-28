@@ -5,6 +5,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import BarcodeFormat from '@zxing/library/esm/core/BarcodeFormat';
 import QRCodeWriter from '@zxing/library/esm/core/qrcode/QRCodeWriter';
 import { blank, drawModules, code128Modules, ean13Modules, type Luma } from './fixtures/barcodeImages';
+import { normaliseHex } from '../src/components/search/visualHex';
+import { searchColour } from '../src/components/search/visualClient';
 import { productCode } from '../src/components/search/visualCode';
 import { readRegion, readCodes } from '../src/components/search/visualBarcode';
 import { readPhoto, stillType } from '../src/components/search/visualImage';
@@ -245,4 +247,34 @@ test('rendered editor has an accessible canvas and requires a colour sample, and
   for (const option of ['Bambu Lab', 'eSUN', 'PLA', 'PETG', 'Matte', '#006655']) assert.ok(results.includes(option));
   assert.match(results, /type="checkbox"/);
   assert.match(results, /data-visual-verdict="none"/);
+});
+
+test('HEX entry expands shorthand, preserves zeroes and rejects malformed, alpha and CSS inputs', () => {
+  for (const [raw, hex] of [[' #0fa ', '#00FFAA'], ['f00', '#FF0000'], ['00aa9B', '#00AA9B'],
+    ['＃ｆ００', '#FF0000'], ['#ffffff', '#FFFFFF'], ['#000000', '#000000']]) {
+    assert.equal(normaliseHex(raw), hex);
+  }
+  for (const value of ['', '#', 'red', '##abc', '#GGG', '#aaaa', '#112233ff', '#ab cd', 'rgb(0,0,0)', 'url(https://example.invalid)']) {
+    assert.equal(normaliseHex(value), null);
+  }
+});
+
+test('colour requests contain only the swatch, selected filters and optional continuation', async () => {
+  const original = globalThis.fetch;
+  const requests: RequestInit[] = [];
+  globalThis.fetch = async (uri, init) => {
+    assert.equal(uri, '/api/search/visual/colour');
+    requests.push(init!);
+    return Response.json({ status: 'similar', items: [], next_cursor: 'opaque' });
+  };
+  try {
+    const signal = new AbortController().signal;
+    const filters = { brand: 'eSUN', available: true };
+    const first = await searchColour('#AB12FF', filters, signal);
+    await searchColour('#AB12FF', filters, signal, first.next_cursor!);
+    assert.deepEqual(requests.map(r => JSON.parse(String(r.body))), [
+      { hex: '#AB12FF', filters }, { hex: '#AB12FF', filters, cursor: 'opaque' },
+    ]);
+    assert.ok(requests.every(r => r.cache === 'no-store' && r.method === 'POST' && r.mode === 'same-origin'));
+  } finally { globalThis.fetch = original; }
 });

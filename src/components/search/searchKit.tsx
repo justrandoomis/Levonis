@@ -5,6 +5,7 @@ import { useLanguage } from '../../LanguageContext';
 import { useMoney } from '../../CurrencyContext';
 import type { ApiProduct, ProductsListResponse, SearchChip } from '../../lib/api';
 import AvailabilityLine from '../product/AvailabilityLine';
+import { normaliseHex } from './visualHex';
 import { useVisualEnabled } from './useVisualEnabled';
 import { linkWithSelection } from './resultLink';
 
@@ -266,6 +267,22 @@ export function SearchSections({ rows, query }: { rows: readonly ApiProduct[]; q
         );
       })}
     </div>
+  );
+}
+
+export function FilamentShortcut({ query }: { query: string }) {
+  const { loc } = useLanguage();
+  const enabled = useVisualEnabled();
+  const hex = query.trim().startsWith('#') ? normaliseHex(query) : null;
+  if (!enabled || !hex) return null;
+  return (
+    <button type="button" data-testid="search-hex"
+      className="flex min-h-12 w-full items-center gap-2 rounded-xl bg-surface-selected px-3 text-sm font-bold text-text-primary focus-visible:ring-2 focus-visible:ring-focus"
+      onClick={e => e.currentTarget.closest('form')?.dispatchEvent(new CustomEvent('lv:visual-search', { detail: { hex } }))}>
+      <span className="size-7 rounded-full border border-border-subtle" style={{ backgroundColor: hex }} />
+      {loc('طابق لون الفلمنت', 'Match filament colour', 'ڕەنگی فیلامێنت بدۆزەرەوە')}
+      <bdi dir="ltr" className="ms-auto font-mono">{hex}</bdi>
+    </button>
   );
 }
 

@@ -3,7 +3,9 @@ import type { Context } from 'hono';
 import { HttpError } from '../http';
 import { visibleSql } from '../listing';
 import type { AppContext } from '../types';
-import { isFilament, visualItems, type Candidate } from './choices';
+import { field, normalHex, paletteQuery, readPalette, scopeKey, visualItems, type Candidate } from './choices';
+
+export const paletteSql = paletteQuery(visibleSql('p',true));
 
 const swatches = new Map<string, Color>();
 const lab = (hex:string) => new Color(hex).to('lab'); // sRGB -> adapted D50 for both inputs
@@ -17,63 +19,87 @@ export function difference(sample:Color, hex:string) {
   return sample.deltaE(color,'2000');
 }
 
-interface Row {
-  id:string; product_id:string; hex:string; label:string; code:string; source:string;
-  brand:string; name:string; template_family:string; spec_fields:string;
+type Facet = 'brand'|'material'|'finish';
+const facets:Facet[] = ['brand','material','finish'];
+const pageSize = 12;
+const chunk = 36;
+
+// Literal bounds only. A cursor can skip a chunk and its complete SKU rows,
+// never trigger a read of all preceding pages or introduce untrusted SQL.
+function pagePosition(cursor:unknown) {
+  if (cursor == null) return [0,0] as const;
+  if (typeof cursor==='string' && cursor.length<=32) {
+    try {
+      const match=/^(\d{1,8}):(\d{1,8})$/.exec(atob(cursor));
+      if (match && Number(match[1])%chunk===0) return [Number(match[1]),Number(match[2])] as const;
+    } catch { /* rejected below */ }
+  }
+  throw new HttpError(400,'Bad page cursor','BAD_CURSOR');
 }
 
-// Walk only the partial index of specified palette entries. CROSS JOIN keeps
-// products on the lookup side. No image or arbitrary colour inferred from a box.
-export const paletteSql = `WITH colors AS (
-    SELECT product_id,id,hex,name_en label,sku_part code,'color' source
-    FROM product_colors INDEXED BY visual_color_hex WHERE active=1 AND hex<>''
-    UNION ALL
-    SELECT s.product_id,v.id,s.published_hex,v.name_en,
-      COALESCE((SELECT value FROM product_external_ids e WHERE e.product_id=s.product_id AND e.scope_kind='option_value'
-        AND e.scope_id=v.id AND e.id_type='color_code' AND searchable=1 LIMIT 1),v.sku_part),'official'
-    FROM product_option_value_swatches s INDEXED BY visual_published_hex
-    CROSS JOIN product_option_values v CROSS JOIN product_option_groups g
-    WHERE s.published_hex<>'' AND v.id=s.option_value_id AND v.product_id=s.product_id
-      AND v.active=1 AND v.merged_into='' AND g.id=v.group_id AND g.product_id=s.product_id AND g.active=1
-  )
-  SELECT colors.*,p.name,p.template_family,p.spec_fields,COALESCE(NULLIF(b.name_en,''),b.name_ar,'') brand
-  FROM colors CROSS JOIN products p LEFT JOIN brands b ON b.id=p.brand_id AND b.active=1
-  WHERE p.id=colors.product_id AND p.composition='' AND `+visibleSql('p',true);
+function colourName(value:string) {
+  return value.replace(/(?:\(\s*\d{5}\s*\)|\(?#[\da-f]{3}(?:[\da-f]{3})?\b\)?)/gi,'').trim();
+}
 
-const field = (s:unknown) => typeof s==='string' ? s.trim().slice(0,80) : '';
-type Facet = 'brand'|'material'|'finish';
-export async function colourItems(c: Context<AppContext>, hex: unknown, raw:unknown) {
-  if (typeof hex !== 'string' || !/^#[a-f0-9]{6}$/i.test(hex)) throw new HttpError(400,'Bad swatch','BAD_COLOUR');
+export async function colourItems(c: Context<AppContext>, input: unknown, raw:unknown, cursor?:unknown) {
+  const hex=normalHex(input);
+  if (!hex) throw new HttpError(400,'Bad swatch','BAD_COLOUR');
+  const [start,offset] = pagePosition(cursor);
   const filter = raw && typeof raw==='object' ? raw as Partial<Record<Facet|'available',unknown>> : {};
   const sample = lab(hex);
   const choices: Record<Facet,Set<string>> = {brand:new Set(),material:new Set(),finish:new Set()};
-  const candidates: Candidate[] = [];
-  const {results} = await c.env.DB.prepare(paletteSql).all<Row>();
-  for (const r of results) {
-    if (!/^#(?:[a-f0-9]{3}|[a-f0-9]{6})$/i.test(r.hex)) continue;
-    let spec: Record<string,unknown> = {};
-    try { spec=JSON.parse(r.spec_fields) || {}; } catch { /* old optional field */ }
-    const type=field(spec.material_type)||field(spec.material);
-    if (!isFilament(r.name+' '+type,r.template_family)) continue;
-    const name=r.name+' '+r.label;
-    const material=type || name.match(/\b(PLA|PETG|ABS|ASA|TPU|PVA|PA6|PA12|PAHT|PPS|PCTG|HIPS|PET|PPA|PC|nylon)\b/i)?.[1].toUpperCase() || '';
-    const finish=field(spec.finish)||field(spec.surface_finish)||name.match(/\b(Matte|Silk|Basic|Glossy|Metallic|Galaxy|Sparkle|Marble|Transparent|Translucent|Velvet)\b/i)?.[1]||'';
-    const facets = {brand:r.brand,material,finish};
-    const keys = Object.keys(choices) as Facet[];
-    for (const key of keys) if (facets[key]) choices[key].add(facets[key]);
-    if (keys.some(k => field(filter[k]) && facets[k]!==field(filter[k]))) continue;
-    candidates.push({product_id:r.product_id,...(r.source==='official'?{option_value_id:r.id}:{color_id:r.id}),
-      meta:{...facets,hex:r.hex,code:r.code || r.label.match(/\((\d{5})\)/)?.[1],
-        multicolour:/multi.?colou?r|gradient|rainbow|dual|tricolou?r|تدرج|متعدد/i.test(name),
-        delta:difference(sample,r.hex)}});
+  const palette=await readPalette(c.env.DB,paletteSql);
+  const ranked: Array<{key:string; priority:number; hit:Candidate}> = [];
+  for (const [key,r] of palette) {
+    const material=r.type || r.name.match(/\b(PLA|PETG|ABS|ASA|TPU|TPE|PVA|PA|PA6|PA12|PAHT|PPS|PCTG|HIPS|PET|PPA|PC|POM|nylon)\b/i)?.[1].toUpperCase() || '';
+    const finish=r.finish || r.name.match(/\b(Matte|Silk|Basic|Glossy|Metallic|Galaxy|Sparkle|Marble|Transparent|Translucent|Velvet)\b/i)?.[1] || '';
+    const values = {brand:field(r.brand),material,finish};
+    for (const k of facets) if (values[k]) choices[k].add(values[k]);
+    if (facets.some(k => field(filter[k]) && values[k]!==field(filter[k]))) continue;
+    const label = r.label || '';
+    const code = r.external_code || label.match(/\((\d{5})\)/)?.[1] || (r.code && /^\d{5}$/.test(r.code) ? r.code : undefined);
+    const hit:Candidate = {
+      product_id:r.product_id,
+      ...(r.kind==='o'?{option_value_id:r.id}:r.kind==='c'?{color_id:r.id}:r.kind==='v'?{variant_id:r.id}:{}),
+      meta:{...values,hex:r.hex,code,colour_name:colourName(label) || r.hex,exact:r.hex===hex,source:r.source,
+        multicolour:/multi.?colou?r|gradient|rainbow|dual|tri.?colou?r|تدرج|متعدد/i.test(r.name+' '+label),
+        delta:difference(sample,r.hex)}
+    };
+    ranked.push({key,priority:r.priority,hit});
   }
-  candidates.sort((a,b) => a.meta!.delta-b.meta!.delta || Number(!!b.option_value_id)-Number(!!a.option_value_id)
-    || a.product_id.localeCompare(b.product_id));
-  const items: Awaited<ReturnType<typeof visualItems>> = [];
-  for (let i=0; i<candidates.length && items.length<12; i+=24) {
-    const batch=await visualItems(c,candidates.slice(i,i+24));
-    items.push(...batch.filter(i => filter.available!==true || i.available));
+  ranked.sort((a,b) => a.hit.meta!.delta-b.hit.meta!.delta || a.priority-b.priority || a.key.localeCompare(b.key));
+
+  // Resolve each concrete SKU against *all* its sources, even across pages.
+  // A closer, weaker source must never displace a published shade.
+  const window=ranked.slice(start,start+chunk);
+  const keys = new Map(window.map(r=>[r.hit,r.key]));
+  const rows=await visualItems(c,window.map(r=>r.hit),(hit,ids,color,variant) => {
+    const p=hit.product_id;
+    const scopes=[scopeKey(p,'p',''),...ids.map(id=>scopeKey(p,'o',id))];
+    if (color) scopes.push(scopeKey(p,'c',color));
+    if (variant) scopes.push(scopeKey(p,'v',variant));
+    let winner='',priority=Infinity;
+    for (const key of scopes) {
+      const swatch=palette.get(key);
+      if (swatch && swatch.priority<priority) {
+        priority=swatch.priority;
+        winner=key;
+      }
+    }
+    return keys.get(hit)===winner;
+  });
+
+  const items:typeof rows=[];
+  let next_cursor:string|null=start+chunk<ranked.length ? btoa((start+chunk)+':0') : null;
+  for (let i=offset; i<rows.length; i++) {
+    const row=rows[i]!;
+    if (filter.available===true && !row.available) continue;
+    if (items.length===pageSize) {
+      next_cursor=btoa(start+':'+i);
+      break;
+    }
+    items.push(row);
   }
-  return {status: items.length ? 'similar' : 'none', items:items.slice(0,12),
+  return {status: items.length ? 'similar' : 'none', items, hex, next_cursor,
     facets:{brand:[...choices.brand].sort(),material:[...choices.material].sort(),finish:[...choices.finish].sort()}};
 }

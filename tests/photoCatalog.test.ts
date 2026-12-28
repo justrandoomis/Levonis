@@ -102,6 +102,111 @@ test('D50 Lab, Sharma reference pair, exact matches, real palette filters, no no
   assert.equal(report.without_colour,0);
 });
 
+
+test('HEX input is canonical, shade metadata follows live catalogue variants and unavailable combinations stay out',async()=>{
+  const {app,raw,colour}=shop();
+  raw.exec(`UPDATE product_colors SET hex='f00',name_en='Ruby Red (10200)' WHERE id='red';
+    UPDATE products SET spec_fields='{"color_hex":"#00FFFF","color_name":"Not a separate shade"}' WHERE id='p_pla';
+    UPDATE product_variants SET active=0 WHERE id='v2';`);
+  for (const query of ['f00','#f00',' Ff0000 ','#ff0000']) {
+    const result=await json(await colour(query));
+    assert.equal(result.hex,'#FF0000');
+    assert.equal(result.next_cursor,null);
+    assert.equal(result.items.length,1);
+    const item=result.items[0];
+    assert.equal(item.hex,'#FF0000');
+    assert.equal(item.source,'catalog');
+    assert.equal(item.exact,true);
+    assert.equal(item.code,'10200');
+    assert.equal(item.colour_name,'Ruby Red');
+    assert.equal(item.selection.variant_id,'v1');
+    assert.equal(item.available,true);
+    assert.ok(item.product.display_price_iqd>0);
+  }
+  for (const invalid of ['#','##FF0','12','1234','#AABBCC80','0x123456','rgb(10,20,30)','fff#000']) {
+    assert.equal((await colour(invalid)).status,400);
+  }
+  assert.equal((await post(app,prefix+'colour',{hex:'f00',cursor:'invalid!'})).status,400);
+  raw.exec("UPDATE products SET status='draft' WHERE id='p_pla'");
+  assert.equal((await json(await colour('f00'))).status,'none');
+  raw.close();
+});
+
+test('official option HEX takes precedence over labels, exposes only valid pack/quantity combinations and no private source data',async()=>{
+  const {raw,colour,db}=shop();
+  raw.exec(`DELETE FROM product_variants WHERE product_id='p_pla';
+    DELETE FROM product_colors WHERE product_id='p_pla';
+    INSERT INTO product_option_groups(id,product_id,name_en,kind,sort) VALUES
+      ('shades','p_pla','Colour','color',0),('pack','p_pla','Pack','spool',1),('quantity','p_pla','Quantity','units',2);
+    INSERT INTO product_option_values(id,group_id,product_id,name_en,active,sort) VALUES
+      ('jade','shades','p_pla','Jade (#001100) (10100)',1,0),
+      ('lime','shades','p_pla','Lime #0f0',1,1),
+      ('inactive','shades','p_pla','Inactive #f00',0,2),
+      ('rainbow','shades','p_pla','Gradient #F00 / #0F0',1,3),
+      ('spool','pack','p_pla','With Spool',1,1),('refill','pack','p_pla','Refill',1,2),
+      ('q','quantity','p_pla','2 × 1 kg',1,0);
+    INSERT INTO product_option_value_swatches(option_value_id,product_id,published_hex,hex_source_ref)
+      VALUES ('jade','p_pla','#AAFFAA','PRIVATE_REF'),('inactive','p_pla','#FF0000','PRIVATE_REF');
+    INSERT INTO product_variants(id,product_id,combo_key,active,stock) VALUES
+      ('jade_spool','p_pla','o:jade|o:q|o:spool',1,3),
+      ('jade_refill','p_pla','o:jade|o:q|o:refill',1,0),
+      ('lime_spool','p_pla','o:lime|o:q|o:spool',0,1),
+      ('lime_refill','p_pla','o:lime|o:q|o:refill',1,1),
+      ('rainbow_refill','p_pla','o:q|o:rainbow|o:refill',1,1);`);
+  const result=await json(await colour('afa'));
+  assert.equal(result.items.length,3,JSON.stringify(result).slice(0,220));
+  assert.equal(result.items[0].source,'official');
+  assert.equal(result.items[0].exact,true);
+  assert.equal(result.items[0].colour_name,'Jade');
+  assert.equal(result.items[0].code,'10100');
+  assert.equal(result.items[0].pack,'With Spool / 2 × 1 kg');
+  assert.equal(result.items[0].selection.variant_id,'jade_spool');
+  assert.deepEqual(result.items[0].selection.option_value_ids,['jade','spool','q']);
+  assert.equal(result.items[1].selection.variant_id,'jade_refill');
+  assert.equal(result.items[1].available,false);
+  assert.equal(result.items[2].selection.variant_id,'lime_refill');
+  assert.equal(result.items[2].source,'label');
+  assert.equal(result.items[2].hex,'#00FF00');
+  assert.equal(JSON.stringify(result).includes('PRIVATE_REF'),false);
+  const filtered=await json(await colour('#001100',{available:true}));
+  assert.equal(filtered.items.length,2);
+  assert.equal(filtered.items.some((item:{exact:boolean})=>item.exact),false);
+  const report=await visualMissing({DB:db} as Env);
+  assert.equal(report.without_colour,1);
+  raw.close();
+});
+
+test('all packs of a single shade remain reachable beyond the old 32-choice and 12-card limits',async()=>{
+  const {raw,app}=shop();
+  raw.exec(`DELETE FROM product_variants WHERE product_id='p_pla';
+    DELETE FROM product_colors WHERE product_id='p_pla';
+    UPDATE products SET spec_fields='{"color_hex":"#0ef","color_name":"Icy"}' WHERE id='p_pla';
+    INSERT INTO product_option_groups(id,product_id,name_en,kind) VALUES ('units','p_pla','Quantity','units');`);
+  for (let i=1;i<=35;i++) {
+    raw.prepare("INSERT INTO product_option_values(id,product_id,group_id,name_en,sort) VALUES(?,'p_pla','units',?,?)")
+      .run('qty'+i,i+' units',i);
+    raw.prepare("INSERT INTO product_variants(id,product_id,combo_key,stock) VALUES(?,'p_pla',?,?)")
+      .run('var'+i,'o:qty'+i,i);
+  }
+  let cursor:string|null=null;
+  const packs:string[]=[];
+  for (const n of [12,12,11]) {
+    const result=await json(await post(app,prefix+'colour',{hex:'00eeff',cursor}));
+    assert.equal(result.items.length,n);
+    for(const item of result.items) {
+      assert.equal(item.colour_name,'Icy');
+      assert.equal(item.hex,'#00EEFF');
+      assert.equal(item.exact,true);
+      assert.equal(item.available,true);
+      packs.push(item.pack);
+    }
+    cursor=result.next_cursor;
+  }
+  assert.equal(cursor,null);
+  assert.deepEqual(packs,Array.from({length:35},(_,i)=>(i+1)+' units'));
+  raw.close();
+});
+
 test('feature switch, caps and engine outage stay distinct from an empty result',async()=>{
   const disabled=shop(false);
   assert.equal((await disabled.colour('#FFFFFF')).status,404);
@@ -116,4 +221,27 @@ test('feature switch, caps and engine outage stay distinct from an empty result'
   raw.exec(`INSERT OR REPLACE INTO admin_settings(key,value) VALUES ('searchImageAi','{"enabled":false}')`);
   assert.equal((await post(app,endpoint,{image})).status,403);
   assert.equal(await imageDayUsed(db),1);
+});
+
+test('an availability filter can continue past a window of unavailable colours', async () => {
+  const {raw,app}=shop();
+  raw.exec(`DELETE FROM product_variants WHERE product_id='p_pla';
+    DELETE FROM product_colors WHERE product_id='p_pla';`);
+  for (let i=0;i<37;i++) {
+    const hex = i === 36 ? '#FFFFFF' : '#' + i.toString(16).padStart(6,'0');
+    raw.prepare("INSERT INTO product_colors(id,product_id,name_en,hex,active) VALUES(?,'p_pla',?,?,1)")
+      .run('shade'+i,'Sample '+i,hex);
+    raw.prepare("INSERT INTO product_variants(id,product_id,combo_key,active,stock) VALUES(?,'p_pla',?,1,?)")
+      .run('stock'+i,'c:shade'+i,i === 36 ? 1 : 0);
+  }
+  const query = {hex:'#000000',filters:{available:true}};
+  const first=await json(await post(app,prefix+'colour',query));
+  assert.deepEqual(first.items,[]);
+  assert.ok(first.next_cursor);
+  const second=await json(await post(app,prefix+'colour',{...query,cursor:first.next_cursor}));
+  assert.equal(second.items.length,1);
+  assert.equal(second.items[0].hex,'#FFFFFF');
+  assert.equal(second.items[0].selection.color_id,'shade36');
+  assert.equal(second.next_cursor,null);
+  raw.close();
 });

@@ -4,6 +4,7 @@ import { useLanguage } from '../../LanguageContext';
 import type { CameraMode } from './searchPhoto';
 import { centre, clamp, clipPoint, fittedSize, moveCrop, neighbourhood, pixelAt, rotateBox, selection, viewport, visibleSelection, whole, type Box, type Point, type Size } from './visualGeometry';
 import { rotatePhoto } from './visualImage';
+import { CopyHex } from './HexField';
 import { suggestedCrop } from './visualSubject';
 
 export interface EditedPhoto { image: HTMLCanvasElement; crop: Box; hex?: string }
@@ -241,6 +242,8 @@ export default function VisualEditor({ initial, mode, session, onSubmit, onError
     setTool(colour ? 'pick' : 'crop');
     setZoom(1);
   };
+  const cropChoice = (selected: boolean) =>
+    'lv-button lv-button-ghost min-h-11 flex-1 text-[13px]' + (selected ? ' bg-surface-raised text-accent' : '');
   const buttons = [
     { icon: Crop, label: loc('قص', 'Crop', 'بڕین'), active: tool === 'crop', run: () => setTool('crop') },
     ...(colour ? [{ icon: Pipette, label: loc('قطّارة', 'Pick colour', 'ڕەنگ هەڵبژێرە'), active: pick, run: () => setTool('pick') }] : []),
@@ -253,31 +256,32 @@ export default function VisualEditor({ initial, mode, session, onSubmit, onError
 
   return (
     <div className="space-y-2">
-      <div className="relative grid place-items-center overflow-hidden rounded-xl bg-surface-selected" dir="ltr">
-        <div className="relative w-full" style={{ maxWidth: 'min(100%, ' + (ratio * 36) + 'dvh)' }}>
+      <div className="relative grid place-items-center overflow-hidden rounded-2xl bg-onyx" dir="ltr">
+        <div className="relative w-full" style={{ maxWidth: 'min(100%, ' + (ratio * 46) + 'dvh)' }}>
           <canvas ref={canvas} width={width} height={height} tabIndex={0} role="application" data-testid="visual-search-editor"
             aria-label={loc('تحرير الصورة', 'Edit photo', 'دەستکاریکردنی وێنە')} aria-describedby={help}
             onKeyDown={keyboard} onPointerDown={pointer} onPointerMove={pointer} onPointerUp={pointer}
             onPointerCancel={endGesture} onLostPointerCapture={endGesture}
-            className={'block w-full touch-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus ' + (tool === 'pan' ? 'cursor-grab' : 'cursor-crosshair')} />
+            style={{ cursor: tool === 'pan' ? 'grab' : 'crosshair' }}
+            className="block w-full touch-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"  />
           {pick && px >= 0 && py >= 0 && px <= 1 && py <= 1 && (
-            <div aria-hidden="true" className="pointer-events-none absolute size-5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-snow ring-2 ring-onyx"
-              style={{ left: px * 100 + '%', top: py * 100 + '%' }} />
+            <div aria-hidden="true" className="pointer-events-none absolute size-5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white"
+              style={{ boxShadow: '0 0 0 2px #0009', left: px * 100 + '%', top: py * 100 + '%' }} />
           )}
         </div>
         {pick && <canvas ref={loupe} width={90} height={90} aria-hidden="true"
-          className={'pointer-events-none absolute top-2 size-16 rounded-full border-2 border-snow shadow-lg sm:size-20 ' + (px < .5 ? 'right-2' : 'left-2')} />}
+          className={'pointer-events-none absolute top-2 size-16 rounded-full border-2 border-white shadow-lg ' + (px < .5 ? 'right-2' : 'left-2')} />}
         {zoom > 1 && <span className="pointer-events-none absolute bottom-1 left-1 rounded bg-onyx/70 px-1.5 text-xs text-snow">{zoom}×</span>}
       </div>
       {photo && (suggestion || !wholeImage || enlarged) && (
         <div className="flex flex-wrap justify-center gap-1 rounded-lg bg-surface p-1" role="group" aria-label={loc('منطقة البحث', 'Search area', 'ناوچەی گەڕان')}>
           <button type="button" data-testid="visual-search-full" aria-pressed={wholeImage}
-            className="lv-button lv-button-ghost min-h-11 flex-1 text-[13px] aria-pressed:bg-surface-raised aria-pressed:text-accent"
+            className={cropChoice(wholeImage)}
             onClick={() => reframe(whole(image), false)}>
             {loc('الصورة كاملة', 'Whole photo', 'تەواوی وێنە')}
           </button>
           {suggestion && <button type="button" data-testid="visual-search-suggestion" aria-pressed={suggested}
-            className="lv-button lv-button-ghost min-h-11 flex-1 text-[13px] aria-pressed:bg-surface-raised aria-pressed:text-accent"
+            className={cropChoice(suggested)}
             onClick={() => reframe(suggestion, true)}>
             <Scan aria-hidden="true" size={17} />{loc('قصّ مقترح', 'Suggested crop', 'بڕینی پێشنیارکراو')}
           </button>}
@@ -294,7 +298,8 @@ export default function VisualEditor({ initial, mode, session, onSubmit, onError
       <div className="flex flex-wrap justify-center gap-0.5" role="group" aria-label={loc('أدوات الصورة', 'Photo tools', 'ئامرازەکانی وێنە')}>
         {buttons.map(({ icon: Icon, label, active, run, disabled }) => (
           <button key={label} type="button" onClick={run} aria-label={label} title={label} aria-pressed={active} disabled={disabled}
-            className="grid size-11 place-items-center rounded-lg text-text-primary hover:bg-surface aria-pressed:bg-primary-fill aria-pressed:text-canvas focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-35">
+            className={'grid size-11 place-items-center rounded-lg focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-35 ' +
+              (active ? 'bg-primary-fill text-canvas' : 'text-text-primary hover:bg-surface')}>
             <Icon aria-hidden="true" size={19} />
           </button>
         ))}
@@ -313,7 +318,8 @@ export default function VisualEditor({ initial, mode, session, onSubmit, onError
       {colour && <div role="status" className="flex flex-wrap items-center justify-center gap-2 text-sm">
         {sample?.hex ? <>
           <span className="size-8 rounded-full border border-border-subtle" style={{ backgroundColor: sample.hex }} />
-          <bdi dir="ltr" data-testid="visual-search-sample">{sample.hex}</bdi>
+          <bdi dir="ltr" data-testid="visual-search-sample" className="select-all font-mono text-base font-bold">{sample.hex}</bdi>
+          <CopyHex key={sample.hex} hex={sample.hex} />
           {sample.noisy && <span className="text-warning">{loc('العينة فيها ألوان متباينة. جرّب نقطة أخرى.', 'The sample contains several colours. Try another spot.', 'نموونەکە چەند ڕەنگێکی تێدایە. خاڵێکی تر تاقی بکەرەوە.')}</span>}
         </> : sample ? loc('اختر نقطة غير شفافة.', 'Pick an opaque area.', 'خاڵێکی ناشەفاف هەڵبژێرە.') : loc('نقرأ اللون…', 'Reading colour…', 'ڕەنگەکە دەخوێنینەوە…')}
       </div>}

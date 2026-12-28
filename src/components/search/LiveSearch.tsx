@@ -1,14 +1,13 @@
 import { afterCriticalPaint } from '../../lib/afterCriticalPaint';
 import React, { Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, Search, X } from 'lucide-react';
+import { Search, X } from 'lucide-react';
 import { useLanguage } from '../../LanguageContext';
 import { api, ApiError, type ApiProduct, type ProductsListResponse } from '../../lib/api';
 import { productMainImage } from '../../lib/productImage';
 import { useTheme } from '../../lib/theme';
 import { preloadMotionFeatures } from '../../lib/motionFeaturesPrefetch';
 import SafeImage from '../ui/SafeImage';
-import { Skeleton } from '../ui/Skeleton';
 import { acceptOnChange, acceptOnKey, ghostFor, ghostLayers, liveQuery, stepActive, textDirection } from './ghost';
 
 /**
@@ -365,7 +364,6 @@ export default function LiveSearch({
         ? loc('لا توجد نتائج', 'No results', 'هیچ ئەنجامێک نییە')
         : '';
 
-  const Forward = pageDir === 'rtl' ? ArrowLeft : ArrowRight;
 
   return (
     <form ref={formRef} role="search" onSubmit={submit} className={`relative ${className}`}>
@@ -473,7 +471,8 @@ export default function LiveSearch({
           <LiveSearchPanel shown={panelShown}>
             {(kit) => (
             <>
-            <div className="max-h-[min(55dvh,26rem)] overflow-y-auto overscroll-contain p-1.5">
+            <div style={{ maxHeight: 'min(55dvh, 26rem)' }} className="overflow-y-auto overscroll-contain p-1.5">
+              <kit.Filament query={value} />
               {data && (view === 'rows' || view === 'empty') && <kit.Head a={data} count={rows.length} onDrop={drop} stale={!fresh} className="px-1.5 pb-1" />}
               <div
                 role="listbox"
@@ -494,7 +493,7 @@ export default function LiveSearch({
                       onClick={() => pick(p.id)}
                       onPointerEnter={() => setActive(i)}
                       className={`flex min-h-[60px] items-center gap-3 rounded-xl px-2 py-1.5 transition-colors ${
-                        i === activeRow ? 'bg-white/[0.10]' : 'hover:bg-white/[0.05]'
+                        i === activeRow ? 'bg-white/10' : 'hover:bg-white/[0.05]'
                       }`}
                     >
                       <SafeImage sizes="48px"
@@ -516,31 +515,11 @@ export default function LiveSearch({
                   ))}
               </div>
               {view === 'rows' && fresh && <kit.Sections rows={rows} query={query} />}
-              {view === 'skeleton' && (
-                <div aria-hidden="true">
-                  {[0, 1, 2].map((i) => (
-                    <div key={i} className="flex min-h-[60px] items-center gap-3 px-2 py-1.5">
-                      <Skeleton className="h-12 w-12 shrink-0 rounded-lg" />
-                      <div className="flex-1 space-y-2">
-                        <Skeleton className="h-3.5 w-3/5" />
-                        <Skeleton className="h-3 w-1/4" />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
+              {view === 'skeleton' && <kit.Loading />}
               {view === 'empty' && <kit.Empty />}
               {view === 'error' && <kit.Failed onRetry={() => setAttempt((n) => n + 1)} />}
             </div>
-            {view === 'rows' && (
-              <button
-                type="submit"
-                className="flex min-h-11 w-full items-center justify-between gap-3 border-t border-border-subtle/80 px-4 text-[13px] font-semibold text-text-secondary transition-colors hover:bg-white/[0.04] hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
-              >
-                <span className="truncate">{loc('عرض كل النتائج', 'See all results', 'هەمووی ببینە')}</span>
-                <Forward className="h-4 w-4 shrink-0" aria-hidden="true" />
-              </button>
-            )}
+            {view === 'rows' && <kit.AllResults />}
             </>
             )}
           </LiveSearchPanel>

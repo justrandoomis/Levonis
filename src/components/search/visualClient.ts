@@ -7,6 +7,9 @@ export interface VisualItem {
   label?: string;
   hex?: string;
   code?: string;
+  colour_name?: string;
+  source?: 'official' | 'catalog' | 'label';
+  exact?: boolean;
   brand?: string;
   material?: string;
   finish?: string;
@@ -20,6 +23,8 @@ export interface VisualItem {
 export interface VisualAnswer {
   status: 'match' | 'similar' | 'none' | 'choose';
   items: VisualItem[];
+  next_cursor?: string | null;
+  hex?: string;
   facets?: { brand: string[]; material: string[]; finish: string[] };
 }
 
@@ -64,4 +69,4 @@ async function search(mode: string, data: object, signal: AbortSignal, code?: st
 }
 export const searchProduct = (blob: Blob, signal: AbortSignal, photoCode?: string) => search('product', blob, signal, photoCode);
 export const searchBarcode = (code: string, format: string, signal: AbortSignal) => search('barcode', { code, format }, signal);
-export const searchColour = (hex: string, filters: ColourFilters, signal: AbortSignal) => search('colour', { hex, filters }, signal);
+export const searchColour = (hex: string, filters: ColourFilters, signal: AbortSignal, cursor?: string) => search('colour', { hex, filters, cursor }, signal);

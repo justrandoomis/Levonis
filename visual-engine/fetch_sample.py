@@ -14,14 +14,14 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise ValueError("unexpected redirect")
 
 
-def fetch():
-    FOLDER.mkdir(parents=True, exist_ok=True)
+def fetch(manifest=MANIFEST, folder=FOLDER):
+    folder.mkdir(parents=True, exist_ok=True)
     opener = urllib.request.build_opener(NoRedirect())
-    for i, line in enumerate(MANIFEST.read_text("ascii").splitlines()):
+    for i, line in enumerate(manifest.read_text("ascii").splitlines()):
         path, label = line.split()
         if not re.fullmatch(r"/files/products/(?:catalog|import)/gallery/[a-f0-9]{64}\.webp", path):
             raise ValueError("invalid fixture path")
-        dest = FOLDER / f"{i:02}.webp"
+        dest = folder / f"{i:02}.webp"
         if dest.is_file() and hashlib.sha256(dest.read_bytes()).hexdigest() == Path(path).stem:
             continue
         req = urllib.request.Request("https://levonis-iq.com" + path,
@@ -35,4 +35,10 @@ def fetch():
 
 
 if __name__ == "__main__":
-    fetch()
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--fans", action="store_true", help="Fetch only the separate screen benchmark fixtures")
+    if parser.parse_args().fans:
+        fetch(Path("fan_sample.txt"), Path(".measurements/fans"))
+    else:
+        fetch()

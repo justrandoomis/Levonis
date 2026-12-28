@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from threading import Lock
 
-from vision import Features, cv, np, decode, describe, panels, EDGE_SIDE
+from vision import Features, cv, np, decode, describe, panels, page_regions, page_crops, EDGE_SIDE
 
 HASH_K = 6
 LOCAL_K = 5
@@ -222,7 +222,28 @@ def local_signals(q, ref):
     return counts, geometry, local, extent
 
 
-def rank_pair(q, ref, similarity):
+def outline_profile(f):
+    """A bounded comparison of internal edges in object-relative coordinates."""
+    empty = np.zeros(24*24, np.float32)
+    if f.edges is None or len(f.shape) < 5:
+        return empty
+    # An outline is only available for an isolated, enclosed object. Normalize
+    # its own bounding rectangle to reduce dependence on the surrounding page.
+    coords = np.rint(f.shape * (EDGE_SIDE/np.asarray(f.size))).astype(np.int32)
+    x, y, w, h = cv.boundingRect(coords)
+    if min(w, h) < 22 or w*h < .13*EDGE_SIDE**2:
+        return empty
+    mask = cv.fillPoly(np.zeros_like(f.edges), [coords], 1)
+    inside = cv.erode(mask, np.ones((3, 3), np.uint8))
+    crop = (np.minimum(f.edges, 105)*inside)[y:y+h, x:x+w]
+    profile = cv.resize(crop, (24, 24), interpolation=cv.INTER_AREA).astype(np.float32)
+    if profile.std() < 4 or np.count_nonzero(profile > 12) < 48:
+        return empty
+    profile -= profile.mean()
+    return (profile/np.linalg.norm(profile)).ravel()
+
+
+def rank_pair(q, ref, similarity, interior=0.):
     cv.setRNGSeed(17)
     counts, geo, local, extent = local_signals(q, ref)
     histogram = 1 - cv.compareHist(q.hist, ref.hist, cv.HISTCMP_BHATTACHARYYA)
@@ -239,7 +260,12 @@ def rank_pair(q, ref, similarity):
     planar = (geo.inliers >= 10 and geo.coverage >= .045 and geo.score >= .55 and
               (similarity >= .62 or geo.inliers >= 17 or transformed))
     piece = geo.alignment >= .43 and (geo.inliers >= 10 or geo.alignment >= .65)
-    if not (exact_like or nonplanar or planar or piece):
+    # Near-identical parts on different backdrops can lose a plane fit.
+    # Reject a silhouette, logo, flat colour or shared border on its own.
+    structured = (interior >= .58 and shape is not None and shape >= .38
+                  and histogram >= .46 and n >= 7 and extent >= .065
+                  and len(counts) == 2 and min(counts.values()) >= 2)
+    if not (exact_like or nonplanar or planar or piece or structured):
         return None
     # Downweight the entire appearance family for a tight crop or a lit background.
     appearance = .40 if transformed and similarity < .72 else 1.
@@ -251,13 +277,15 @@ def rank_pair(q, ref, similarity):
         # An aligned crop can be very different globally. Keep it ambiguous unless the
         # original full-frame calculation also establishes a strong match.
         score = max(score, min(.83, .24 + .33*geo.alignment + .27*geo.score + .08*min(n/20, 1)))
+    if structured:
+        score = max(score, min(.79, .29 + .35*interior + .10*shape + .10*histogram))
     if score < MIN_SIMILAR:
         return None
     evidence = {
         "hash": round(float(similarity), 4), "orb": counts.get("orb", 0),
         "sift": counts.get("sift", 0), "inliers": geo.inliers, "ratio": round(geo.ratio, 3),
         "coverage": round(geo.coverage, 4), "error": round(geo.error, 3),
-        "alignment": round(geo.alignment, 3),
+        "alignment": round(geo.alignment, 3), "interior": round(float(interior), 3),
         "histogram": round(histogram, 4), "shape": None if shape is None else round(shape, 4),
     }
     return round(float(min(score, 1)), 5), evidence
@@ -275,6 +303,7 @@ class Catalog:
         if any((r.edges is None) != self.legacy for r in refs):
             raise ValueError("mixed processing versions")
         self.hashes = np.stack([r.hashes for r in refs])
+        self.interiors = None if self.legacy else np.stack([outline_profile(r) for r in refs])
         self.counts = np.array([len(r.crops) for r in refs])
         self.crops = np.zeros((len(refs), max(self.counts), 8), np.uint8)
         for i, r in enumerate(refs):
@@ -290,8 +319,24 @@ class Catalog:
 
     def search_image(self, data):
         image = decode(data)
+        regions = [] if self.legacy else page_regions(image)
+        if regions:
+            # Peer tiles do not establish intent. A dominant top photo outranks
+            # lower recommendations, and any automatically inferred crop is tentative.
+            votes = {}
+            for tile in page_crops(data, image, regions):
+                for item in self.search(describe(tile))["candidates"]:
+                    prior = votes.get(item["id"])
+                    if prior is None or item["score"] > prior["score"]:
+                        votes[item["id"]] = item
+            if votes:
+                return dict(status="similar", candidates=sorted(
+                    votes.values(), key=lambda item: (-item["score"], item["id"])))
         primary = self.search(describe(image, self.legacy))
-        if self.legacy or primary["status"] == "match":
+        if regions and primary["candidates"]:
+            # Never present a full-screen fallback as a certain product.
+            primary["status"] = "similar"
+        if self.legacy or regions or primary["status"] == "match":
             return primary
         for panel in panels(image):
             alternate = self.search(describe(panel))
@@ -312,10 +357,16 @@ class Catalog:
             trace.update(ph=ph, hashes=order, orb=orb, sift=sift)
         h, k = (5, 4) if self.legacy else (HASH_K, LOCAL_K)
         union = dict.fromkeys(order[:h] + orb[:k] + sift[:k])
+        interior = np.zeros(len(self.ids), np.float32)
+        if self.interiors is not None and len(query.shape):
+            interior = np.clip(self.interiors @ outline_profile(query), 0, 1)
+            for i in np.argsort(-interior, kind="stable")[:3]:
+                if interior[i] >= .58:
+                    union[int(i)] = None
         accepted = []
         for i in union:
             ident = self.ids[i]
-            result = rank_pair(query, self.by_id[ident], hashes[i])
+            result = rank_pair(query, self.by_id[ident], hashes[i], interior[i])
             if result:
                 score, evidence = result
                 accepted.append(dict(id=ident, score=score, evidence=evidence))

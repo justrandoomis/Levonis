@@ -42,7 +42,7 @@ async function handle(c:Context<AppContext>) {
     if (mode==='barcode'||mode==='colour') {
       await rateLimit(c, `visual-${mode}`, 30, 60);
       const data=await json(c);
-      return c.json(mode==='barcode' ? await barcodeItems(c,data.code,data.format) : await colourItems(c,data.hex,data.filters));
+      return c.json(mode==='barcode' ? await barcodeItems(c,data.code,data.format) : await colourItems(c,data.hex,data.filters,data.cursor));
     }
     if (mode==='product') {
       const type=(c.req.header('Content-Type')||'').split(';')[0].toLowerCase();

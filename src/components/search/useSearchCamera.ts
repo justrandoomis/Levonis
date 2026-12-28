@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { guideCrop } from '../scanner/decodeEngine';
 import { drawRegion } from './visualImage';
+import type { CameraMode } from './searchPhoto';
 import type { VisualCode } from './visualCode';
 
 type CameraState = 'starting' | 'ready' | 'denied' | 'unavailable' | 'failed';
@@ -15,7 +16,7 @@ export function cameraFrame(view: HTMLVideoElement, guide: HTMLElement, maxSide?
 }
 
 /** Only one stream owns the video. A late permission grant after a close, flip or background must be released too. */
-export function useSearchCamera(session: AbortSignal, scan: boolean, onCodes: (codes: VisualCode[]) => void, zoom: number) {
+export function useSearchCamera(session: AbortSignal, scan: boolean, onCodes: (codes: VisualCode[]) => void, zoom: number, mode: CameraMode) {
   const video = useRef<HTMLVideoElement>(null);
   const guide = useRef<HTMLDivElement>(null);
   const [lens, setLens] = useState<Lens>('environment');
@@ -43,6 +44,7 @@ export function useSearchCamera(session: AbortSignal, scan: boolean, onCodes: (c
       release();
       setState('starting');
       setTorch(null);
+      setCanFlip(false);
       if (document.hidden || session.aborted) return;
       const devices = navigator.mediaDevices;
       if (!window.isSecureContext || !devices?.getUserMedia) return setState('unavailable');
@@ -92,7 +94,7 @@ export function useSearchCamera(session: AbortSignal, scan: boolean, onCodes: (c
       window.removeEventListener('pagehide', release);
       release();
     };
-  }, [lens, attempt, session]);
+  }, [lens, attempt, session, mode]);
 
   useEffect(() => {
     // A zoom adjustment invalidates any partial scan of the previous framing.

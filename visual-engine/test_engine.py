@@ -10,6 +10,9 @@ from unittest.mock import patch
 
 from benchmark import SAMPLE, convert, photo, variants
 from evaluate_views import transforms
+from evaluate_pages import composite
+from vision import page_regions, page_crops
+from matcher import outline_profile
 from matcher import (Catalog, Geometry, good_neighbors, hash_signals, local_signals,
                      rank_pair, verify_geometry)
 from service import Conflict, IndexStore
@@ -161,6 +164,32 @@ class Matching(unittest.TestCase):
         reference.paste(logo, (0, 0))
         result = Catalog({"ref": extract(convert(reference))}).search_image(convert(logo))
         self.assertEqual(result["status"], "none")
+
+    def test_multiple_products_and_prominent_subject(self):
+        images = [pattern(seed) for seed in (401, 33, 99, 71, 8, 77)]
+        page = composite(images, 1, grid=True)
+        preview = decode(page)
+        regions = page_regions(preview)
+        self.assertEqual(len(regions), 2)
+        crops = list(page_crops(page, preview, regions))
+        self.assertTrue(all(c.width > regions[0][2]-regions[0][0] for c in crops))
+        result = self.catalog.search_image(page)
+        self.assertEqual(result["status"], "similar")
+        self.assertEqual({row["id"] for row in result["candidates"]}, {"true", "other"})
+        dominant = self.catalog.search_image(composite(images, 2))
+        self.assertEqual(dominant["candidates"][0]["id"], "true")
+        self.assertFalse(page_regions(images[0]))
+
+    def test_interior_requires_independent_points(self):
+        # Exercise a well-defined non-rectangular outline around the pattern.
+        outline = np.int32([[55, 42], [320, 42], [345, 67], [345, 295],
+                            [320, 317], [55, 317], [31, 295], [31, 67]])
+        reference = replace(self.reference, shape=outline)
+        self.assertAlmostEqual(float(np.linalg.norm(outline_profile(reference))), 1., places=5)
+        flat = extract(convert(Image.new("RGB", reference.size)))
+        self.assertEqual(np.count_nonzero(outline_profile(flat)), 0)
+        no_points = replace(reference, orb=flat.orb, sift=flat.sift)
+        self.assertIsNone(rank_pair(no_points, reference, .8, 1.))
 
     def test_geometry_degenerate_corner_and_outliers(self):
         points = np.float32([[x, y] for x in (15, 80, 150, 230) for y in (10, 92, 180, 220)])

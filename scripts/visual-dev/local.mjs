@@ -7,6 +7,8 @@ import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { config, persist, sample, usingLocalStore, localPort } from './local-db.mjs';
 import { buildIndex, inspect } from '../../worker/lib/visual/indexing/jobs.ts';
+import { paletteSql } from '../../worker/lib/visual/colour.ts';
+import { readPalette } from '../../worker/lib/visual/choices.ts';
 import { indexSearch } from '../../worker/lib/visual/indexing/search.ts';
 
 process.env.WRANGLER_SEND_METRICS = 'false';
@@ -72,6 +74,13 @@ try {
   await ready();
   await usingLocalStore(async bindings => {
     const env = {...bindings,...vars};
+    // The real D1 SQL limits differ from Node SQLite. Validate the same
+    // listing predicate and all palette sources before opening the preview.
+    const palette = await readPalette(env.DB, paletteSql);
+    if (![...palette.values()].some(row => row.id==='local-red' && row.hex==='#FF0000')) {
+      throw new Error('Local filament palette is incomplete');
+    }
+    console.log('Local colour selections', palette.size);
     const version = await buildIndex(env);
     const report = await inspect(env.DB, version);
     const query = await indexSearch(env, new Uint8Array(sample(8).body), 'image/webp');

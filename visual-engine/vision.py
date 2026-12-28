@@ -78,7 +78,7 @@ def signature(data):
     raise BadImage()
 
 
-def decode(data: bytes, limit=QUERY_LIMIT) -> Image.Image:
+def decode(data: bytes, limit=QUERY_LIMIT, *, side=SIDE) -> Image.Image:
     """Same full-frame pipeline for gallery and customer crop, without retaining metadata."""
     if not data or len(data) > limit:
         raise BadImage()
@@ -111,7 +111,7 @@ def decode(data: bytes, limit=QUERY_LIMIT) -> Image.Image:
                 opaque.paste(rgb, mask=alpha)
                 rgb = opaque
             rgb.info.clear()
-            rgb.thumbnail((SIDE, SIDE), Image.Resampling.LANCZOS)
+            rgb.thumbnail((side, side), Image.Resampling.LANCZOS)
             return rgb
     except Exception:
         # Some codecs raise plugin-specific errors containing data from the image.
@@ -233,6 +233,73 @@ def panels(image):
             continue
         yield image.crop((x+1, y+1, x+w-1, y+h-1))
         return
+
+
+def page_regions(image):
+    """Locate a prominent photo or a row of equal peers in a tall product page.
+
+    Use edge activity and spacing rather than names, text recognition or a
+    fixed screenshot template. A lone isolated product stays on the usual path.
+    """
+    w, h = image.size
+    if w < 100 or h < 1.25*w:
+        return []
+    gray = cv.cvtColor(np.asarray(image), cv.COLOR_RGB2GRAY)
+    edges = cv.Canny(cv.GaussianBlur(gray, (3, 3), .7), 24, 70)
+    # The column gutter is often just a handful of pixels after downsampling.
+    gap = max(3, int(w*.018))
+    joined = cv.morphologyEx(edges, cv.MORPH_CLOSE, np.ones((gap, gap), np.uint8))
+    contours, _ = cv.findContours(joined, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
+    objects = []
+    for contour in contours:
+        x, y, width, height = cv.boundingRect(contour)
+        if (min(width, height) < .145*w or not .42 < width/height < 2.45 or
+                height > 1.28*w or y > .86*h):
+            continue
+        area = edges[y:y+height, x:x+width]
+        if np.count_nonzero(area) < .030*area.size:
+            continue
+        objects.append((x + width/2, y + height/2, width, height))
+    objects.sort(key=lambda r: r[1])
+    for cx, cy, bw, bh in objects:
+        if cy > .62*h:
+            break
+        # Paired cards should be separated by a narrow gutter, not just
+        # disjoint pieces of a single logo or two arbitrary product parts.
+        for u, v, aw, ah in objects:
+            if not (cx < .40*w and u > .60*w and .32*w < u-cx < .66*w
+                    and abs(v-cy) < .12*w and max(ah, bh) < .59*w
+                    and min(ah, bh) > .50*max(ah, bh)):
+                continue
+            lower_row = any(other[1] > max(cy, v)+.36*w for other in objects)
+            if lower_row:
+                return [square_region(w, h, px, py, .49*w) for px, py in ((cx, cy), (u, v))]
+        # Require a second visual row. The bottom row is context and must
+        # not outrank the main product even when its textures are sharper.
+        if (.27*w < cx < .73*w and max(bw, bh) >= .36*w and
+                any(r[1] > cy + .50*bh + .14*w for r in objects)):
+            side = min(w, max(.71*w, 1.26*max(bw, bh)))
+            return [square_region(w, h, cx, cy, side)]
+    return []
+
+
+def square_region(width, height, cx, cy, side):
+    side = int(side)
+    x = min(width-side, max(0, round(cx - side/2)))
+    y = min(height-side, max(0, round(cy - side/2)))
+    return x, y, x+side, y+side
+
+
+def page_crops(data, preview, regions):
+    # Recover native detail before resizing each candidate. The first pass
+    # already validated the same immutable bytes, including decompressed size.
+    source = decode(data, side=SIDE*3)
+    scale_x, scale_y = source.width/preview.width, source.height/preview.height
+    for box in regions[:2]:
+        tile = source.crop(tuple(round(p * (scale_x if i%2 == 0 else scale_y))
+                                 for i, p in enumerate(box)))
+        tile.thumbnail((SIDE, SIDE), Image.Resampling.LANCZOS)
+        yield tile
 
 
 def encode(feature: Features, digest: bytes) -> bytes:

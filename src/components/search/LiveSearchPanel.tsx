@@ -19,10 +19,43 @@ import * as Motion from 'motion/react-m';
 import { CROSS_FADE, useMotion } from '../../lib/motion';
 import { MotionFeatures, useMotionFeaturesFailed } from '../../lib/motionFeatures';
 import CardPrice from '../CardPrice';
-import { RowNote, SearchEmpty, SearchFailed, SearchHead, SearchSections, resultHref } from './searchKit';
+import { ArrowLeft, ArrowRight } from 'lucide-react';
+import { Skeleton } from '../ui/Skeleton';
+import { useLanguage } from '../../LanguageContext';
+import { FilamentShortcut, RowNote, SearchEmpty, SearchFailed, SearchHead, SearchSections, resultHref } from './searchKit';
 
 /** What the panel hands the field: everything a row says beyond its name and photo. */
-const KIT = { CardPrice, Head: SearchHead, Note: RowNote, href: resultHref, Sections: SearchSections, Empty: SearchEmpty, Failed: SearchFailed };
+function Loading() {
+  return (
+    <div aria-hidden="true">
+      {[0, 1, 2].map((i) => (
+        <div key={i} className="flex min-h-[60px] items-center gap-3 px-2 py-1.5">
+          <Skeleton className="h-12 w-12 shrink-0 rounded-lg" />
+          <div className="flex-1 space-y-2">
+            <Skeleton className="h-3.5 w-3/5" />
+            <Skeleton className="h-3 w-1/4" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function AllResults() {
+  const { dir, loc } = useLanguage();
+  const Forward = dir === 'rtl' ? ArrowLeft : ArrowRight;
+  return (
+    <button
+      type="submit"
+      className="flex min-h-11 w-full items-center justify-between gap-3 border-t border-border-subtle px-4 text-[13px] font-semibold text-text-secondary transition-colors hover:bg-white/[0.04] hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
+    >
+      <span className="truncate">{loc('عرض كل النتائج', 'See all results', 'هەمووی ببینە')}</span>
+      <Forward className="h-4 w-4 shrink-0" aria-hidden="true" />
+    </button>
+  );
+}
+
+const KIT = { CardPrice, Loading, AllResults, Filament: FilamentShortcut, Head: SearchHead, Note: RowNote, href: resultHref, Sections: SearchSections, Empty: SearchEmpty, Failed: SearchFailed };
 export type SearchKit = typeof KIT;
 
 export interface LiveSearchPanelProps {

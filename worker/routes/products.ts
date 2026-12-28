@@ -6727,26 +6727,39 @@ export async function visualQuotes(db: D1Database, rows: Record<string, unknown>
     const id = String(row.id);
     const view = views.get(id);
     const doc = view ? applyRelations(parseProductRow(row), view) : parseProductRow(row);
-    return [id, {row, view, doc, choices: sellableSkus(doc, view)}];
+    const variants = new Map((view?.variants ?? []).map(v => [v.combo_key,v]));
+    const prices = new Map(skuLevelSelections(doc,view).map(s => [s.combo_key,s]));
+    return [id, {row, view, doc, choices: sellableSkus(doc, view), variants, prices}];
   }));
   return (card: Record<string, unknown>, requested: string[], colour: string | null, expand: boolean) => {
     const id = String(card.id);
-    const {row,view,doc,choices} = products.get(id)!;
+    const {row,view,doc,choices,variants,prices} = products.get(id)!;
     if (!view || row.composition || pools.has(id)) {
-      return requested.length || colour ? [] : [{product:card, ids:[], colour:null, label:''}];
+      return requested.length || colour || expand ? [] : [{product:card, ids:[], colour:null, label:''}];
     }
     const inventory = snapshotFrom(view, {stock:doc.stock,reserved:Number(row.stock_reserved ?? 0),low_stock_threshold:null});
     const matched = choices.skus.filter(s => requested.every(v => s.option_value_ids.includes(v)) && (!colour || s.color?.id === colour));
     if (!matched.length && !choices.overflow && (requested.length || colour)) return [];
-    const targets = expand && matched.length ? matched.slice(0, 32).map(s => ({values:s.option_value_ids, color:s.color?.id ?? null})) :
+    // Expand only genuine complete cells from the same bounded grid as pricing.
+    // The caller paginates the results, including multiple packs of one shade.
+    const targets = expand ? matched.map(s => ({values:s.option_value_ids, color:s.color?.id ?? null})) :
       [{values:requested, color:colour}];
     return targets.flatMap(({values, color}) => {
       const ids = quoteOptionValueIds(values, null, view);
       const key = selectionKey(ids,color);
-      const label = [...ids.map(v => view.values.find(o => o.id === v)?.name_en),
-        view.colors.find(o => o.id === color)?.name_en].filter(Boolean).join(' / ');
+      const variant = variants.get(key);
+      if (expand && (variant ? !variant.active : view.inventory_mode === 'VARIANT_COMBINATION')) return [];
+      const names = (o?: {name_en:string; name_ar?:string|null; name_ckb?:string|null}) =>
+        o?.name_en.trim() || o?.name_ar?.trim() || o?.name_ckb?.trim() || '';
+      const options = ids.map(v => view.values.find(o => o.id === v));
+      const label = [...options.map(names), names(view.colors.find(o => o.id === color))].filter(Boolean).join(' / ');
+      const pack = expand ? options.filter(o => {
+        const group = view.groups.find(g => g.id === o?.group_id);
+        return ['spool','pack','units','size'].includes(group?.kind ?? '') || (group?.kind !== 'color' &&
+          /\b(?:spools?|refills?|packs?|rolls?|units?|\d+(?:[.,]\d+)?\s*(?:kg|g|pcs))\b|بكرة|بكرات|تعبئة|كغم|كغ/i.test(names(o)));
+      }).map(names).filter(Boolean).join(' / ') : '';
       const product = { ...card };
-      const base = { product, ids, colour:color, label };
+      const base = { product, ids, colour:color, label, pack, variant_id:variant?.id };
       if (ids.length !== values.length) return [];
       if (choices.overflow && !checkSelection(doc,view,ids,color).ok && (ids.length || color)) return [];
       if (ids.length || color) {
@@ -6757,7 +6770,7 @@ export async function visualQuotes(db: D1Database, rows: Record<string, unknown>
         optionValueIds:ids, colorId:color, qty:1, inventory, links:view.links,
         transportDefaults:ctx.transportDefaults, capacity:capacityFrom(view,ids),
       });
-      if (!state.selection.complete) return [base];
+      if (!state.selection.complete) return expand ? [] : [base];
       const sellable = !!Number(row.sellable_now) && card.price_status === 'priced' && (!doc.sku_strict || skuPriced(doc,key));
       const available = sellable && state.modes.some(m => m.type === 'direct_sale' && m.usable);
       const preorder = sellable && !available && state.modes.some(m => m.type === 'pre_order' && m.usable);
@@ -6768,7 +6781,7 @@ export async function visualQuotes(db: D1Database, rows: Record<string, unknown>
         if (Number(row.stock_count_hidden)) product.stock_count_hidden = true;
       }
       if (sellable && (ids.length || color)) {
-        const sku = skuLevelSelections(doc,view).find(s => s.combo_key === key);
+        const sku = prices.get(key);
         const price = levelPrice(doc,ctx,offers.get(offerKey(subjectOf(id))),ids[0] ?? null,color,Date.now(),
           available || !sku ? {combo_key:key,option_id:ids[0] ?? null, option_value_ids:ids,color_id:color,transport_method:null} : sku);
         if (price.applied_iqd > 0) {

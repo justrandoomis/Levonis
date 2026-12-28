@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Camera, History } from 'lucide-react';
 import { useLanguage } from '../../LanguageContext';
+import { normaliseHex } from './visualHex';
 import { useVisualEnabled } from './useVisualEnabled';
 import AnimatedPlaceholder from './AnimatedPlaceholder';
 import { addRecent, clearRecent, readRecent } from './recentTerms';
@@ -46,6 +47,7 @@ export default function FieldExtras({
   const [visual, setVisual] = useState<VisualModule>();
   const [failed, setFailed] = useState(false);
   const [file, setFile] = useState<File>();
+  const [hex, setHex] = useState<string>();
   const [session, setSession] = useState<AbortController>();
   const open = !!session;
   const inputOf = () => eventTarget.current?.querySelector('input[type="search"]') as HTMLInputElement | null | undefined;
@@ -109,17 +111,21 @@ export default function FieldExtras({
     const el = eventTarget.current;
     if (!el) return;
     if (!enabled || open) return;
-    const onOpen = (image?: File) => {
+    const onOpen = (image?: File, colour?: string) => {
       // The panel under the field steps aside, as Escape in the field does, and the field lets go
       // of the focus: the window takes it, and a field with text that got it back would reopen the panel.
       const input = el.querySelector<HTMLInputElement>('input[type="search"]');
       input?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       input?.blur();
       setFile(image);
+      setHex(colour);
       setFailed(false);
       setSession(new AbortController());
     };
-    const onClick = () => onOpen();
+    const onClick = (event: Event) => {
+      const raw = event instanceof CustomEvent ? event.detail?.hex : null;
+      onOpen(undefined, typeof raw === 'string' ? normaliseHex(raw) ?? undefined : undefined);
+    };
     const paste = (e: ClipboardEvent) => {
       const image = e.clipboardData?.files[0];
       if (!image?.type.startsWith('image/')) return;
@@ -220,8 +226,8 @@ export default function FieldExtras({
         </span>
       )}
       {visual && (
-        <visual.default session={session?.signal} initialFile={file} anchor={cameraRef}
-          onClose={() => { session?.abort(); setSession(undefined); setFile(undefined); }}
+        <visual.default session={session?.signal} initialFile={file} initialHex={hex} anchor={cameraRef}
+          onClose={() => { session?.abort(); setSession(undefined); setFile(undefined); setHex(undefined); }}
           onText={() => inputOf()?.focus({ preventScroll: true })} />
       )}
     </>

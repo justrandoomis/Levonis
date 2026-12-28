@@ -1,6 +1,40 @@
 # Visual retrieval benchmark
 
-## cv2 results
+## Mobile pages and fan grids
+
+Run `fetch_sample.py`, `fetch_sample.py --fans` and `evaluate_pages.py` with the isolated Python interpreter as shown in [README.md](README.md). The second fixture manifest contains 11 public LEVONIS fan listing images plus 7 distinct additional gallery files from 5 of those listings. Another 11 products from the earlier store sample act as distractors. Duplicate gallery digests are excluded. No real customer screenshots, private assets or names are used for ranking.
+
+The page benchmark uses synthetic phone layouts made from public product photos. The lead layout shows a large photo above two-column recommendations. The grid layout gives equal space to six products. Width, margin, chrome height, background, overlay and JPEG quality vary. The first two gallery items visible on each grid count as peers. No one choice is assumed correct. Development used unrelated printer scenes and generated patterns. The fan layouts and seven additional fan files were reserved for comparison to revision b7f0ad7 with the same renderer and manifest. The independent files can share underlying artwork. This test does not measure live camera performance or another store's service.
+
+| Outcome | b7f0ad7 | Updated cv2 |
+| --- | ---: | ---: |
+| Isolated fan ranked first | 11/11 | 11/11 |
+| Lead fan ranked first above recommendations | 11/11 | 11/11 |
+| At least one top-row fan in the first five | 6/11 | 9/11 |
+| Both top-row fans in the first five | 3/11 | 9/11 |
+| Grid incorrectly resolved to a single certain choice | 0/11 | 0/11 |
+| Other gallery photo ranked correctly first or in the first five | 1/7 | 1/7 |
+| False accepts on the earlier seven negatives | 0/7 | 0/7 |
+
+The new method checks edge density, object spacing and alignment between neighboring cards on tall images. It recovers up to two higher-detail regions from the original bytes. A strong lead image takes priority over lower recommendations. Equal cards remain similar choices. Full-frame fallback is retained if automatic localization cannot establish a result. The engine cannot identify intent among equal cards. An explicit crop remains important. A second candidate path normalizes internal object edges within a clear contour, and up to three extra candidates can be verified per view. Shape-only or colour-only matches cannot qualify. No stored feature or processing version changed.
+
+The improvement was concentrated in grid handling. Two grids still missed both top-row items and alternate fan photos remained difficult. Index eligible gallery assets and preserve ambiguity. A broader sample is needed before estimating novel-angle or out-of-catalog accuracy.
+
+| In-process timing and memory for 22 references | b7f0ad7 | Updated cv2 |
+| --- | ---: | ---: |
+| First query after indexing (ms) | 151.5 | 170.6 |
+| Warm p50 / p95 for 46 queries (ms) | 151.69 / 288.85 | 144.52 / 394.47 |
+| Peak working set (MiB) | 174.8 | 174.9 |
+
+These measurements include image decode and processing. They exclude fixture generation, indexing, HTTP, browser and storage. Shared host load varied. The extra crops increase worst-case work. No latency guarantee is implied.
+
+The 50-reference rerun of `evaluate_views.py` retained 30/32 first-place partials, 32/32 first-place simulated screenshots, and 4/12 first-place and 5/12 Top-5 additional gallery files. There were zero false accepts on the seven negatives. First query 156.0 ms, warm p50 / p95 240.23 / 672.05 ms, peak 170.7 MiB. The same page changes improved the paired-grid case without a measurable gain on these distinct gallery files.
+
+The 44-reference full-frame rerun of `benchmark.py test` retained all 128 controlled first choices and zero false accepts on seven negatives. The 12-bit pHash baseline returned 62/128 first choices and two false accepts. First query 427.87 ms, warm p50 / p95 193.68 / 1,041.24 ms under host contention, peak 165.4 MiB. The reported shortlist size and recall in this protocol refer to hash and keypoint candidates before the optional interior path.
+
+For the exact b7f0ad7 page comparison, run the same `evaluate_pages.py` from a directory with that revision's `matcher.py`, `vision.py` and `benchmark.py`, keeping the current directory at the visual-engine root for the two fixture manifests and cached images. The `--legacy` flag in the separate views protocol selects the older cv1 reader.
+
+## Earlier cv2 results
 
 The new protocol in `evaluate_views.py` limits the catalog to 44 primary photos plus a second catalog photo for each of six products (manifest entries 60–65). This gives 50 distinct digests for 44 products. Product grouping happens after ranking, outside the engine. No catalog labels, filenames, query digests, EXIF or test IDs enter the matcher. Features are serialized and reloaded using each version's own settings. The unmodified 853fddc engine and the legacy reader in `evaluate_views.py --legacy` returned the same baseline rankings and misses.
 
