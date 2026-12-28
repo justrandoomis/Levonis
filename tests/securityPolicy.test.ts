@@ -285,6 +285,7 @@ function appWith(env: Record<string, string>) {
   });
   app.use('*', securityHeaders());
   app.get('/api/x', (c) => c.json({ ok: true }));
+  app.get('/api/denied', (c) => c.json({ ok: false }, 403));
   app.get('/handoff', (c) => {
     c.header('Referrer-Policy', 'no-referrer');
     c.header('Cache-Control', 'public, max-age=60');
@@ -319,7 +320,8 @@ test('every ordinary response carries the SPA policy and HSTS', async () => {
 
 test('private responses stay off disk and strict referrer choices survive the outer middleware', async () => {
   const app = appWith(PROD);
-  const api = await app.request('/api/x');
+  const api = await app.request('/api/denied');
+  assert.equal(api.status, 403);
   assert.equal(api.headers.get('Cache-Control'), 'private, no-store');
   assert.equal(api.headers.get('Referrer-Policy'), 'strict-origin');
   assert.ok(assetHeadersFile().includes('  Referrer-Policy: strict-origin\n'));

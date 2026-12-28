@@ -13,7 +13,7 @@
  *   - the response keeps a weak ETag OF THE REWRITTEN BODY and answers 304;
  *   - it carries the Early Hints `Link`, and a shareable Cache-Control ONLY
  *     when nothing about it depended on who asked — a session-dependent
- *     rewrite keeps `no-cache`;
+ *     rewrite cannot be shared, and a cookie-setting response cannot be stored;
  *   - every other document passes through untouched.
  *
  * Run: node --import tsx --test tests/documentPreloads.test.ts
@@ -368,7 +368,8 @@ test('a response that sets a cookie is not shareable, whatever else it carries',
   const res = await call(STORE_HOST, '/');
   assert.equal(res.status, 200);
   assert.ok(inline(await res.text()), 'still rewritten');
-  assert.equal(res.headers.get('Cache-Control'), DOCUMENT_CACHE_CONTROL);
+  assert.ok(res.headers.has('Set-Cookie'));
+  assert.equal(res.headers.get('Cache-Control'), 'private, no-store');
 });
 
 test("the platform's product page carries its chunk, its lead image and the apex answer", async () => {

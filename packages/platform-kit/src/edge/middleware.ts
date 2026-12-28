@@ -49,8 +49,10 @@ export function securityHeaders() {
       c.header(name, value);
     }
     // A late session change must take precedence over a public route policy.
-    // Also cover errors and early returns before the API cache middleware.
-    if (c.res.headers.has('Set-Cookie') || (c.req.path.startsWith('/api/') && !c.res.headers.has('Cache-Control'))) {
+    // Cover errors returned before the API cache middleware. Leave successful
+    // public content to the handler that knows how it should be delivered.
+    const apiError = c.res.status >= 400 && c.req.path.startsWith('/api/');
+    if (c.res.headers.has('Set-Cookie') || (apiError && !c.res.headers.has('Cache-Control'))) {
       c.header('Cache-Control', 'private, no-store');
     }
     // CDN-specific caching directives override the browser policy at the edge.

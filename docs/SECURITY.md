@@ -97,7 +97,7 @@ risks. Verification evidence is in `docs/TEST_RESULTS.md`.
 - **Audit**: `audit_log` records admin/financial mutations (actor, action,
   target, bounded detail; never passwords or tokens).
 - **Response privacy**. The shop uses `strict-origin` for referrers and
-  preserves a document's stricter `no-referrer` choice. API responses without
+  preserves a document's stricter `no-referrer` choice. API errors without
   an explicit cache policy and responses that set cookies are private and
   non-storable. Private responses discard CDN-specific cache overrides.
   Shared catalogue copies respect the route's privacy decision on read and
