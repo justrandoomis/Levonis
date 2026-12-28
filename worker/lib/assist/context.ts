@@ -8,7 +8,7 @@
  * the route reads it here. Nothing is stored on the server.
  *
  * IT IS INPUT, AND IT GRANTS NOTHING. A browser can put anything in it, so
- * this reader keeps only closed-set values and id shapes and drops everything
+ * this reader keeps only expected values, id shapes and bounded search terms and drops everything
  * else, the way `readPending` treats `expects`. A `unit_id` here is a hint the
  * triage re-checks against the signed-in viewer's own devices; account data
  * still comes from the session alone.
@@ -68,6 +68,11 @@ export interface AssistContext {
   triage?: TriageState;
   /** The product ids the last answer showed, newest answer only. */
   shown?: string[];
+  /** The option of a single result, rechecked against its current listing before use. */
+  shownVariant?: string;
+  /** Continue a public catalogue listing. The first card ties this to the
+   * answer on screen. An empty cursor marks the last page. */
+  catalog?: { first: string; cursor?: { query: string; offset: number } };
   /**
    * «اكو غيرها؟» PAGING of `part`, across answers: `rows`, the rows of the
    * part's own listing already gone through, and `seen`, every product shown
@@ -84,6 +89,10 @@ export const SHOWN_MAX = 6;
 export const SEEN_MAX = 18;
 /** Past this many rows, the listing offset is capped (tools/catalog.ts SEARCH_OFFSET_MAX plus a page). */
 export const ROWS_MAX = 64;
+
+/** Only short shopping keywords, never URLs or the original message. */
+export const isCatalogQuery = (q: unknown): q is string =>
+  typeof q === 'string' && q.length <= 99 && /^[\p{L}\p{N}.]+(?: [\p{L}\p{N}.]+){0,7}$/u.test(q) && !/\p{N}{7}/u.test(q);
 
 const ID_SHAPE = /^[A-Za-z0-9_-]{1,64}$/;
 /** A nozzle or plate size as the search engine reads it: «0.4», «0.25», «256». */
@@ -139,6 +148,20 @@ export function readContext(raw: unknown): AssistContext {
   if (Array.isArray(c.shown)) {
     const ids = c.shown.filter((x): x is string => typeof x === 'string' && ID_SHAPE.test(x)).slice(0, SHOWN_MAX);
     if (ids.length) out.shown = ids;
+    if (ids.length === 1 && typeof c.shownVariant === 'string' && c.shownVariant.length <= 400) {
+      out.shownVariant = c.shownVariant;
+    }
+    if (ids.length && !part && c.catalog && typeof c.catalog === 'object') {
+      const page = c.catalog as Record<string, unknown>;
+      if (page.first === ids[0]) {
+        out.catalog = { first: ids[0] };
+        const cursor = page.cursor as Record<string, unknown> | undefined;
+        const offset = cursor?.offset;
+        if (cursor && isCatalogQuery(cursor.query) && typeof offset === 'number' && Number.isInteger(offset) && offset > 0 && offset <= ROWS_MAX) {
+          out.catalog.cursor = { query: cursor.query, offset };
+        }
+      }
+    }
   }
   if (part && typeof c.more === 'object' && c.more !== null && !Array.isArray(c.more)) {
     const m = c.more as Record<string, unknown>;

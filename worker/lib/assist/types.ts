@@ -6,6 +6,7 @@
  * dictionary. Prices, stock and compatibility come from the storefront card
  * builders and the catalogue's own links, never from this layer.
  */
+import type { MatchedSelection } from '../search/identifiers';
 import type { PricingCtx } from '../catalog/cardsRead';
 
 export type Locale = 'ar' | 'en' | 'ckb';
@@ -127,5 +128,5 @@ export interface AssistReply {
  * mapper and no import cycle.
  */
 export interface CardRenderer {
-  card(loc: Locale, card: Record<string, unknown>, row: Record<string, unknown>): AssistCard;
+  card(loc: Locale, card: Record<string, unknown>, row: Record<string, unknown>, matched?: MatchedSelection): AssistCard;
 }

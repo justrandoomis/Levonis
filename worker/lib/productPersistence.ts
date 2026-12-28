@@ -81,7 +81,7 @@ import { withClassificationPlacements } from './catalogMembership';
 import { jsonStrings, planSearchIndexRows, variantRefsOf } from './search/store';
 import { buildIndexRows } from './search/index';
 import { tableColumns } from './schemaColumns';
-import { toSearchDoc } from './search/document';
+import { selectionNamesFrom, toSearchDoc } from './search/document';
 import { loadSearchSources, type ExternalIdSource } from './search/aliases';
 import { identifierRows } from './search/identifiers';
 import {
@@ -3271,7 +3271,7 @@ export async function planProductSave(
                   (SELECT json_group_array(v.sku) FROM product_variants v
                     WHERE v.product_id = ?4 AND v.active = 1 AND v.sku IS NOT NULL AND v.sku <> '') AS skus,
                   (SELECT json_group_array(json_array(v.id, v.sku)) FROM product_variants v
-                    WHERE v.product_id = ?4 AND v.active = 1 AND v.sku IS NOT NULL AND v.sku <> '') AS refs`
+                    WHERE v.product_id = ?4 AND v.active = 1) AS refs`
         )
         .bind(doc.brand_id ?? '', doc.category_id ?? '', doc.sub_category_id ?? '', productId)
         .first<{ brand: string | null; main: string | null; sub: string | null; skus: string | null; refs: string | null }>(),
@@ -3322,13 +3322,11 @@ export async function planProductSave(
       ? identifierRows({
           sku: doc.sku,
           variants: relations
-            ? relations.requested.variants
-                .filter((v) => v.active === 1 && typeof v.sku === 'string' && v.sku.trim() !== '')
-                .map((v) => ({ id: v.id, sku: v.sku as string }))
+            ? relations.requested.variants.filter((v) => v.active === 1).map((v) => ({ id: v.id, sku: v.sku }))
             : variantRefsOf(nameRows?.refs),
           externalIds: intent.searchExternalIds ?? stored?.externalIds.get(productId) ?? [],
-          options: (doc.options ?? []).map((o) => ({ id: o.id, names: [o.name_en, o.name_ar, o.name_ckb].filter((n): n is string => typeof n === 'string') })),
-          colors: (doc.colors ?? []).map((c) => ({ id: c.id, names: [c.name_en, c.name_ar, c.name_ckb].filter((n): n is string => typeof n === 'string') })),
+          options: selectionNamesFrom(doc.options, true),
+          colors: selectionNamesFrom(doc.colors, true),
         })
       : null;
     statements.push(...planSearchIndexRows(db, productId, indexRows, identifiers));

@@ -28,6 +28,52 @@
 
 import { normalizeText } from './normalize';
 
+/**
+ * A group of equivalent product names. The editable dictionary still wins.
+ * Expand at query time to match existing English and Arabic names, including
+ * the terms used on the Maker's Supply kits. Only whole words may expand.
+ * "led" is evidence for "light" (not a synonym by itself).
+ */
+const ARABIC_LIGHTING = [
+  'مصباح', 'مصابيح', 'لمبة', 'لمبات', 'لامبة', 'لامبات', 'لمبا', 'فانوس', 'فوانيس',
+  'كلوب', 'گلوب', 'كلوبات', 'گلوبات', 'لايت', 'لايتات', 'إنارة', 'إضاءة', 'إضاءات',
+  'ضوء', 'ضو', 'ضوة', 'أضواء', 'أضوية', 'أضواية', 'ضواية', 'ضوايات', 'ضواوي',
+];
+const LIGHTING_TERMS = new Set([
+  'lamp', 'lamps', 'lantern', 'lanterns', 'lighting', 'lights', 'light',
+  'bulb', 'bulbs', 'lightbulb', 'lightbulbs', 'چرا', 'ڕووناکی',
+  ...ARABIC_LIGHTING.flatMap((word) => [word, 'ال' + word]),
+].map(normalizeText));
+export const LIGHTING_LOOKUPS = [...LIGHTING_TERMS, 'led'];
+
+const ARTICLE = /^(?:[وفبك]?ال|لل)/;
+
+/** Receives a normalised token. Include the Arabic article and its attached particles. */
+export function isLightingTerm(token: string): boolean {
+  return LIGHTING_TERMS.has(token) || LIGHTING_TERMS.has(token.replace(ARTICLE, ''));
+}
+
+/** Common spellings absent from older dictionaries. Owner edits take precedence. */
+const SHOP_WORDS = new Map<string, string>();
+for (const [meaning, forms] of Object.entries({
+  filament: ['فيلامنت', 'فلامنتات', 'فيلامنتات', 'فلمنتات', 'فيلمنتات', 'خيطان', 'بكرات'],
+  nozzle: ['فوهات', 'نوزلات', 'نوزلاتكم'],
+  hotend: ['هوتند', 'هوتاند', 'هوتيند'],
+  plate: ['بليت', 'بليتات', 'صفائح'],
+  parts: ['سبير', 'سبيرات', 'قطع', 'غيار'],
+  accessories: ['اكسسوار', 'اكسسورات', 'اكسسوارات', 'ملحق', 'ملحقات'],
+  printer: ['برنترات', 'طابعاتكم'],
+  resin: ['ريزين', 'ريزنات'],
+  bambu: ['بامبو', 'بمبو', 'بامبوا', 'بامبوو', 'بامبولاب', 'بامبۆ'],
+})) {
+  for (const form of forms) SHOP_WORDS.set(normalizeText(form), meaning);
+}
+
+export function shopMeaning(token: string, synonyms: ReadonlyMap<string, string>): string | undefined {
+  const bare = token.replace(ARTICLE, '');
+  return synonyms.get(token) ?? synonyms.get(bare) ?? SHOP_WORDS.get(bare);
+}
+
 export interface SynonymSeed {
   /** What somebody types. Any language, any spelling. */
   term: string;
@@ -245,7 +291,11 @@ const QUERY_STOPWORD_SOURCE: readonly string[] = [
   // Arabic, with the Iraqi forms a shopper actually types
   'في', 'من', 'على', 'الى', 'إلى', 'عن', 'مع', 'او', 'أو', 'ثم', 'هل', 'هذا', 'هذه', 'ذلك', 'تلك', 'التي', 'الذي',
   'اللي', 'اريد', 'أريد', 'ابي', 'أبي', 'ابغى', 'بدي', 'اكو', 'عندكم', 'عدكم', 'عندك', 'يوجد', 'شنو', 'شي', 'لو',
-  'رجاء', 'رجاءا', 'ممكن', 'لكن', 'بس',
+  'رجاء', 'رجاءا', 'ممكن', 'لكن', 'بس', 'سمحت', 'فضلك', 'اريدك', 'احتاج', 'خليني', 'اشوف',
+  'اعطني', 'اعطيني', 'عطيني', 'انطيني', 'نطيني', 'شوفلي', 'شوفوني', 'وريني', 'راويني', 'طلعلي', 'دزلي',
+  'جيبلي', 'ابحث', 'اعرض', 'اعرضلي', 'اظهرلي', 'دورلي', 'كل', 'كافة', 'جميع', 'كلها', 'كلهن', 'الكل',
+  'عندهم', 'عدهم', 'يمكم', 'عدك', 'شنهي', 'شنوهي', 'شنوهو', 'شكو', 'وشنو', 'مال', 'مالت', 'تبيعون',
+  'متوفر', 'متوفرة', 'المتوفر', 'المتوفرة', 'موجود', 'موجودة', 'الموجود', 'الموجودة',
   // Sorani (ckb)
   'بۆ', 'لە', 'لەگەڵ', 'یان', 'لەسەر', 'ئەم', 'ئەو', 'ئەمە', 'ئەوە', 'کە', 'بە', 'تا', 'هەیە', 'دەمەوێت', 'دەوێت', 'چی',
   'تکایە',

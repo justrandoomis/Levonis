@@ -26,7 +26,7 @@ import { DAY_KEY_ALL, reserveTurn, takeSlot } from '../worker/lib/assist/ai/budg
 type Rec = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 const KEY = 'test-worker-secret-key-0000000000-ABCDEFGHIJ-xx';
 const MODEL = 'test-model-1';
-const CLARIFY = 'لم أفهم طلبك تمامًا. اختر أحد هذه المواضيع:';
+const CLARIFY = 'شنو تحب أساعدك بيه؟ إذا تبحث عن منتج، أرسل اسمه أو صورته أو رابط صفحته.';
 const member: StubUser = { id: 'u_1', role: 'customer', email: 'a@x.co' };
 
 // ------------------------------------------------------------------ pure parts

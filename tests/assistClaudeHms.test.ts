@@ -18,7 +18,10 @@ import assert from 'node:assert/strict';
 import { APEX, asD1, freshDb, json, memoryBucket, post, stubApp, type StubUser } from './fixtures/app';
 import { supportRoutes } from '../worker/routes/support';
 import { ASSIST_AI_SETTING_KEY } from '../worker/lib/assist/ai/settings';
-import { ERROR_CODE_MENTION, supportAiTransport, WIKI_DOMAINS } from '../worker/lib/assist/ai/claude';
+import { stageAssistPhoto, takeAssistPhoto } from '../src/lib/assistPhoto';
+import { ERROR_CODE_MENTION, readHistory, supportAiTransport, WIKI_DOMAINS } from '../worker/lib/assist/ai/claude';
+import { backfillSearchIndex } from '../worker/lib/search/store';
+import { wantsPhotoProducts } from '../worker/lib/assist/ai/photoProducts';
 import { ownedPhotoKey } from '../worker/lib/assist/ai/photo';
 
 type Rec = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -128,7 +131,10 @@ test('a provider failure on a code falls back to the rules\' triage', async () =
 const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xd9]);
 
 test('an attached photo of the customer\'s own is read and answered', async () => {
-  const sent = provider([final({ reply: 'أقرأ بالصورة الرمز 0300-0D00-0001-0003 …', product_ids: [], route: 'none' })]);
+  const sent = provider([
+    final({ is_product: false, codes: [], queries: [] }),
+    final({ reply: 'أقرأ بالصورة الرمز 0300-0D00-0001-0003 …', product_ids: [], route: 'none' }),
+  ]);
   try {
     const db = await shop(ON);
     const bucket = memoryBucket();
@@ -136,7 +142,8 @@ test('an attached photo of the customer\'s own is read and answered', async () =
     const res = await ask(db, member, { photo_key: 'assist/u_1/attachments/p.jpg' }, { R2_PRIVATE: bucket });
     const reply = (await json(res)).reply as Rec;
     assert.equal(reply?.mode, 'ai');
-    const content = sent[0].messages.at(-1).content as Rec[];
+    assert.equal(sent.length, 2);
+    const content = sent[1].messages.at(-1).content as Rec[];
     assert.equal(content[0].type, 'image');
     assert.equal(content[0].source.media_type, 'image/jpeg');
     assert.equal(content[1].type, 'text');
@@ -157,6 +164,89 @@ test('a photo that is not theirs, or with photos off, is never sent: reply null'
     const off = await shop({ ...ON, photos: false });
     assert.equal((await json(await ask(off, member, { photo_key: 'assist/u_1/attachments/p.jpg' }, { R2_PRIVATE: bucket }))).reply, null);
     assert.equal(sent.length, 0);
+  } finally {
+    done();
+  }
+});
+
+test('a camera handoff is private to one account and consumed exactly once', () => {
+  const image = new File([JPEG], 'capture.jpg', { type: 'image/jpeg' });
+  const wrong = stageAssistPhoto(image, 'u_1');
+  assert.equal(takeAssistPhoto(wrong, 'u_2'), null);
+  assert.equal(takeAssistPhoto(wrong, 'u_1'), null);
+  const right = stageAssistPhoto(image, 'u_1');
+  assert.equal(takeAssistPhoto('wrong-ref', 'u_1'), null);
+  assert.equal(takeAssistPhoto(right, 'u_1'), image);
+  assert.equal(takeAssistPhoto(right, 'u_1'), null);
+});
+
+test('a later support prompt does not carry query tokens from previously pasted product links', () => {
+  const lines = readHistory([{ role: 'user', text: 'A1 https://example.org/item?token=secret or shop.example/test?id=secret' }]);
+  assert.deepEqual(lines, [{ role: 'user', text: 'A1 [link] or [link]' }]);
+});
+
+test('short photo captions select shopping without hijacking diagnostics or other requests', () => {
+  for (const caption of ['', 'شنو هذا؟', 'شوفلي هاي', 'هاي', 'عندك هاي؟', 'أريد هذا', 'what is this?', 'A1 mini', 'بكم؟', 'ئەمە چییە؟']) {
+    assert.equal(wantsPhotoProducts(caption, false), true, caption);
+  }
+  for (const caption of ['اريد اترجم هذا', 'عندي مشكلة في الطابعة', 'ضمان هذا المنتج', 'HMS 0300-0D00-0001-0003', 'fix my A1 mini', 'track this order']) {
+    assert.equal(wantsPhotoProducts(caption, false), false, caption);
+  }
+  assert.equal(wantsPhotoProducts('', true), false);
+  assert.equal(wantsPhotoProducts('اريد نفس القطعة', true), true);
+});
+
+test('a product photo searches the live catalogue with its caption and maintains context for price follow-ups', async () => {
+  const db = await shop(ON);
+  await db.prepare(`INSERT INTO products (id,slug,name,name_ar,name_ku,price_iqd,status,stock,options,colors,selling_type,sale_types,
+      preorder_transports,images,inventory_mode,ops_policy,category_id)
+    VALUES ('p_a1','bambu-lab-a1','Bambu Lab A1','طابعة بامبو لاب A1','',1000000,'active',5,'[]','[]','direct_sale','["direct_sale"]','[]','[]','BASE','{}','cat_printers_fdm')`).run();
+  await backfillSearchIndex(db, { limit: 50 });
+  const bucket = memoryBucket();
+  const photo_key = 'assist/u_1/attachments/printer.jpg';
+  await bucket.put(photo_key, JPEG, { httpMetadata: { contentType: 'image/jpeg' } });
+  const read = final({ is_product: true, model: 'A1', brand: 'Bambu Lab', kind: 'printer', queries: ['Bambu Lab A1'] });
+  const pick = (confidence: string) => final({ verdict: 'same', picks: [
+    { key: 'p1', confidence, option: '' },
+    { key: 'not-in-the-catalogue', confidence: 'high', option: '' },
+  ] });
+  const sent = provider([read, pick('high'), read, pick('medium')]);
+  try {
+    const text = 'اريد نفس المنتج بالصورة عندكم';
+    const reply = (await json(await ask(db, member, { text, photo_key }, { R2_PRIVATE: bucket }))).reply as Rec;
+    assert.equal(reply?.intent, 'product_search');
+    assert.match(JSON.stringify(sent[0].messages), /اريد نفس المنتج بالصورة عندكم/);
+    assert.equal(reply.cards.length, 1);
+    assert.equal(reply.cards[0].link.to, '/product/bambu-lab-a1');
+    assert.equal(reply.cards[0].price_iqd, 1000000);
+    assert.deepEqual(reply.context.shown, ['p_a1']);
+    const price = (await json(await ask(db, member, { text: 'بكم؟', context: reply.context }))).reply as Rec;
+    assert.equal(price.cards[0].product_id, 'p_a1');
+    const similar = (await json(await ask(db, member, { photo_key }, { R2_PRIVATE: bucket }))).reply as Rec;
+    assert.equal(similar.cards[0].product_id, 'p_a1');
+    assert.match(similar.text, /مشابهة/);
+    assert.equal(sent.length, 4);
+  } finally {
+    done();
+  }
+});
+
+test('a fault caption bypasses product matching and an unknown product asks for details', async () => {
+  const db = await shop(ON);
+  const bucket = memoryBucket();
+  const photo_key = 'assist/u_1/attachments/label.jpg';
+  await bucket.put(photo_key, JPEG, { httpMetadata: { contentType: 'image/jpeg' } });
+  const sent = provider([
+    final({ reply: EXPLAINED, product_ids: [], route: 'none' }),
+    final({ is_product: true, model: 'ZQ9199', queries: ['ZQ9199'] }),
+  ]);
+  try {
+    const error = (await json(await ask(db, member, { text: 'طلعلي HMS 0300-0D00-0001-0003', photo_key }, { R2_PRIVATE: bucket }))).reply as Rec;
+    assert.equal(error.text, EXPLAINED);
+    const missing = (await json(await ask(db, member, { text: 'نفس المنتج', photo_key }, { R2_PRIVATE: bucket }))).reply as Rec;
+    assert.equal(missing.cards, undefined);
+    assert.match(missing.text, /الباركود/);
+    assert.equal(sent.length, 2);
   } finally {
     done();
   }

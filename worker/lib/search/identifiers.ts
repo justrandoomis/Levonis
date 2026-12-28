@@ -48,9 +48,10 @@
  * values however many codes were typed.
  */
 import { extractMeasures, foldText, MEASURE_UNITS } from './normalize';
+import { normalizeKitText } from './kitNumbers';
 
 /** Written into search_tokens beside `INDEX_STAMP` when a product's identifier rows are current. */
-export const IDENTIFIER_STAMP = '#ids:1';
+export const IDENTIFIER_STAMP = '#ids:2';
 
 export type IdentifierScope = 'product' | 'option_value' | 'variant' | 'color';
 export type IdentifierKind =
@@ -70,7 +71,7 @@ export interface IdentifierRow {
   scope_kind: IdentifierScope;
   scope_id: string;
   kind: IdentifierKind;
-  /** The stored row it was derived from: product_sku, variant_sku, external_id, option_name, colour_name, colour_link. */
+  /** The field this exact key was derived from (used to audit a match). */
   source: string;
 }
 
@@ -79,7 +80,19 @@ const MAX_KEY = 64;
 /** The most rows one product writes: far above any real product (PLA Basic is about a hundred). */
 const MAX_ROWS = 2000;
 /** The separators a code is written with. Removed from the key: «FAP-035» is FAP035. */
-const CODE_SEPARATORS = /[\s\-_./\\#:·+,'"()[\]]+/gu;
+const CODE_SEPARATORS = /[\s\-_./\\#:·+,'"()[\]\u2010-\u2015]+/gu;
+
+// Printed maker-kit numbers occur inside option labels, including translated
+// ones. Keep the whole number (and its leading zeros). Don't turn printer
+// names, sizes, prose or a substring of a longer SKU into a selection.
+const OPTION_PART = /(?<![a-z0-9])(?:(?:b[-_ ]?)?[a-z]{2}[-_ ]?\d{3}|[a-z]{3,5}[-_]?\d{3,6})(?![a-z0-9])/g;
+
+export interface IdentifierSelection {
+  id: string;
+  names: readonly string[];
+  variantKey?: string;
+  skuPart?: string;
+}
 
 /**
  * THE KEY OF A CODE, or '' when the text is not one.
@@ -120,14 +133,14 @@ const ID_CODE = /(?:^|[-_])(\d{5})$/;
 export interface IdentifierSources {
   /** `products.sku`. */
   sku?: unknown;
-  /** The ACTIVE variants that carry a SKU. */
+  /** Active variants, including those identified only by a local id. */
   variants?: ReadonlyArray<{ id: string; sku: unknown }>;
   /** The searchable `product_external_ids` rows (0194). Other `id_type`s are ignored. */
   externalIds?: ReadonlyArray<{ scope_kind: string; scope_id: string; id_type: string; value: string }>;
   /** Option values: id and every name it is written under. */
-  options?: ReadonlyArray<{ id: string; names: readonly string[] }>;
+  options?: readonly IdentifierSelection[];
   /** `product_colors` colours: id and every name. */
-  colors?: ReadonlyArray<{ id: string; names: readonly string[] }>;
+  colors?: readonly IdentifierSelection[];
 }
 
 type Selection = { kind: 'option_value' | 'color'; id: string };
@@ -142,6 +155,17 @@ export function identifierRows(src: IdentifierSources): IdentifierRow[] {
     if (seen.has(k)) return;
     seen.add(k);
     out.push({ key, scope_kind, scope_id, kind, source });
+  };
+
+  // Only a delimited B- on an ordinary SKU marks a removable prefix.
+  // BAT123 and AT123 must remain distinct. Imported Bambu ids additionally
+  // support compact BXX123 spellings on the read path during a backfill.
+  const addPart = (value: unknown, scope: IdentifierScope, id: string, kind: IdentifierKind, source: string) => {
+    const key = identifierKey(value);
+    add(key, scope, id, kind, source);
+    if (kind !== 'bambu_sku' && /^B[A-Z]{2}\d{3}$/.test(key) && /^b[-_]/i.test(normalizeKitText(foldText(value).trim()))) {
+      add(key.slice(1), scope, id, kind, source);
+    }
   };
 
   // The selections whose NAME carries a code, and those whose ID ends with one.
@@ -178,7 +202,7 @@ export function identifierRows(src: IdentifierSources): IdentifierRow[] {
     const key = identifierKey(e.value);
     if (!key) continue;
     const scope = (SCOPES.has(e.scope_kind) ? e.scope_kind : 'product') as IdentifierScope;
-    add(key, scope, scope === 'product' ? '' : String(e.scope_id ?? ''), kind, 'external_id');
+    addPart(e.value, scope, scope === 'product' ? '' : String(e.scope_id ?? ''), kind, 'external_id');
     // A colour code at product scope: the one selection that names it, if exactly one does.
     if (kind === 'color_code' && scope === 'product') {
       const candidates = named.get(key) ?? keyedById.get(key) ?? [];
@@ -186,9 +210,9 @@ export function identifierRows(src: IdentifierSources): IdentifierRow[] {
     }
   }
   // 2. The product's own SKU, and each active variant's.
-  add(identifierKey(src.sku), 'product', '', 'sku', 'product_sku');
+  addPart(src.sku, 'product', '', 'sku', 'product_sku');
   for (const v of src.variants ?? []) {
-    if (typeof v.id === 'string' && v.id) add(identifierKey(v.sku), 'variant', v.id, 'variant_sku', 'variant_sku');
+    if (typeof v.id === 'string' && v.id) addPart(v.sku, 'variant', v.id, 'variant_sku', 'variant_sku');
   }
   // 3. A colour code a name carries «Jade White (10100)», at the selection that carries it.
   for (const [key, list] of named) {
@@ -200,6 +224,35 @@ export function identifierRows(src: IdentifierSources): IdentifierRow[] {
     for (const name of o.names) {
       for (const m of extractMeasures(foldText(name)).measures) add(measureKey(m), 'option_value', o.id, 'measure', 'option_name');
     }
+  }
+  // 5. Some imports only put the printed number in the label. Keep it
+  // attached to its value (not the whole product). Prefer external and SKU
+  // rows when present. A repeated number stays ambiguous in selectionOf.
+  for (const { kind, list } of selections) {
+    for (const item of list ?? []) {
+      if (!item.id) continue;
+      for (const name of item.names) {
+        const normalized = normalizeKitText(foldText(name));
+        for (const [code] of normalized.matchAll(OPTION_PART)) {
+          if (/^(of|to|at|in|by|up) /.test(code)) continue;
+          addPart(code, kind, item.id, 'part_code', kind === 'color' ? 'colour_name' : 'option_name');
+        }
+      }
+      // SKU parts are for exact lookup only. Never put the field in a
+      // public card, a completion, or a vision prompt.
+      const sku = identifierKey(item.skuPart);
+      if (item.skuPart && sku && codeLike(item.skuPart, sku)) addPart(item.skuPart, kind, item.id, 'part_code', 'selection_sku');
+      // A grouping key is often an entire slug ("red-hk005"), not a part.
+      if (item.variantKey && /^(?:bv-?[a-z0-9]{6,}|(?:b-)?[a-z]{2,5}[-_]?\d{3,6})$/i.test(foldText(item.variantKey))) {
+        addPart(item.variantKey, kind, item.id, 'part_code', 'variant_key');
+      }
+      add(identifierKey(item.id), kind, item.id, 'part_code', 'selection_id');
+    }
+  }
+  // Local ids remain usable even for variants imported without a SKU.
+  // Add these after the printed codes so a large assortment cannot crowd them out.
+  for (const v of src.variants ?? []) {
+    if (typeof v.id === 'string' && v.id) add(identifierKey(v.id), 'variant', v.id, 'part_code', 'variant_id');
   }
   return out;
 }
@@ -355,7 +408,12 @@ const MAX_PIECE = 32;
 export function extractIdentifiers(text: unknown): QueryIdentifiers {
   if (typeof text !== 'string' || text.trim() === '') return { codes: [], measures: [], onlyCodes: false };
   const measures = [...new Set(extractMeasures(foldText(text)).measures.map(measureKey))];
-  const chunks = text
+  // A space is also a common separator on a Bambu label. Join only
+  // that shape, without swallowing the preceding word in "lamp 10101".
+  const chunks = normalizeKitText(text)
+    // A copied title can have the number attached to Arabic or Chinese text.
+    .replace(/([\p{Script=Han}\p{Script=Arabic}])[-:：]?(?=(?:b[-_ ]?)?[a-z]{2}[-_ ]?[0-9٠-٩۰-۹]{3}(?![a-z0-9٠-٩۰-۹]))/giu, '$1 ')
+    .replace(/((?<![a-z0-9])(?:b[-_]?)?[a-z]{2}[-_]?[0-9٠-٩۰-۹]{3})(?=\p{Script=Han}|(?=\p{L})\p{Script=Arabic})/giu, '$1 ')
     .split(CHUNK_SPLIT)
     .map((c) => c.replace(EDGE_PUNCTUATION, ''))
     .filter((c) => c !== '');
@@ -503,6 +561,39 @@ function selectionOf(rows: readonly LaneRow[]): MatchedSelection | null {
   return { option_value_ids: option_value_ids.sort(), color_id, variant_id: null };
 }
 
+/**
+ * While the scheduled job upgrades older rows, use the token index to bound
+ * the products to check. A code like ZH019 can live solely in an option name.
+ * Verify the full code on one active option, never across two token fragments.
+ */
+async function pendingKitHits(db: D1Database, candidates: LaneRow[], codes: CodeCandidate[]): Promise<LaneRow[]> {
+  const kits = codes.filter((c) => /^B?[A-Z]{2}\d{3}$/.test(c.key));
+  if (!kits.length) return [];
+  const products = [...new Set(candidates.filter((r) => kits.some((c) => c.key === r.key)).map((r) => r.product_id))];
+  if (!products.length) return [];
+  const { results } = await db.prepare(
+    `SELECT o.product_id, o.id, o.group_id, o.name_en, o.name_ar, o.name_ckb, o.variant_label
+       FROM product_option_values o
+      WHERE o.product_id IN (SELECT value FROM json_each(?)) AND o.active = 1
+        AND NOT EXISTS (SELECT 1 FROM search_tokens s WHERE s.product_id = o.product_id AND s.token = ?)
+      LIMIT 501`
+  ).bind(JSON.stringify(products), IDENTIFIER_STAMP).all<{
+    product_id: string; id: string; group_id: string; name_en: string; name_ar: string; name_ckb: string; variant_label: string;
+  }>();
+  if (!results || results.length > 500) return []; // partial groups could choose the wrong value
+  const hits: LaneRow[] = [];
+  for (const o of results) {
+    const names = [o.name_en, o.name_ar, o.name_ckb, o.variant_label];
+    const rows = identifierRows({ options: [{ id: o.id, names }] });
+    for (const c of kits) {
+      if (!rows.some((r) => r.kind === 'part_code' && (r.key === c.key || (/^b[-_ ]/i.test(c.text) && r.key === c.key.slice(1))))) continue;
+      hits.push({ src: 'id', key: c.key, product_id: o.product_id, scope_kind: 'option_value', scope_id: o.id,
+        kind: 'part_code', live: 1, group_id: o.group_id, combo_key: null });
+    }
+  }
+  return hits;
+}
+
 export interface ResolveOptions {
   /** The last chunk is still being typed (no trailing space): a code that starts with it is not a miss. */
   typing?: boolean;
@@ -528,12 +619,23 @@ export async function resolveIdentifier(db: D1Database, text: string, opts: Reso
   const typed = opts.typing ? codes.find((c) => c.last && c.reportable) : undefined;
   const idPrefix = typed?.key ?? '';
   const tokenPrefix = typed ? typed.key.toLowerCase() : '';
+  // Imported Bambu part numbers have a B- prefix that is often omitted
+  // on the object. Read both keys in the same indexed lookup, including for
+  // stores still catching up. Preserve the typed key for misses and ranking.
+  const keys = new Set(codes.map((c) => c.key));
+  const aliases = new Map<string, CodeCandidate>();
+  for (const code of codes) {
+    const key = code.key;
+    if (!/^B?[A-Z]{2}\d{3}$/.test(key)) continue;
+    const other = key.length === 5 ? 'B' + key : key.slice(1);
+    if (!keys.has(other)) aliases.set(other, code);
+  }
   let rows: LaneRow[];
   try {
     const { results } = await db
       .prepare(LANE_SQL)
       .bind(
-        JSON.stringify(codes.map((c) => c.key)),
+        JSON.stringify([...keys, ...aliases.keys()]),
         JSON.stringify(measures),
         JSON.stringify(
           codes
@@ -550,7 +652,12 @@ export async function resolveIdentifier(db: D1Database, text: string, opts: Reso
         tokenPrefix ? `${tokenPrefix}\uffff` : ''
       )
       .all<LaneRow>();
-    rows = results ?? [];
+    rows = (results ?? []).flatMap((r) => {
+      const alias = r.src === 'id' ? aliases.get(r.key) : undefined;
+      if (!alias) return [r];
+      if (r.kind !== 'bambu_sku' && !/^b[-_ ]/i.test(alias.text)) return [];
+      return [{ ...r, key: alias.key }];
+    });
   } catch (e) {
     if (isMissingSearchIdentifiers(e)) return null;
     throw e;
@@ -587,6 +694,11 @@ export async function resolveIdentifier(db: D1Database, text: string, opts: Reso
   }
   const isShown = (pid: string) => shown === null || shown.has(pid);
   const shownHits = codeHits.filter((r) => isShown(String(r.product_id)));
+  const missing = codes.filter((c) => !shownHits.some((r) => r.key === c.key));
+  if (missing.length && tokenRows.length) {
+    const candidates = tokenRows.filter((r) => isShown(String(r.product_id)));
+    shownHits.push(...await pendingKitHits(db, candidates, missing));
+  }
 
   const exact: IdentifierHit[] = [];
   const inExact = new Set<string>();

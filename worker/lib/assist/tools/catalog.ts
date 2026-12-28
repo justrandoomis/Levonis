@@ -15,6 +15,9 @@
 import { listCatalogProducts, resolveListingCards } from '../../catalog/cardsRead';
 import { optimisticSellable, optimisticSellableFlag, optimisticVisible, runListed } from '../../listing';
 import { printerOptions } from '../../printerFits';
+import { parseSkuComboKey } from '@levonis/pricing/skuChannel';
+import { selectionNamesFrom } from '../../search/document';
+import type { MatchedSelection } from '../../search/identifiers';
 import { searchProducts } from '../../search/store';
 import type { ModelToken, Viewer } from '../types';
 import { MODEL_TOKENS } from '../types';
@@ -44,6 +47,20 @@ export interface CatalogItem {
   id: string;
   card: Record<string, unknown>;
   row: Record<string, unknown>;
+  matched?: MatchedSelection;
+}
+
+/** A shared product URL or a follow-up carries an untrusted combination.
+ * Keep only canonical option/colour ids that belong to this live listing. */
+export function listedSelection(item: CatalogItem, key: string | null): MatchedSelection | undefined {
+  if (!key || key.length > 400) return;
+  const selection = parseSkuComboKey(key);
+  if (!selection) return;
+  const owns = (field: 'options' | 'colors', id: string) =>
+    selectionNamesFrom(item.card[field] ?? item.row[field]).some((entry) => entry.id === id);
+  if (selection.color_id && !owns('colors', selection.color_id)) return;
+  if (selection.option_value_ids.some((id) => !owns('options', id))) return;
+  return { ...selection, variant_id: null };
 }
 
 export interface CatalogSearchResult {
@@ -69,11 +86,12 @@ export async function catalogSearch(db: D1Database, viewer: Viewer, args: Catalo
   if (!q.search && !q.fits && !q.category) return { items: [], exactIds: [], exactMiss: [] };
   const listing = await listCatalogProducts(db, q, viewer.pricing);
   const products = Array.isArray(listing.body.products) ? (listing.body.products as Record<string, unknown>[]) : [];
+  const matched = listing.body.matched as Record<string, MatchedSelection> | undefined;
   const items: CatalogItem[] = [];
   for (const card of products) {
     const id = String(card.id ?? '');
     if (!id) continue;
-    items.push({ id, card, row: listing.rows.get(id) ?? card });
+    items.push({ id, card, row: listing.rows.get(id) ?? card, ...(matched?.[id] ? { matched: matched[id] } : {}) });
   }
   const exact = Array.isArray(listing.body.exact) ? (listing.body.exact as Array<{ product_id?: unknown }>) : [];
   const miss = Array.isArray(listing.body.exact_miss) ? (listing.body.exact_miss as unknown[]) : [];

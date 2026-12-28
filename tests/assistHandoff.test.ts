@@ -149,7 +149,12 @@ test('the + sheet is its own chunk: the Support page imports only its type', () 
   const sheet = read('src/components/support/AssistAttach.tsx');
   assert.match(sheet, /capture="environment"/);
   assert.match(sheet, /useVoiceRecorder\(\)/);
-  assert.ok(sheet.includes("uploadChatFile(file, null, { owner: screenOwner(), purpose: 'assist' })"));
+  // A batch belongs to its original screen owner. Switching accounts invalidates both the pending upload and its result.
+  const start = sheet.indexOf('const owner = screenOwner()');
+  const before = sheet.indexOf('if (!owner || owner !== screenOwner()) return;', start);
+  const upload = sheet.indexOf("uploadChatFile(file, null, { owner, purpose: 'assist' })", before);
+  const after = sheet.indexOf('if (owner !== screenOwner()) return;', upload);
+  assert.ok(start >= 0 && before > start && upload > before && after > upload && sheet.indexOf('onAttached({', upload) > after);
 });
 
 /**

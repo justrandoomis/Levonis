@@ -1,4 +1,4 @@
-import { useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { Camera, Image as ImageIcon, Mic, Square, X } from 'lucide-react';
 import { ApiError } from '../../lib/api';
 import { screenOwner } from '../../lib/chatAccount';
@@ -21,8 +21,8 @@ import { formatElapsed, useVoiceRecorder } from '../../lib/voiceRecorder';
  *
  * Every file goes to `/api/uploads` with purpose `assist`: private, under the
  * uploader, with the server sniffing the bytes and holding the size limits.
- * Nothing is analysed (no AI in this push); the file waits in the chat and
- * goes to the team with the ticket «تحدث مع الفريق» opens.
+ * Photos wait in the composer for an optional question before analysis.
+ * Other files go to the team with the ticket «تحدث مع الفريق» opens.
  */
 
 export interface AssistAttachment {
@@ -114,12 +114,15 @@ const kindOf = (mime: string): AssistAttachment['kind'] =>
 export default function AssistAttach({
   lang,
   remaining,
+  capture,
   onAttached,
   onClose,
 }: {
   lang: string;
   /** How many more files this conversation may carry (the ticket takes six). */
   remaining: number;
+  /** A picture selected on the search camera, already scoped to this account. */
+  capture?: File;
   onAttached: (attachment: AssistAttachment) => void;
   onClose: () => void;
 }) {
@@ -143,13 +146,16 @@ export default function AssistAttach({
     } else {
       setError('');
     }
+    const owner = screenOwner();
     setBusy(true);
     let left = remaining;
     try {
       // One after the other, so the bubbles land in the order they were picked.
       for (const file of files) {
         if (left <= 0) break;
-        const up = await uploadChatFile(file, null, { owner: screenOwner(), purpose: 'assist' });
+        if (!owner || owner !== screenOwner()) return;
+        const up = await uploadChatFile(file, null, { owner, purpose: 'assist' });
+        if (owner !== screenOwner()) return;
         const mime = up.mime ?? file.type ?? '';
         onAttached({ key: up.key, url: up.url, kind: kindOf(mime), mime });
         left -= 1;
@@ -161,6 +167,15 @@ export default function AssistAttach({
       setBusy(false);
     }
   };
+
+  const imported = useRef<File | null>(null);
+  useEffect(() => {
+    if (!capture || remaining <= 0 || imported.current === capture) return;
+    imported.current = capture;
+    void send([capture]);
+    // Each camera selection is imported only once, even under StrictMode.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [capture, remaining]);
 
   const onPick = (e: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);

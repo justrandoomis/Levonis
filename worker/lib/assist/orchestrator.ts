@@ -20,13 +20,15 @@
  * says the product MENTIONS the printer and to check the product page. It
  * never shows another printer's part as a match.
  */
-import { extractOrderId, normalizeText, tokenize } from '../assistantNlu';
+import { normalizeText as normalizeSearchText } from '../search/normalize';
+import { isLightingTerm } from '../search/vocabulary';
+import { extractOrderId, normalizeText, stripWords, tokenize } from '../assistantNlu';
 import type { AssistContext } from './context';
-import { ROWS_MAX, SEEN_MAX, SHOWN_MAX, SIZE_SHAPE } from './context';
+import { isCatalogQuery, ROWS_MAX, SEEN_MAX, SHOWN_MAX, SIZE_SHAPE } from './context';
 import { buildTicketDraft, shownStepKeys } from './handoff';
 import { callTool } from './registry';
 import { tr } from './strings';
-import { FITS_MAX, SEARCH_LIMIT_MAX, SEARCH_OFFSET_MAX, type CatalogItem, type CatalogSearchArgs } from './tools/catalog';
+import { FITS_MAX, listedSelection, SEARCH_LIMIT_MAX, SEARCH_OFFSET_MAX, type CatalogItem, type CatalogSearchArgs } from './tools/catalog';
 import type { MyPrinter } from './tools/devices';
 import { nextTriage, triagePrinter, type TriageInput, type TriageStep } from './triage/flow';
 import { SYMPTOMS, symptomDef, wikiFor } from './triage/symptoms';
@@ -34,7 +36,7 @@ import type { AssistCard, AssistChoice, AssistReply, CardRenderer, ModelToken, P
 import { MODEL_TOKENS, PART_KEYS, SYMPTOM_KEYS, type SymptomKey } from './types';
 import { mentionsModel, understand, type Understood } from './understand';
 import { MODEL_NAME_WORDS } from './understand/models';
-import { LINE_WORDS, NOT_SEARCHED, PART_FIX_TERMS, PART_LABELS, PART_SYMPTOM, PART_TERMS } from './understand/lexicon';
+import { FILLERS, LINE_WORDS, NOT_SEARCHED, PART_FIX_TERMS, PART_LABELS, PART_SYMPTOM, PART_TERMS } from './understand/lexicon';
 
 export interface TurnInput {
   /** The customer's message, raw. */
@@ -143,6 +145,7 @@ function triageExtras(
 
 export async function handleTurn(db: D1Database, viewer: Viewer, input: TurnInput, render: CardRenderer): Promise<TurnOutcome | null> {
   if (input.chip) {
+    if (input.chip.step === 'more_catalog') return moreCatalog(db, viewer, input.context, render);
     if (input.chip.step === 'part') {
       const asked = readPartChip(input.chip);
       return asked ? products(db, viewer, asked.u, input.context, render, null, { anyPrinter: asked.anyPrinter }) : null;
@@ -158,9 +161,15 @@ export async function handleTurn(db: D1Database, viewer: Viewer, input: TurnInpu
 
   const ctx = input.context;
   const hint = input.intentHint ?? null;
+  // «عرض المزيد» contains «عرض» (an offer) but answers a catalogue page.
+  if (ctx.catalog && !input.awaiting && MORE_CATALOG.test(normalizeSearchText(text))) return moreCatalog(db, viewer, ctx, render);
   const u = withRemembered(understand(text), ctx);
   /** The scorer named an account or policy question: a part in it is not one to show (`PART_HINTS`). */
   const elsewhere = hint !== null && !PART_HINTS.has(hint) && !(hint === 'open_ticket' && u.problemCue);
+  if (!elsewhere && !input.awaiting) {
+    const namedItem = await catalogReference(db, viewer, text, u, ctx, hint, render);
+    if (namedItem) return namedItem;
+  }
   const stage = ctx.triage?.stage;
   /** Nothing in the text but the answer: no shopping word, no account word, no size, no code. */
   const bare = !u.productCue && !u.accountCue && u.measures.length === 0 && u.codes.length === 0;
@@ -392,6 +401,122 @@ export async function handleTurn(db: D1Database, viewer: Viewer, input: TurnInpu
   return null;
 }
 
+const MORE_CATALOG = /^(?:(?:اكو |اريد |و)?(?:غيره|غيرها|غيرهن|غيرهم|المزيد|زياده|بعد|الباقي)|عرض المزيد|وريني الباقي|شنو بعد|شنو غيرها|كمل|كملها|بعد شنو|شو بعد|more|show more|any others?|زیاتر|زیاتر پیشان بده)$/u;
+const SHOPPING_WORDS = [
+  'اعطني', 'عطني', 'انطيني', 'عطيني', 'اعطيني', 'انطوني', 'وريني', 'وروني', 'شوفلي', 'شوفني', 'عرضلي', 'اعرضلي',
+  'طلعلي', 'دورلي', 'ابحثلي', 'ابحث', 'احتاج', 'اشتري', 'تبيعون', 'عدكم', 'عندكم', 'عندهم', 'عدهم',
+  'عرض لي', 'اعرض لي', 'شوف لي', 'دور لي', 'ابحث لي', 'show me', 'give me', 'show all', 'what do you have',
+];
+const CATALOG_FILLERS = [
+  ...FILLERS, ...SHOPPING_WORDS, 'بيش', 'عندك', 'عدك', 'بحث', 'المنتج', 'منتج', 'منتجات', 'المنتجات',
+  'متوفرة', 'موجودة', 'سعره', 'سعرها', 'دور على', 'كل', 'جميع', 'انواع', 'خيارات', 'اللي', 'الموجوده',
+  'المتوفره', 'المتوفر', 'الموجود', 'متوفرين', 'متوفرات', 'موجودين', 'موجودات', 'الي', 'كلهن', 'كلها',
+  'all', 'show', 'available', 'options',
+];
+/** Only offer product-specific help after the other readers have declined. */
+export function catalogInquiry(raw: string): boolean {
+  const phrase = ' ' + normalizeSearchText(raw) + ' ';
+  return SHOPPING_WORDS.some((word) => phrase.includes(' ' + word + ' '));
+}
+
+/**
+ * A code can be buried in a shopping sentence («عدكم كلوب كوده ZS024؟»).
+ * Resolve that exact code before a part, size or the ambiguous word «كلوب»
+ * can turn it into a different question. The same word in a fault report or
+ * in an active diagnosis still means a clog.
+ */
+async function catalogReference(
+  db: D1Database, viewer: Viewer, raw: string, u: Understood, ctx: AssistContext,
+  hint: string | null, render: CardRenderer
+): Promise<TurnOutcome | null> {
+  if (u.hmsCode || u.problemCue || u.symptomDenied || u.afterSale || u.purchaseStory) return null;
+  const code = u.codes.find((c) => c.reportable && /^[A-Z]{2,6}\d{3,8}[A-Z]?$/.test(c.key));
+  const words = normalizeSearchText(raw).split(' ');
+  const light = words.find((word) => isLightingTerm(word) && word !== 'light');
+  const browse = catalogInquiry(raw);
+  if (!code && !light && (!browse || u.accountCue || u.printerCue || u.maintenance || u.ownsSaid ||
+    (hint && !NAMED_PRINTER_HINTS.has(hint)) || ctx.asking || ctx.triage)) return null;
+  const clog = !!light && /^(?:ال)?كلوب$/.test(light);
+  const wants = browse || u.productCue || u.priceAsk || words.some((word) => /^(?:اريد|ابي|ابغي|ابغى|اكو|عندك|عدك|شكد|بيش)$/.test(word));
+  const bareClog = clog && words.length === 1 && !ctx.triage && !ctx.printer;
+  if (!code && clog && !wants && !bareClog) return null;
+  if (!code && (u.part || (u.symptom && !clog))) return null;
+  // Keep the customer's qualifier (e.g. «مصباح كوخ الشتاء») when it narrows
+  // the result. A translated lighting term alone includes every type of kit.
+  let text = code?.text ?? stripWords(raw, CATALOG_FILLERS).slice(0, 99);
+  if (text.length < 2) return null;
+  const found = await callTool('catalog.search', db, viewer, { text, limit: CARDS_MAX + 1, strong: true });
+  if (!found.ok) return null;
+  let items = code && found.data.exactIds.length
+    ? found.data.items.filter((item) => found.data.exactIds.includes(item.id))
+    : found.data.items;
+  if (!items.length && (bareClog || (!code && !light))) return null;
+  // Keep the category for an unknown brand or model. Tell the shopper that
+  // we relaxed the qualifiers. Never substitute a different code.
+  let alternatives = false;
+  if (!items.length && light && !code && light !== text) {
+    text = light;
+    const related = await callTool('catalog.search', db, viewer, { text, limit: CARDS_MAX + 1, strong: true });
+    if (related.ok && related.data.items.length) {
+      items = related.data.items;
+      alternatives = true;
+    }
+  }
+  const loc = viewer.locale;
+  const next: AssistContext = { ...ctx };
+  dropPendingQuestion(next);
+  delete next.size;
+  delete next.more;
+  delete next.part;
+  delete next.catalog;
+  delete next.shown;
+  delete next.shownVariant;
+  const intent = hint && LABEL_INTENTS.has(hint) ? hint : 'product_search';
+  if (!items.length) {
+    const miss = code ? tr(loc, 'exact_miss', { code: code.key }) : tr(loc, 'products_none');
+    const text = miss + ' ' + tr(loc, 'catalog_hint');
+    return { reply: { intent, text }, context: next };
+  }
+  const choices = bareClog ? [chip(symptomDef('clog').label[loc], { step: 'symptom', symptom: 'clog' })] : [];
+  return catalogPage(viewer, next, render, items, text, 0, intent, tr(loc, alternatives ? 'catalog_lights' : 'products_intro'), choices);
+}
+
+/** Request one extra public card to decide whether to offer another page.
+ * Rerun the listing for this viewer on every turn, just like the store. */
+function catalogPage(
+  viewer: Viewer, ctx: AssistContext, render: CardRenderer, items: CatalogItem[], query: string,
+  offset: number, intent: AssistReply['intent'], text: string, choices: AssistChoice[] = []
+): TurnOutcome {
+  const loc = viewer.locale;
+  const page = items.slice(0, CARDS_MAX);
+  const cards = page.map((i) => render.card(loc, i.card, i.row, i.matched));
+  const next: AssistContext = { ...ctx, shown: page.map((i) => i.id), catalog: { first: page[0].id } };
+  delete next.shownVariant;
+  const reply: AssistReply = { intent, text, cards };
+  if (items.length > CARDS_MAX && isCatalogQuery(query)) {
+    reply.links = [{ label: tr(loc, 'catalog_all'), to: '/products?search=' + encodeURIComponent(query) }];
+    if (offset + page.length <= SEARCH_OFFSET_MAX) {
+      next.catalog = { first: page[0].id, cursor: { query, offset: offset + page.length } };
+      choices.push({ label: tr(loc, 'catalog_more'), intent: 'product_search', params: { step: 'more_catalog' } });
+    }
+  }
+  if (choices.length) reply.choices = choices;
+  return { reply, context: next };
+}
+
+async function moreCatalog(db: D1Database, viewer: Viewer, ctx: AssistContext, render: CardRenderer): Promise<TurnOutcome> {
+  const loc = viewer.locale;
+  const cursor = ctx.catalog?.cursor;
+  if (cursor && cursor.offset <= SEARCH_OFFSET_MAX && ctx.catalog?.first === ctx.shown?.[0]) {
+    const { query: text, offset } = cursor;
+    const found = await callTool('catalog.search', db, viewer, { text, offset, limit: CARDS_MAX + 1, strong: true });
+    if (found.ok && found.data.items.length) {
+      return catalogPage(viewer, ctx, render, found.data.items, text, offset, 'product_search', tr(loc, 'more_results'));
+    }
+  }
+  return { reply: { intent: 'product_search', text: tr(loc, 'more_none') }, context: ctx };
+}
+
 /**
  * «كابل رأس الطباعة», "Cooling Fan for Hotend - H2 Series": the customer typed
  * a product's own name, and a part word in it («رأس الطباعة», "Hotend") read as
@@ -427,7 +552,7 @@ async function typedName(
   delete next.more;
   const intent = hint && LABEL_INTENTS.has(hint) ? hint : 'product_search';
   return {
-    reply: { intent, text: tr(loc, 'products_intro'), cards: exact.slice(0, CARDS_MAX).map((i) => render.card(loc, i.card, i.row)) },
+    reply: { intent, text: tr(loc, 'products_intro'), cards: exact.slice(0, CARDS_MAX).map((i) => render.card(loc, i.card, i.row, i.matched)) },
     context: next,
   };
 }
@@ -549,7 +674,7 @@ async function printerNamed(
   delete next.size;
   if (model && ctx.printer?.model !== model) next.printer = { model, browsed: true };
   const intent = hint && LABEL_INTENTS.has(hint) ? hint : 'product_search';
-  return { reply: { intent, text, cards: items.map((i) => render.card(loc, i.card, i.row)) }, context: next };
+  return { reply: { intent, text, cards: items.map((i) => render.card(loc, i.card, i.row, i.matched)) }, context: next };
 }
 
 /** The printer the conversation is about, as the shop lists it. Null when the shop lists none of that model. */
@@ -565,7 +690,7 @@ async function printerItself(
   const r = await callTool('catalog.printersOf', db, viewer, { model });
   const items = r.ok ? r.data : [];
   if (items.length === 0) return null;
-  const cards = items.slice(0, CARDS_MAX).map((i) => render.card(loc, i.card, i.row));
+  const cards = items.slice(0, CARDS_MAX).map((i) => render.card(loc, i.card, i.row, i.matched));
   const next: AssistContext = { ...ctx, shown: items.slice(0, SHOWN_MAX).map((i) => i.id) };
   dropPendingQuestion(next);
   delete next.size;
@@ -597,7 +722,9 @@ async function shownAgain(
   const wanted = ordinal !== undefined && ordinal < shown.length ? [shown[ordinal]] : shown;
   const r = await callTool('catalog.byIds', db, viewer, { ids: wanted });
   const items = r.ok ? r.data : [];
-  const cards = items.slice(0, CARDS_MAX).map((i) => render.card(loc, i.card, i.row));
+  const cards = items.slice(0, CARDS_MAX).map((i) =>
+    render.card(loc, i.card, i.row, ctx.shownVariant ? listedSelection(i, ctx.shownVariant) : undefined)
+  );
   const text = cards.length === 0 ? tr(loc, 'shown_gone') : tr(loc, wanted.length === 1 ? 'shown_one' : 'shown_again');
   const next: AssistContext = { ...ctx };
   delete next.asking;
@@ -881,7 +1008,7 @@ async function fixCards(
   head?: Head
 ): Promise<AssistCard[]> {
   const found = await forPrinters(db, viewer, [model], fix.terms, fix.category, head);
-  return found.items.slice(0, CARDS_MAX).map((i) => render.card(viewer.locale, i.card, i.row));
+  return found.items.slice(0, CARDS_MAX).map((i) => render.card(viewer.locale, i.card, i.row, i.matched));
 }
 
 /**
@@ -1227,7 +1354,7 @@ async function products(
   else sentences.push(tr(loc, 'products_none'));
   if (items.length && u.measures.length) sentences.push(tr(loc, 'measure_note', { size: u.measures.join(' / ') }));
 
-  const cards = items.slice(0, CARDS_MAX).map((i) => render.card(loc, i.card, i.row));
+  const cards = items.slice(0, CARDS_MAX).map((i) => render.card(loc, i.card, i.row, i.matched));
   const next: AssistContext = { ...ctx };
   dropPendingQuestion(next);
   delete next.size;
@@ -1299,7 +1426,7 @@ async function moreOfPart(db: D1Database, viewer: Viewer, ctx: AssistContext, pa
     next = found.next;
     text = tr(loc, 'more_results');
   }
-  const cards = items.slice(0, CARDS_MAX).map((i) => render.card(loc, i.card, i.row));
+  const cards = items.slice(0, CARDS_MAX).map((i) => render.card(loc, i.card, i.row, i.matched));
   const nextCtx: AssistContext = { ...ctx };
   dropPendingQuestion(nextCtx);
   delete nextCtx.size;

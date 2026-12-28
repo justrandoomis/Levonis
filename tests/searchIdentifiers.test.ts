@@ -426,6 +426,78 @@ test('one source, both writers: the product save writes the same identifier rows
   }
 });
 
+test('Bambu numbers select the public option through the listing after an automatic index upgrade and a save', async () => {
+  const raw = freshDb();
+  const opts = [
+    { id: 'ov_13572', name_en: 'Palace Lantern', variant_label: '马年献瑞宫灯组件-ZS024', variant_key: 'bv-50f01de7' },
+    { id: 'ov_ember', name_en: 'Flame', name_ar: 'مصباح (ZH‑٠١٩)' },
+    { id: 'ov_cable', name_en: 'With 260mm 4 Pin Cable - ZH074' },
+    { id: 'ov_spot', name_en: 'Spot light - KS020' },
+    { id: 'ov_import', name_en: 'Night light' },
+    { id: 'ov_kit', name_en: 'Kit', sku_part: 'KA001' },
+    { id: 'ov_red', name_en: 'Red (HK005)' },
+    { id: 'ov_green', name_en: 'Green (HK005)' },
+    { id: 'ov_old', name_en: 'Old lamp', sku_part: 'ZS029' },
+    { id: 'ov_battery', name_en: 'Battery', sku_part: 'BAT123' },
+    { id: 'ov_new', name_en: 'Accessory', sku_part: 'B-KA003' },
+    { id: '7612345', name_en: 'Lantern base' },
+  ];
+  raw.prepare(`INSERT INTO products (id, slug, name, price_iqd, status, options)
+    VALUES ('p_kits','kits','Bambu LED Lamp Kit Collection',1000,'active',?)`).run(JSON.stringify(opts));
+  raw.exec("INSERT INTO product_option_groups (id,product_id,name_en) VALUES ('g_kits','p_kits','Kit')");
+  for (const o of opts) {
+    raw.prepare("INSERT INTO product_option_values (id,product_id,group_id,name_en,active) VALUES (?,'p_kits','g_kits',?,?)")
+      .run(o.id, o.name_en, Number(o.id !== 'ov_old'));
+  }
+  raw.exec(`
+    INSERT INTO product_variants (id, product_id, combo_key, active) VALUES ('v_night','p_kits','o:ov_import',1),
+      ('pv_02022','p_kits','o:ov_spot',1), ('pv_02023','p_kits','o:ov_old',0);
+    INSERT INTO product_external_ids (product_id,scope_kind,scope_id,id_type,value,searchable)
+      VALUES ('p_kits','variant','v_night','bambu_sku_code','B-ZH068',1),
+             ('p_kits','variant','v_night','bambu_variant_id','87766221001',0);
+  `);
+  const db = limitD1(raw);
+  // Simulate the previous deployment with a current token index, but an old identifier stamp.
+  for (const token of [INDEX_STAMP, '#ids:1']) raw.prepare("INSERT INTO search_tokens (product_id,token,weight) VALUES ('p_kits',?,0)").run(token);
+  raw.exec("INSERT INTO search_identifiers VALUES ('BZH068','p_kits','variant','v_night','bambu_sku','external_id')");
+  raw.exec("INSERT INTO search_tokens (product_id,token,weight) VALUES ('p_kits','ks020',5),('p_kits','ks',5),('p_kits','020',5)");
+  assert.deepEqual((await search(db, 'Ks020')).matched?.p_kits.option_value_ids, ['ov_spot'], 'exact option during catch-up');
+  assert.equal((await search(db, 'zh068')).matched?.p_kits.variant_id, 'v_night', 'import works during catch-up');
+  assert.equal((await backfillSearchIndex(db, { limit: 50 })).indexed, 1);
+  assert.equal((await backfillSearchIndex(db, { limit: 50 })).indexed, 0);
+
+  for (const [q, option] of [
+    ['zs024', 'ov_13572'], ['ZS-٠٢٤', 'ov_13572'], ['B-ZS024', 'ov_13572'], ['اريد المنتج zs ۰۲۴', 'ov_13572'],
+    ['ZH019', 'ov_ember'], ['zh 019', 'ov_ember'], ['لمبه ZH019', 'ov_ember'], ['ＺＨ０１９', 'ov_ember'],
+    ['ov_13572', 'ov_13572'], ['bv-50f01de7', 'ov_13572'], ['KA001', 'ov_kit'], ['zh074', 'ov_cable'],
+    ['٧٦١٢٣٤٥', '7612345'], ['B ZH - ٠١٩', 'ov_ember'],
+    ['KS020套装', 'ov_spot'], ['KS020مصباح', 'ov_spot'], ['pv_02022', 'ov_spot'],
+    ['zh068', 'ov_import'], ['BZH068', 'ov_import'], ['B-ZH068', 'ov_import'],
+    ['马年献瑞宫灯组件-ZS024', 'ov_13572'], ['مصباح:ZH019', 'ov_ember'], ['KA003', 'ov_new'], ['BAT123', 'ov_battery'],
+  ]) {
+    const b = await search(db, q);
+    assert.equal(b.exact?.[0]?.product_id, 'p_kits', q);
+    assert.deepEqual(b.matched?.p_kits.option_value_ids, [option], q);
+    assert.equal(b.exact_miss, undefined, q);
+    assert.equal(JSON.stringify(b.products).includes('sku_part'), false);
+  }
+  const unknown = await search(db, 'KS021');
+  assert.deepEqual(unknown.products, []);
+  assert.deepEqual(unknown.exact_miss, ['KS021']);
+  assert.equal((await search(db, 'HK005')).matched, undefined, 'a code shared by two values cannot choose one');
+  for (const q of ['ZS029', 'ZH0199', '87766221001', 'ZS025', 'AT123', 'ZH024', 'pv_02023']) {
+    const b = await search(db, q);
+    assert.equal(b.exact, undefined, q);
+    assert.equal(b.matched, undefined, q);
+  }
+  const before = identifierSnapshot(raw, 'p_kits');
+  const doc = parseProductRow(raw.prepare("SELECT * FROM products WHERE id = 'p_kits'").get() as Record<string, unknown>);
+  const plan = await planProductSave(db, { mode: 'update', doc, prev: doc, relations: null, actor: { adminId: 'admin', money: true } });
+  await db.batch(plan.statements);
+  assert.deepEqual(identifierSnapshot(raw, 'p_kits'), before);
+  assert.deepEqual(violations, []);
+});
+
 test('a token-only rewrite (a hashtag rename) drops the identifier stamp, and the catch-up writes the rows again', async () => {
   const raw = await codedShop();
   const db = asD1(raw);
@@ -481,6 +553,7 @@ test('the catalogue import hands its scoped ids to the save: a created product�
     fromImport.map((r) => [r.key, r.scope_kind, r.scope_id, r.source]),
     [
       ['10101', 'option_value', 'ov_1', 'external_id'],
+      ['OV1', 'option_value', 'ov_1', 'selection_id'],
     ]
   );
   assert.equal(toSearchDoc({ id: 'x', aliases: ['10101'] }).fields.model?.includes('10101'), true, 'and the alias token is still written');

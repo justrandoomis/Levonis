@@ -38,6 +38,7 @@ import {
   buildIndexRows,
   candidatePrefixes,
   expandQuery,
+  lightingPostings,
   resolveTokens,
   productsLackingMeasures,
   scoreProducts,
@@ -295,21 +296,20 @@ export function searchDocColumns(alias = ''): string {
     ...SEARCH_DOC_COLUMNS.map((c) => (alias ? `${alias}.${c}` : c)),
     `(SELECT json_group_array(v.sku) FROM product_variants v
        WHERE v.product_id = ${owner}.id AND v.active = 1 AND v.sku IS NOT NULL AND v.sku <> '') AS variant_skus`,
-    // The same variants WITH THEIR IDS, `[[id, sku], …]`: an identifier row
-    // (./identifiers.ts) names the variant a SKU belongs to.
+    // Every active local variant, including imported kits without a SKU.
     `(SELECT json_group_array(json_array(v.id, v.sku)) FROM product_variants v
-       WHERE v.product_id = ${owner}.id AND v.active = 1 AND v.sku IS NOT NULL AND v.sku <> '') AS variant_refs`,
+       WHERE v.product_id = ${owner}.id AND v.active = 1) AS variant_refs`,
   ].join(', ');
 }
 
-/** `variant_refs` (`searchDocColumns`) read back: the active variants that carry a SKU. */
+/** `variant_refs` (`searchDocColumns`) read back: active variants with their optional SKU. */
 export function variantRefsOf(v: unknown): { id: string; sku: string }[] {
   if (typeof v !== 'string' || !v.startsWith('[')) return [];
   try {
     const parsed: unknown = JSON.parse(v);
     if (!Array.isArray(parsed)) return [];
     return parsed.flatMap((pair) =>
-      Array.isArray(pair) && typeof pair[0] === 'string' && typeof pair[1] === 'string' && pair[1].trim() !== '' ? [{ id: pair[0], sku: pair[1] }] : []
+      Array.isArray(pair) && typeof pair[0] === 'string' && pair[0] ? [{ id: pair[0], sku: typeof pair[1] === 'string' ? pair[1] : '' }] : []
     );
   } catch {
     return [];
@@ -453,8 +453,8 @@ export async function searchDocsForRows(
             sku: r.sku,
             variants: variantRefsOf(r.variant_refs),
             externalIds: sources.externalIds.get(String(r.id)) ?? [],
-            options: selectionNamesFrom(r.options),
-            colors: selectionNamesFrom(r.colors),
+            options: selectionNamesFrom(r.options, true),
+            colors: selectionNamesFrom(r.colors, true),
           }),
         }
       : {}),
@@ -677,7 +677,10 @@ export async function searchProducts(
   //    on idx_search_tokens_token; `LIKE 'p%'` would be too, but only when the
   //    pattern has no leading wildcard, and the range form cannot be broken by
   //    a stray `%` or `_` in a shopper's query.
-  const prefixes = candidatePrefixes(expanded.lookup).slice(0, MAX_PREFIXES);
+  // Lighting aliases match whole tokens. One indexed IN lookup keeps them
+  // out of the twelve fuzzy prefix ranges and avoids scanning every "l…".
+  const exactWords = new Set(expanded.lighting ? expanded.lookup.filter((t) => expanded.origin.get(t) === expanded.lighting) : []);
+  const prefixes = candidatePrefixes(expanded.lookup.filter((t) => !exactWords.has(t))).slice(0, MAX_PREFIXES);
   /**
    * A WORD WHOSE EVERY RANGE WAS CUT CANNOT BE FOUND, SO IT IS NOT COUNTED.
    * `MAX_PREFIXES` drops the ranges past the twelfth, and every typed word
@@ -687,14 +690,19 @@ export async function searchProducts(
    */
   const read = new Set(prefixes);
   const servable = new Set<string>();
-  for (const t of expanded.lookup) if (read.has(candidatePrefix(t))) servable.add(expanded.origin.get(t) ?? t);
+  for (const t of expanded.lookup) if (exactWords.has(t) || read.has(candidatePrefix(t))) servable.add(expanded.origin.get(t) ?? t);
   const counted = expanded.literal.filter((l) => servable.has(l));
   const scoring = counted.length === expanded.literal.length ? expanded : { ...expanded, literal: counted };
-  const ranges = prefixes.map(() => '(token >= ? AND token < ?)').join(' OR ');
+  const conditions = prefixes.map(() => '(token >= ? AND token < ?)');
   const rangeParams: string[] = [];
   for (const p of prefixes) {
     rangeParams.push(p, p.slice(0, -1) + String.fromCodePoint((p.codePointAt(p.length - 1) ?? 0) + 1));
   }
+  if (exactWords.size) {
+    conditions.push('token IN (SELECT value FROM json_each(?))');
+    rangeParams.push(JSON.stringify([...exactWords]));
+  }
+  const ranges = conditions.join(' OR ');
   /**
    * WHAT THE CAP CUTS OFF MATTERS ONCE A PREFIX IS ONE CHARACTER LONG.
    *
@@ -761,7 +769,7 @@ export async function searchProducts(
    * the product names the letter was typed for.
    */
   const tokens = [...matched.keys()];
-  const { results: postings } = await db
+  const { results: hits } = await db
     .prepare(
       `SELECT product_id, token, weight FROM search_tokens
         WHERE token IN (SELECT value FROM json_each(?))
@@ -769,6 +777,7 @@ export async function searchProducts(
     )
     .bind(JSON.stringify(tokens))
     .all<IndexRow>();
+  const postings = lightingPostings(expanded, hits ?? []);
 
   /**
    * A SIZE IS REQUIRED ONLY OF A PRODUCT INDEXED WITH SIZES (`ScoreOptions.

@@ -89,6 +89,7 @@ import {
 import { jsonStrings, searchProducts } from '../lib/search/store';
 import type { RankFacts } from '../lib/search/rank';
 import { resolveIdentifier, type IdentifierAnswer } from '../lib/search/identifiers';
+import { isKitNumber } from '../lib/search/kitNumbers';
 import { nlApply, nlChipKey, nlJudgesProducts, nlKeeps, parseNlQuery, type NlChip, type NlProduct, type NlQuery } from '@levonis/catalog/nlQuery';
 import { suggestCompletion } from '../lib/search/complete';
 import {
@@ -4958,7 +4959,9 @@ export async function listCatalogProducts(
         sql += ` AND (${sqlLikeClause(['name', 'name_ar', 'name_ku', 'description'])})`;
         params.push(like, like, like, like);
       }
-    } else if (hits.ids.length === 0 && exactIds.length === 0) {
+    } else if (exactIds.length === 0 && (hits.ids.length === 0 || (ident?.miss.length && isKitNumber(search)))) {
+      // For an unknown kit number, matching only its digits can suggest an
+      // unrelated part. Keep the explicit miss and invite a photo instead.
       // The category block rides this exit as well — see the note above.
       return { body: {
         products: [],

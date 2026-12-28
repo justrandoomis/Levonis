@@ -26,6 +26,7 @@
  */
 
 import type { SearchDoc } from './index';
+import type { IdentifierSelection } from './identifiers';
 
 /** Just enough of a product to index it. Everything is optional: a draft row
  *  half-filled in by the admin form must not throw on the way to the index. */
@@ -165,17 +166,25 @@ export function variantNamesFrom(options: unknown, colors: unknown): string[] {
  * mirror holds, legacy ones included (see `variantNamesFrom`); an entry
  * without an id names no selection and is skipped.
  */
-export function selectionNamesFrom(list: unknown): { id: string; names: string[] }[] {
-  const out: { id: string; names: string[] }[] = [];
+export function selectionNamesFrom(list: unknown, forIndex = false) {
+  const out: IdentifierSelection[] = [];
   for (const item of objectList(list)) {
     const id = item.id;
     if (typeof id !== 'string' || id === '') continue;
+    // The resolver rechecks live rows (including discontinued colour links).
+    // Other users, like the assistant, only need active public choices.
+    if (!forIndex && (item.active === false || item.active === 0)) continue;
     const names: string[] = [];
     for (const key of ['name_en', 'name_ar', 'name_ckb', 'name', 'name_ku']) {
       const v = item[key];
       if (typeof v === 'string' && v.trim() !== '') names.push(v);
     }
-    out.push({ id, names });
+    if (typeof item.variant_label === 'string' && item.variant_label.trim() && !names.includes(item.variant_label)) names.push(item.variant_label);
+    out.push({
+      id, names,
+      ...(forIndex && typeof item.variant_key === 'string' && item.variant_key ? { variantKey: item.variant_key } : {}),
+      ...(forIndex && typeof item.sku_part === 'string' && item.sku_part ? { skuPart: item.sku_part } : {}),
+    });
   }
   return out;
 }

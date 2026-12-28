@@ -45,7 +45,7 @@ import { bestMatches, candidatePrefix, isMeasureToken, prefixScore, SKELETON_MAR
 
 export { SKELETON_MARK };
 import { collapseSpelledLetters, hasArabicScript, loneSpelledLetter, romanize, spelledDigit } from './translit';
-import { QUERY_STOPWORDS } from './vocabulary';
+import { isLightingTerm, LIGHTING_LOOKUPS, QUERY_STOPWORDS, shopMeaning } from './vocabulary';
 
 /**
  * How much a token is worth, by where it was found.
@@ -150,6 +150,8 @@ export function buildIndexRows(doc: SearchDoc): IndexRow[] {
 export interface ExpandedQuery {
   /** Tokens exactly as typed, normalised. */
   literal: string[];
+  /** Original word served by the exact lighting group, if any. */
+  lighting?: string;
   /** Everything worth looking up: literals, synonyms, skeletons, collapses. */
   lookup: string[];
   /**
@@ -247,7 +249,28 @@ export function expandQuery(
     glued.set(t, base);
     return [base, 'mini'];
   });
-  const literal = [...new Set(unglued)];
+  // "Light gray PLA" describes a colour. Only the bare word or "LED light"
+  // should widen to lamps. Several spellings still count as one request.
+  const lightingWords = new Set(unglued.filter((t) =>
+    !synonyms.has(t) && isLightingTerm(t) && (t !== 'light' || unglued.length === 1 || unglued.includes('led'))
+  ));
+  const lighting = lightingWords.values().next().value;
+  // When a known phrase and its first word share a meaning, they count
+  // once. Otherwise «قطع غيار» would require a second, unrelated match
+  // after finding "parts". An independent owner definition still counts.
+  const padded = ` ${normalized} `;
+  const phrases = new Map<string, string>();
+  const joined = new Set<string>();
+  for (const [term, canonical] of synonyms) {
+    if (!term.includes(' ') || !padded.includes(` ${term} `)) continue;
+    const [head, ...tail] = term.split(' ');
+    if (unglued.includes(head) && shopMeaning(head, synonyms) === canonical) {
+      for (const word of tail) if (word !== head && !synonyms.has(word)) joined.add(word);
+    } else {
+      phrases.set(term, canonical);
+    }
+  }
+  const literal = [...new Set(unglued.filter((t) => !joined.has(t)).map((t) => lighting && lightingWords.has(t) ? lighting : t))];
   const lookup = new Set<string>(literal);
   const origin = new Map<string, string>(literal.map((l) => [l, l]));
   /** Look `token` up on behalf of the typed word `from`. First claim wins. */
@@ -298,17 +321,11 @@ export function expandQuery(
     }
   }
 
-  // A MULTI-WORD synonym has to be tried before the words are split up:
-  // «بامبو لاب» and «قطع غيار» mean one thing each, and neither half means it.
-  // ON WORD BOUNDARIES: a raw substring test let «قطع غيار» fire inside
-  // «مقطع غيارات», and any phrase inside a longer word it happened to touch.
-  const padded = ` ${normalized} `;
-  for (const [term, canonical] of synonyms) {
-    if (term.includes(' ') && padded.includes(` ${term} `)) serve(canonical, term);
-  }
+  for (const [term, canonical] of phrases) serve(canonical, term);
 
   for (const token of literal) {
-    const canonical = synonyms.get(token);
+    if (token === lighting) continue;
+    const canonical = shopMeaning(token, synonyms);
     if (canonical) for (const t of tokenize(canonical)) serve(t, token);
     // The skeleton is the bridge from ARABIC letters to a Latin name, and only
     // that — see `buildIndexRows` for what a Latin word's skeleton did instead.
@@ -403,7 +420,12 @@ export function expandQuery(
     }
   }
 
-  return { literal, lookup: [...lookup], origin, completing, measures };
+  if (lighting) {
+    // These exact alternatives share the customer's word for coverage.
+    for (const term of LIGHTING_LOOKUPS) serve(term, lighting);
+    for (const term of lightingWords) serve(term, lighting);
+  }
+  return { literal, lookup: [...lookup], origin, completing, measures, ...(lighting ? { lighting } : {}) };
 }
 
 /**
@@ -441,6 +463,21 @@ export interface ScoreOptions {
    * done the set is empty and a size is required of everybody.
    */
   measureExempt?: ReadonlySet<string>;
+}
+
+/**
+ * A lamp search can reach an "LED Light" kit, but neither Light Gray PLA
+ * nor an LED display. Both clues must occur on the same product outside prose.
+ * A literal LED in a multiword query keeps its ordinary meaning.
+ */
+export function lightingPostings(query: ExpandedQuery, rows: IndexRow[]): IndexRow[] {
+  if (!query.lighting) return rows;
+  const led = new Set(rows.filter((r) => r.token === 'led' && r.weight > FIELD_WEIGHT.description).map((r) => r.product_id));
+  return rows.filter((r) => {
+    if (query.origin.get(r.token) !== query.lighting) return true;
+    if (r.weight <= FIELD_WEIGHT.description || r.token === 'led') return false;
+    return r.token !== 'light' || led.has(r.product_id);
+  });
 }
 
 /** Each product's best value per typed word, from the index rows of the matched tokens. */
@@ -521,8 +558,20 @@ export function scoreProducts(
   const byProduct = perWordScores(matchedTokens, rows);
   const wanted = Math.max(1, expanded.literal.length);
   const required = [...(expanded.measures ?? [])];
+  // A shopping request for Bambu lamps must not fill the result grid with
+  // unrelated Bambu printers or a different brand's lights.
+  const lightingFilters: string[] = [];
+  if (expanded.lighting) {
+    lightingFilters.push(expanded.lighting);
+    for (const [term, word] of expanded.origin) {
+      if (/^(?:bambu|creality|esun|snapmaker|qidi|biqu|bigtreetech|antinsky|[a-z]{1,4}\d{1,3}[a-z]?)$/.test(term)) {
+        if (!lightingFilters.includes(word)) lightingFilters.push(word);
+      }
+    }
+  }
   const out: Array<ScoredProduct & { tier: number }> = [];
   for (const [product_id, perWord] of byProduct) {
+    if (expanded.lighting && !lightingFilters.every((word) => perWord.has(word))) continue;
     // A measure the product does not carry rules it out (`ExpandedQuery.measures`) —
     // unless its index predates measures: then it ranks after every product that carries it.
     let tier = 0;
@@ -631,6 +680,12 @@ export function resolveTokens(
   const out = new Map<string, { score: number; from: string }>();
   for (const queryToken of expanded.lookup) {
     const from = expanded.origin.get(queryToken) ?? queryToken;
+    // A synonym must not itself be typo-corrected, completed or transliterated.
+    // In particular "light" must not pick up "lightweight".
+    if (from === expanded.lighting) {
+      if (vocabulary.includes(queryToken)) out.set(queryToken, { score: queryToken === from ? 1 : 0.9, from });
+      continue;
+    }
     const matches =
       [...queryToken].length === 1
         ? letterMatches(queryToken, vocabulary, weights)

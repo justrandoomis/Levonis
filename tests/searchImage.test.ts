@@ -72,6 +72,12 @@ test('the read: bounded, cleaned, colour only from the enum, codes need three ch
   assert.equal(validateRead({ is_product: true, colour: 'chartreuse', codes: [], queries: [] })?.colour, null);
 });
 
+test('printed full-width kit numbers normalize before filtering, preserving leading zeros and the code limit', () => {
+  const codes = ['ＫＳ０２０', 'KS020', 'ＺＳ ０２４', 'Ｂ－ＺＨ０１９', '１２３４５６７８９０１２８', 'FAP035', 'FAP036', 'FAP037'];
+  const read = validateRead({ is_product: true, codes, model: 'ＫＳ ０２０' });
+  assert.deepEqual(read?.codes, ['KS020', 'ZS024', 'B-ZH019', '1234567890128', 'FAP035', 'FAP036']);
+});
+
 test('the shop search is asked the brand and model first, then the phrases', () => {
   const base = { is_product: true, kind: 'printer', colour: null, codes: [] as string[] };
   assert.deepEqual(searchTexts({ ...base, brand: 'Bambu Lab', model: 'P1S', queries: ['3D printer enclosed'] }), ['Bambu Lab P1S', '3D printer enclosed']);
@@ -154,9 +160,52 @@ test('the field: camera button, animated placeholder and recent searches are wir
   const index = readFileSync(new URL('../worker/index.ts', import.meta.url), 'utf8');
   assert.match(index, /app\.route\('\/api\/search', searchImageRoutes\)/);
   const visual = readFileSync(new URL('../src/components/search/VisualSearch.tsx', import.meta.url), 'utf8');
-  assert.match(visual, /accept="any"/, 'the scan takes any code');
+  const camera = readFileSync(new URL('../src/components/search/useSearchCamera.ts', import.meta.url), 'utf8');
+  assert.match(camera, /new DecodeEngine\(\{ qr: true \}\)/, 'use the shared barcode and QR engine');
+  assert.match(camera, /if \(codes\.length\) return deliver\.current\(codes\)/, 'the search scan accepts any code');
   // Sorani is never a copy of the Arabic (DECISIONS row 183).
   for (const m of visual.matchAll(/loc\('([^']+)', '[^']+', '([^']+)'\)/g)) assert.notEqual(m[1], m[2]);
+});
+
+test('camera crop follows the visible guide and the submitted photo contains just the resized pixels', async () => {
+  const { capturePhoto, chatFile } = await import('../src/components/search/searchPhoto');
+  const view = {
+    readyState: 2, videoWidth: 1920, videoHeight: 1080,
+    getBoundingClientRect: () => ({ left: 10, top: 20, width: 360, height: 720 }),
+  } as unknown as HTMLVideoElement;
+  const frame = {
+    getBoundingClientRect: () => ({ left: 30, top: 120, right: 350, bottom: 520, width: 320, height: 400 }),
+  } as unknown as HTMLElement;
+  const drawn: number[][] = [];
+  const surface = {
+    width: 0, height: 0,
+    getContext: () => ({ fillRect() {}, drawImage(_source: unknown, ...args: number[]) { drawn.push(args); } }),
+    toDataURL: (mime: string) => `data:${mime};base64,${JPEG_HEAD}`,
+  };
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: () => surface } });
+  try {
+    const url = capturePhoto(view, frame);
+    assert.deepEqual(drawn, [[720, 150, 480, 600, 0, 0, 480, 600]]);
+    const file = chatFile(url);
+    assert.equal(file.type, 'image/jpeg');
+    assert.equal(Buffer.from(await file.arrayBuffer()).toString('base64'), JPEG_HEAD);
+    Object.assign(view, { readyState: 0 });
+    assert.throws(() => capturePhoto(view, frame));
+    assert.equal(drawn.length, 1);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'document', previous);
+    else Reflect.deleteProperty(globalThis, 'document');
+  }
+});
+
+test('scanner sends the retail code ahead of serials and limits an unknown code to the search field size', async () => {
+  const { scannedText } = await import('../src/components/search/VisualSearch');
+  assert.equal(scannedText({ ean: '4006381333931', productSn: 'sn', raw: [{ text: 'first' }] }), '4006381333931');
+  assert.equal(scannedText({ ean: null, productSn: null, raw: [{ text: 'x'.repeat(400) }] }), 'x'.repeat(100));
+  const label = { productSn: '00M00A1234567', raw: [{ text: '00M00A1234567' }, { text: 'zh-٠١٩' }] };
+  assert.equal(scannedText({ ...label, ean: null }), 'zh-٠١٩');
+  assert.equal(scannedText({ ...label, ean: '4006381333931' }), '4006381333931');
 });
 
 test('a scanned QR opens only a path on this shop, never another host', async () => {
@@ -172,7 +221,8 @@ test('a scanned QR opens only a path on this shop, never another host', async ()
 
 test('the photo route checks the real body size, not only the header', () => {
   const route = readFileSync(new URL('../worker/routes/searchImage.ts', import.meta.url), 'utf8');
-  assert.match(route, /LENGTH_REQUIRED/);
+  assert.match(route, /LENGTH_REQUIRED/, 'an invalid declared length is still refused');
+  assert.match(route, /countedBody\(stream, cap\)/, 'an omitted or understated length still cannot exceed the route cap');
   assert.match(route, /bytes\.byteLength > cap/);
   assert.doesNotMatch(route, /c\.req\.json/);
 });

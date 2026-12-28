@@ -34,6 +34,7 @@ import type { AssistAttachment } from '../components/support/AssistAttach';
 import AttachmentThumb from '../components/support/AttachmentThumb';
 import type { ThreadTarget } from '../components/support/TicketsTab';
 import { AssistWaiting, FadeBox, RevealText } from '../components/support/AssistWaiting';
+import { takeAssistPhoto } from '../lib/assistPhoto';
 import { likelyLookup } from '../lib/assistWait';
 import { questionToSend, shoppingShortcuts, supportTeamRequested } from '../components/support/assistantActions';
 
@@ -164,7 +165,7 @@ interface ChatMsg {
   retry?: { payload: AssistPayload; label: string };
 }
 
-type AssistPayload = { intent?: string; params?: Record<string, unknown>; text?: string };
+type AssistPayload = { photo_key?: string; intent?: string; params?: Record<string, unknown>; text?: string };
 
 export interface Ticket {
   id: string;
@@ -244,6 +245,8 @@ const STRINGS = {
     complaintOn: 'على',
     attachAdd: 'إرفاق صورة أو فيديو أو رسالة صوتية',
     attachSignIn: 'سجّل الدخول لإرفاق صور أو فيديو أو رسائل صوتية.',
+    photoQuestion: 'اسأل عن الصورة أو أرسلها للبحث عن المنتج',
+    photoUnavailable: 'تعذّر تحليل الصورة الآن. أرسل اسم المنتج أو رقم الموديل أو رابط صفحته لأبحث عنه في المتجر.',
     attachAck: 'استلمت المرفق. سيصل إلى الفريق مع التذكرة عندما تختار «تحدث مع الفريق».',
     fromChat: 'من المحادثة:',
     attachmentsLabel: 'المرفقات',
@@ -344,6 +347,8 @@ const STRINGS = {
     complaintOn: 'about',
     attachAdd: 'Attach a photo, video or voice note',
     attachSignIn: 'Sign in to attach photos, videos or voice notes.',
+    photoQuestion: 'Ask about the photo or send it to find the product',
+    photoUnavailable: 'I could not read this photo. Send the product name, model number or page link so I can search the shop.',
     attachAck: 'Got it. It goes to the team with the ticket when you choose «Talk to the team».',
     fromChat: 'From the conversation:',
     attachmentsLabel: 'Attachments',
@@ -431,6 +436,8 @@ const STRINGS = {
     complaintOn: 'لەسەر',
     attachAdd: 'وێنە، ڤیدیۆ یان نامەی دەنگی هاوپێچ بکە',
     attachSignIn: 'بچۆ ژوورەوە بۆ هاوپێچکردنی وێنە، ڤیدیۆ یان نامەی دەنگی.',
+    photoQuestion: 'دەربارەی وێنەکە بپرسە یان بۆ دۆزینەوەی بەرهەمەکە بینێرە',
+    photoUnavailable: 'نەمتوانی وێنەکە بخوێنمەوە. ناوی بەرهەمەکە یان ژمارەی مۆدێل یان بەستەری لاپەڕەکەی بنێرە تا لە فرۆشگاکەدا بۆی بگەڕێم.',
     attachAck: 'وەرمگرت. کاتێک «قسە لەگەڵ تیمەکە بکە» هەڵدەبژێریت، لەگەڵ تیکێتەکە دەگاتە تیمەکە.',
     fromChat: 'لە گفتوگۆکەوە:',
     attachmentsLabel: 'هاوپێچەکان',
@@ -1031,13 +1038,13 @@ export default function Support() {
   const [attachOpen, setAttachOpen] = useState(false);
   // An order or warranty form never inherits another question's photos.
   const [linkedFiles, setLinkedFiles] = useState<AssistAttachment[]>([]);
+  const [queuedPhotos, setQueuedPhotos] = useState<AssistAttachment[]>([]);
+  const [capture, setCapture] = useState<File>();
   const attachedSinceOpen = useRef(0);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
-  /** Photos Claude is reading right now (DECISIONS row 349): the waiting line shows for them too. */
-  const [photoReads, setPhotoReads] = useState(0);
   const [savingPrint, setSavingPrint] = useState(false);
-  const waiting = busy || photoReads > 0 || savingPrint;
+  const waiting = busy || savingPrint;
   /** The turn being waited for names an error code: the waiting line includes the wiki lookup (src/lib/assistWait.ts). */
   const [lookupWait, setLookupWait] = useState(false);
   /** A new waiting bubble per turn, so its phases start again. */
@@ -1120,13 +1127,19 @@ export default function Support() {
    * `adoptAssistOwner`); a Support page already open resets with it, so the
    * next account never sees the transcript, draft, files or context of the last one.
    */
+  const accountEpoch = useRef(0);
   useEffect(() => {
     const reset = () => {
+      accountEpoch.current += 1;
       pendingRef.current = undefined;
       contextRef.current = undefined;
       setDraft(undefined);
       setAttachments([]);
       setLinkedFiles([]);
+      setQueuedPhotos([]);
+      setCapture(undefined);
+      setBusy(false);
+      attachedSinceOpen.current = 0;
       setShowTicketForm(false);
       setTicketJustOpened(false);
       setInput('');
@@ -1162,19 +1175,24 @@ export default function Support() {
   };
 
   const send = useCallback(
-    async (payload: AssistPayload, label: string, again = false) => {
-      if (busy || savingPrint) return;
-      const sent: ChatMsg = { role: 'user', text: label, ...(payload.text !== undefined ? { typed: true } : {}) };
+    async (payload: AssistPayload, label: string, again = false, photo?: AssistAttachment) => {
+      if (waiting) return;
+      const account = accountEpoch.current;
+      const sent: ChatMsg = {
+        role: 'user', text: label,
+        ...(payload.text ? { typed: true } : {}),
+        ...(photo ? { attachments: [photo] } : {}),
+      };
       // «إعادة المحاولة»: the question is already on screen; only the failed bubble goes.
       setMessages((prev) => (again ? prev.filter((m) => !m.retry) : [...prev, sent]));
-      setLookupWait(likelyLookup(payload.text));
+      setLookupWait(!!payload.photo_key || likelyLookup(payload.text));
       setWaitTurn((n) => n + 1);
       setBusy(true);
       // A tapped chip names its own intent, so the pending question is moot —
       // and sending it anyway would let a stale slot override a clear answer.
       const expects = payload.intent ? undefined : pendingRef.current;
       try {
-        const d = await chatApi.post<{ reply: AsstReply }>('/api/support/assistant', {
+        const d = await chatApi.post<{ reply: AsstReply | null }>('/api/support/assistant', {
           ...payload,
           expects,
           context: contextRef.current,
@@ -1185,8 +1203,14 @@ export default function Support() {
            * what is on the screen: typed lines and the assistant's own words,
            * never an error bubble. Nothing is stored server-side.
            */
-          ...(payload.text !== undefined ? { history: chatHistory(messagesRef.current) } : {}),
+          ...(payload.text || payload.photo_key ? { history: chatHistory(messagesRef.current) } : {}),
         }, { timeoutMs: ASSIST_CLIENT_TIMEOUT_MS });
+        if (account !== accountEpoch.current) return;
+        if (!d.reply) {
+          // Refused, unreadable or capped images remain available for a support ticket.
+          setMessages((prev) => [...prev, { role: 'assistant', text: s.photoUnavailable, fresh: true }]);
+          return;
+        }
         if (d.reply.intent === 'community_help' && d.reply.expects?.params?.topic === 'print') {
           d.reply.printKey = newIdempotencyKey();
           d.reply.links = d.reply.links?.filter(link => link.to !== '/requests/new');
@@ -1215,11 +1239,13 @@ export default function Support() {
             ...(d.reply.ticket_draft.handoff ? { handoff: d.reply.ticket_draft.handoff } : {}),
           });
         }
-        setMessages((prev) => [...prev, { role: 'assistant', text: d.reply.text, reply: d.reply, fresh: true }]);
+        const reply = d.reply;
+        setMessages((prev) => [...prev, { role: 'assistant', text: reply.text, reply, fresh: true }]);
         if (d.reply.handoff) {
           if (isAuthenticated) setShowTicketForm(true);
         }
       } catch (e) {
+        if (account !== accountEpoch.current) return;
         // The turn failed, so the question was never answered: KEEP it, and a
         // retry after a dropped connection still lands where it was going.
         setMessages((prev) => [
@@ -1227,65 +1253,42 @@ export default function Support() {
           { role: 'assistant', text: e instanceof ApiError ? e.message : s.netError, error: true, retry: { payload, label }, fresh: true },
         ]);
       } finally {
-        setBusy(false);
+        if (account === accountEpoch.current) setBusy(false);
       }
     },
-    [busy, savingPrint, lang, isAuthenticated, s.netError, s.fromChat]
+    [waiting, lang, isAuthenticated, s.netError, s.fromChat, s.photoUnavailable]
   );
 
-  /**
-   * A FILE ARRIVED FROM THE + SHEET. It is shown at once as a bubble of the
-   * customer and waits for the ticket. The acknowledgement is said here, on
-   * the page: nothing reads the file in this push, so no server turn pretends
-   * to have looked at it. It carries the chips of the step the customer was
-   * on, so «تحدث مع الفريق» is still one tap away.
-   */
+  // The camera transfers a File once, only to the account which took it. Use
+  // the same upload controls, ownership checks and preview as a gallery image.
+  useEffect(() => {
+    if (!user || !isRecord(state)) return;
+    const file = takeAssistPhoto(state.assistPhoto, user.id);
+    if (!file) return;
+    setTab('assistant');
+    setShowTicketForm(false);
+    setCapture(file);
+    setAttachOpen(true);
+  }, [locationKey, state, user]);
+
   const onAttached = (a: AssistAttachment) => {
     if (linked) {
       setLinkedFiles(prev => prev.some(file => file.key === a.key) ? prev : [...prev, a].slice(0, ATTACH_MAX));
       return;
     }
+    if (a.kind === 'image' && !showTicketForm) {
+      setQueuedPhotos((prev) => [...prev, a]);
+      return;
+    }
     attachedSinceOpen.current += 1;
     setAttachments((prev) => (prev.some((x) => x.key === a.key) ? prev : [...prev, a].slice(0, ATTACH_MAX)));
     setMessages((prev) => [...prev, { role: 'user', text: '', attachments: [a] }]);
-    if (a.kind === 'image' && isAuthenticated) void readPhoto(a.key);
-  };
-  /**
-   * A PHOTO MAY BE READ (DECISIONS row 349): when the owner turned Claude and
-   * photos on, the server reads an HMS screen or a fault and answers. `reply:
-   * null` (off, a cap, a failure) leaves the page's own acknowledgement below.
-   */
-  const photosRead = useRef(0);
-  const readPhoto = async (key: string) => {
-    setPhotoReads((n) => n + 1);
-    setWaitTurn((n) => n + 1);
-    try {
-      const d = await chatApi.post<{ reply: AsstReply | null }>(
-        '/api/support/assistant',
-        {
-          photo_key: key,
-          context: contextRef.current,
-          locale: lang,
-          history: chatHistory(messagesRef.current),
-        },
-        { timeoutMs: ASSIST_CLIENT_TIMEOUT_MS }
-      );
-      if (!d.reply) return;
-      photosRead.current += 1;
-      setMessages((prev) => [...prev, { role: 'assistant', text: d.reply!.text, reply: d.reply!, fresh: true }]);
-    } catch {
-      // The photo is still attached for the ticket; the acknowledgement says so.
-    } finally {
-      setPhotoReads((n) => Math.max(0, n - 1));
-    }
   };
   const closeAttach = () => {
     setAttachOpen(false);
+    setCapture(undefined);
     if (attachedSinceOpen.current === 0) return;
-    const allRead = photosRead.current >= attachedSinceOpen.current;
     attachedSinceOpen.current = 0;
-    photosRead.current = 0;
-    if (allRead) return;
     setMessages((prev) => {
       const last = [...prev].reverse().find((m) => m.role === 'assistant' && m.reply?.intent !== 'attach_ack');
       const choices = last?.reply?.choices;
@@ -1346,11 +1349,24 @@ export default function Support() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [qAsk, locationKey]);
 
-  const sendText = (composing = false) => {
+  const sendText = async (composing = false) => {
+    if (waiting || composing || attachOpen) return;
     const q = questionToSend(input, waiting, composing);
-    if (!q) return;
+    if (!q && !queuedPhotos.length) return;
     setInput('');
-    send({ text: q }, q);
+    if (!queuedPhotos.length) {
+      await send({ text: q }, q);
+      return;
+    }
+    // Keep the question and the image in one turn. Each later photo waits for
+    // the previous reply so older responses cannot overwrite newer context.
+    const account = accountEpoch.current;
+    setQueuedPhotos([]);
+    for (const photo of queuedPhotos) {
+      if (account !== accountEpoch.current) break;
+      setAttachments((prev) => [...prev, photo].slice(0, ATTACH_MAX));
+      await send({ text: q, photo_key: photo.key }, q, false, photo);
+    }
   };
 
   const onTicketCreated = (t: Ticket) => {
@@ -1393,6 +1409,10 @@ export default function Support() {
   ];
   const contactSeller = loc('تواصل مع بائع', 'Message a seller', 'پەیام بۆ فرۆشیار');
   const view = team || linked ? 'team' : tab;
+  // At the ticket limit expose existing files too, so a customer can make
+  // space for a new camera shot without opening or sending a ticket.
+  const atLimit = attachments.length + queuedPhotos.length >= ATTACH_MAX;
+  const previews = linked ? [] : attachOpen && !showTicketForm && atLimit ? [...attachments, ...queuedPhotos] : queuedPhotos;
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col text-text-secondary" data-support-layout>
@@ -1670,7 +1690,7 @@ export default function Support() {
             {!linked && waiting && !savingPrint && (
               <AssistWaiting
                 key={waitTurn}
-                lookup={photoReads > 0 || lookupWait}
+                lookup={lookupWait}
                 label={s.typingLabel}
                 words={{ thinking: s.waitThinking, lookup: s.waitLookup, writing: s.waitWriting, slow: s.thinkingLong }}
               />
@@ -1700,7 +1720,7 @@ export default function Support() {
               flex flow, so the keyboard resizes the conversation instead of
               covering its final message. */}
           <div className="z-40 shrink-0 border-t border-border-subtle bg-surface-raised/98 px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]" data-support-composer>
-            {!showTicketForm && activeChoices.length > 0 && (
+            {!showTicketForm && !queuedPhotos.length && !attachOpen && activeChoices.length > 0 && (
               <div className="mx-auto mb-2 flex max-w-3xl gap-2 overflow-x-auto pb-0.5 hide-scrollbar" data-support-suggestions>
                 {activeChoices.map((choice, index) => (
                   <button
@@ -1715,10 +1735,37 @@ export default function Support() {
                 ))}
               </div>
             )}
+            {previews.length > 0 && (
+              <div className="mx-auto mb-2 flex max-w-3xl items-center gap-2 overflow-x-auto" data-assist-photos>
+                {previews.map((file) => (
+                  <div key={file.key} className="relative shrink-0">
+                    <AttachmentThumb a={file} label={s.voiceNote} compact />
+                    <button
+                      type="button"
+                      aria-label={s.removeAttachment}
+                      onClick={() => {
+                        removeAttachment(file.key);
+                        setQueuedPhotos((prev) => prev.filter((item) => item.key !== file.key));
+                      }}
+                      className="absolute end-0 top-0 grid size-9 place-items-center rounded-full bg-black/75 text-white"
+                    >
+                      <X className="size-4" aria-hidden="true" />
+                    </button>
+                  </div>
+                ))}
+                {queuedPhotos.length > 0 && <span className="min-w-32 text-xs text-text-secondary">{s.photoQuestion}</span>}
+              </div>
+            )}
             {attachOpen && isAuthenticated && (
               <ChunkBoundary compact>
                 <Suspense fallback={null}>
-                  <AssistAttach lang={lang} remaining={ATTACH_MAX - formFiles.length} onAttached={onAttached} onClose={closeAttach} />
+                  <AssistAttach
+                    lang={lang}
+                    remaining={ATTACH_MAX - formFiles.length - (linked ? 0 : queuedPhotos.length)}
+                    capture={capture}
+                    onAttached={onAttached}
+                    onClose={closeAttach}
+                  />
                 </Suspense>
               </ChunkBoundary>
             )}
@@ -1744,18 +1791,21 @@ export default function Support() {
                   <input
                     className="lv-input flex-1 min-w-0 text-sm"
                     value={input}
-                    onChange={(e) => setInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') sendText(e.nativeEvent.isComposing);
+                    onChange={(e) => {
+                      const text = e.target.value;
+                      setInput(text.slice(0, /https?:\/\/|\.[a-z]{2,24}\//i.test(text) ? 2200 : 500));
                     }}
-                    maxLength={500}
-                    placeholder={s.inputPlaceholder}
-                    aria-label={s.inputPlaceholder}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void sendText(e.nativeEvent.isComposing);
+                    }}
+                    maxLength={2200}
+                    placeholder={queuedPhotos.length ? s.photoQuestion : s.inputPlaceholder}
+                    aria-label={queuedPhotos.length ? s.photoQuestion : s.inputPlaceholder}
                   />
                   <button
                     type="button"
-                    onClick={() => sendText()}
-                    disabled={waiting || input.trim().length === 0}
+                    onClick={() => void sendText()}
+                    disabled={waiting || attachOpen || (!queuedPhotos.length && input.trim().length === 0)}
                     className="lv-button lv-button-primary w-12 shrink-0 px-0"
                     aria-label={s.send}
                   >

@@ -186,6 +186,10 @@ carrying it:
   measure and is not looked up.
 * **Multi-word synonyms match on word boundaries.** «قطع غيار» fires on those
   two words, not inside «مقطع غيارات».
+* **Lighting names** such as «لمبة», «مصباح», «كلوب», “lamp” and “lantern”
+  share a whole-word lookup on existing tokens. “Light” needs supporting
+  evidence from “LED” to count as a lamp. A search for “light gray PLA”
+  keeps its colour meaning. An owner-defined synonym takes precedence.
 
 ### 4c. Identifiers: a code is answered exactly, or not at all
 
@@ -211,6 +215,12 @@ both, beside the ranked search and in the same wave:
   cannot scope, the live PLA Basic's 43 codes — is also placed on the one
   colour or option value that names it in its name or ends its id with it
   («jade-white-10100»). Exactly one, or none.
+* **Option identifiers.** The index includes digit-bearing public choice ids,
+  Bambu option keys, code-like SKU parts and part numbers in localized labels.
+  “zh ٠٦٨” can select the variant imported as `B-ZH068`. Supplier ids marked
+  non-searchable stay out of the index. Two values in the same group that
+  share a number leave the group unselected. The camera and the assistant use
+  the same listing selection as the storefront.
 * **The answer** (listing route, only when there is something to say):
   `exact` — `[{ product_id, key, kind, scope: { kind, id } }]`, the products
   that carry a typed code, listed first; `matched` — `{ [product_id]:
@@ -587,14 +597,14 @@ D1 stand-in that refuses what D1 refuses.
   tokens (`planSearchIndexRows(db, id, rows, identifiers)`: a DELETE and one
   packed INSERT per 500 rows), from the same sources read by the same loader
   (`loadSearchSources`, the alias statement with each external id's scope and
-  type), and stamp them `#ids:1` beside `#doc:6`. The catalogue import passes
+  type), and stamp them `#ids:2` beside `#doc:6`. The catalogue import passes
   the external ids its own batch writes (`searchExternalIds`). A writer that
-  rewrites tokens alone — a hashtag rename — deletes the `#ids:1` stamp with
+  rewrites tokens alone — a hashtag rename — deletes the `#ids:2` stamp with
   the rest of the product's rows, and the catch-up selects the product again
-  (its predicate: no `#doc:6`, or, once 0206 is there, no `#ids:1`; whether
+  (its predicate: no `#doc:6`, or, once 0206 is there, no `#ids:2`; whether
   0206 is there is asked inside the selection, through `sqlite_master`, so it
-  costs no statement). So a deploy of 0206 needs no stamp bump: the catch-up
-  fills the table at its usual pace, and `index-status` counts a product as
+  costs no statement). The scheduled catch-up replaces the previous `#ids:1`
+  rows at its usual pace. `index-status` counts a product as
   `current` only with both stamps (`identifiers: { installed, stamp, rows }`).
 
 ---

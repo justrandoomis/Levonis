@@ -1,6 +1,6 @@
-import React, { Suspense, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Camera, ImagePlus, RotateCcw, ScanLine, Search, Sparkles, X } from 'lucide-react';
+import { Camera, MessageCircle, RotateCcw, ScanLine, Search, Sparkles, X } from 'lucide-react';
 import { useLanguage } from '../../LanguageContext';
 import { api, ApiError, type ApiProduct } from '../../lib/api';
 import { productMainImage } from '../../lib/productImage';
@@ -8,7 +8,14 @@ import { useTheme } from '../../lib/theme';
 import { Overlay } from '../ui/Overlay';
 import SafeImage from '../ui/SafeImage';
 import { Skeleton } from '../ui/Skeleton';
-import Spinner from '../ui/Spinner';
+import { useAuth } from '../../AuthContext';
+import { useMediaQuery } from '../../lib/useMediaQuery';
+import { useSignInPrompt } from '../../lib/guest';
+import { stageAssistPhoto } from '../../lib/assistPhoto';
+import { classifyLabel, type DecodedCode } from '../../../packages/catalog/src/deviceSerials';
+import { isKitNumber } from '../../../worker/lib/search/kitNumbers';
+import { chatFile, photoCodes, type CameraMode } from './searchPhoto';
+import SearchCamera from './SearchCamera';
 import CardPrice from '../CardPrice';
 import AvailabilityLine from '../product/AvailabilityLine';
 import type { ScanRead } from '../scanner/BarcodeScanner';
@@ -17,36 +24,8 @@ import { linkWithSelection, type LinkSelection } from './resultLink';
 /** The server refuses a longer `search` (worker/routes/products.ts); the same bound as ./LiveSearch.tsx. */
 const SEARCH_MAX_LENGTH = 100;
 
-const BarcodeScanner = React.lazy(() => import('../scanner/BarcodeScanner'));
-
-/**
- * SEARCH BY SCAN AND BY PHOTO (owner, 2026-11-18: «add search about images and
- * scan … match the image with available options and color, smart and extra
- * and no mistake»).
- *
- * The camera button in the search field opens this window, with two ways in:
- *
- *   - SCAN: the shop's one camera scanner (../scanner/BarcodeScanner.tsx) in
- *     `accept="any"` mode. Any barcode or QR is taken: a link to this shop
- *     opens where it points; any other code goes into the field, where the
- *     identifier lane answers an EAN, a model code or a SKU exactly.
- *   - PHOTO: camera or gallery. Scaled here to 1024 px JPEG (a phone photo is
- *     4–12 MB; the request is ~150 KB) and sent to `POST /api/search/image`,
- *     which answers ONLY with the shop's own products — the model chooses from
- *     the candidates the shop's search found, never names one itself — and the
- *     colour or option the photo shows (worker/lib/search/imageSearch.ts).
- *
- * SAYING HOW SURE IT IS. The headline follows the server's verdict: «وجدناه»
- * only for `same`; `similar` says plainly these are the closest, not it; and
- * `none` says the shop does not have it, with the next step (another photo,
- * the words it read as a text search, or the support chat). Each row carries
- * its own label — «تطابق» / «مرجّح» / «مشابه» — and opens on the matched
- * colour (`?v=`, ./resultLink.ts), which the product page re-checks.
- *
- * Nothing about the photo is kept: it lives in this window's memory until the
- * window closes.
- */
-
+/** One camera session. No frames leave the device until a visitor takes or chooses a picture.
+ * Scans are decoded locally. The assistant attachment is sent only on submitting the question. */
 type Confidence = 'high' | 'medium' | 'low';
 interface ImageAnswer {
   verdict: 'same' | 'similar' | 'none';
@@ -59,40 +38,11 @@ interface ImageAnswer {
 }
 
 type Step =
-  | { kind: 'choose' }
-  | { kind: 'scan' }
+  | { kind: 'camera' }
   | { kind: 'reading'; preview: string }
+  | { kind: 'translation'; preview: string; text: string }
   | { kind: 'result'; preview: string; answer: ImageAnswer }
-  | { kind: 'error'; preview: string | null; code: 'unavailable' | 'limit' | 'busy' | 'bad_photo' | 'failed' };
-
-const MAX_EDGE = 1024;
-
-/** Any picture the browser can open → a JPEG data URL at most `MAX_EDGE` on its long side. */
-async function scaledPhoto(file: File): Promise<string> {
-  const url = URL.createObjectURL(file);
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('decode'));
-      el.src = url;
-    });
-    const scale = Math.min(1, MAX_EDGE / Math.max(img.naturalWidth, img.naturalHeight));
-    const w = Math.max(1, Math.round(img.naturalWidth * scale));
-    const h = Math.max(1, Math.round(img.naturalHeight * scale));
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('canvas');
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(0, 0, w, h);
-    ctx.drawImage(img, 0, 0, w, h);
-    return canvas.toDataURL('image/jpeg', 0.82);
-  } finally {
-    URL.revokeObjectURL(url);
-  }
-}
+  | { kind: 'error'; preview: string; code: 'unavailable' | 'limit' | 'busy' | 'bad_photo' | 'no_code' | 'failed' };
 
 const productHref = (p: ApiProduct): string => (p.product_slug ? `/bundles/${p.product_slug}` : `/product/${p.slug || p.id}`);
 
@@ -113,9 +63,10 @@ export function shopPathOf(text: string, origin: string): string | null {
   }
 }
 
-/** What a scan puts in the field: the EAN, else the serial, else the first code read. */
+/** Prefer the retail barcode and printed kit number to a device serial on the same label. */
 export function scannedText(read: Pick<ScanRead, 'ean' | 'productSn' | 'raw'>): string {
-  return (read.ean ?? read.productSn ?? read.raw[0]?.text ?? '').trim().slice(0, SEARCH_MAX_LENGTH);
+  const part = read.raw.find(({ text }) => isKitNumber(text));
+  return (read.ean ?? part?.text ?? read.productSn ?? read.raw[0]?.text ?? '').trim().slice(0, SEARCH_MAX_LENGTH);
 }
 
 export default function VisualSearch({
@@ -130,118 +81,124 @@ export default function VisualSearch({
   /** Put this text in the search field and open its panel. */
   onQuery: (text: string) => void;
 }) {
-  const { loc } = useLanguage();
+  const { loc, lang } = useLanguage();
+  const { user } = useAuth();
+  const { signIn } = useSignInPrompt();
   const { theme } = useTheme();
   const navigate = useNavigate();
-  const [step, setStep] = useState<Step>({ kind: 'choose' });
-  const cameraRef = useRef<HTMLInputElement>(null);
-  const galleryRef = useRef<HTMLInputElement>(null);
-  const runRef = useRef(0);
+  const wide = useMediaQuery('(min-width: 560px) and (max-height: 520px)');
+  const [step, setStep] = useState<Step>({ kind: 'camera' });
+  const [mode, setMode] = useState<CameraMode>('photo');
+  const [recent, setRecent] = useState<string[]>([]);
+  const active = useRef<AbortController | null>(null);
+  const pendingQuery = useRef('');
+  const closed = useRef(false);
 
-  // Every opening starts at the choice; a closed window forgets the photo.
   useEffect(() => {
-    if (open) setStep({ kind: 'choose' });
-    else runRef.current++;
+    closed.current = !open;
+    if (!open) {
+      setStep({ kind: 'camera' });
+      setMode('photo');
+      setRecent([]);
+    } else pendingQuery.current = '';
+    return () => { closed.current = true; active.current?.abort(); };
   }, [open]);
 
   const close = () => {
-    runRef.current++;
+    closed.current = true;
+    active.current?.abort();
     onClose();
   };
-
-  const onFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    const run = ++runRef.current;
-    let preview: string;
-    try {
-      preview = await scaledPhoto(file);
-    } catch {
-      setStep({ kind: 'error', preview: null, code: 'bad_photo' });
+  const search = (text: string) => {
+    // A focus transfer before the modal releases its trap can silently close the live results.
+    pendingQuery.current = text.trim().slice(0, SEARCH_MAX_LENGTH);
+    close();
+  };
+  const back = () => {
+    active.current?.abort();
+    setStep({ kind: 'camera' });
+  };
+  const onCodes = (raw: DecodedCode[]) => {
+    if (closed.current) return;
+    const path = shopPathOf(raw[0]?.text ?? '', window.location.origin);
+    if (path) {
+      close();
+      navigate(path);
+    } else search(scannedText({ ...classifyLabel(raw), raw }));
+  };
+  const ask = (preview: string) => {
+    close();
+    if (!user) return signIn();
+    navigate('/support', { state: { assistPhoto: stageAssistPhoto(chatFile(preview), user.id) } });
+  };
+  const readPhoto = async (preview: string, target: CameraMode) => {
+    if (closed.current) return;
+    if (target === 'ask') return ask(preview);
+    active.current?.abort();
+    const controller = new AbortController();
+    active.current = controller;
+    const { signal } = controller;
+    setMode(target);
+    setStep({ kind: 'reading', preview });
+    setRecent(old => [preview, ...old.filter(url => url !== preview)].slice(0, 6));
+    if (target === 'scan') {
+      const codes = await photoCodes(preview).catch(() => []);
+      if (signal.aborted) return;
+      if (codes.length) onCodes(codes);
+      else setStep({ kind: 'error', preview, code: 'no_code' });
       return;
     }
-    setStep({ kind: 'reading', preview });
+
+    // Allow both recognition and comparison to finish. Each can exceed the ordinary HTTP deadline.
+    const options = { mascot: 'silent' as const, signal, timeoutMs: 65_000 };
     try {
-      const answer = await api.post<ImageAnswer>('/api/search/image', { image: preview }, { mascot: 'silent' });
-      if (run !== runRef.current) return;
+      if (target === 'translate') {
+        const { translation } = await api.post<{ translation: string }>('/api/search/image', { image: preview, mode: 'translate', lang }, options);
+        if (!signal.aborted) setStep({ kind: 'translation', preview, text: translation });
+        return;
+      }
+      const answer = await api.post<ImageAnswer>('/api/search/image', { image: preview, lang }, options);
+      if (signal.aborted) return;
       setStep({ kind: 'result', preview, answer: { ...answer, products: answer.products ?? [], confidence: answer.confidence ?? {}, matched: answer.matched ?? {} } });
     } catch (err) {
-      if (run !== runRef.current) return;
+      if (signal.aborted) return;
       const code = err instanceof ApiError ? err.code : '';
       const status = err instanceof ApiError ? err.status : 0;
-      setStep({
-        kind: 'error',
-        preview,
-        code:
-          code === 'IMAGE_SEARCH_UNAVAILABLE'
-            ? 'unavailable'
-            : code === 'IMAGE_SEARCH_DAILY_LIMIT' || status === 429
-              ? 'limit'
-              : code === 'IMAGE_SEARCH_BUSY'
-                ? 'busy'
-                : code === 'INVALID_INPUT' || code === 'IMAGE_TOO_LARGE'
-                  ? 'bad_photo'
-                  : 'failed',
-      });
+      setStep({ kind: 'error', preview, code:
+        code === 'IMAGE_SEARCH_UNAVAILABLE' ? 'unavailable'
+          : code === 'IMAGE_SEARCH_DAILY_LIMIT' ? 'limit'
+          : code === 'IMAGE_SEARCH_BUSY' || status === 429 ? 'busy'
+          : code === 'INVALID_INPUT' || code === 'IMAGE_TOO_LARGE' ? 'bad_photo' : 'failed' });
     }
   };
-
-  const onScanned = (read: ScanRead) => {
-    const first = read.raw[0]?.text ?? '';
-    const path = shopPathOf(first, window.location.origin);
-    close();
-    if (path) navigate(path);
-    else {
-      const text = scannedText(read);
-      if (text) onQuery(text);
-    }
-  };
-
-  const title =
-    step.kind === 'scan'
-      ? loc('امسح الباركود', 'Scan a barcode', 'بارکۆد بخوێنەرەوە')
-      : loc('ابحث بالكاميرا', 'Search with your camera', 'بە کامێرا بگەڕێ');
-
-  const photoInputs = (
-    <>
-      <input ref={cameraRef} type="file" accept="image/*" capture="environment" className="sr-only" tabIndex={-1} aria-hidden="true" onChange={onFile} />
-      <input ref={galleryRef} type="file" accept="image/*" className="sr-only" tabIndex={-1} aria-hidden="true" onChange={onFile} />
-    </>
-  );
-
-  const bigButton = (icon: React.ReactNode, label: string, hint: string, onClick: () => void, testId: string) => (
-    <button
-      type="button"
-      onClick={onClick}
-      data-testid={testId}
-      className="flex min-h-16 w-full items-center gap-3 rounded-2xl border border-border-subtle bg-surface-raised px-4 text-start transition-colors hover:bg-surface-selected focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-    >
-      <span className="flex size-11 shrink-0 items-center justify-center rounded-full bg-surface-selected text-text-primary">{icon}</span>
-      <span className="min-w-0 flex-1">
-        <span className="block text-[15px] font-bold text-text-primary">{label}</span>
-        <span className="block text-[12.5px] leading-snug text-text-secondary">{hint}</span>
-      </span>
-    </button>
-  );
-
-  const retryPhoto = () => cameraRef.current?.click();
-  /** The customer's own photo, a data URL held in this window's memory. */
-  const previewSrc = step.kind === 'reading' || step.kind === 'result' || step.kind === 'error' ? step.preview : null;
-
+  const previewSrc = step.kind !== 'camera' ? step.preview : null;
+  const title = mode === 'translate' ? loc('ترجمة الملصق', 'Label translation', 'وەرگێڕانی لیبێڵ')
+    : mode === 'scan' ? loc('مسح الباركود', 'Scan a barcode', 'سکانکردنی بارکۆد')
+    : loc('البحث بالصورة', 'Photo search', 'گەڕان بە وێنە');
   return (
     <Overlay
       open={open}
       onClose={close}
+      onExited={() => {
+        if (!pendingQuery.current) return;
+        onQuery(pendingQuery.current);
+        pendingQuery.current = '';
+      }}
       labelledBy="visual-search-title"
       anchor={anchor}
-      solid={step.kind === 'scan'}
-      z={60}
+      solid={step.kind === 'camera'}
       testId="visual-search"
-      panelClassName="w-full max-w-md bg-surface-raised border border-border-subtle overflow-y-auto"
+      className={step.kind === 'camera' ? (wide ? 'p-0!' : 'max-sm:p-0!') : ''}
+      panelClassName={step.kind === 'camera'
+        ? wide
+          ? 'h-full w-full max-h-full! overflow-hidden rounded-none!'
+          : 'h-full w-full overflow-hidden max-sm:max-h-full! max-sm:rounded-none! sm:max-h-[880px] sm:max-w-[480px]'
+        : 'w-full max-w-md overflow-y-auto'}
     >
-      {photoInputs}
-      {step.kind !== 'scan' && (
+      {step.kind === 'camera' ? (
+        <SearchCamera wide={wide} mode={mode} changeMode={setMode} recent={recent} onPhoto={readPhoto} onCodes={onCodes} onClose={close}
+          signedIn={!!user} signIn={() => { close(); signIn(); }} />
+      ) : (
         <div className="flex items-center justify-between gap-2 px-4 pb-1 pt-3">
           <h2 id="visual-search-title" className="text-[16px] font-bold text-text-primary">
             {title}
@@ -257,57 +214,6 @@ export default function VisualSearch({
         </div>
       )}
 
-      {step.kind === 'choose' && (
-        <div className="space-y-2.5 px-4 pb-5 pt-1">
-          {bigButton(
-            <ScanLine className="size-5" aria-hidden="true" />,
-            loc('امسح الباركود', 'Scan a barcode', 'بارکۆد بخوێنەرەوە'),
-            loc('باركود العلبة أو رمز QR — يفتح المنتج مباشرة', 'The box barcode or a QR code — opens the product directly', 'بارکۆدی قوتووەکە یان QR — ڕاستەوخۆ بەرهەمەکە دەکاتەوە'),
-            () => setStep({ kind: 'scan' }),
-            'visual-search-scan'
-          )}
-          {bigButton(
-            <Camera className="size-5" aria-hidden="true" />,
-            loc('صوّر المنتج', 'Take a photo', 'وێنەی بەرهەمەکە بگرە'),
-            loc('نتعرّف عليه ونجد نفس المنتج ولونه في المتجر', 'We recognise it and find the same product and colour in the shop', 'دەیناسینەوە و هەمان بەرهەم و ڕەنگەکەی لە فرۆشگا دەدۆزینەوە'),
-            () => cameraRef.current?.click(),
-            'visual-search-camera'
-          )}
-          {bigButton(
-            <ImagePlus className="size-5" aria-hidden="true" />,
-            loc('اختر صورة', 'Choose a picture', 'وێنەیەک هەڵبژێرە'),
-            loc('من معرض الصور أو لقطة شاشة لمنتج', 'From your gallery, or a screenshot of a product', 'لە گەلەری یان وێنەی شاشەی بەرهەمێک'),
-            () => galleryRef.current?.click(),
-            'visual-search-gallery'
-          )}
-        </div>
-      )}
-
-      {step.kind === 'scan' && (
-        <Suspense
-          fallback={
-            <div className="flex items-center justify-center py-16">
-              <Spinner size="md" delayMs={150} decorative />
-            </div>
-          }
-        >
-          <BarcodeScanner
-            mode="single"
-            accept="any"
-            qr
-            frame="strip"
-            titleId="visual-search-title"
-            title={title}
-            onRead={onScanned}
-            onManual={(text) => {
-              close();
-              if (text.trim()) onQuery(text.trim().slice(0, SEARCH_MAX_LENGTH));
-            }}
-            onClose={() => setStep({ kind: 'choose' })}
-          />
-        </Suspense>
-      )}
-
       {previewSrc && (
         <div className="px-4 pb-2">
           <div className="flex items-center gap-3">
@@ -320,19 +226,20 @@ export default function VisualSearch({
               {step.kind === 'reading' && (
                 <p className="flex items-center gap-2 text-[14px] font-semibold text-text-primary">
                   <Sparkles className="size-4 shrink-0 animate-pulse text-text-secondary" aria-hidden="true" />
-                  {loc('نتعرّف على المنتج ونطابقه مع المتجر…', 'Recognising it and matching it with the shop…', 'دەیناسینەوە و لەگەڵ فرۆشگا بەراوردی دەکەین…')}
+                  {mode === 'scan' ? loc('نقرأ الرمز…', 'Reading the code…', 'کۆدەکە دەخوێنینەوە…')
+                    : mode === 'translate' ? loc('نترجم النص…', 'Translating…', 'وەردەگێڕین…')
+                    : loc('نتعرّف على المنتج ونطابقه مع المتجر…', 'Recognising it and matching it with the shop…', 'دەیناسینەوە و لەگەڵ فرۆشگا بەراوردی دەکەین…')}
+                </p>
+              )}
+              {step.kind === 'translation' && (
+                <p dir="auto" className="whitespace-pre-line break-words text-sm text-text-primary">
+                  {step.text || loc('لم يظهر نص واضح. قرّب الملصق وجرّب مجددًا', 'No clear text. Move closer and try again', 'دەقەکە ڕوون نییە. نزیک ببەوە و دووبارە تاقی بکەرەوە')}
                 </p>
               )}
               {step.kind === 'result' && <Headline answer={step.answer} />}
               {step.kind === 'error' && <ErrorLine code={step.code} />}
             </div>
           </div>
-        </div>
-      )}
-
-      {step.kind === 'error' && !step.preview && (
-        <div className="px-4 pb-2">
-          <ErrorLine code={step.code} />
         </div>
       )}
 
@@ -394,10 +301,7 @@ export default function VisualSearch({
               <button
                 type="button"
                 className="lv-button lv-button-ghost lv-button-sm text-text-primary"
-                onClick={() => {
-                  close();
-                  onQuery(step.answer.query.slice(0, SEARCH_MAX_LENGTH));
-                }}
+                onClick={() => search(step.answer.query)}
               >
                 <Search className="h-4 w-4" aria-hidden="true" />
                 <span className="max-w-xs truncate">
@@ -405,31 +309,42 @@ export default function VisualSearch({
                 </span>
               </button>
             )}
-            <button type="button" className="lv-button lv-button-ghost lv-button-sm text-text-primary" onClick={retryPhoto}>
-              <Camera className="h-4 w-4" aria-hidden="true" />
-              {loc('صورة أخرى', 'Another photo', 'وێنەیەکی تر')}
-            </button>
-            {step.answer.verdict === 'none' && (
-              <Link to="/support" onClick={close} className="lv-button lv-button-ghost lv-button-sm text-text-primary">
-                {loc('اسأل الدعم', 'Ask support', 'پرسیار لە پشتگیری بکە')}
-              </Link>
-            )}
           </div>
         </div>
       )}
-
-      {step.kind === 'error' && (
+      {step.kind !== 'camera' && (
         <div className="flex flex-wrap gap-2 px-4 pb-5 pt-2">
-          {step.code !== 'unavailable' && step.code !== 'limit' && (
-            <button type="button" className="lv-button lv-button-ghost lv-button-sm text-text-primary" onClick={retryPhoto}>
-              <RotateCcw className="h-4 w-4" aria-hidden="true" />
-              {loc('حاول مرة أخرى', 'Try again', 'دووبارە هەوڵ بدەرەوە')}
+          <button type="button" className="lv-button lv-button-ghost lv-button-sm text-text-primary" onClick={back}>
+              <Camera className="h-4 w-4" aria-hidden="true" />
+              {loc('صورة أخرى', 'Another photo', 'وێنەیەکی تر')}
+            </button>
+          {step.kind === 'error' && (step.code === 'busy' || step.code === 'failed') && (
+            <button type="button" className="lv-button lv-button-ghost lv-button-sm text-text-primary" onClick={() => readPhoto(step.preview, mode)}>
+              <RotateCcw className="size-4" aria-hidden="true" />
+              {loc('إعادة المحاولة', 'Retry', 'دووبارە هەوڵ بدەرەوە')}
             </button>
           )}
-          <button type="button" className="lv-button lv-button-ghost lv-button-sm text-text-primary" onClick={() => setStep({ kind: 'scan' })}>
-            <ScanLine className="h-4 w-4" aria-hidden="true" />
-            {loc('امسح الباركود', 'Scan a barcode', 'بارکۆد بخوێنەرەوە')}
-          </button>
+          {step.kind !== 'reading' && mode !== 'photo' && (
+            <button type="button" className="lv-button lv-button-ghost lv-button-sm text-text-primary" onClick={() => readPhoto(step.preview, 'photo')}>
+              <Search className="size-4" aria-hidden="true" />
+              {loc('ابحث بهذه الصورة', 'Search this photo', 'بەم وێنەیە بگەڕێ')}
+            </button>
+          )}
+          {mode !== 'scan' && (step.kind === 'error' || (step.kind === 'result' && !step.answer.products.length)) && (
+            <button type="button" className="lv-button lv-button-ghost lv-button-sm text-text-primary" onClick={() => readPhoto(step.preview, 'scan')}>
+              <ScanLine className="size-4" aria-hidden="true" />
+              {loc('اقرأ الباركود من الصورة', 'Read barcode in photo', 'بارکۆدی وێنەکە بخوێنەرەوە')}
+            </button>
+          )}
+          {step.kind !== 'reading' && user && (
+            <button type="button" className="lv-button lv-button-ghost lv-button-sm text-text-primary" onClick={() => ask(step.preview)}>
+              <MessageCircle className="size-4" aria-hidden="true" />
+              {loc('اسأل الروبوت', 'Ask AI', 'لە زیرەکی بپرسە')}
+            </button>
+          )}
+          {!user && step.kind !== 'reading' && <Link to="/support" onClick={close} className="lv-button lv-button-ghost lv-button-sm text-text-primary">
+            {loc('اسأل الدعم', 'Ask support', 'پرسیار لە پشتگیری بکە')}
+          </Link>}
         </div>
       )}
     </Overlay>
@@ -456,7 +371,8 @@ function Headline({ answer }: { answer: ImageAnswer }) {
 function ErrorLine({ code }: { code: Extract<Step, { kind: 'error' }>['code'] }) {
   const { loc } = useLanguage();
   const [ar, en, ckb] =
-    code === 'unavailable'
+    code === 'no_code' ? ['لم نجد رمزًا واضحًا. قرّب الباركود أو ابحث بالصورة', 'No clear code. Move closer or search this photo', 'کۆدێکی ڕوون نەدۆزرایەوە. نزیک ببەوە یان بە وێنە بگەڕێ']
+      : code === 'unavailable'
       ? ['البحث بالصورة غير متاح الآن — امسح الباركود أو اكتب اسم المنتج', 'Search by photo is not available right now — scan the barcode or type the name', 'گەڕان بە وێنە ئێستا بەردەست نییە — بارکۆدەکە بخوێنەرەوە یان ناوەکەی بنووسە']
       : code === 'limit'
         ? ['وصلت إلى حد البحث بالصور لهذا اليوم — جرّب لاحقًا أو امسح الباركود', 'You have reached today’s photo search limit — try later or scan the barcode', 'گەیشتیتە سنووری گەڕان بە وێنە بۆ ئەمڕۆ — دواتر هەوڵ بدەرەوە یان بارکۆد بخوێنەرەوە']

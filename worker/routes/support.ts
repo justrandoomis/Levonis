@@ -28,6 +28,8 @@
  * support access.
  */
 
+import { skuComboKey } from '@levonis/pricing/skuChannel';
+import type { MatchedSelection } from '../lib/search/identifiers';
 import { listing } from '../lib/listing';
 import { rowPriceIfSellable } from '../lib/commercialState';
 import { ESTIMATE_STRINGS } from '@levonis/contracts/priceEstimates';
@@ -56,11 +58,15 @@ import { safeParse } from '../lib/types';
 import { communityAnswer } from '../lib/assist/community';
 import { communityMayEnter, readCommunityGate } from '../lib/communityGate';
 import { pricingCtx, resolveProductCards } from '../lib/catalog/cardsRead';
-import { handleTurn, ownedPrinterNamed } from '../lib/assist/orchestrator';
+import { catalogInquiry, handleTurn, ownedPrinterNamed } from '../lib/assist/orchestrator';
+import { tr as assistText } from '../lib/assist/strings';
+import { selectionNamesFrom } from '../lib/search/document';
 import { readContext, SHOWN_MAX } from '../lib/assist/context';
+import { searchProductLink } from '../lib/assist/productLink';
 import { viewerFor } from '../lib/assist/viewer';
 import { callTool } from '../lib/assist/registry';
-import { ERROR_CODE_MENTION, readHistory, runAiTurn, SORANI_ONLY, type AiRoute, type ProductFact } from '../lib/assist/ai/claude';
+import { ERROR_CODE_MENTION, LOOKUP_TURN_BUDGET_MS, readHistory, redactSharedLinks, runAiTurn, SORANI_ONLY, type AiRoute, type ProductFact } from '../lib/assist/ai/claude';
+import { photoProducts, wantsPhotoProducts } from '../lib/assist/ai/photoProducts';
 import { loadPhoto, ownedPhotoKey, type ClaudeImage } from '../lib/assist/ai/photo';
 import { readAssistAi } from '../lib/assist/ai/settings';
 import { reserveTurn } from '../lib/assist/ai/budget';
@@ -735,7 +741,7 @@ const T: Record<Locale, Record<string, string>> = {
   ar: {
     sign_in_needed: 'هذه المعلومات خاصة بحسابك. سجّل الدخول للمتابعة.',
     sign_in: 'تسجيل الدخول',
-    clarify: 'لم أفهم طلبك تمامًا. اختر أحد هذه المواضيع:',
+    clarify: 'شنو تحب أساعدك بيه؟ إذا تبحث عن منتج، أرسل اسمه أو صورته أو رابط صفحته.',
     clarify_multi: 'قد تقصد أحد هذه المواضيع — اختر واحدًا:',
     c_order_status: 'حالة طلبي',
     c_delivery: 'موعد التوصيل',
@@ -911,7 +917,7 @@ const T: Record<Locale, Record<string, string>> = {
   en: {
     sign_in_needed: 'This information is private to your account. Please sign in to continue.',
     sign_in: 'Sign in',
-    clarify: 'I did not fully understand. Please choose one of these topics:',
+    clarify: 'What would you like help with? To find a product, send its name, photo or page link.',
     clarify_multi: 'You might mean one of these — choose one:',
     c_order_status: 'My order status',
     c_delivery: 'Delivery estimate',
@@ -1085,7 +1091,7 @@ const T: Record<Locale, Record<string, string>> = {
   ckb: {
     sign_in_needed: 'ئەم زانیارییە تایبەتە بە هەژمارەکەت. بۆ بەردەوامبوون بچۆ ژوورەوە.',
     sign_in: 'چوونەژوورەوە',
-    clarify: 'بە تەواوی تێنەگەیشتم. یەکێک لەم بابەتانە هەڵبژێرە:',
+    clarify: 'لە چیدا یارمەتیت بدەم؟ بۆ دۆزینەوەی بەرهەمێک، ناو یان وێنە یان بەستەری لاپەڕەکەی بنێرە.',
     clarify_multi: 'لەوانەیە مەبەستت یەکێک لەمانە بێت — یەکێک هەڵبژێرە:',
     c_order_status: 'دۆخی داواکاریم',
     c_delivery: 'کاتی گەیاندن',
@@ -1815,7 +1821,12 @@ function handlePasswordHelp(loc: Locale, signedIn: boolean): AssistantReply {
  * A STOREFRONT CARD → AN ASSISTANT CARD, titled in the customer's language.
  * The one mapper every product answer uses, handed to the orchestrator too.
  */
-function assistantProductCard(loc: Locale, card: Record<string, unknown>, row: Record<string, unknown>): AssistantCard {
+function assistantProductCard(
+  loc: Locale,
+  card: Record<string, unknown>,
+  row: Record<string, unknown>,
+  matched?: MatchedSelection
+): AssistantCard {
   const title = pickName(loc, {
     p_name: String(row.name ?? card.name ?? ''),
     p_name_ar: String(row.name_ar ?? card.name_ar ?? ''),
@@ -1823,10 +1834,39 @@ function assistantProductCard(loc: Locale, card: Record<string, unknown>, row: R
     name_snapshot: null,
   });
   const id = String(row.id ?? card.id ?? '');
-  return { ...assistantCardFrom(loc, card, row, title), ...(id ? { product_id: id } : {}) };
+  const result = assistantCardFrom(loc, card, row, title);
+  const key = matched && skuComboKey(matched);
+  if (key && result.link?.to.startsWith('/product/')) result.link.to += '?v=' + encodeURIComponent(key);
+  // Model kits often share one parent card. Show only public option names
+  // and keep the list focused on the selected model for an exact code.
+  const selected = matched?.option_value_ids;
+  const printedCode = /\b[a-z]{2,6}[- ]?\d{3,8}[a-z]?\b/i;
+  const names = selectionNamesFrom(card.options ?? row.options)
+    .filter((option) => !selected?.length || selected.includes(option.id))
+    .map((option) => option.names.find((name) => printedCode.test(name)) ?? (selected?.length ? option.names[0] : ''))
+    .filter(Boolean);
+  if (names.length) {
+    // Large kits have many models under one parent. Show their short codes
+    // together so someone can ask for any of them in the next message.
+    const compact = names.length > 3 && !selected?.length;
+    const labels = [...new Set(names.map((name) => compact ? name.match(printedCode)?.[0] ?? name : name))];
+    const limit = compact ? 24 : 6;
+    const value = labels.slice(0, limit).map((name) => name.slice(0, 70)).join(' · ');
+    result.fields = [{ label: assistText(loc, 'catalog_options'), value: value + (labels.length > limit ? ' …' : '') }];
+  }
+  return { ...result, ...(id ? { product_id: id } : {}) };
 }
 
 const CARD_RENDERER: CardRenderer = { card: assistantProductCard };
+
+/** Keep the selection for a follow-up on a single product. Never store a price.
+ * The next turn checks these option ids against the live product again. */
+function rememberVariant(context: AssistContext, cards?: AssistantCard[]) {
+  const href = cards?.length === 1 ? cards[0].link?.to : undefined;
+  const variant = href?.startsWith('/product/') ? new URLSearchParams(href.split('?')[1]).get('v') : null;
+  if (variant && variant.length <= 400) context.shownVariant = variant;
+  else delete context.shownVariant;
+}
 
 /**
  * PRODUCT SEARCH IS THE SEARCH BOX'S OWN SEARCH.
@@ -1856,7 +1896,7 @@ async function handleProductSearch(
   const items = found.ok ? found.data.items : [];
   // Every row the builders left out (a composition that is not sellable): the honest «no match».
   if (items.length === 0) return { intent: 'product_search', text: tr(loc, 'search_none') };
-  return { intent: 'product_search', text: tr(loc, 'search_intro'), cards: items.map((i) => assistantProductCard(loc, i.card, i.row)) };
+  return { intent: 'product_search', text: tr(loc, 'search_intro'), cards: items.map((i) => assistantProductCard(loc, i.card, i.row, i.matched)) };
 }
 
 /**
@@ -2878,9 +2918,11 @@ async function consultClaude(
   loc: Locale,
   user: SessionUser | null,
   rawHistory: unknown,
-  opts: { photoKey?: string; codeOnly?: boolean } = {}
+  opts: { photoKey?: string; troubleshooting?: boolean; codeOnly?: boolean } = {}
 ): Promise<{ kind: 'reply'; reply: AssistantReply } | { kind: 'route'; route: AiRoute } | null> {
   try {
+    const deadline = Date.now() + LOOKUP_TURN_BUDGET_MS;
+    text = redactSharedLinks(text);
     if (!opts.photoKey && text.trim().length < 2) return null;
     const settings = await readAssistAi(c.env.DB);
     if (!settings.enabled || !settings.model) return null;
@@ -2898,8 +2940,13 @@ async function consultClaude(
       if (!image) return null;
     }
     const viewer = viewerFor(c.env.DB, user?.id ?? null, loc);
+    if (image && wantsPhotoProducts(text, !!opts.troubleshooting)) {
+      const product = await photoProducts(c, viewer, image, text, CARD_RENDERER);
+      if (product) return { kind: 'reply', reply: { ...product, mode: 'ai' } };
+    }
     const cardsById = new Map<string, AssistantCard>();
     const out = await runAiTurn(c.env, {
+      deadline,
       model: settings.model,
       text,
       loc,
@@ -2913,7 +2960,7 @@ async function consultClaude(
         const r = await callTool('catalog.search', c.env.DB, viewer, { text: query, limit: 8 }).catch(() => null);
         if (!r?.ok) return [];
         return r.data.items.map((it): ProductFact => {
-          const card = assistantProductCard(loc, it.card, it.row);
+          const card = assistantProductCard(loc, it.card, it.row, it.matched);
           cardsById.set(it.id, card);
           return { id: it.id, name: card.title, price: card.subtitle ?? '', availability: card.badge ?? '', link: card.link?.to ?? '' };
         });
@@ -2943,7 +2990,9 @@ supportRoutes.post('/assistant', async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const loc = resolveLocale(c, body.locale);
   const params = (typeof body.params === 'object' && body.params !== null ? body.params : {}) as Record<string, unknown>;
-  let freeText = str(body.text, 'text', { max: 500, required: false });
+  // Product share links can carry a long path and query string.
+  const hasUrl = typeof body.text === 'string' && /https?:\/\/|\.[a-z]{2,24}\//i.test(body.text);
+  let freeText = str(body.text, 'text', { max: hasUrl ? 2200 : 500, required: false });
   // Every answer is this viewer's own (their tier's prices, their devices).
   c.header('Cache-Control', 'private, no-store');
 
@@ -2960,15 +3009,84 @@ supportRoutes.post('/assistant', async (c) => {
   const context = readContext(body.context);
 
   /**
-   * A PHOTO THE CUSTOMER JUST ATTACHED (DECISIONS row 349). Claude reads it —
-   * an HMS screen, an app error, a fault — when the owner allows photos and
-   * the photo is this signed-in customer's own upload. Otherwise `reply: null`,
-   * and the page says its own «استلمت المرفق» exactly as before.
+   * A LEGACY ANSWER ENDS THE TRIAGE AND IS THE LAST ANSWER. The client keeps
+   * the context it was last handed, so a reply that carried none left «which
+   * printer?» pending, and «شكد سعر P1S» three turns later was read as its
+   * answer; and «بكم؟» after a legacy answer re-showed the products of the
+   * answer before it. Every reply from here on hands the context back without
+   * the triage, with `shown` naming what THIS reply showed (the printer and the
+   * part stay: they are still this conversation's).
    */
+  const send = async (r: AssistantReply) => {
+    const shown = [...new Set((r.cards ?? []).map((card) => card.product_id).filter((id): id is string => typeof id === 'string' && id !== ''))].slice(
+      0,
+      SHOWN_MAX
+    );
+    if (!context.triage && !context.shown && !context.asking && !context.size && !shown.length) return c.json({ success: true, reply: r });
+    const next: AssistContext = { ...context };
+    delete next.catalog;
+    // «لم أفهم» answers nothing: the question the assistant asked («أي طابعة عندك؟») is still open.
+    if (r.intent !== 'clarify') {
+      delete next.triage;
+      delete next.asking;
+      delete next.size;
+    }
+    if (shown.length) {
+      next.shown = shown;
+      /**
+       * «A1 combo» answered with the A1 and the A1 Combo: this conversation is
+       * now about the A1, so «شكد سعر الطابعة؟» is that printer, not five others.
+       * Only when the SENTENCE named that model: «اريد طابعة» or "printers"
+       * showing one refurbished P1S among cables names no printer (review
+       * round 3). And it is a printer browsed, not owned: the triage still
+       * asks «أي طابعة عندك؟» (worker/lib/assist/triage/flow.ts `triagePrinter`).
+       */
+      const named = freeText ? understand(freeText).models : [];
+      if (named.length) {
+        const viewer = viewerFor(c.env.DB, user?.id ?? null, loc);
+        const models = await callTool('catalog.printerModelsOf', c.env.DB, viewer, { ids: shown }).catch(() => null);
+        const listed = models?.ok ? models.data : [];
+        // «طابعة A1» also showed the A1 mini: the printer the sentence named decides between them.
+        const shownNamed = named.filter((m) => listed.includes(m));
+        const model = shownNamed.length === 1 ? shownNamed[0] : undefined;
+        if (model && context.printer?.model !== model) next.printer = { model, browsed: true };
+      }
+    } else delete next.shown;
+    rememberVariant(next, r.cards);
+    return c.json({ success: true, reply: { ...r, context: next } });
+  };
+
+  // A link may contain model numbers that look like error or order codes.
+  // Prefer a confirmed link match. If a pasted link is opaque, try the photo
+  // too, keeping the URL (including tracking or private query values) local.
+  const linked = freeText && typeof body.intent !== 'string'
+    ? await searchProductLink(c.env.DB, viewerFor(c.env.DB, user?.id ?? null, loc), freeText, CARD_RENDERER)
+    : null;
+  if (linked && (linked.cards?.length || body.photo_key === undefined)) return send(withFollowups(linked as AssistantReply, loc));
+
   if (body.photo_key !== undefined) {
     const photoKey = ownedPhotoKey(body.photo_key, user?.id ?? null);
-    const ai = photoKey ? await consultClaude(c, freeText, loc, user ?? null, body.history, { photoKey }) : null;
-    return c.json({ success: true, reply: ai?.kind === 'reply' ? { ...ai.reply, ...(body.context !== undefined ? { context } : {}) } : null });
+    if (!photoKey) return c.json({ success: true, reply: null });
+    const ai = await consultClaude(c, linked ? '' : freeText, loc, user ?? null, body.history, {
+      photoKey, troubleshooting: !!context.triage,
+    });
+    if (ai?.kind === 'reply') {
+      // Product cards become the context of “بكم؟”. A diagnosis preserves
+      // the troubleshooting step the customer had reached.
+      if (ai.reply.cards?.length || ai.reply.intent === 'product_search') return send(withFollowups(ai.reply, loc));
+      return c.json({ success: true, reply: { ...ai.reply, context } });
+    }
+    if (linked) return send(withFollowups(linked as AssistantReply, loc));
+    if (ai?.kind === 'route') body.intent = ai.route;
+    else {
+      // A useful caption can still identify an exact product when the photo
+      // cannot be read. Do not spend another model turn or guess a weak match.
+      if (freeText && wantsPhotoProducts(freeText, !!context.triage)) {
+        const byName = await handleProductSearch(c, {}, freeText, loc, { strong: true });
+        if (byName.cards?.length) return send(withFollowups(byName, loc));
+      }
+      return c.json({ success: true, reply: null });
+    }
   }
 
   /**
@@ -3006,10 +3124,11 @@ supportRoutes.post('/assistant', async (c) => {
    * (worker/lib/assist/orchestrator.ts `ownedPrinterNamed`, review round 5.4).
    */
   let ownedPrinter = false;
-  if (chipIntent === 'printer_problem' || (!chipIntent && freeText)) {
+  const moreCatalog = chipIntent === 'product_search' && params.step === 'more_catalog';
+  if (chipIntent === 'printer_problem' || moreCatalog || (!chipIntent && freeText)) {
     const viewer = viewerFor(c.env.DB, user?.id ?? null, loc);
     const turn =
-      chipIntent === 'printer_problem'
+      chipIntent === 'printer_problem' || moreCatalog
         ? ((await handleTurn(c.env.DB, viewer, { chip: params, context }, CARD_RENDERER)) ??
           (await handleTurn(c.env.DB, viewer, { chip: {}, context }, CARD_RENDERER)))
         : await handleTurn(
@@ -3020,6 +3139,7 @@ supportRoutes.post('/assistant', async (c) => {
           );
     if (turn) {
       const reply = { ...(turn.reply as AssistReply), context: turn.context } as AssistantReply;
+      if (reply.cards?.length) rememberVariant(turn.context, reply.cards);
       return c.json({ success: true, reply: withFollowups(reply, loc) });
     }
     if (freeText && !chipIntent) ownedPrinter = ownedPrinterNamed(freeText);
@@ -3027,52 +3147,6 @@ supportRoutes.post('/assistant', async (c) => {
     // «كم تستهلك بي ون اس» is the P1S question it was meant to be.
     if (freeText) freeText = rewriteSpokenModels(freeText);
   }
-
-  /**
-   * A LEGACY ANSWER ENDS THE TRIAGE AND IS THE LAST ANSWER. The client keeps
-   * the context it was last handed, so a reply that carried none left «which
-   * printer?» pending, and «شكد سعر P1S» three turns later was read as its
-   * answer; and «بكم؟» after a legacy answer re-showed the products of the
-   * answer before it. Every reply from here on hands the context back without
-   * the triage, with `shown` naming what THIS reply showed (the printer and the
-   * part stay: they are still this conversation's).
-   */
-  const send = async (r: AssistantReply) => {
-    const shown = [...new Set((r.cards ?? []).map((card) => card.product_id).filter((id): id is string => typeof id === 'string' && id !== ''))].slice(
-      0,
-      SHOWN_MAX
-    );
-    if (!context.triage && !context.shown && !context.asking && !context.size && !shown.length) return c.json({ success: true, reply: r });
-    const next: AssistContext = { ...context };
-    // «لم أفهم» answers nothing: the question the assistant asked («أي طابعة عندك؟») is still open.
-    if (r.intent !== 'clarify') {
-      delete next.triage;
-      delete next.asking;
-      delete next.size;
-    }
-    if (shown.length) {
-      next.shown = shown;
-      /**
-       * «A1 combo» answered with the A1 and the A1 Combo: this conversation is
-       * now about the A1, so «شكد سعر الطابعة؟» is that printer, not five others.
-       * Only when the SENTENCE named that model: «اريد طابعة» or "printers"
-       * showing one refurbished P1S among cables names no printer (review
-       * round 3). And it is a printer browsed, not owned: the triage still
-       * asks «أي طابعة عندك؟» (worker/lib/assist/triage/flow.ts `triagePrinter`).
-       */
-      const named = freeText ? understand(freeText).models : [];
-      if (named.length) {
-        const viewer = viewerFor(c.env.DB, user?.id ?? null, loc);
-        const models = await callTool('catalog.printerModelsOf', c.env.DB, viewer, { ids: shown }).catch(() => null);
-        const listed = models?.ok ? models.data : [];
-        // «طابعة A1» also showed the A1 mini: the printer the sentence named decides between them.
-        const shownNamed = named.filter((m) => listed.includes(m));
-        const model = shownNamed.length === 1 ? shownNamed[0] : undefined;
-        if (model && context.printer?.model !== model) next.printer = { model, browsed: true };
-      }
-    } else delete next.shown;
-    return c.json({ success: true, reply: { ...r, context: next } });
-  };
 
   /**
    * THE QUESTION THE ASSISTANT ASKED LAST TURN, handed back by the client.
@@ -3155,9 +3229,10 @@ supportRoutes.post('/assistant', async (c) => {
         intent = ai.route;
       } else {
         const subset = decision.shortlist.length ? decision.shortlist : undefined;
+        const shopping = catalogInquiry(freeText) && !ownedPrinter && !understand(freeText).afterSale;
         return send({
           intent: 'clarify',
-          text: tr(loc, subset ? 'clarify_multi' : 'clarify'),
+          text: shopping ? assistText(loc, 'catalog_hint') : tr(loc, subset ? 'clarify_multi' : 'clarify'),
           choices: menuChoices(loc, subset),
         } satisfies AssistantReply);
       }
