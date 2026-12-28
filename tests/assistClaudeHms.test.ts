@@ -228,6 +228,12 @@ test('a product photo searches the live catalogue with its caption and maintains
     const similar = (await json(await ask(db, member, { photo_key }, { R2_PRIVATE: bucket }))).reply as Rec;
     assert.equal(similar.cards[0].product_id, 'p_a1');
     assert.match(similar.text, /مشابهة/);
+    await db.prepare("UPDATE products SET sku='ZH019' WHERE id='p_a1'").run();
+    await db.prepare("DELETE FROM search_tokens WHERE product_id='p_a1'").run();
+    await backfillSearchIndex(db, { limit: 50 });
+    const labeled = (await json(await ask(db, member, { text, photo_key, photoCode: 'ZH019' }, { R2_PRIVATE: bucket }))).reply as Rec;
+    assert.equal(labeled.cards[0].product_id, 'p_a1');
+    assert.deepEqual(labeled.context.shown, ['p_a1']);
     assert.equal(sent.length, 4);
   } finally {
     done();

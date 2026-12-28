@@ -4,7 +4,7 @@ import { useLanguage } from '../LanguageContext';
 import { useAuth } from '../AuthContext';
 import { useSignInPrompt } from '../lib/guest';
 import { api, ApiError, newIdempotencyKey } from '../lib/api';
-import { chatApi, useScreenAccount } from '../lib/chatAccount';
+import { chatApi, screenOwner, useScreenAccount } from '../lib/chatAccount';
 import { ticketSubject } from '../lib/ticketSubject';
 import {
   ArrowLeft,
@@ -1039,6 +1039,9 @@ export default function Support() {
   // An order or warranty form never inherits another question's photos.
   const [linkedFiles, setLinkedFiles] = useState<AssistAttachment[]>([]);
   const [queuedPhotos, setQueuedPhotos] = useState<AssistAttachment[]>([]);
+  // Only unsubmitted chat photos. Never put a File or its local read in a
+  // transcript, ticket attachment, retry payload or session storage.
+  const photoFiles = useRef(new Map<string, File>());
   const [capture, setCapture] = useState<File>();
   const attachedSinceOpen = useRef(0);
   const [input, setInput] = useState('');
@@ -1129,8 +1132,10 @@ export default function Support() {
    */
   const accountEpoch = useRef(0);
   useEffect(() => {
+    const files = photoFiles.current;
     const reset = () => {
       accountEpoch.current += 1;
+      files.clear();
       pendingRef.current = undefined;
       contextRef.current = undefined;
       setDraft(undefined);
@@ -1149,7 +1154,12 @@ export default function Support() {
       setMessages(greetingRef.current());
     };
     window.addEventListener(ASSIST_CLEARED_EVENT, reset);
-    return () => window.removeEventListener(ASSIST_CLEARED_EVENT, reset);
+    return () => {
+      // Stop a batch while its next photo is still being read locally.
+      if (files.size) accountEpoch.current += 1;
+      files.clear();
+      window.removeEventListener(ASSIST_CLEARED_EVENT, reset);
+    };
   }, []);
 
   // Kept for the tab, prices stripped (`storedReply`), every write guarded.
@@ -1192,8 +1202,23 @@ export default function Support() {
       // and sending it anyway would let a stale slot override a clear answer.
       const expects = payload.intent ? undefined : pendingRef.current;
       try {
+        let photoCode: string | null = null;
+        if (payload.photo_key) {
+          const key = payload.photo_key;
+          const owner = screenOwner();
+          if (!owner || !key.startsWith('assist/' + owner + '/')) return;
+          const file = photoFiles.current.get(key);
+          if (file) {
+            photoCode = await import('../components/search/localProductCode')
+              .then(({ localProductCode }) => localProductCode(file))
+              .catch(() => null);
+            if (account !== accountEpoch.current || owner !== screenOwner() || photoFiles.current.get(key) !== file) return;
+            photoFiles.current.delete(key);
+          }
+        }
         const d = await chatApi.post<{ reply: AsstReply | null }>('/api/support/assistant', {
           ...payload,
+          ...(photoCode ? { photoCode } : {}),
           expects,
           context: contextRef.current,
           locale: lang,
@@ -1271,12 +1296,13 @@ export default function Support() {
     setAttachOpen(true);
   }, [locationKey, state, user]);
 
-  const onAttached = (a: AssistAttachment) => {
+  const onAttached = (a: AssistAttachment, image?: File) => {
     if (linked) {
       setLinkedFiles(prev => prev.some(file => file.key === a.key) ? prev : [...prev, a].slice(0, ATTACH_MAX));
       return;
     }
     if (a.kind === 'image' && !showTicketForm) {
+      if (image) photoFiles.current.set(a.key, image);
       setQueuedPhotos((prev) => [...prev, a]);
       return;
     }
@@ -1745,6 +1771,7 @@ export default function Support() {
                       aria-label={s.removeAttachment}
                       onClick={() => {
                         removeAttachment(file.key);
+                        photoFiles.current.delete(file.key);
                         setQueuedPhotos((prev) => prev.filter((item) => item.key !== file.key));
                       }}
                       className="absolute end-0 top-0 grid size-9 place-items-center rounded-full bg-black/75 text-white"

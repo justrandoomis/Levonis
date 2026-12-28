@@ -11,7 +11,7 @@ interface Props {
   mode: CameraMode;
   changeMode: (next: CameraMode) => void;
   recent: string[];
-  onPhoto: (preview: string, mode: CameraMode) => void;
+  onPhoto: (preview: string, mode: CameraMode, original?: File) => void;
   onCodes: (codes: DecodedCode[]) => void;
   onClose: () => void;
   signedIn: boolean;
@@ -68,7 +68,7 @@ export default function SearchCamera({ wide, mode, changeMode, recent, onPhoto, 
     setLoading(true);
     try {
       const preview = await scaledPhoto(file);
-      if (active.current) onPhoto(preview, mode);
+      if (active.current) onPhoto(preview, mode, file);
     } catch {
       if (active.current) setError(true);
     } finally {

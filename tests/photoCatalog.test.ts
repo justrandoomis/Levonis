@@ -93,6 +93,51 @@ async function lampShop() {
   return send;
 }
 
+test('a confirmed on-device label opens the exact visible option without the provider', async () => {
+  const send = await lampShop();
+  const sent = provider([]);
+  const found = await json(await send({ photoCode: 'ZH019' }));
+  assert.equal(sent.length, 0);
+  assert.equal(found.via, 'code');
+  assert.equal(found.query, 'ZH019');
+  assert.deepEqual(found.matched.p_nozzle.option_value_ids, ['ov_kit']);
+  assert.deepEqual(found.products.map((p: {id: string}) => p.id), ['p_nozzle']);
+  const off = await shop({ enabled: false });
+  assert.equal((await off.send({ photoCode: 'ZH019' })).status, 409);
+});
+
+test('a rejected provider key leaves a code miss useful, but never exposes credentials or an unchecked client value', async () => {
+  const send = await lampShop();
+  photoTransport.fetchImpl = async () => new Response('private detail', { status: 401 });
+  const miss = await json(await send({ photoCode: 'ZS024' }));
+  assert.equal(miss.verdict, 'none');
+  assert.deepEqual(miss.products, []);
+  assert.equal(miss.query, 'ZS024');
+  for (const photoCode of ['ZH019 injected', {}, '0001112223334', 'https://example.org/private']) {
+    const result = await send({ photoCode });
+    assert.equal(result.status, 409);
+    assert.doesNotMatch(await result.text(), /private|KEY_REJECTED|ZH019/);
+  }
+});
+
+test('a gallery file only identifies its visible product, never a draft or a hidden image', async () => {
+  const { raw, send } = await shop();
+  const hash = '7'.repeat(64);
+  const url = '/files/products/import/gallery/' + hash + '.webp';
+  raw.prepare("UPDATE products SET images=? WHERE id='p_printer'").run(JSON.stringify([url]));
+  raw.prepare("INSERT INTO product_images(id,product_id,url,r2_key,content_type,is_primary) VALUES ('g1','p_printer',?,?,'image/webp',1)")
+    .run(url, url.slice('/files/'.length));
+  const sent = provider([]);
+  const found = await json(await send({ photoCode: 'gallery:' + hash }));
+  assert.deepEqual(found.products?.map((p: {id: string}) => p.id), ['p_printer']);
+  assert.equal(sent.length, 0);
+  raw.exec("UPDATE products SET status='draft' WHERE id='p_printer'");
+  assert.equal((await send({ photoCode: 'gallery:' + hash })).status, 502);
+  raw.exec(`UPDATE products SET status='active', images='[]' WHERE id='p_printer';
+    UPDATE product_images SET r2_key='', content_type='', is_primary=0 WHERE id='g1'`);
+  assert.equal((await send({ photoCode: 'gallery:' + hash })).status, 502);
+});
+
 test('a screenshot opens the numbered option and the follow-on search keeps the code, even when read as a model', async () => {
   const send = await lampShop();
   for (const codes of [['ZH019'], []]) {

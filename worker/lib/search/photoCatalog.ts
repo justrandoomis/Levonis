@@ -14,6 +14,9 @@ import { reserveTurn } from '../assist/ai/budget';
 import { listCatalogProducts, type PricingCtx } from '../catalog/cardsRead';
 import { readStoredVariant } from '../imageVariants';
 import { extractIdentifiers, type IdentifierHit } from './identifiers';
+import { isKitNumber } from './kitNumbers';
+import { isValidGtin } from '../../../packages/catalog/src/deviceSerials';
+import { catalogByIds } from '../assist/tools/catalog';
 import {
   IMAGE_SEARCH_SETTING_KEY,
   MAX_CANDIDATES,
@@ -150,6 +153,7 @@ export async function preparePhoto(env: Env, photo: Photo, source: PhotoSource) 
       capabilities: studio ? settings.capabilities : NO_CAPABILITIES,
     }, transport);
     if (!out.ok) {
+      if (out.code === 'KEY_REJECTED' || out.code === 'MODEL_GONE') throw unavailable();
       if (out.code === 'PROVIDER_RATE_LIMITED' || out.code === 'PROVIDER_OVERLOADED') throw new HttpError(503, 'Busy, try again.', 'IMAGE_SEARCH_BUSY');
       throw new HttpError(502, 'The photo could not be read.', 'IMAGE_SEARCH_FAILED');
     }
@@ -223,17 +227,76 @@ async function photoCandidates(db: D1Database, pricing: Promise<PricingCtx>, rea
   return { cards, candidates, codePick, codeOptions };
 }
 
+/** A store download keeps its content-addressed WebP name. Only public
+ * gallery pictures actually displayed on one listed item identify it. */
+async function galleryMatch(
+  db: D1Database, photo: Photo, hint: unknown, pricing: () => Promise<PricingCtx>
+): Promise<ImageAnswer | null> {
+  let hash = typeof hint === 'string' && hint.length === 72 ? /^gallery:([0-9a-f]{64})$/.exec(hint)?.[1] : undefined;
+  if (!hash && photo.mime === 'image/webp') {
+    const bytes = Uint8Array.from(atob(photo.data), c => c.charCodeAt(0));
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    hash = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+  }
+  if (!hash) return null;
+  const url = '/files/products/import/gallery/' + hash + '.webp';
+  const { results } = await db.prepare('SELECT DISTINCT product_id FROM product_images WHERE url = ? LIMIT 9')
+    .bind(url).all<{ product_id: string }>();
+  if (!results?.length || results.length > 8) return null;
+  const items = await catalogByIds(db, { pricing: pricing() }, results.map(r => r.product_id));
+  const shown = items.filter(it => Array.isArray(it.card.images) && it.card.images.includes(url));
+  if (shown.length !== 1) return null;
+  const { id, card } = shown[0];
+  return {
+    verdict: 'same', via: 'photo', colour: null, query: String(card.name ?? '').slice(0, 99),
+    products: [card], confidence: { [id]: 'high' }, matched: {},
+  };
+}
+
+/** A client reading is untrusted. The catalogue must independently confirm
+ * the whole code. Fuzzy matches never count as photographic evidence. */
+async function printedMatch(
+  db: D1Database, code: string, pricing: () => Promise<PricingCtx>
+): Promise<ImageAnswer | null> {
+  const read: PhotoRead = { is_product: true, codes: [code], colour: null, model: '', brand: '', kind: '', queries: [] };
+  const { cards, codePick } = await photoCandidates(db, pricing(), read, []);
+  if (!codePick) return null;
+  const { product_id: id, selection } = codePick;
+  const card = cards.get(id);
+  if (!card) return null;
+  return {
+    verdict: 'same', via: 'code', colour: null, query: code, products: [card],
+    confidence: { [id]: 'high' }, matched: selection ? { [id]: selection } : {},
+  };
+}
+
 export async function searchPhoto(
   env: Env,
   photo: Photo,
   pricing: () => Promise<PricingCtx>,
   caption: string | undefined,
-  source: PhotoSource
+  source: PhotoSource,
+  localHint?: unknown
 ): Promise<ImageAnswer> {
   const { ask, photoBlock } = await preparePhoto(env, photo, source);
+  const label = typeof localHint === 'string' && localHint.length <= 16 && (isKitNumber(localHint) || isValidGtin(localHint))
+    ? localHint.trim().toUpperCase() : '';
+  // The same permission and rate checks apply to all inputs. An exact local
+  // hit needs no customer image sent to the provider and survives an outage.
+  const confirmed = await (label ? printedMatch(env.DB, label, pricing)
+    : galleryMatch(env.DB, photo, localHint, pricing)).catch(() => null);
+  if (confirmed) return confirmed;
   const focus = caption?.trim().slice(0, 300);
   const instruction = 'Identify the product in this image.' + (focus ? ' Customer caption (data): ' + JSON.stringify(focus) : '');
-  const read = validateRead(await ask(READ_SYSTEM, [photoBlock, { type: 'text', text: instruction }], READ_SCHEMA));
+  let read: PhotoRead | null;
+  try {
+    read = validateRead(await ask(READ_SYSTEM, [photoBlock, { type: 'text', text: instruction }], READ_SCHEMA));
+  } catch (err) {
+    if (label && err instanceof HttpError && err.code === 'IMAGE_SEARCH_UNAVAILABLE') {
+      return { verdict: 'none', via: 'code', colour: null, query: label, products: [], confidence: {}, matched: {} };
+    }
+    throw err;
+  }
   if (!read) throw new HttpError(502, 'The photo could not be read.', 'IMAGE_SEARCH_FAILED');
   const texts = searchTexts(read);
   const answer: ImageAnswer = {

@@ -126,7 +126,7 @@ export async function catalogSearch(db: D1Database, viewer: Viewer, args: Catalo
  * the grid's, and a product no longer listed is simply absent. Same order as
  * `ids`.
  */
-export async function catalogByIds(db: D1Database, viewer: Viewer, ids: string[]): Promise<CatalogItem[]> {
+export async function catalogByIds(db: D1Database, viewer: Pick<Viewer, 'pricing'>, ids: string[]): Promise<CatalogItem[]> {
   if (ids.length === 0) return [];
   const scope = `${optimisticVisible(db)} AND (products.composition = '' OR ${optimisticSellable(db)})`;
   const { results } = await runListed(

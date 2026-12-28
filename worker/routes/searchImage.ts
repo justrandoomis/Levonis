@@ -46,6 +46,6 @@ searchImageRoutes.post('/image', async (c) => {
     return c.json({ success: true, translation });
   }
   const caption = typeof body?.caption === 'string' ? body.caption : undefined;
-  const answer = await searchPhoto(c.env, photo, () => pricingCtx(c), caption, source);
+  const answer = await searchPhoto(c.env, photo, () => pricingCtx(c), caption, source, body?.photoCode);
   return c.json({ success: true, ...answer });
 });

@@ -123,7 +123,7 @@ export default function AssistAttach({
   remaining: number;
   /** A picture selected on the search camera, already scoped to this account. */
   capture?: File;
-  onAttached: (attachment: AssistAttachment) => void;
+  onAttached: (attachment: AssistAttachment, image?: File) => void;
   onClose: () => void;
 }) {
   const t = COPY[(lang as Lang) in COPY ? (lang as Lang) : 'ar'];
@@ -157,7 +157,8 @@ export default function AssistAttach({
         const up = await uploadChatFile(file, null, { owner, purpose: 'assist' });
         if (owner !== screenOwner()) return;
         const mime = up.mime ?? file.type ?? '';
-        onAttached({ key: up.key, url: up.url, kind: kindOf(mime), mime });
+        const kind = kindOf(mime);
+        onAttached({ key: up.key, url: up.url, kind, mime }, kind === 'image' ? file : undefined);
         left -= 1;
       }
       if (dropped === 0) onClose();

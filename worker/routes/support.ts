@@ -2919,7 +2919,7 @@ async function consultClaude(
   loc: Locale,
   user: SessionUser | null,
   rawHistory: unknown,
-  opts: { photoKey?: string; troubleshooting?: boolean; codeOnly?: boolean } = {}
+  opts: { photoKey?: string; photoCode?: unknown; troubleshooting?: boolean; codeOnly?: boolean } = {}
 ): Promise<{ kind: 'reply'; reply: AssistantReply } | { kind: 'route'; route: AiRoute } | null> {
   try {
     const deadline = Date.now() + LOOKUP_TURN_BUDGET_MS;
@@ -2942,7 +2942,7 @@ async function consultClaude(
     }
     const viewer = viewerFor(c.env.DB, user?.id ?? null, loc);
     if (image && wantsPhotoProducts(text, !!opts.troubleshooting)) {
-      const product = await photoProducts(c, viewer, image, text, CARD_RENDERER);
+      const product = await photoProducts(c, viewer, image, text, CARD_RENDERER, opts.photoCode);
       if (product) return { kind: 'reply', reply: { ...product, mode: 'ai' } };
     }
     const cardsById = new Map<string, AssistantCard>();
@@ -3069,7 +3069,7 @@ supportRoutes.post('/assistant', async (c) => {
     const photoKey = ownedPhotoKey(body.photo_key, user?.id ?? null);
     if (!photoKey) return c.json({ success: true, reply: null });
     const ai = await consultClaude(c, linked ? '' : freeText, loc, user ?? null, body.history, {
-      photoKey, troubleshooting: !!context.triage,
+      photoKey, photoCode: body.photoCode, troubleshooting: !!context.triage,
     });
     if (ai?.kind === 'reply') {
       // Product cards become the context of “بكم؟”. A diagnosis preserves

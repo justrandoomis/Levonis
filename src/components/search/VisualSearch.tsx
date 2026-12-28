@@ -133,7 +133,7 @@ export default function VisualSearch({
     if (!user) return signIn();
     navigate('/support', { state: { assistPhoto: stageAssistPhoto(chatFile(preview), user.id) } });
   };
-  const readPhoto = async (preview: string, target: CameraMode) => {
+  const readPhoto = async (preview: string, target: CameraMode, original?: File) => {
     if (closed.current) return;
     if (target === 'ask') return ask(preview);
     active.current?.abort();
@@ -159,7 +159,11 @@ export default function VisualSearch({
         if (!signal.aborted) setStep({ kind: 'translation', preview, text: translation });
         return;
       }
-      const answer = await api.post<ImageAnswer>('/api/search/image', { image: preview, lang }, options);
+      const photoCode = await import('./localProductCode')
+        .then(({ localProductCode }) => localProductCode(original?.type === 'image/webp' ? original : preview))
+        .catch(() => null);
+      if (signal.aborted) return;
+      const answer = await api.post<ImageAnswer>('/api/search/image', { image: preview, lang, ...(photoCode ? { photoCode } : {}) }, options);
       if (signal.aborted) return;
       setStep({ kind: 'result', preview, answer: { ...answer, products: answer.products ?? [], confidence: answer.confidence ?? {}, matched: answer.matched ?? {} } });
     } catch (err) {
@@ -361,7 +365,11 @@ function Headline({ answer }: { answer: ImageAnswer }) {
         : ['وجدناه في المتجر', 'Found it in the shop', 'لە فرۆشگادا دۆزرایەوە']
       : answer.verdict === 'similar'
         ? ['لم نجد نفس المنتج بالضبط — هذه الأقرب له في المتجر', 'Not this exact product — these are the closest in the shop', 'هەمان بەرهەم نەدۆزرایەوە — ئەمانە نزیکترینن لە فرۆشگادا']
-        : ['لم نجد هذا المنتج في المتجر', 'We could not find this product in the shop', 'ئەم بەرهەمە لە فرۆشگادا نەدۆزرایەوە'];
+        : answer.via === 'code' && answer.query
+          ? [`قرأت الرمز ${answer.query} ولم أجد تطابقًا دقيقًا. تحقّق من الرمز أو صوّر الملصق عن قرب.`,
+              `I read ${answer.query} but found no exact match. Check the code or take a closer picture.`,
+              `کۆدی ${answer.query}م خوێندەوە، بەڵام هاوتایەکی وردم نەدۆزییەوە. کۆدەکە بپشکنە یان لە نزیکەوە وێنە بگرە.`]
+          : ['لم نجد هذا المنتج في المتجر', 'We could not find this product in the shop', 'ئەم بەرهەمە لە فرۆشگادا نەدۆزرایەوە'];
   return (
     <p data-visual-verdict={answer.verdict} className={`text-[14px] font-bold leading-snug ${answer.verdict === 'same' ? 'text-success' : 'text-text-primary'}`}>
       {loc(ar, en, ckb)}

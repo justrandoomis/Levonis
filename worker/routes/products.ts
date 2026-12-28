@@ -4976,7 +4976,11 @@ export async function listCatalogProducts(
       // with the products that write the code in their own text after it (`spelled`, in the ranking's
       // order). Only the near matches — the cutting mats one character away — are left out.
       const exactSet = new Set(exactIds);
-      if (ident?.whole) {
+      if (isKitNumber(search) && ident?.exact.some(hit => hit.scope.kind !== 'product')) {
+        // A whole option number names its listing, even when unrelated
+        // descriptions mention the same letters and size separately.
+        searchOrder = exactIds;
+      } else if (ident?.whole) {
         const spelled = new Set(ident.spelled.filter((id) => !exactSet.has(id)));
         const ranked = hits.ids.filter((id) => spelled.has(id));
         const rankedSet = new Set(ranked);

@@ -45,12 +45,13 @@ export async function photoProducts(
   viewer: Viewer,
   image: ClaudeImage,
   caption: string,
-  renderer: CardRenderer
+  renderer: CardRenderer,
+  photoCode?: unknown
 ) {
   if (image.media_type === 'image/gif') return null;
   await limitPhotoSearch(c);
   const found = await searchPhoto(
-    c.env, { mime: image.media_type, data: image.data }, () => viewer.pricing, caption, supportAiTransport
+    c.env, { mime: image.media_type, data: image.data }, () => viewer.pricing, caption, supportAiTransport, photoCode
   );
   // A screen or fault with no product in it still goes through diagnostics.
   if (found.verdict === 'none' && !found.query && !SHOPPING.test(caption)) return null;
@@ -65,5 +66,6 @@ export async function photoProducts(
       return { intent: 'product_search', text: found.verdict === 'same' && exact.length ? copy.same : copy.similar, cards };
     }
   }
-  return { intent: 'product_search', text: copy.missing };
+  return { intent: 'product_search', text: found.via === 'code' && found.query
+    ? `${found.query} — ${copy.missing}` : copy.missing };
 }
