@@ -5,6 +5,7 @@ import { asD1, ctx, freshDb, APEX, MERCHANT_HOST } from './fixtures/app';
 import worker from '../worker/index';
 import { sha256Hex } from '../worker/lib/crypto';
 import { securityHeaders } from '../worker/lib/http';
+import { noStoreUnlessSet } from '../worker/lib/edgePolicy';
 import type { AppContext } from '../worker/lib/types';
 
 test('only a live admin session on the platform can read a private dashboard module', async () => {
@@ -58,6 +59,7 @@ test('only a live admin session on the platform can read a private dashboard mod
 test('a nested staff answer cannot opt back into shared or browser caches', async () => {
   const app = new Hono<AppContext>();
   app.use('*', securityHeaders());
+  app.use('/api/*', noStoreUnlessSet);
   app.get('*', (c) => c.text('fixture', 200, {
     'Cache-Control': 'public, max-age=600',
     'CDN-Cache-Control': 'max-age=600',

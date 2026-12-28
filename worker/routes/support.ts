@@ -3800,7 +3800,8 @@ supportRoutes.post('/tickets/:id/messages', requireAuth, async (c) => {
   // A customer reply on a resolved ticket honestly reopens it (waiting_staff).
   const clientId = clientIdFrom(body.client_id);
   // Keep ordinary repeated replies, but stop a fourth identical line on the
-  // same ticket within 30 seconds. Use the indexed ticket/time range inside
+  // same ticket within 30 seconds. A staff response starts a new turn.
+  // Use the indexed ticket/time range inside
   // the insert so simultaneous sends share one decision. A known client_id
   // still reaches the unique constraint and the normal outbox replay path.
   const since = new Date(Date.parse(now) - 30_000).toISOString();
@@ -3814,7 +3815,10 @@ supportRoutes.post('/tickets/:id/messages', requireAuth, async (c) => {
            WHERE NOT EXISTS (
              SELECT 1 FROM support_ticket_messages
               WHERE ticket_id = ?2 AND created_at >= ?8 AND sender_id = ?3 AND is_staff = 0
-                AND body = ?4 AND file_key IS ?6 LIMIT 1 OFFSET 2
+                AND body = ?4 AND file_key IS ?6
+                AND rowid > COALESCE((SELECT MAX(staff.rowid) FROM support_ticket_messages staff
+                                      WHERE staff.ticket_id = ?2 AND staff.created_at >= ?8 AND staff.is_staff = 1), 0)
+              LIMIT 1 OFFSET 2
            )${withId ? ' OR EXISTS (SELECT 1 FROM support_ticket_messages WHERE ticket_id = ?2 AND sender_id = ?3 AND client_id = ?9)' : ''}`
         ).bind(msgId, ticket.id, user.id, message, input.kind, input.fileKey, now, since, ...(withId ? [clientId] : [])),
         c.env.DB.prepare(

@@ -115,7 +115,8 @@ risks. Verification evidence is in `docs/TEST_RESULTS.md`.
   never extend the allowed lifetime of a cached response.
   The support route rejects invisible-only ticket text. Replaying a known
   client message ID returns the accepted reply without another notification.
-  Repeated identical replies on a ticket have a separate short cooldown.
+  A fourth identical customer reply within 30 seconds is refused. A staff
+  response starts a new turn on that ticket.
 - **Admin data and assets**. `npm run build` produces `dist/release`,
   the only deployable asset tree. Raw `dist` exists for build checks only.
   Admin-only modules use a Worker-first path guarded by a live platform

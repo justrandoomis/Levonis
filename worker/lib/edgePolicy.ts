@@ -1025,13 +1025,19 @@ export async function afterPrintCatalogueWrite(c: Context<AppContext>): Promise<
  * Admin JSON (products, price grid, procurement, finance) and the cart carry
  * cost or a person's own selection, and went out with no Cache-Control at
  * all — so a proxy, a shared browser's disk cache or the back button could
- * keep one. A route that chose its own policy (a file download, an image)
- * keeps it; everything else is `private, no-store`. A response whose headers
- * cannot be changed (a pass-through body) is left as it is.
+ * keep one. Staff endpoints are always private, including those mounted
+ * under a feature prefix. Other routes can choose their own policy.
  */
 export const noStoreUnlessSet: MiddlewareHandler<AppContext> = async (c, next) => {
   await next();
   if (c.res.status === 101) return; // a WebSocket upgrade: no body to store
+  // This middleware runs on real APIs, after the separate synthetic routes.
+  if (/\/admin(?:\/|$)/.test(c.req.path)) {
+    c.header('Cache-Control', SESSION_CACHE_CONTROL);
+    c.header('CDN-Cache-Control', undefined);
+    c.header('Cloudflare-CDN-Cache-Control', undefined);
+    return;
+  }
   if (c.res.headers.has('Cache-Control')) return;
   try {
     c.res.headers.set('Cache-Control', SESSION_CACHE_CONTROL);
