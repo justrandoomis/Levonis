@@ -22,12 +22,12 @@
   --color-zinc-500: oklch(0.625 0.016 285.938);
   --color-zinc-600: oklch(0.59 0.014 285.938);
   /* surface: glow (classic) */
-  --sf-bg: #0a0a0a;
+  --sf-bg: #0a0f15;
   --sf-bg-fade: oklab(14.4788% 0 0 / 0.3);
   --sf-card: rgb(242 243 245 / 0.03);
   --sf-line: rgb(242 243 245 / 0.1);
-  --sf-tile: rgb(242 243 245 / 0.04);
-  --sf-fact: rgb(242 243 245 / 0.05);
+  --sf-tile: #171b21;
+  --sf-fact: #181e25;
   --sf-well: rgb(11 12 15 / 0.4);
   --sf-raised: #15171b;
   --sf-menu: #131417;
@@ -37,7 +37,7 @@
   --sf-r-lg: 1rem;
   /* density: comfortable (classic) */
   --sf-pad: 0.875rem;
-  --sf-grid-gap: 0.625rem;
+  --sf-grid-gap: clamp(6px,2vw,12px);
   --sf-tile-pad: 0.5rem;
   /* section spacing: normal (classic) */
   --sf-section-gap: 1rem;

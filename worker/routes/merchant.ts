@@ -177,6 +177,17 @@ merchantRoutes.get('/slug-check', async (c) => {
   return c.json({ success: true, ...result });
 });
 
+/** The profile only needs to know whether to offer the workspace. Don't
+ * load the approval dossier or trigger workspace notices on profile views.
+ * The destination still enforces its own session and store-owner checks. */
+merchantRoutes.get('/workspace-status', async (c) => {
+  const owned = await c.env.DB.prepare('SELECT id FROM merchant_stores WHERE user_id = ? LIMIT 1')
+    .bind(c.get('user')!.id).first<{ id: string }>();
+  const requested = c.req.query('store_id');
+  c.header('Cache-Control', 'private, no-store');
+  return c.json({ success: true, has_store: !!owned, ...(requested !== undefined && { owns_store: !!owned && owned.id === requested }) });
+});
+
 /** What the current user may do in the community, and what they have. */
 merchantRoutes.get('/me', async (c) => {
   const user = c.get('user')!;

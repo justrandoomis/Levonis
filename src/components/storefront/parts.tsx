@@ -47,16 +47,13 @@ export function useText(): (t: LocalizedText | null | undefined) => string {
   return (t) => pickText(t, lang);
 }
 
-/**
- * The profile's price line, written the way the reference writes it: the
- * dinar marker «ع.» immediately left of the western digits. The flex row makes
- * that ordering deterministic — bidi resolution never gets a say.
- */
+/** Keep the currency to the left of the digits, independent of text direction. */
 const digits = (n: number) => Number(n).toLocaleString('en-US');
 export function DinarPrice({ amount, className = '' }: { amount: number; className?: string }) {
+  const { lang } = useLanguage();
   return (
-    <span className={`inline-flex flex-row items-baseline ${className}`} dir="ltr">
-      <span>ع.</span>
+    <span className={`inline-flex flex-wrap items-baseline gap-x-1 ${className}`} dir="ltr">
+      <span>{lang === 'en' ? 'IQD' : 'د.ع'}</span>
       <span>{digits(amount)}</span>
     </span>
   );
@@ -170,91 +167,87 @@ export function ProductCard({ product, storeOpen, legacyLink = false }: { produc
   const saved = useSavedIds().has(product.id);
 
   return (
-    <Link
-      to={href}
-      className="sf-tile press-scale"
-      onPointerEnter={() => setPeek(true)}
-      onPointerLeave={() => setPeek(false)}
-      onFocus={() => setPeek(true)}
-      onBlur={() => setPeek(false)}
-      data-card-frame={peek && second ? '2' : '1'}
-    >
-      <div className="sf-media sf-well overflow-hidden relative">
-        {image ? (
-          // A store tile is 2 or 3 across on a phone and up to 5 across on a
-          // wide theme (theme.ts gridClasses); the srcset lets the browser
-          // take the 320/640 px cut instead of the stored original.
-          <img
-            {...storeImgProps(image, STORE_TILE_SIZES)}
-            alt={name}
-            className="w-full h-full object-cover"
-            loading="lazy"
-            decoding="async"
-          />
-        ) : (
-          <div className="w-full h-full flex items-center justify-center">
-            <ShoppingBag className="w-5 h-5 text-zinc-700" strokeWidth={1.5} aria-hidden="true" />
-          </div>
-        )}
-        {/* The heart lives on the image's physical top-left, as drawn. */}
-        <button
-          type="button"
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            rt.toggleSave(product.id);
-          }}
-          // A 44px target in the corner; the 22px disc is drawn where it always was (W6:
-          // a ::after slop is clipped by the image frame, so the button itself is the target).
-          className="group absolute top-0 left-0 w-11 h-11 p-1.5 flex items-start justify-start focus-visible:outline-none"
-          aria-label={saved ? loc('إزالة من المحفوظات', 'Remove from saved', 'لابردن') : loc('حفظ المنتج', 'Save product', 'پاشەکەوتکردن')}
-          aria-pressed={saved}
-        >
-          <span className="w-[22px] h-[22px] rounded-full bg-black/60 flex items-center justify-center group-focus-visible:ring-2 group-focus-visible:ring-focus">
-            <Heart className={`w-3 h-3 ${saved ? 'text-rose-500 fill-rose-500' : 'text-white'}`} strokeWidth={2} aria-hidden="true" />
-          </span>
-        </button>
-        {discounted && (
-          <span className="absolute top-1.5 end-1.5 text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-crimson text-snow" dir="ltr">
-            −{Math.round((1 - product.price_iqd / (product.original_price_iqd as number)) * 100)}%
-          </span>
-        )}
-        {/* ▶ at the picture's bottom end when the product carries a video (L10):
-            a mark, never a player — video plays on the product page only. */}
-        {product.has_video && (
-          <span
-            className="absolute bottom-1 end-1 w-[22px] h-[22px] rounded-full bg-black/60 flex items-center justify-center"
-            role="img"
-            aria-label={s.card.hasVideo}
-            data-card-video
-          >
-            <Play className="w-3 h-3 text-snow" strokeWidth={2} aria-hidden="true" />
-          </span>
-        )}
-        {!sellable && (
-          <span className="sf-tile-flag absolute bottom-1 start-1 text-[8.5px] font-bold px-1.5 py-0.5 rounded-full bg-onyx/80 text-snow">
-            {loc('غير متوفر', 'Unavailable', 'بەردەست نییە')}
-          </span>
-        )}
-      </div>
-      <div className="sf-tile-body">
-        <p className="text-zinc-300 text-[12.5px] truncate leading-snug" dir="auto">
-          {name}
-        </p>
-        {/* One price line that never wraps — the −% badge already tells the
-            deal story on a card this narrow. */}
-        <p className="text-zinc-400 text-[12px] whitespace-nowrap mt-0.5">
-          <DinarPrice amount={product.price_iqd} />
-        </p>
-      </div>
-    </Link>
+    <div className="relative min-w-0">
+      <Link
+        to={href}
+        className="sf-tile h-full press-scale"
+        onPointerEnter={() => setPeek(true)}
+        onPointerLeave={() => setPeek(false)}
+        onFocus={() => setPeek(true)}
+        onBlur={() => setPeek(false)}
+        data-card-frame={peek && second ? '2' : '1'}
+      >
+        <div className="sf-media sf-well overflow-hidden relative">
+          {image ? (
+            // A store tile is 2 or 3 across on a phone and up to 5 across on a
+            // wide theme (theme.ts gridClasses); the srcset lets the browser
+            // take the 320/640 px cut instead of the stored original.
+            <img
+              {...storeImgProps(image, STORE_TILE_SIZES)}
+              alt={name}
+              className="w-full h-full object-cover"
+              loading="lazy"
+              decoding="async"
+            />
+          ) : (
+            <div className="w-full h-full flex items-center justify-center">
+              <ShoppingBag className="w-5 h-5 text-zinc-700" strokeWidth={1.5} aria-hidden="true" />
+            </div>
+          )}
+          {discounted && (
+            <span className="absolute top-1.5 right-1.5 text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-crimson text-snow" dir="ltr">
+              −{Math.round((1 - product.price_iqd / (product.original_price_iqd as number)) * 100)}%
+            </span>
+          )}
+          {/* ▶ at the picture's bottom end when the product carries a video (L10):
+              a mark, never a player — video plays on the product page only. */}
+          {product.has_video && (
+            <span
+              className="absolute bottom-1 right-1 w-[22px] h-[22px] rounded-full bg-black/60 flex items-center justify-center"
+              role="img"
+              aria-label={s.card.hasVideo}
+              data-card-video
+            >
+              <Play className="w-3 h-3 text-snow" strokeWidth={2} aria-hidden="true" />
+            </span>
+          )}
+          {!sellable && (
+            <span className="sf-tile-flag absolute bottom-1 start-1 text-[8.5px] font-bold px-1.5 py-0.5 rounded-full bg-onyx/80 text-snow">
+              {loc('غير متوفر', 'Unavailable', 'بەردەست نییە')}
+            </span>
+          )}
+        </div>
+        <div className="sf-tile-body">
+          <p className="text-zinc-100 text-xs line-clamp-2 break-words leading-snug" dir="auto" title={name}>
+            {name}
+          </p>
+          <p className="text-zinc-300 text-[12px] mt-0.5">
+            <DinarPrice amount={product.price_iqd} />
+          </p>
+        </div>
+      </Link>
+      {/* Separate targets for opening and saving, including keyboard users.
+          The 44px touch area stays on the physical left in every language. */}
+      <button
+        type="button"
+        dir="ltr"
+        onClick={() => rt.toggleSave(product.id)}
+        className="group absolute top-0 left-0 w-11 h-11 p-1.5 flex items-start justify-start focus-visible:outline-none"
+        aria-label={saved ? loc('إزالة من المحفوظات', 'Remove from saved', 'لابردن') : loc('حفظ المنتج', 'Save product', 'پاشەکەوتکردن')}
+        aria-pressed={saved}
+      >
+        <span className="w-[22px] h-[22px] rounded-full bg-black/80 flex items-center justify-center group-focus-visible:ring-2 group-focus-visible:ring-focus">
+          <Heart className={`w-3.5 h-3.5 ${saved ? 'text-rose-500 fill-rose-500' : 'text-white'}`} strokeWidth={2} aria-hidden="true" />
+        </span>
+      </button>
+    </div>
   );
 }
 
-export function ProductGrid({ products, storeOpen, legacyLinks = false }: { products: CardProduct[]; storeOpen: boolean; legacyLinks?: boolean }) {
+export function ProductGrid({ products, storeOpen, legacyLinks = false, preview = false }: { products: CardProduct[]; storeOpen: boolean; legacyLinks?: boolean; preview?: boolean }) {
   const { tokens } = useStoreTheme();
   return (
-    <div dir="rtl" className={`grid sf-grid ${gridClasses(tokens)}`}>
+    <div dir="rtl" className={`grid sf-grid ${preview && tokens.grid_columns === 3 ? 'grid-cols-3' : gridClasses(tokens)}`}>
       {products.map((p) => (
         <ProductCard key={p.id} product={p} storeOpen={storeOpen} legacyLink={legacyLinks} />
       ))}

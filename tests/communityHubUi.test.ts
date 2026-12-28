@@ -45,7 +45,7 @@ test('every card is a link to a real page', () => {
   assert.match(product, /<HubLink\s+href=\{p\.url \|\|/, 'a product opens the page it can be bought on');
 
   const store = code('src/components/community/hub/StoreCard.tsx');
-  assert.match(store, /<HubLink\s+href=\{storeHref\(m\.store_url, m\.id\)\}/);
+  assert.match(store, /<HubLink\s+href=\{storeHref\(m\.store_slug, m\.id\)\}/);
   const link = store.slice(store.indexOf('<HubLink'), store.indexOf('</HubLink>'));
   assert.doesNotMatch(link, /<button/, 'the follow button is not inside the link');
   assert.match(store, /aria-pressed=\{!!m\.following\}/, 'the follow toggle says its state');

@@ -30,15 +30,17 @@ function CoverHero({ block, store, data, cover, name }: VariantProps) {
   const line = text(s.subheadline) || store.tagline;
   return (
     <div className="relative">
-      <div className="relative h-60 @min-[40rem]:h-80 w-full overflow-hidden bg-white/[0.03]">
-        {cover && <img {...storeImgProps(cover, STORE_HERO_SIZES)} alt="" className="w-full h-full object-cover" loading="eager" fetchPriority="high" />}
+      <div className="relative flex items-end w-full overflow-hidden bg-white/[0.03]">
+        {/* Hold the same minimum as VariantFrame, then let a long identity or CTA grow the cover. */}
+        <div className="h-60 @min-[40rem]:h-80" aria-hidden="true" />
+        {cover && <img {...storeImgProps(cover, STORE_HERO_SIZES)} alt="" className="absolute inset-0 w-full h-full object-cover" loading="eager" fetchPriority="high" />}
         <HeroVideoStage video={s.video} poster={cover} onPhone={s.video_on_phone} />
         <div className="absolute inset-0 sf-cover-fade" />
-        <div className="absolute inset-x-0 bottom-0">
+        <div className="relative w-full min-w-0 pt-16">
           <Column className={`pb-5 flex flex-col gap-2 ${center ? 'items-center text-center' : 'items-start text-start'}`}>
             <Avatar store={store} size="w-16 h-16" />
-            <div className={`flex items-center gap-2 min-w-0 max-w-full ${center ? 'justify-center' : ''}`}>
-              <h1 className="sf-display leading-tight text-white truncate" dir="auto">
+            <div className={`flex flex-wrap items-center gap-2 min-w-0 max-w-full ${center ? 'justify-center' : ''}`}>
+              <h1 className="sf-display leading-tight text-white min-w-0 break-words" dir="auto">
                 {name}
               </h1>
               {store.merchant.pro_badge && <ProMerchantBadge compact />}
@@ -46,7 +48,7 @@ function CoverHero({ block, store, data, cover, name }: VariantProps) {
               {store.merchant.verified && <BadgeCheck className="w-5 h-5 shrink-0 text-snow fill-info" aria-hidden="true" />}
             </div>
             {line && (
-              <p className="text-zinc-300 text-[13px] leading-snug line-clamp-2 max-w-xl" dir="auto">
+              <p className="text-zinc-300 text-[13px] leading-snug line-clamp-2 break-words w-full max-w-xl" dir="auto">
                 {line}
               </p>
             )}
@@ -81,18 +83,18 @@ function SplitHero({ block, store, data, cover, name }: VariantProps) {
           <div className="flex items-center gap-3 min-w-0 max-w-full">
             <Avatar store={store} size="w-14 h-14" />
             <div className="min-w-0">
-              <div className="flex items-center gap-2 min-w-0">
-                <h1 className="sf-display-sm leading-tight text-white truncate" dir="auto">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <h1 className="sf-display-sm leading-tight text-white min-w-0 break-words" dir="auto">
                   {name}
                 </h1>
                 {store.merchant.pro_badge && <ProMerchantBadge compact />}
-              {store.merchant.premium_badge && <PremiumMemberBadge compact />}
+                {store.merchant.premium_badge && <PremiumMemberBadge compact />}
               </div>
               <RatingLine store={store} />
             </div>
           </div>
           {line && (
-            <p className="text-zinc-300 text-[13.5px] leading-relaxed line-clamp-4" dir="auto">
+            <p className="text-zinc-300 text-[13.5px] leading-relaxed line-clamp-4 break-words max-w-full" dir="auto">
               {line}
             </p>
           )}
@@ -118,16 +120,16 @@ function MinimalHero({ block, store, data, name }: VariantProps) {
     <Column className="pt-6">
       <div className={`flex flex-col gap-2 mb-4 ${center ? 'items-center text-center' : 'items-start text-start'}`}>
         <Avatar store={store} size="w-16 h-16" />
-        <div className={`flex items-center gap-2 min-w-0 max-w-full ${center ? 'justify-center' : ''}`}>
-          <h1 className="sf-display-sm leading-tight text-white truncate" dir="auto">
+        <div className={`flex flex-wrap items-center gap-2 min-w-0 max-w-full ${center ? 'justify-center' : ''}`}>
+          <h1 className="sf-display-sm leading-tight text-white min-w-0 break-words" dir="auto">
             {name}
           </h1>
           {store.merchant.pro_badge && <ProMerchantBadge compact />}
-              {store.merchant.premium_badge && <PremiumMemberBadge compact />}
+          {store.merchant.premium_badge && <PremiumMemberBadge compact />}
           {store.merchant.verified && <BadgeCheck className="w-5 h-5 shrink-0 text-snow fill-info" aria-hidden="true" />}
         </div>
         {line && (
-          <p className="text-zinc-400 text-[13px] leading-snug line-clamp-2 max-w-xl" dir="auto">
+          <p className="text-zinc-400 text-[13px] leading-snug line-clamp-2 break-words w-full max-w-xl" dir="auto">
             {line}
           </p>
         )}

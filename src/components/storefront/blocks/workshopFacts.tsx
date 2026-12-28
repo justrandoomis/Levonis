@@ -92,7 +92,7 @@ export function WorkshopFacts({ workshop, store }: { workshop: StoreWorkshop | n
   const quiet = `${chip} border border-white/10 text-zinc-300`;
   return (
     // Edge to edge on a phone (`-mx-4 px-4`, the column's own gutter): a chip cut by the screen's edge says «there is more».
-    <ul aria-label={w.label} className="-mx-4 flex h-7 items-center gap-1.5 overflow-x-auto px-4 hide-scrollbar" data-store-workshop>
+    <ul tabIndex={0} aria-label={w.label} className="-mx-4 flex h-7 items-center gap-1.5 overflow-x-auto px-4 hide-scrollbar" data-store-workshop>
       {approved && (
         <li className={`${chip} font-medium ${accent.chip}`} data-approved-provider>
           {w.approved}

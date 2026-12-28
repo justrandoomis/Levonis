@@ -20,7 +20,7 @@ function InertBack() {
 /** The ⋯ button, drawn; it opens nothing in a preview. */
 function InertMenu() {
   return (
-    <span className="w-[30px] h-[30px] rounded-full border border-white/20 bg-white/5 flex items-center justify-center text-white" aria-hidden="true">
+    <span className="w-11 h-11 rounded-full border border-white/20 bg-onyx/55 flex items-center justify-center text-white" aria-hidden="true">
       <MoreHorizontal className="w-4 h-4" strokeWidth={1.75} />
     </span>
   );
@@ -30,18 +30,16 @@ function InertMenu() {
 function InertProfileActions({ accent }: { accent: AccentClasses }) {
   const { loc } = useLanguage();
   return (
-    <div dir="rtl" className="flex gap-4">
-      <span className={`flex-1 h-[30px] rounded-xl font-semibold text-[13px] flex items-center justify-center gap-1.5 ${accent.btn}`}>
+    <div dir="rtl" className="flex gap-2 items-start text-center">
+      <span className={`flex-1 min-w-0 min-h-11 px-1 rounded-xl font-semibold text-[13px] flex items-center justify-center gap-1.5 ${accent.btn}`}>
         <MessageCircleMore className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
         {loc('تواصل مع المتجر', 'Contact the store', 'پەیوەندی بە فرۆشگا')}
       </span>
-      <span className="relative flex-[1.08] min-w-0">
-        <span className="w-full h-[30px] rounded-full font-medium text-[13px] flex items-center justify-center gap-1.5 px-9 border border-white/15 text-zinc-200">
-          {loc('تابع', 'Follow', 'شوێنکەوتن')}
-        </span>
-        <span className="absolute left-0 top-0 h-[30px] w-9 flex items-center justify-center text-zinc-300" aria-hidden="true">
-          <Link2 className="w-3.5 h-3.5" strokeWidth={1.75} />
-        </span>
+      <span className="flex-1 min-w-0 min-h-11 rounded-xl font-medium text-[13px] flex items-center justify-center gap-1.5 px-1 border border-white/15 text-zinc-200">
+        {loc('تابع', 'Follow', 'شوێنکەوتن')}
+      </span>
+      <span className="h-11 w-11 shrink-0 rounded-xl border border-white/15 flex items-center justify-center text-zinc-200" aria-hidden="true">
+        <Link2 className="w-3.5 h-3.5" strokeWidth={1.75} />
       </span>
     </div>
   );

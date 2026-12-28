@@ -112,7 +112,7 @@ export default function StoreDirectoryCard({ store: m, follow }: { store: Commun
       <WorksStrip works={m.works} ratio="9 / 8" />
       <div aria-hidden="true" className="h-px bg-border-subtle" />
       <HubLink
-        href={storeHref(m.store_url, m.id)}
+        href={storeHref(m.store_slug, m.id)}
         data-store-visit
         className="-my-1.5 inline-flex min-h-11 items-center gap-1 self-start text-[16px] font-semibold text-gold after:absolute after:inset-0 after:rounded-xl after:content-[''] focus-visible:outline-none"
       >

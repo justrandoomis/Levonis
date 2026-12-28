@@ -79,7 +79,7 @@ export default function StoreCard({ store: m, canFollow, busy, onToggleFollow, v
           <StoreMark src={m.logoUrl ?? m.avatarUrl} />
           <h3 className="min-w-0 flex-1">
             <HubLink
-              href={storeHref(m.store_url, m.id)}
+              href={storeHref(m.store_slug, m.id)}
               dir="auto"
               className="line-clamp-2 break-words text-start text-[13.5px] font-bold leading-snug text-text-primary after:absolute after:inset-0 after:rounded-xl after:content-[''] focus-visible:outline-none"
             >
@@ -123,7 +123,7 @@ export default function StoreCard({ store: m, canFollow, busy, onToggleFollow, v
               narrow column — and dir="auto" on the box that clamps, so an
               English name loses its END inside the Arabic page, not its start. */}
           <HubLink
-            href={storeHref(m.store_url, m.id)}
+            href={storeHref(m.store_slug, m.id)}
             dir="auto"
             className="line-clamp-2 break-words text-[14.5px] font-bold leading-snug text-text-primary after:absolute after:inset-0 after:rounded-xl after:content-[''] focus-visible:outline-none"
           >

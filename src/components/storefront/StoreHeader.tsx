@@ -50,7 +50,9 @@ export function StoreHeader({
     return (
       <>
         <div className={`border-b border-white/[0.06] ${solid ? 'sf-bg' : ''}`}>
-          <Column className="h-14 flex items-center gap-3">
+          {/* The options panel opens left from its trigger's right edge.
+              Keep that trigger at the right, just like the overlay. */}
+          <Column className="h-14 flex items-center gap-3 rtl:flex-row-reverse">
             <div dir="ltr" className="shrink-0">
               <rt.Back />
             </div>

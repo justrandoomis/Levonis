@@ -14,6 +14,7 @@ import type { BlockType } from '../../../../packages/storeLayout/src/blocks';
 import type { BlockData, CollectionData, ServiceData, ShowcaseData } from '../../../../packages/storeLayout/src/data';
 import { useStorefrontRuntime } from '../runtime';
 import type { BlockProps, StorefrontStore } from '../types';
+import { HeroWorkshop } from './Hero';
 import AboutBlock, { AboutView } from './About';
 import CollectionsBlock, { CollectionsList } from './Collections';
 import DealsBlock, { DealsView } from './Deals';
@@ -61,7 +62,20 @@ export function TabView({ kind, store, data, sections, services, showcase, about
     case 'about':
       return (
         <div className="space-y-4">
+          {store.communityLinks && <HeroWorkshop store={store} />}
           <AboutView store={store} />
+          {store.communityLinks && services.length > 0 && (
+            <section>
+              <h2 className="sf-subtitle text-white mb-3">{loc('الخدمات', 'Services', 'خزمەتگوزاری')}</h2>
+              <ServicesView services={services} accepts={!!store.accepts_custom_requests} />
+            </section>
+          )}
+          {store.communityLinks && showcase.length > 0 && (
+            <section>
+              <h2 className="sf-subtitle text-white mb-3">{loc('المعرض', 'Showcase', 'پیشانگا')}</h2>
+              <ShowcaseView items={showcase} />
+            </section>
+          )}
           {/* Store reviews are store-scoped; a profile-only merchant has no
               review history to show, and an empty promise helps nobody. */}
           {!rt.profileOnly && aboutReviews && (

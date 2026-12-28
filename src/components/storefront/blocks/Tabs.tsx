@@ -1,7 +1,8 @@
 /**
  * TABS — the classic storefront's tab strip: Products · Collections · Deals ·
  * Services · Showcase · About (+ reviews), in the order the layout lists them.
- * A tab with nothing behind it is not shown; About always is.
+ * A live store keeps its Sections and Deals doors while a shelf is empty.
+ * A merchant can still omit either door in the layout.
  *
  * The indicator is one element that travels (components/ui/Tabs), and the
  * body arrives from the side the change came from. Picking a collection hands
@@ -19,7 +20,7 @@ import { TabStrip, TabPanels } from '../../ui/Tabs';
 import { Segmented } from '../../ui/Segmented';
 import { useStorefrontRuntime, type ProductSort, type TabKind } from '../runtime';
 import { useStoreTheme } from '../StoreTheme';
-import { Column, Loading } from '../parts';
+import { Column, Empty, Loading } from '../parts';
 import { storefrontStrings } from '../strings';
 import { useBlockRows } from '../useBlockRows';
 import { ProductsView } from './ProductsGrid';
@@ -109,7 +110,7 @@ const TabView = lazy(() => import('./tabViews').then((m) => ({ default: m.TabVie
 
 export default function TabsBlock({ block, store, data }: BlockProps<'tabs'>) {
   const { loc } = useLanguage();
-  const { accent } = useStoreTheme();
+  const { accent, accentName } = useStoreTheme();
   const rt = useStorefrontRuntime();
   const items = block.settings.items as TabKind[];
   const wants = (k: TabKind) => items.includes(k);
@@ -117,7 +118,8 @@ export default function TabsBlock({ block, store, data }: BlockProps<'tabs'>) {
   // Rows a tab needs but the store's answer did not carry are fetched once —
   // a profile-only merchant has no store to ask, so nothing is.
   const live = !rt.profileOnly;
-  const sections = useBlockRows(data.collections, rt.loadCollections, live && (wants('collections') || wants('products'))) ?? [];
+  const collections = useBlockRows(data.collections, rt.loadCollections, live && (wants('collections') || wants('products')));
+  const sections = collections ?? [];
   const services = useBlockRows(data.services, rt.loadServices, live && wants('services')) ?? [];
   const showcase = useBlockRows(data.showcase, rt.loadShowcase, live && wants('showcase')) ?? [];
 
@@ -136,12 +138,15 @@ export default function TabsBlock({ block, store, data }: BlockProps<'tabs'>) {
   const [q, setQ] = useState('');
   const [sort, setSort] = useState<ProductSort>('new');
 
+  // A direct catalogue link opens the full controls. The home profile leads
+  // with the latest tiles, with search and sort one tap away even in a small shop.
+  const [all, setAll] = useState(rt.initialTab === 'products');
   const show: Record<TabKind, boolean> = {
     products: true,
-    collections: sections.length > 0,
-    deals: (store.deal_count ?? 0) > 0,
-    services: services.length > 0,
-    showcase: showcase.length > 0,
+    collections: live || sections.length > 0,
+    deals: live || (store.deal_count ?? 0) > 0,
+    services: services.length > 0 && (!store.communityLinks || rt.initialTab === 'services'),
+    showcase: showcase.length > 0 && (!store.communityLinks || rt.initialTab === 'showcase'),
     about: true,
   };
   const label: Record<TabKind, string> = {
@@ -167,18 +172,41 @@ export default function TabsBlock({ block, store, data }: BlockProps<'tabs'>) {
           label={loc('أقسام المتجر', 'Store sections', 'بەشەکانی فرۆشگا')}
           value={current}
           onChange={(id) => setTab(id as TabKind)}
-          items={TABS.map((t) => ({ id: t.id, label: t.label, show: t.show }))}
-          indicatorClassName={accent.indicator}
-          idleClassName="text-zinc-500"
+          items={TABS}
+          panels
+          indicatorClassName={accentName === 'default' ? 'bg-blue-400' : accent.indicator}
+          activeClassName="text-white"
+          idleClassName="text-zinc-300 hover:text-white"
           className="min-w-full"
         />
       </div>
 
-      <TabPanels value={current} order={TABS.map((t) => t.id)}>
+      <TabPanels group="storefront" value={current} order={TABS.map((t) => t.id)}>
         {current === 'products' || (current === 'collections' && sectionFilter && !wants('products')) ? (
           <>
-            {/* A profile-only merchant has no store to search. */}
-            {live && <ProductSearch q={q} sort={sort} onQuery={setQ} onSort={setSort} />}
+            {!sectionFilter && (
+              <div dir="rtl" className="flex items-center justify-between mb-3">
+                <h2 className="sf-title text-white">
+                  {all ? label.products : loc('أحدث المنتجات', 'Latest products', 'نوێترین بەرهەمەکان')}
+                </h2>
+                {(live || (rt.injectedProducts?.length ?? 0) > block.settings.products_preview) && (
+                  <button
+                    type="button"
+                    data-store-view-all
+                    aria-expanded={all}
+                    onClick={() => setAll(!all)}
+                    className={`relative lv-hit rounded-md text-[13px] font-medium focus-visible:ring-2 focus-visible:ring-focus ${accentName === 'default' ? 'text-blue-400' : accent.text}`}
+                  >
+                    {all ? loc('عرض أقل', 'Show less', 'کەمتر') : loc('عرض الكل', 'View all', 'هەموو ببینە')}
+                  </button>
+                )}
+              </div>
+            )}
+            {live && (
+              <div hidden={!all && !sectionFilter}>
+                <ProductSearch q={q} sort={sort} onQuery={setQ} onSort={setSort} />
+              </div>
+            )}
             <ProductsView
               initial={data.products.latest}
               collections={sections}
@@ -186,9 +214,12 @@ export default function TabsBlock({ block, store, data }: BlockProps<'tabs'>) {
               onClearSection={() => setSectionFilter('')}
               previewCount={block.settings.products_preview}
               storeOpen={!!store.open}
-              query={{ q, sort }}
+              expanded={all}
+              query={all || sectionFilter ? { q, sort } : undefined}
             />
           </>
+        ) : current === 'collections' && !sections.length ? (
+          collections ? <Empty icon={null} text={loc('لا توجد أقسام بعد', 'No sections yet', 'هێشتا بەشێک نییە')} /> : <Loading />
         ) : (
           <Suspense fallback={<Loading />}>
             <TabView

@@ -76,8 +76,8 @@ export function StoreHomeSkeleton() {
               <Line w="w-4/5" h="h-3" />
             </p>
             <div className="grid grid-cols-2 gap-3 mb-3 px-1.5">
-              <Skeleton className="h-7 rounded-full" />
-              <Skeleton className="h-7 rounded-full" />
+              <Skeleton className="h-11 rounded-full" />
+              <Skeleton className="h-11 rounded-full" />
             </div>
             <div dir="rtl" className="grid grid-cols-2 gap-3 mb-4">
               {[0, 1].map((i) => (
@@ -94,7 +94,7 @@ export function StoreHomeSkeleton() {
                 </div>
               ))}
             </div>
-            <Skeleton className="h-[30px] rounded-full mb-4" />
+            <Skeleton className="h-11 rounded-full mb-4" />
           </div>
           <div className="sf-col px-4 @min-[40rem]:px-6 mt-4">
             <div className="border-b border-white/10 mb-4 h-11 flex items-center gap-6">

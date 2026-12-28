@@ -15,7 +15,6 @@ import { ShoppingBag, X } from 'lucide-react';
 import { useLanguage } from '../../../LanguageContext';
 import { productQueryKey, type CollectionData, type ProductPage } from '../../../../packages/storeLayout/src/data';
 import { useStorefrontRuntime, type ProductSort } from '../runtime';
-import { useStoreTheme } from '../StoreTheme';
 import { BlockHeading, Column, Empty, Loading, ProductGrid, useText, type CardProduct } from '../parts';
 import { ProductGridLoading } from '../skeletons';
 import { storefrontStrings } from '../strings';
@@ -49,13 +48,12 @@ export function ProductsView({
   onClearSection: () => void;
   previewCount: number;
   storeOpen: boolean;
-  /** A page of its own (./StoreViewPage.tsx): every product, paged, no «show all» and no title of its own. */
+  /** Show the full catalogue, including its paging control. */
   expanded?: boolean;
   /** The visitor's search and sort (storefront L11): server queries; «new» with no term is the list as it came. */
   query?: { q: string; sort: ProductSort };
 }) {
   const { loc, lang } = useLanguage();
-  const { accent } = useStoreTheme();
   const rt = useStorefrontRuntime();
   const injected = rt.injectedProducts;
   const q = query?.q ?? '';
@@ -78,7 +76,6 @@ export function ProductsView({
   }));
   const [more, setMore] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [showAll, setShowAll] = useState(expanded);
 
   useEffect(() => {
     if (injected) {
@@ -111,11 +108,12 @@ export function ProductsView({
   }, [sectionFilter, injected, preloaded, rt, q, sort]);
 
   async function loadMore() {
-    if (!state.cursor) return;
+    if (!state.cursor || more) return;
     setMore(true);
     try {
       const d = await rt.loadProducts(ask(state.cursor));
-      setState((s) => ({ ...s, items: [...(s.items ?? []), ...d.items], cursor: d.next_cursor }));
+      // A new search can replace this page while a previous cursor is in flight.
+      setState((s) => s === state ? { ...s, items: [...(s.items ?? []), ...d.items], cursor: d.next_cursor } : s);
     } catch {
       /* keep the page we have */
     } finally {
@@ -163,22 +161,15 @@ export function ProductsView({
   // The merchant's featured picks lead; within that, the server's order — and
   // a price sort the visitor asked for is the server's order entire.
   const sorted = sort === 'new' ? [...products].sort((a, b) => Number(!!b.featured) - Number(!!a.featured)) : products;
-  const revealed = showAll || sectionFilter || filtered ? sorted : sorted.slice(0, previewCount);
+  const fullList = expanded || sectionFilter || filtered;
+  const revealed = fullList ? sorted : sorted.slice(0, previewCount);
 
   return (
     <div>
-      <div dir="rtl" className="flex items-center justify-between mb-3 empty:hidden">
-        {sectionFilter ? chip : expanded || filtered ? null : <h2 className="sf-title text-white">{loc('أحدث المنتجات', 'Latest products', 'نوێترین بەرهەمەکان')}</h2>}
-        {!expanded && !sectionFilter && !filtered && (sorted.length > previewCount || state.cursor) && (
-          <button type="button" onClick={() => setShowAll((v) => !v)} className={`relative lv-hit rounded-md text-[13px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${accent.text}`}>
-            {showAll ? loc('عرض أقل', 'Show less', 'کەمتر') : loc('عرض الكل', 'View all', 'هەموو ببینە')}
-          </button>
-        )}
-      </div>
+      {sectionFilter && <div className="mb-3">{chip}</div>}
+      <ProductGrid products={revealed} storeOpen={storeOpen} legacyLinks={!!injected} preview={!fullList} />
 
-      <ProductGrid products={revealed} storeOpen={storeOpen} legacyLinks={!!injected} />
-
-      {state.cursor && (showAll || sectionFilter || filtered) && (
+      {state.cursor && fullList && (
         <button
           type="button"
           onClick={loadMore}

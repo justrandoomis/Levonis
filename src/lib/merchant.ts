@@ -141,20 +141,9 @@ export interface ProfileWidget {
   visible: boolean;
 }
 
-/**
- * Where a merchant card should take the visitor: the store's own subdomain
- * when one exists (a full navigation — the shop IS its own site), the
- * in-site page otherwise. The shared cookie keeps the session across hosts.
- */
-export function storeHref(storeUrl: string | null | undefined, merchantId: string): string {
-  if (storeUrl && /^https?:\/\//.test(storeUrl)) {
-    try {
-      if (new URL(storeUrl).origin !== window.location.origin) return storeUrl;
-    } catch {
-      /* fall through to the in-site page */
-    }
-  }
-  return `/community/store/${merchantId}`;
+/** Community cards open the profile. Its shop link opens the merchant's site. */
+export function storeHref(slug: string | null | undefined, merchantId: string): string {
+  return '/community/store/' + encodeURIComponent(slug || merchantId);
 }
 
 export interface MerchantProduct {

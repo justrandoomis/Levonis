@@ -1,6 +1,6 @@
 /**
- * «رمز QR وبطاقة المتجر» — one extra row in the storefront's «…» menu, for
- * the store's OWNER and nobody else.
+ * The dashboard, settings and share kit in the storefront's «…» menu are
+ * available to the store's owner alone.
  *
  * OWNERSHIP IS THE SERVER'S ANSWER. The row asks `GET /api/merchant/store/share`
  * — which resolves the store from the SESSION (`requireStoreOwner`) — and
@@ -16,13 +16,32 @@
  * the panel and the QR encoder — is a lazy chunk.
  */
 import { Suspense, lazy, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useAuth } from '../../../AuthContext';
 import { useLanguage } from '../../../LanguageContext';
+import { useStore } from '../../../StoreContext';
+import { hostPath, merchantHref } from '../../../lib/merchantRoutes';
 import { useMotion } from '../../../lib/motion';
 import { shareStoreApi, type StoreShareKit } from './shareStoreApi';
 import { shareStrings } from './strings';
 
 const ShareStoreSheet = lazy(() => import('./ShareStoreSheet'));
+
+/** A response belongs to the account that opened the menu and to the
+ * displayed shop. Check synchronously before exposing any owner controls. */
+export function ownerDestinations(
+  userId: string | undefined,
+  storeId: string,
+  hostId: string | undefined,
+  ownership: { userId: string; kit: Pick<StoreShareKit, 'store_id'> } | null,
+) {
+  if (!userId || !storeId || ownership?.userId !== userId || ownership.kit.store_id !== storeId) return null;
+  if (hostId !== undefined && hostId !== storeId) return null;
+  return {
+    dashboard: hostPath(merchantHref.home(), !!hostId),
+    settings: hostPath(merchantHref.storeSettings(), !!hostId),
+  };
+}
 
 export default function OwnerShareMenuItem({
   storeId,
@@ -37,8 +56,9 @@ export default function OwnerShareMenuItem({
 }) {
   const { user } = useAuth();
   const { loc } = useLanguage();
+  const { store: host } = useStore();
   const m = useMotion();
-  const [kit, setKit] = useState<StoreShareKit | null>(null);
+  const [ownership, setOwnership] = useState<{ userId: string; kit: StoreShareKit } | null>(null);
   const [open, setOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
 
@@ -48,7 +68,7 @@ export default function OwnerShareMenuItem({
     shareStoreApi
       .kit()
       .then((k) => {
-        if (alive && k.store_id === storeId) setKit(k);
+        if (alive && k.store_id === storeId) setOwnership({ userId: user.id, kit: k });
       })
       .catch(() => {
         // Not a merchant, not this store's owner, or offline: no row.
@@ -64,9 +84,18 @@ export default function OwnerShareMenuItem({
     return () => window.clearTimeout(timer);
   }, [open, mounted, onDone, m.reduced]);
 
-  if (!kit) return null;
+  const destinations = ownerDestinations(user?.id, storeId, host?.id, ownership);
+  if (!destinations || !ownership) return null;
+  const { kit } = ownership;
+  const linkClass = `flex items-center ${className}`;
   return (
     <>
+      <Link data-store-owner="dashboard" to={destinations.dashboard} onClick={onDone} className={linkClass}>
+        {loc('لوحة المتجر', 'Store dashboard', 'داشبۆردی فرۆشگا')}
+      </Link>
+      <Link data-store-owner="settings" to={destinations.settings} onClick={onDone} className={linkClass}>
+        {loc('إعدادات المتجر', 'Store settings', 'ڕێکخستنی فرۆشگا')}
+      </Link>
       <button
         type="button"
         onClick={() => {

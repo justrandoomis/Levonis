@@ -64,8 +64,15 @@ function socialHref(kind: string, value: string): string | null {
   return `${SOCIAL_HOST[kind] ?? ''}${handle}`;
 }
 
+const MerchantProfile = React.lazy(() => import('../CommunityStorePage'));
+
 export default function CreatorPage() {
   const { username = '' } = useParams();
+  const { user } = useAuth();
+  return <CreatorEntry key={JSON.stringify([username, user?.id])} username={username} />;
+}
+
+function CreatorEntry({ username }: { username: string }) {
   const [params, setParams] = useSearchParams();
   const tab: Tab = (TABS as readonly string[]).includes(params.get('tab') ?? '') ? (params.get('tab') as Tab) : 'projects';
   const goBack = useGoBack('/community');
@@ -151,6 +158,14 @@ export default function CreatorPage() {
       { id: 'block', label: blocked ? ss.unblock : ss.block, icon: <Ban className="h-4 w-4" />, destructive: !blocked, onSelect: () => void toggleBlock(c) },
     ];
   };
+
+  // Only the public shop joined by the server qualifies. Provider badges alone
+  // do not turn a creator into a shop. Explicit social links stay shareable.
+  const shop = creator?.store;
+  const shopSlug = typeof shop?.store_slug === 'string' ? shop.store_slug : '';
+  if (creator && !error && shopSlug && !(TABS as readonly string[]).includes(params.get('tab') ?? '')) {
+    return <MerchantProfile profileSlug={shopSlug} maker={creator.username} />;
+  }
 
   const Back = dir === 'rtl' ? ArrowRight : ArrowLeft;
   const notFound = error instanceof ApiError && error.status === 404;
@@ -242,6 +257,11 @@ export default function CreatorPage() {
                     )}
                     {creator.stats.completed_jobs > 0 && <Stat n={creator.stats.completed_jobs} label={s.completedJobs} />}
                   </ul>
+                )}
+                {shopSlug && (
+                  <Link to={`/u/${encodeURIComponent(creator.username)}`} className="lv-button lv-button-secondary lv-button-sm mt-3">
+                    {loc('عرض المتجر', 'View shop', 'فرۆشگا ببینە')}
+                  </Link>
                 )}
                 {!creator.viewer.mine && (
                   <div className="mt-3">

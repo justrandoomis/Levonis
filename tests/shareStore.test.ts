@@ -141,6 +141,7 @@ test('Sorani is never machine-written: every Sorani line in the panel is reused 
   assert.ok(ckb.length >= 5, `expected the reused lines, saw ${ckb.length}`);
   const elsewhere = [
     SRC('pages/Storefront.tsx'),
+    SRC('components/merchant/share/StoreShareOptions.tsx'),
     SRC('components/profile/QrCodeModal.tsx'),
     readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8'),
   ].join('\n');
@@ -168,12 +169,14 @@ test('the panel is mounted in the dashboard\'s store settings, outside the form\
 
 test('the storefront menu carries the owner row, and the storefront pays only for the row', () => {
   const storefront = SRC('pages/Storefront.tsx');
-  // W2-F: the row is a LAZY import of the «…» menu, so a customer's visit
-  // downloads neither it nor its strings (tests/bundleBudget.test.ts).
-  assert.match(storefront, /const OwnerShareMenuItem = lazy\(\(\) => import\('\.\.\/components\/merchant\/share\/OwnerShareMenuItem'\)\);/);
-  assert.doesNotMatch(storefront, /import OwnerShareMenuItem from/);
+  // W2-F: the menu (including the owner row and its strings) is lazy.
+  const options = SRC('components/merchant/share/StoreShareOptions.tsx');
+  assert.match(storefront, /const StoreShareOptions = lazy\(\(\) => import\('\.\.\/components\/merchant\/share\/StoreShareOptions'\)\);/);
+  assert.doesNotMatch(storefront, /import (?:OwnerShareMenuItem|StoreShareOptions) from/);
   assert.match(storefront, /<StoreMenu url=\{store\.url\} name=\{store\.name\} loc=\{loc\} storeId=\{store\.id\} \/>/);
-  assert.match(storefront, /<OwnerShareMenuItem\s+storeId=\{storeId\}\s+onDone=\{\(\) => setOpen\(false\)\}/);
+  assert.match(storefront, /<StoreShareOptions\s+storeId=\{storeId\}[^>]+close=\{\(\) => setOpen\(false\)\}/);
+  assert.match(options, /import OwnerShareMenuItem from '\.\/OwnerShareMenuItem';/);
+  assert.match(options, /<OwnerShareMenuItem\s+storeId=\{storeId\}\s+onDone=\{close\}/);
   // The heavy half — the panel and the QR encoder — is a lazy chunk.
   const row = code(SRC('components/merchant/share/OwnerShareMenuItem.tsx'));
   assert.match(row, /lazy\(\(\) => import\('\.\/ShareStoreSheet'\)\)/);

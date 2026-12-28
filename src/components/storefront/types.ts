@@ -10,6 +10,8 @@ import type { BlockType } from '../../../packages/storeLayout/src/blocks';
 import type { BlockOf } from '../../../packages/storeLayout/src/schema';
 
 export interface StorefrontStore extends MerchantStore {
+  /** In-app navigation only. The independent store still renders its published layout. */
+  communityLinks?: import('react').ReactNode;
   /** The server's layout. It is normalised AGAIN before anything renders. */
   layout?: unknown;
   layout_source?: 'published' | 'default';

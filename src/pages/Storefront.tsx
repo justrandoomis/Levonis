@@ -24,7 +24,7 @@
  */
 
 import { Suspense, createContext, lazy, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useGoBack } from '../lib/useGoBack';
 import { ArrowLeft, Check, Hammer, Link2, Loader2, MessageCircle, MessageCircleMore, MoreHorizontal, PackageX } from 'lucide-react';
 import { useLanguage } from '../LanguageContext';
@@ -36,18 +36,19 @@ import { useStore } from '../StoreContext';
 import { scheduleStoreVitals, trackStoreEvent } from '../lib/storeBeacon';
 import { useCommunityAccess } from './community/access';
 import StoreRenderer from '../components/storefront/StoreRenderer';
+import { shareStore, storeLink, storeLogin, storeRoute, storeView } from '../components/storefront/visitor';
 import { StoreHomeSkeleton } from '../components/storefront/skeletons';
 import '../components/storefront/styles';
-import { SavedIdsProvider, StorefrontRuntimeProvider, type StorefrontRuntime, type TabKind } from '../components/storefront/runtime';
+import { SavedIdsProvider, StorefrontRuntimeProvider, type StorefrontRuntime } from '../components/storefront/runtime';
 import type { AccentClasses } from '../components/storefront/theme';
 import { forgetCommunityFeed } from '../components/community/hub/feedCache';
 import type { StorefrontStore } from '../components/storefront/types';
-import type { LinkRoute } from '../../packages/storeLayout/src/refs';
 import type { ReviewsData } from '../../packages/storeLayout/src/data';
 
 // The owner's «QR and store card» row and its strings arrive with the «…»
 // menu, not with the page: a customer's visit never downloads them (W2-F).
-const OwnerShareMenuItem = lazy(() => import('../components/merchant/share/OwnerShareMenuItem'));
+const StoreOwnerActions = lazy(() => import('../components/merchant/StoreOwnerActions'));
+const StoreShareOptions = lazy(() => import('../components/merchant/share/StoreShareOptions'));
 /** A suspended shop's page — rare, so it is not part of every store visit's download. */
 const StoreUnavailable = lazy(() => import('../components/merchant/StoreUnavailable'));
 /**
@@ -58,9 +59,6 @@ const StoreUnavailable = lazy(() => import('../components/merchant/StoreUnavaila
 const InstallAppButton = lazy(() => import('../components/pwa/InstallAppButton'));
 
 type Loc = (ar: string, en: string, ckb?: string) => string;
-
-const TAB_KINDS: readonly TabKind[] = ['products', 'collections', 'deals', 'services', 'showcase', 'about'];
-const ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** Where a store's «اطلب عرض سعر» leads: the request wizard on the main site. */
 const QUOTE_PATH = '/requests?view=new';
@@ -85,8 +83,6 @@ interface LiveState {
   profileOnly: boolean;
   signedIn: boolean;
   onHost: boolean;
-  /** Levo Community refused this viewer (the only thing that closes its doors). */
-  communityClosed: boolean;
   backTo: string;
   /** A follow or unfollow went through: the page's own follower count moves with it. */
   onFollowChange: (following: boolean) => void;
@@ -99,17 +95,27 @@ function useLive(): LiveState {
   return live;
 }
 
-export default function Storefront({
-  store: injected,
-  profileProducts,
-  footer,
-}: { store?: StorefrontStore | null; profileProducts?: MerchantProduct[]; footer?: ReactNode } = {}) {
-  const { slug: routeSlug } = useParams<{ slug: string }>();
+function signIn() {
+  window.location.href = storeLogin(window.location);
+}
+
+interface StoreProps {
+  store?: StorefrontStore | null;
+  profileProducts?: MerchantProduct[];
+  footer?: ReactNode;
+}
+
+export default function Storefront(props: StoreProps) {
+  // Delivery, saved items and outstanding mutations belong to this visitor.
+  const { user } = useAuth();
+  return <VisitorStore key={user?.id} {...props} />;
+}
+
+function VisitorStore({ store: injected, profileProducts, footer }: StoreProps) {
   const location = useLocation();
   const { loc } = useLanguage();
   const { user } = useAuth();
-  const { store: hostStore, unknownStore: hostUnknown, unavailableStore: hostUnavailable } = useStore();
-  const MAIN_SITE = useMainSite();
+  const { store: hostStore, unknownStore: hostUnknown, unavailableStore: hostUnavailable, mainSite: MAIN_SITE } = useStore();
   /**
    * THE BACK ARROW MUST NOT POINT AT A CLOSED DOOR.
    *
@@ -125,13 +131,9 @@ export default function Storefront({
   const backTo = communityAccess?.may_enter === false ? '/' : '/community';
 
   const [store, setStore] = useState<StorefrontStore | null>(injected ?? null);
-  // Nothing to load on a store host whose resolve already answered "unknown"
-  // or "unavailable" — without this the page spun for ever there.
-  const [loading, setLoading] = useState(!injected && !hostUnknown && !hostUnavailable);
-  const [notFound, setNotFound] = useState(hostUnknown);
-  // The server answered STORE_UNAVAILABLE for the in-site route
-  // (`/community/store/:slug`) — an admin-suspended store.
-  const [unavailable, setUnavailable] = useState(false);
+  // Both the storefront host and the community route already resolved the
+  // shop. A missing host and an unavailable host are terminal answers.
+  useEffect(() => setStore(injected ?? null), [injected]);
 
   // The hearts. Public product lists carry no per-user state (§59), so a
   // signed-in visitor's saved set is fetched once from the authed side and
@@ -139,9 +141,11 @@ export default function Storefront({
   // per product may be in flight at a time; its desired state is recorded
   // so a hydration response that raced a tap cannot wipe the tap out.
   const [savedIds, setSavedIds] = useState<Set<string>>(new Set());
-  const pendingSaves = useRef(new Map<string, boolean>());
+  const saved = useRef(savedIds);
+  const pending = useRef(new Set<string>());
+  const edits = useRef(new Set<string>());
 
-  const slug = store?.slug ?? routeSlug ?? '';
+  const slug = store?.slug ?? '';
   // First-party analytics (W2-E): the Worker counts one store view per visitor per day.
   useEffect(() => trackStoreEvent(store?.id, 'store_view'), [store?.id]);
 
@@ -175,15 +179,15 @@ export default function Storefront({
       .ids()
       .then((d) => {
         if (!alive) return;
-        setSavedIds(() => {
-          const n = new Set(d.product_ids);
-          // A toggle that raced this response is the newer truth.
-          for (const [id, want] of pendingSaves.current) {
-            if (want) n.add(id);
-            else n.delete(id);
-          }
-          return n;
-        });
+        const next = new Set(d.product_ids);
+        // An edit can finish before a slower initial read. Respect even
+        // completed edits, including an undo, while still filling other IDs.
+        for (const id of edits.current) {
+          if (saved.current.has(id)) next.add(id);
+          else next.delete(id);
+        }
+        saved.current = next;
+        setSavedIds(next);
       })
       .catch(() => {});
     return () => {
@@ -193,85 +197,41 @@ export default function Storefront({
 
   // Stable across renders (it reads the live set through a ref), so the
   // memoised runtime below does not change on every heart.
-  const savedRef = useRef(savedIds);
-  useEffect(() => {
-    savedRef.current = savedIds;
-  }, [savedIds]);
   const toggleSave = useMemo(
-    () => (productId: string) => {
-      if (!user) {
-        window.location.href = `/auth?next=${encodeURIComponent(window.location.pathname)}`;
-        return;
+    () => async (id: string) => {
+      if (!user) return signIn();
+      if (pending.current.has(id)) return;
+      pending.current.add(id);
+      edits.current.add(id);
+      const wasSaved = saved.current.has(id);
+      const update = (active: boolean) => {
+        const next = new Set(saved.current);
+        if (active) next.add(id);
+        else next.delete(id);
+        saved.current = next;
+        setSavedIds(next);
+      };
+      update(!wasSaved);
+      try {
+        if (wasSaved) await communityFavoritesApi.remove(id);
+        else await communityFavoritesApi.add(id);
+      } catch {
+        update(wasSaved);
+      } finally {
+        pending.current.delete(id);
       }
-      // Like the follow button's busy flag: a second tap while the first
-      // request is still flying is dropped, so PUT and DELETE can never be in
-      // flight together and land out of order.
-      if (pendingSaves.current.has(productId)) return;
-      const wasSaved = savedRef.current.has(productId);
-      const want = !wasSaved;
-      pendingSaves.current.set(productId, want);
-      setSavedIds((s) => {
-        const n = new Set(s);
-        if (want) n.add(productId);
-        else n.delete(productId);
-        return n;
-      });
-      (want ? communityFavoritesApi.add(productId) : communityFavoritesApi.remove(productId))
-        .catch(() => {
-          // The server disagreed — put the heart back the way it really is.
-          setSavedIds((s) => {
-            const n = new Set(s);
-            if (wasSaved) n.add(productId);
-            else n.delete(productId);
-            return n;
-          });
-        })
-        .finally(() => {
-          pendingSaves.current.delete(productId);
-        });
     },
     [user]
   );
 
-  useEffect(() => {
-    if (injected) {
-      setStore(injected);
-      setLoading(false);
-      return;
-    }
-    if (!routeSlug) return;
-    let alive = true;
-    setLoading(true);
-    storefrontApi
-      .store(routeSlug)
-      .then((d) => alive && setStore(d.store as StorefrontStore))
-      .catch((e: unknown) => {
-        if (!alive) return;
-        if (e instanceof ApiError && e.code === 'STORE_UNAVAILABLE') setUnavailable(true);
-        else setNotFound(true);
-      })
-      .finally(() => alive && setLoading(false));
-    return () => {
-      alive = false;
-    };
-  }, [routeSlug, injected]);
-
   // What the address asks for: a tab (`/about`, old `/reviews` deep links,
   // `/products`, `?tab=`) and a collection (`?section=`).
-  const search = new URLSearchParams(location.search);
-  const tabParam = search.get('tab') ?? '';
-  const initialTab: TabKind | null = (TAB_KINDS as readonly string[]).includes(tabParam)
-    ? (tabParam as TabKind)
-    : location.pathname.endsWith('/reviews') || location.pathname.endsWith('/about')
-      ? 'about'
-      : location.pathname.endsWith('/products')
-        ? 'products'
-        : null;
-  const sectionParam = search.get('section') ?? '';
-  const section = ID.test(sectionParam) ? sectionParam : '';
+  const { initialTab, section } = storeView(location.search);
+  const tab = initialTab ?? (location.pathname === '/reviews' || location.pathname === '/about'
+    ? 'about' : location.pathname === '/products' ? 'products' : null);
 
   // A community merchant with no store row gets the same reference profile,
-  // assembled from their real profile data (CommunityStorePage). The primary
+  // assembled from their real data by the community store route. The primary
   // action there is the conversation itself, and product cards walk into the
   // legacy product page.
   const profileOnly = !!store && !store.slug;
@@ -279,40 +239,23 @@ export default function Storefront({
   const communityClosed = communityAccess?.may_enter === false;
 
   const runtime = useMemo<StorefrontRuntime>(() => {
-    const base = onHost ? '' : `/community/store/${slug}`;
-    const withQuery = (q: string) => (onHost ? `/?${q}` : `${base}?${q}`);
-    const routeHref = (route: LinkRoute): string => {
-      switch (route) {
-        case 'home':
-          return onHost ? '/' : base;
-        case 'products':
-          return onHost ? '/products' : withQuery('tab=products');
-        case 'about':
-          return onHost ? '/about' : withQuery('tab=about');
-        case 'reviews':
-          return onHost ? '/reviews' : withQuery('tab=about');
-        case 'cart':
-          return '/cart';
-        default:
-          return withQuery(`tab=${route}`);
-      }
-    };
+    const base = onHost ? '' : slug ? `/community/store/${slug}` : location.pathname;
     const noStore = !slug;
     return {
       mode: 'live',
       onHost,
       profileOnly,
       communityOpen: !communityClosed,
-      initialTab,
+      initialTab: tab,
       section,
       injectedProducts: profileOnly ? (profileProducts ?? []) : null,
       toggleSave,
       // On a merchant host the shop IS the site, so a product lives at /p/…;
       // on the main site it needs the store in the path.
-      productHref: (productSlug) => (onHost ? `/p/${productSlug}` : `/community/store/${slug}/p/${productSlug}`),
+      productHref: (productSlug) => `${base}/p/${productSlug}`,
       legacyProductHref: (productSlug) => `/product/${productSlug}`,
-      routeHref,
-      collectionHref: (id) => (onHost ? `/products?section=${encodeURIComponent(id)}` : `${base}?section=${encodeURIComponent(id)}`),
+      routeHref: (route) => storeRoute(base, route),
+      collectionHref: (id) => `${onHost ? '/products' : base}?section=${encodeURIComponent(id)}`,
       // «اطلب عرض سعر» opens the request wizard, not the board of other
       // people's requests (a guest lands on the board and is asked to sign in).
       requestsHref: onHost ? `${MAIN_SITE}${QUOTE_PATH}` : QUOTE_PATH,
@@ -361,7 +304,7 @@ export default function Storefront({
       ChatButton: LiveChatButton,
       InstallCard: LiveInstallCard,
     };
-  }, [onHost, slug, profileOnly, communityClosed, initialTab, section, profileProducts, toggleSave, MAIN_SITE]);
+  }, [onHost, slug, location.pathname, profileOnly, communityClosed, tab, section, profileProducts, toggleSave, MAIN_SITE]);
 
   // The follower count the hero and the stats show is this page's copy of the
   // store; a follow from this page moves it (it used to wait for a reload).
@@ -371,13 +314,13 @@ export default function Storefront({
     []
   );
   const live = useMemo<LiveState | null>(
-    () => (store ? { store, profileOnly, signedIn: !!user, onHost, communityClosed, backTo, onFollowChange } : null),
-    [store, profileOnly, user, onHost, communityClosed, backTo, onFollowChange]
+    () => (store ? { store, profileOnly, signedIn: !!user, onHost, backTo, onFollowChange } : null),
+    [store, profileOnly, user, onHost, backTo, onFollowChange]
   );
 
   // OWNER DECISION (2026-09-24): an admin-suspended store is this page and
   // nothing else — the server sends nothing of the shop to render anyway.
-  if (hostUnavailable || unavailable) {
+  if (hostUnavailable) {
     return (
       <Suspense fallback={<div className="min-h-[100dvh] bg-black" />}>
         <StoreUnavailable />
@@ -387,22 +330,18 @@ export default function Storefront({
 
   // The classic page's own boxes, not a spinner on black (storefront L1):
   // the answer lands on the pixels the skeleton already holds.
-  if (loading) return <StoreHomeSkeleton />;
+  if (!store && !hostUnknown) return <StoreHomeSkeleton />;
 
-  if (notFound || !store || !live) {
+  if (!store || !live) {
     return (
-      <div className="min-h-screen bg-black flex items-center justify-center px-6">
+      <div className="min-h-screen bg-surface flex items-center justify-center px-6">
         <div className="text-center max-w-sm">
           <PackageX className="w-10 h-10 text-text-muted mx-auto mb-4" />
           <h1 className="text-gold font-bold text-lg mb-2">
             {loc('لا يوجد متجر هنا', 'No store here', 'هیچ فرۆشگایەک لێرە نییە')}
           </h1>
           <p className="text-text-muted text-[13px] mb-6">
-            {loc(
-              'قد يكون العنوان مكتوبًا بشكل خاطئ أو أن المتجر لم يعد موجودًا.',
-              'The address may be mistyped, or the store no longer exists.',
-              'لەوانەیە ناونیشانەکە هەڵە بێت یان فرۆشگاکە نەمابێت.'
-            )}
+            {loc('تحقّق من عنوان المتجر.', 'Check the store address.', 'ناونیشانی فرۆشگاکە بپشکنە.')}
           </p>
           <a
             href={MAIN_SITE ? `${MAIN_SITE}/` : '/'}
@@ -428,7 +367,7 @@ export default function Storefront({
               {loc('متجر تجريبي — للتجربة فقط، لا يمكن الشراء منه', 'Demo store — for testing only, purchases are disabled', 'فرۆشگای تاقیکاری — تەنها بۆ تاقیکردنەوە، کڕین لێی ناکرێت')}
             </div>
           )}
-          <StoreRenderer key={`${initialTab ?? ''}|${section}`} store={store} className="min-h-screen pb-24" footer={footer} />
+          <StoreRenderer key={`${tab ?? ''}|${section}`} store={store} className="min-h-screen pb-24" footer={footer} />
         </SavedIdsProvider>
       </StorefrontRuntimeProvider>
     </LiveContext.Provider>
@@ -436,6 +375,8 @@ export default function Storefront({
 }
 
 // ------------------------------------------------------------ live controls
+
+const overlayButton = 'lv-button w-11 h-11 p-0 rounded-full border border-white/10 bg-black/30 text-white shadow-none';
 
 /** The way out: the bare arrow in the page's top-left corner, as drawn. */
 function LiveBack() {
@@ -446,23 +387,22 @@ function LiveBack() {
   // one who arrived by the store's link goes to `backTo` (review of Levo
   // Community — it always went to `backTo`, losing the page they came from).
   const goBack = useGoBack(backTo);
-  const cls = 'relative lv-hit w-9 h-9 rounded-full flex items-center justify-center text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus';
+  const back = {
+    className: overlayButton,
+    'aria-label': loc('رجوع', 'Back', 'گەڕانەوە'),
+    children: <ArrowLeft className="w-5 h-5" strokeWidth={2} />,
+  };
   return onHost ? (
-    <a href={`${MAIN_SITE}${backTo}`} className={cls} aria-label={loc('رجوع', 'Back', 'گەڕانەوە')}>
-      <ArrowLeft className="w-5 h-5" strokeWidth={2} />
-    </a>
+    <a href={`${MAIN_SITE}${backTo}`} {...back} />
   ) : (
     <Link
       to={backTo}
-      className={cls}
-      aria-label={loc('رجوع', 'Back', 'گەڕانەوە')}
+      {...back}
       onClick={(e) => {
         e.preventDefault();
         goBack();
       }}
-    >
-      <ArrowLeft className="w-5 h-5" strokeWidth={2} />
-    </Link>
+    />
   );
 }
 
@@ -472,48 +412,65 @@ function LiveMenu() {
   return <StoreMenu url={store.url} name={store.name} loc={loc} storeId={store.id} />;
 }
 
-/**
- * Actions, exactly two as drawn: the contact button on the right, and the
- * outlined follow pill on the left with the share link living inside the
- * pill's far-left end.
- */
+/** Keep share separate so tapping it can never change the follow state. */
 function LiveProfileActions({ accent }: { accent: AccentClasses }) {
   const { store, signedIn, onHost, profileOnly, onFollowChange } = useLive();
   const { loc } = useLanguage();
   const { access: communityAccess } = useCommunityAccess();
-  return (
-    <div dir="rtl" className="flex gap-4">
-      <ContactButton merchantId={store.merchant.id} signedIn={signedIn} onHost={onHost} loc={loc} accentBtn={accent.btn} profileOnly={profileOnly} />
-      <div className="relative flex-[1.08] min-w-0">
+  const sharing = useStoreShare(store.url, store.name);
+  const { copied, share, fallback } = sharing;
+  const visitor = (
+    <div dir="rtl" className="flex flex-wrap gap-2 items-start">
+      <ContactButton loc={loc} accentBtn={accent.btn} profileOnly={profileOnly} />
+      <div className="flex-1 min-w-0">
         <FollowButton merchantId={store.merchant.id} signedIn={signedIn} loc={loc} accentChip={accent.chip} closed={communityAccess?.may_enter === false} onChange={onFollowChange} />
-        <SharePin url={store.url} name={store.name} loc={loc} />
       </div>
+      <button
+        onClick={share}
+        className="h-11 w-11 shrink-0 rounded-lg border border-white/15 flex items-center justify-center text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+        aria-label={loc('مشاركة المتجر', 'Share the store', 'هاوبەشکردن')}
+      >
+        {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" strokeWidth={1.75} /> : <Link2 className="w-3.5 h-3.5" strokeWidth={1.75} />}
+      </button>
+      {fallback}
     </div>
+  );
+  if (!signedIn || profileOnly) return visitor;
+  return (
+    <Suspense fallback={<div className="min-h-11" />}>
+      <StoreOwnerActions key={store.id} id={store.id} host={onHost} {...sharing}>
+        {visitor}
+      </StoreOwnerActions>
+    </Suspense>
   );
 }
 
 /** Opens the real conversation with the store — the same thread every time. */
-function useOpenChat(): { open: () => Promise<void>; failed: boolean } {
+function useOpenChat() {
   const { store, signedIn, onHost } = useLive();
   const navigate = useNavigate();
   const MAIN_SITE = useMainSite();
   const [failed, setFailed] = useState(false);
+  const [busy, setBusy] = useState(false);
   async function open() {
-    if (!signedIn) {
-      window.location.href = `/auth?next=${encodeURIComponent(window.location.pathname)}`;
-      return;
-    }
+    if (busy) return;
+    if (!signedIn) return signIn();
+    setBusy(true);
     setFailed(false);
     try {
-      const r = await (await import('../lib/chatAccount')).chatApi.post<{ chatId: string }>('/api/chats/open', { merchantId: store.merchant.id });
-      if (onHost) window.location.href = `${MAIN_SITE}/chat/${r.chatId}`;
-      else navigate(`/chat/${r.chatId}`);
+      const { chatId } = await (await import('../lib/chatAccount')).chatApi.post<{ chatId: string }>('/api/chats/open', { merchantId: store.merchant.id });
+      if (!chatId) throw new Error('Missing conversation');
+      const path = '/chat/' + encodeURIComponent(chatId);
+      if (onHost) window.location.href = MAIN_SITE + path;
+      else navigate(path);
     } catch {
       // Said on the control itself, not in a native alert that blocks the page.
       setFailed(true);
+    } finally {
+      setBusy(false);
     }
   }
-  return { open, failed };
+  return { open, failed, busy };
 }
 
 /**
@@ -524,7 +481,6 @@ function LiveServiceDoors({ accepts }: { accepts: boolean }) {
   const { onHost } = useLive();
   const { loc } = useLanguage();
   const MAIN_SITE = useMainSite();
-  const { open: openChat, failed: chatFailed } = useOpenChat();
   const requestsHref = onHost ? `${MAIN_SITE}${QUOTE_PATH}` : QUOTE_PATH;
   // The request board IS Levo Community and closes with it (DECISIONS 110):
   // while it is shut to this viewer the quote door would open onto the
@@ -544,20 +500,11 @@ function LiveServiceDoors({ accepts }: { accepts: boolean }) {
             {loc('اطلب عرض سعر', 'Request a quote', 'داوای نرخ بکە')}
           </a>
         )}
-        <button
-          onClick={openChat}
-          className={`lv-button lv-button-secondary gap-1.5 text-[12px] ${quotes ? '' : 'col-span-2'}`}
-        >
+        <LiveChatButton className={`lv-button lv-button-secondary gap-1.5 text-[12px] ${quotes ? '' : 'col-span-2'}`}>
           <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
           {loc('مراسلة المتجر', 'Message the store', 'نامە بۆ فرۆشگا')}
-        </button>
+        </LiveChatButton>
       </div>
-      {chatFailed && (
-        <p role="alert" className="text-red-300/90 text-[11.5px] text-center">
-          {loc('تعذّر فتح المحادثة — حاول مجددًا.', 'Could not open the conversation — try again.')}
-          {/* OWNER: Sorani to be written by hand. */}
-        </p>
-      )}
       {quotes && (
         // zinc-500: at zinc-600 this 10.5px line sat exactly on the 4.5:1 line (W6 sweep).
         <p className="text-zinc-500 text-[10.5px] text-center">
@@ -575,16 +522,15 @@ function LiveServiceDoors({ accepts }: { accepts: boolean }) {
 /** «Message the store» as one button (the contact block). */
 function LiveChatButton({ className = '', children }: { className?: string; children?: ReactNode }) {
   const { loc } = useLanguage();
-  const { open, failed } = useOpenChat();
+  const { open, failed, busy } = useOpenChat();
   return (
     <>
-      <button type="button" onClick={open} className={className}>
+      <button type="button" disabled={busy} onClick={open} className={className}>
         {children}
       </button>
       {failed && (
-        <p role="alert" className="text-red-300/90 text-[11.5px] text-center">
-          {loc('تعذّر فتح المحادثة — حاول مجددًا.', 'Could not open the conversation — try again.')}
-          {/* OWNER: Sorani to be written by hand. */}
+        <p role="alert" className="col-span-2 text-red-300/90 text-[12px] text-center">
+          {loc('تعذّر الفتح — حاول مجددًا', 'Could not open — try again', 'دووبارە هەوڵ بدەوە')}
         </p>
       )}
     </>
@@ -609,22 +555,13 @@ function LiveChatButton({ className = '', children }: { className?: string; chil
 */
 function LiveInstallCard() {
   const { onHost } = useLive();
-  const { loc } = useLanguage();
   if (!onHost) return null;
+  // The offered button owns both the translated label and visibility.
+  // No invitation remains when installed or dismissed for this month.
   return (
-    <div className="sf-card p-4">
-      <p className="text-white font-bold text-[13px]">{loc('تحميل التطبيق', 'Install the app', 'دابەزاندنی ئەپەکە')}</p>
-      <p className="mt-1 text-zinc-400 text-[11.5px] leading-relaxed">
-        {loc(
-          'أضف المتجر إلى شاشتك الرئيسية ليفتح مثل التطبيق.',
-          'Add the shop to your home screen so it opens like an app.',
-          'فرۆشگا زیاد بکە بۆ شاشەی سەرەکیت تا وەک ئەپ بکرێتەوە.'
-        )}
-      </p>
-      <Suspense fallback={null}>
-        <InstallAppButton offered />
-      </Suspense>
-    </div>
+    <Suspense fallback={null}>
+      <InstallAppButton offered />
+    </Suspense>
   );
 }
 
@@ -645,12 +582,12 @@ function FollowButton({
   /**
    * Levo Community is under maintenance for this viewer. Follows are part of
    * it and the server refuses them (/api/community-reviews/follow*), so the
-   * pill stays in place — the share link lives inside it — but is inert.
+   * follow stays in place but is inert. Sharing remains available.
    */
   closed?: boolean;
 }) {
   const [following, setFollowing] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(signedIn && !closed);
   const [error, setError] = useState('');
 
   // Hydrated from the server: a visitor who already follows this shop must
@@ -658,22 +595,20 @@ function FollowButton({
   useEffect(() => {
     if (!signedIn || closed) return;
     let alive = true;
+    setBusy(true);
     api
       // Only this shop's row: the whole list was read to find one.
       .get<{ following: Array<{ merchant_id: string }> }>(`/api/community-reviews/following?merchant_id=${encodeURIComponent(merchantId)}`)
       .then((d) => alive && setFollowing(d.following.some((f) => f.merchant_id === merchantId)))
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => { if (alive) setBusy(false); });
     return () => {
       alive = false;
     };
   }, [signedIn, merchantId, closed]);
 
   async function toggle() {
-    if (!signedIn) {
-      // Preserve where they were, so signing in returns them to this shop.
-      window.location.href = `/auth?next=${encodeURIComponent(window.location.pathname)}`;
-      return;
-    }
+    if (!signedIn) return signIn();
     setBusy(true);
     setError('');
     try {
@@ -690,14 +625,13 @@ function FollowButton({
       forgetCommunityFeed('merchants');
     } catch (e) {
       // Said, not swallowed: the pill used to stay as it was with no word.
-      // OWNER: Sorani to be written by hand.
       const code = e instanceof ApiError ? e.code : '';
       setError(
         code === 'CANNOT_FOLLOW_OWN_STORE'
-          ? loc('هذا متجرك — لا تحتاج إلى متابعته.', 'This is your store — no need to follow it.')
+          ? loc('هذا متجرك', 'This is your store', 'ئەمە فرۆشگای خۆتە')
           : code === 'RATE_LIMITED'
-            ? loc('محاولات كثيرة — انتظر قليلًا.', 'Too many tries — wait a moment.')
-            : loc('تعذّرت المتابعة — حاول مجددًا.', 'Could not update the follow — try again.')
+            ? loc('انتظر قليلًا', 'Please wait a moment', 'کەمێک چاوەڕێ بکە')
+            : loc('تعذّر تحديث المتابعة', 'Could not update follow', 'شوێنکەوتن سەرکەوتوو نەبوو')
       );
     } finally {
       setBusy(false);
@@ -709,11 +643,12 @@ function FollowButton({
     <button
       onClick={toggle}
       disabled={busy || closed}
-      className={`relative lv-hit w-full h-[30px] rounded-full font-medium text-[13px] flex items-center justify-center gap-1.5 px-9 active:scale-[0.98] transition-all disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+      aria-pressed={following}
+      className={`lv-button w-full rounded-lg font-medium text-[13px] gap-1.5 px-1 disabled:opacity-50 shadow-none ${
         following ? accentChip : 'border border-white/15 bg-transparent text-zinc-200'
       }`}
     >
-      {following ? <Check className="w-3.5 h-3.5" strokeWidth={1.75} /> : null}
+      {following ? <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" strokeWidth={1.75} /> : null}
       {following ? loc('تتابعه', 'Following', 'شوێنی کەوتوویت') : loc('تابع', 'Follow', 'شوێنکەوتن')}
     </button>
     {error && (
@@ -731,63 +666,20 @@ function FollowButton({
  * pair's DM). On a store subdomain the messenger lives on the apex; the
  * shared cookie keeps the session across the hop.
  */
-function ContactButton({
-  merchantId,
-  signedIn,
-  onHost,
-  loc,
-  accentBtn,
-  profileOnly = false,
-}: {
-  merchantId: string;
-  signedIn: boolean;
-  onHost: boolean;
-  loc: Loc;
-  accentBtn: string;
-  profileOnly?: boolean;
-}) {
-  const navigate = useNavigate();
-  const MAIN_SITE = useMainSite();
-  const [busy, setBusy] = useState(false);
-  // A failed open is said ON the button for a few seconds (and announced),
-  // not in a native alert that blocks the whole page.
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    if (!failed) return;
-    const t = setTimeout(() => setFailed(false), 4000);
-    return () => clearTimeout(t);
-  }, [failed]);
-
-  async function open() {
-    if (!signedIn) {
-      window.location.href = `/auth?next=${encodeURIComponent(window.location.pathname)}`;
-      return;
-    }
-    setBusy(true);
-    setFailed(false);
-    try {
-      const r = await (await import('../lib/chatAccount')).chatApi.post<{ chatId: string }>('/api/chats/open', { merchantId });
-      if (onHost) window.location.href = `${MAIN_SITE}/chat/${r.chatId}`;
-      else navigate(`/chat/${r.chatId}`);
-    } catch {
-      setFailed(true);
-    } finally {
-      setBusy(false);
-    }
-  }
-
+function ContactButton({ loc, accentBtn, profileOnly }: { loc: Loc; accentBtn: string; profileOnly: boolean }) {
+  const { open, failed, busy } = useOpenChat();
   return (
     <button
       onClick={open}
       disabled={busy}
-      className={`relative lv-hit flex-1 h-[30px] rounded-xl font-semibold text-[13px] flex items-center justify-center gap-1.5 active:scale-[0.98] transition-transform disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${accentBtn}`}
+      className={`flex-[1.25] min-w-0 min-h-11 rounded-lg font-semibold text-[13px] flex items-center justify-center gap-1.5 px-1 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${accentBtn}`}
     >
       {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <MessageCircleMore className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />}
       {/* A profile with no store behind it is a person to talk to, and the
           «مراسلة» name is a pinned contract for that page. */}
       <span aria-live="polite">
         {failed
-          ? loc('تعذّر الفتح — حاول مجددًا', 'Could not open — try again') /* OWNER: Sorani to be written by hand. */
+          ? loc('تعذّر الفتح — حاول مجددًا', 'Could not open — try again', 'دووبارە هەوڵ بدەوە')
           : profileOnly
             ? loc('مراسلة', 'Message', 'نامە')
             : loc('تواصل مع المتجر', 'Contact the store', 'پەیوەندی بە فرۆشگا')}
@@ -796,48 +688,28 @@ function ContactButton({
   );
 }
 
-/** The store's address, absolute — falls back to where the visitor already is. */
-function absoluteStoreUrl(url: string): string {
-  return /^https?:\/\//.test(url) ? url : window.location.href;
-}
-
-/**
- * The chain-link pinned inside the follow pill's far-left end, as the
- * reference draws it. It is its own control layered over the pill: tapping
- * the glyph shares the shop (system sheet, clipboard fallback) without
- * touching the follow state.
- */
-function SharePin({ url, name, loc }: { url: string; name: string; loc: Loc }) {
-  const [copied, setCopied] = useState(false);
-
-  async function share() {
-    const target = absoluteStoreUrl(url);
-    try {
-      if (navigator.share) {
-        await navigator.share({ title: name, url: target });
-        return;
-      }
-    } catch {
-      return; // the user closed the sheet — not a reason to also copy
-    }
-    try {
-      await navigator.clipboard.writeText(target);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      /* clipboard unavailable */
-    }
+/** Use the same fallback for the profile shortcut and the options menu. */
+function useStoreShare(url: string, name: string, close?: () => void) {
+  const { loc } = useLanguage();
+  const [result, setResult] = useState('');
+  async function act(copy: boolean) {
+    const next = await shareStore(storeLink(url, window.location), name, copy);
+    setResult(next);
+    if (next === 'copied') {
+      setTimeout(() => {
+        setResult('');
+        close?.();
+      }, 1500);
+    } else if (!next) close?.();
   }
-
-  return (
-    <button
-      onClick={share}
-      className="absolute lv-hit left-0 top-0 h-[30px] w-9 rounded-full flex items-center justify-center text-zinc-300 active:scale-[0.9] transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-      aria-label={loc('مشاركة المتجر', 'Share the store', 'هاوبەشکردن')}
-    >
-      {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" strokeWidth={1.75} /> : <Link2 className="w-3.5 h-3.5" strokeWidth={1.75} />}
-    </button>
+  const copied = result === 'copied';
+  const fallback = !!result && !copied && (
+    <label className="block w-full p-2 text-[12px]">
+      {loc('انسخ الرابط', 'Copy the link', 'کۆپی بەستەر')}
+      <input className="lv-input" dir="ltr" readOnly data-store-share-link value={result} onFocus={(e) => e.currentTarget.select()} />
+    </label>
   );
+  return { copied, share: () => act(false), copy: () => act(true), fallback };
 }
 
 /** The «…» over the cover: share and copy-link, both real — and, for the
@@ -854,41 +726,13 @@ function StoreMenu({
   storeId: string;
 }) {
   const [open, setOpen] = useState(false);
-  const [copied, setCopied] = useState(false);
-
-  async function share() {
-    const target = absoluteStoreUrl(url);
-    try {
-      if (navigator.share) {
-        await navigator.share({ title: name, url: target });
-        setOpen(false);
-        return;
-      }
-    } catch {
-      setOpen(false);
-      return;
-    }
-    copy();
-  }
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(absoluteStoreUrl(url));
-      setCopied(true);
-      setTimeout(() => {
-        setCopied(false);
-        setOpen(false);
-      }, 1200);
-    } catch {
-      /* clipboard unavailable */
-    }
-  }
+  const { copied, share, copy, fallback } = useStoreShare(url, name, () => setOpen(false));
 
   return (
-    <div className="relative">
+    <div className="relative" onKeyDown={(e) => { if (e.key === 'Escape') setOpen(false); }}>
       <button
         onClick={() => setOpen((v) => !v)}
-        className="relative lv-hit w-[30px] h-[30px] rounded-full border border-white/20 bg-onyx/55 flex items-center justify-center text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+        className={overlayButton}
         aria-label={loc('خيارات المتجر', 'Store options', 'هەڵبژاردەکان')}
         aria-expanded={open}
       >
@@ -897,21 +741,9 @@ function StoreMenu({
       {open && (
         <>
           <div className="fixed inset-0 z-20" onClick={() => setOpen(false)} />
-          <div className="absolute top-[34px] right-0 z-30 w-44 rounded-lg border border-white/10 sf-menu shadow-lg overflow-hidden">
-            <button onClick={share} className="w-full text-start px-3.5 py-2.5 text-[12.5px] text-text-primary active:bg-[var(--clay-well-bg)]">
-              {loc('مشاركة المتجر', 'Share the store', 'هاوبەشکردنی فرۆشگا')}
-            </button>
-            <button onClick={copy} className="w-full text-start px-3.5 py-2.5 text-[12.5px] text-text-primary active:bg-[var(--clay-well-bg)] border-t border-white/5">
-              {copied ? loc('تم النسخ ✓', 'Copied ✓', 'کۆپی کرا ✓') : loc('نسخ الرابط', 'Copy the link', 'کۆپی بەستەر')}
-            </button>
-            <Suspense fallback={null}>
-              <OwnerShareMenuItem
-                storeId={storeId}
-                onDone={() => setOpen(false)}
-                className="w-full text-start px-3.5 py-2.5 text-[12.5px] text-text-primary active:bg-[var(--clay-well-bg)] border-t border-white/5"
-              />
-            </Suspense>
-          </div>
+          <Suspense fallback={null}>
+            <StoreShareOptions storeId={storeId} copied={copied} share={share} copy={copy} fallback={fallback} close={() => setOpen(false)} />
+          </Suspense>
         </>
       )}
     </div>

@@ -2,8 +2,8 @@
  * HERO — the store's identity at the top of the page.
  *
  * `profile` is the reference profile every store had before blocks, and the
- * classic layout's first block: cover → avatar/name/verification → three
- * honest stats → bio → the merchant's three links → their three info cards →
+ * classic layout's first block: cover → identity → links → info cards →
+ * stats → bio →
  * the «not taking orders» notice → contact, follow and share. The rows below
  * the identity are shared by every variant and each can be switched off.
  *
@@ -13,8 +13,6 @@
  */
 import { lazy, Suspense } from 'react';
 import { BadgeCheck, Star, Store } from 'lucide-react';
-import ProMerchantBadge from '../../merchant/ProMerchantBadge';
-import PremiumMemberBadge from '../../merchant/PremiumMemberBadge';
 import { useLanguage } from '../../../LanguageContext';
 import { badgeLabel } from '../../../lib/storefrontApi';
 import { mediaSrc } from '../../../../packages/storeLayout/src/refs';
@@ -27,6 +25,9 @@ import { Column, factsWithFallback, hasLink, joinedLine, LinkTo, linkPillLabel, 
 import type { BlockProps, StorefrontStore } from '../types';
 
 export type HeroProps = BlockProps<'hero'>;
+
+import ProMerchantBadge from '../../merchant/ProMerchantBadge';
+import PremiumMemberBadge from '../../merchant/PremiumMemberBadge';
 
 /** The cover, split and minimal variants: not the classic page's, so in the lazy chunk. */
 const HeroVariant = lazy(() => import('./extra').then((m) => ({ default: m.HeroVariant })));
@@ -63,7 +64,7 @@ export function workshopOf(store: StorefrontStore): StoreWorkshop | null {
   const technologies = (Array.isArray(w.technologies) ? w.technologies : []).filter((t): t is 'fdm' | 'resin' => t === 'fdm' || t === 'resin');
   const b = (w.max_build_mm || {}) as Record<string, unknown>;
   const sides = [b.x, b.y, b.z].map((v) => Number(v) || 0) as [number, number, number];
-  const build = sides.every((n) => n > 0) ? sides : null;
+  const build = sides.every((n) => Number.isFinite(n) && n > 0) ? sides : null;
   const days = Number(w.turnaround_days);
   const turnaround = Number.isInteger(days) && days > 0 && days <= 60 ? days : null;
   const custom = w.custom_enabled === true;
@@ -78,7 +79,7 @@ export function workshopOf(store: StorefrontStore): StoreWorkshop | null {
  * (tests/bundleBudget.test.ts) — and only when the server says
  * `approved_provider`, which it derives from the approval stamp alone.
  */
-function HeroWorkshop({ store }: { store: StorefrontStore }) {
+export function HeroWorkshop({ store }: { store: StorefrontStore }) {
   const workshop = workshopOf(store);
   if (!workshop && !store.merchant.approved_provider) return null;
   return (
@@ -123,7 +124,7 @@ export default function HeroBlock({ block, store, data }: HeroProps) {
   return (
     <>
       <ProfileHero block={block} store={store} data={data} cover={cover} name={name} />
-      <HeroWorkshop store={store} />
+      {!store.communityLinks && <HeroWorkshop store={store} />}
     </>
   );
 }
@@ -166,7 +167,6 @@ function VariantFrame({ variant, cover }: { variant: HeroProps['block']['variant
 function ProfileHero({ block, store, data, cover, name }: HeroProps & { cover: string; name: string }) {
   const s = block.settings;
   const { loc, lang } = useLanguage();
-  const { accent } = useStoreTheme();
   const rt = useStorefrontRuntime();
   const text = useText();
   const bio = text(s.subheadline) || store.description || store.tagline;
@@ -175,35 +175,29 @@ function ProfileHero({ block, store, data, cover, name }: HeroProps & { cover: s
     <div className="relative">
       {/* 1 — Cover. The way back and the ⋯ menu float over it (the header). */}
       {s.show_cover && (
-        <div className="h-36 @min-[40rem]:h-48 w-full overflow-hidden bg-white/[0.03] relative">
+        <div className="relative overflow-hidden h-40 @min-[40rem]:h-48">
           {cover && <img {...storeImgProps(cover, STORE_HERO_SIZES)} alt="" className="w-full h-full object-cover" loading="eager" fetchPriority="high" />}
           <HeroVideoStage video={s.video} poster={cover} onPhone={s.video_on_phone} />
-          <div className="absolute inset-0 sf-cover-fade" />
+          <div className="absolute inset-0 sf-cover-fade bg-black/30" />
           <HeroVideoButton video={s.video} onPhone={s.video_on_phone} />
         </div>
       )}
 
       <Column className="relative sf-flush">
         {/* 2 — Avatar + name + verification. The identity block is
-            LEFT-anchored exactly like the reference — the avatar on the left
+            left-anchored — the avatar on the left
             edge overlapping the cover's last rows, the words in a
             left-aligned column beside it — regardless of the UI language. */}
-        <div dir="ltr" className={`flex items-start gap-4 mb-3.5 text-left ${s.show_cover ? '-mt-[18px]' : 'pt-4'}`}>
+        <div dir="ltr" className={`flex items-start gap-3 mb-3 text-left ${s.show_cover ? '-mt-16' : 'pt-4'}`}>
           <div className="relative shrink-0">
-            <div className={`w-[72px] h-[72px] rounded-full sf-bg border-2 ${accent.ring} overflow-hidden flex items-center justify-center`}>
-              {store.logoUrl ? (
-                <img {...storeImgProps(store.logoUrl, '72px')} alt="" className="w-full h-full object-cover" decoding="async" />
-              ) : (
-                <Store className="w-7 h-7 text-gold" strokeWidth={1.5} aria-hidden="true" />
-              )}
-            </div>
+            <Avatar store={store} size="w-20 h-20" profile />
             {store.merchant.verified && (
-              <BadgeCheck className="absolute -bottom-0.5 -right-0.5 w-5 h-5 text-snow fill-info" aria-hidden="true" />
+              <BadgeCheck className="absolute bottom-1 right-0 w-6 h-6 text-black" fill="#62aeff" aria-hidden="true" />
             )}
           </div>
-          <div className="min-w-0 flex-1 pt-2.5">
-            <div className="flex min-w-0 items-center gap-2">
-              <h1 className="sf-name min-w-0 truncate leading-tight text-white" dir="auto">
+          <div className="min-w-0 flex-1 pt-1">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <h1 className="sf-name min-w-0 break-words leading-tight text-white" dir="auto">
                 {name}
               </h1>
               {store.merchant.pro_badge && <ProMerchantBadge compact />}
@@ -218,13 +212,14 @@ function ProfileHero({ block, store, data, cover, name }: HeroProps & { cover: s
             )}
             <RatingLine store={store} />
             {store.merchant.verified && (
-              <span className={`block w-fit mt-1.5 text-[11px] font-medium px-2.5 py-0.5 rounded-full ${accent.chip}`}>
+              <span className="block w-fit mt-0.5 text-[11px] font-medium px-2 py-0.5 rounded-full text-sky-400 bg-sky-500/10">
                 {loc('متجر موثّق', 'Verified store', 'فرۆشگای پشتڕاستکراو')}
               </span>
             )}
           </div>
         </div>
 
+        {store.communityLinks}
         {/* The merchant's own button (a label and a link in the inspector):
             the profile hero used to leave it out while the other three drew it. */}
         <HeroCta block={block} data={data} className="mb-4 w-full" />
@@ -238,11 +233,11 @@ export function RatingLine({ store, center = false }: { store: StorefrontStore; 
   const { loc } = useLanguage();
   if (store.merchant.rating !== null && store.merchant.rating !== undefined) {
     return (
-      <span className={`inline-flex items-center gap-1 text-[12.5px] mt-1 ${center ? 'justify-center' : ''}`}>
+      <span className={`flex flex-wrap items-center gap-1 text-[12px] ${center ? 'justify-center' : ''}`}>
         <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400" aria-hidden="true" />
-        <span className="text-white font-semibold">{store.merchant.rating.toFixed(1)}</span>
-        <span className="text-zinc-500">({store.merchant.rating_count})</span>
-        <span className="text-amber-400/80">({loc('تقييم', 'reviews', 'هەڵسەنگاندن')})</span>
+        <span className="text-white font-medium">{store.merchant.rating.toFixed(1)}</span>
+        <span className="text-zinc-300">({store.merchant.rating_count})</span>
+        <span className="text-amber-400">{loc('تقييم', 'reviews', 'هەڵسەنگاندن')}</span>
       </span>
     );
   }
@@ -250,8 +245,8 @@ export function RatingLine({ store, center = false }: { store: StorefrontStore; 
 }
 
 /**
- * Stats → bio → links → info cards → closed notice → actions: the rows under
- * the identity, in the reference's order, each behind its own switch.
+ * The classic profile leads with links and delivery facts. The other variants
+ * keep their original row order. Every row respects its own visibility switch.
  */
 export function ProfileRows({ block, store, bio }: { block: HeroProps['block']; store: StorefrontStore; bio: string }) {
   const s = block.settings;
@@ -262,15 +257,50 @@ export function ProfileRows({ block, store, bio }: { block: HeroProps['block']; 
   // dead control is noise; the dashboard editor still shows it for fixing.
   const links = (store.profile_links ?? []).filter((w) => w.visible !== false && !!w.url && /^https?:\/\//i.test(w.url)).slice(0, 3);
   const facts = factsWithFallback(store, loc, lang);
-  const cols = (n: number) => (n === 1 ? 'grid-cols-1' : n === 2 ? 'grid-cols-2' : 'grid-cols-3');
+
+  const profile = block.variant === 'profile';
+  const details = (
+    <>
+      {s.show_links && links.length > 0 && (
+        <div dir="ltr" className="flex flex-wrap gap-2 mb-2 py-1 border-y border-white/10">
+          {links.map((w, i) => (
+            <a
+              key={i}
+              href={w.url}
+              target="_blank"
+              rel="noopener noreferrer nofollow"
+              className="min-w-0 min-h-8 rounded-full border border-white/15 flex items-center gap-1.5 px-3 text-zinc-200 focus-visible:ring-2 focus-visible:ring-focus"
+            >
+              <Icon name={w.icon} className="w-3.5 h-3.5 shrink-0" />
+              <span className="text-[12px] font-medium break-words min-w-0" dir="auto">
+                {linkPillLabel(w)}
+              </span>
+            </a>
+          ))}
+        </div>
+      )}
+
+      {s.show_info_cards && facts.length > 0 && (
+        <div dir="rtl" className="flex flex-wrap gap-1.5 mb-3">
+          {facts.map((w, i) => (
+            <div key={i} className={`sf-fact ${profile ? 'flex-1' : 'grow basis-48'} px-1.5 py-2 flex items-center justify-center gap-1.5 min-w-0`}>
+              <Icon name={w.icon} className="w-4 h-4 shrink-0" />
+              <div className="min-w-0">
+                <p dir="auto" className="text-zinc-100 text-[12px] font-medium break-words leading-snug">{w.title}</p>
+                {w.subtitle && <p dir="auto" className="text-zinc-400 text-[11px] break-words leading-snug">{w.subtitle}</p>}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </>
+  );
 
   return (
     <>
-      {/* 3 — Three honest stats, split by short centered hairlines. The rows
-          carry explicit dir attributes: the reference geometry is permanent,
-          and switching the UI language must never mirror the page. */}
+      {profile && details}
       {s.show_stats && (
-        <div dir="rtl" className="flex items-center mb-3.5">
+        <div dir="rtl" className="flex items-center mb-2">
           <ProfileStat
             value={store.positive_pct !== null && store.positive_pct !== undefined ? `${store.positive_pct}%` : '—'}
             label={loc('تقييم إيجابي', 'Positive rating', 'هەڵسەنگاندنی ئەرێنی')}
@@ -282,49 +312,12 @@ export function ProfileRows({ block, store, bio }: { block: HeroProps['block']; 
         </div>
       )}
 
-      {/* 4 — Bio */}
       {s.show_bio && bio && (
-        <p dir="auto" className="text-zinc-300 text-[13px] leading-snug text-center line-clamp-2 mb-4 px-2">
+        <p dir="auto" className="text-zinc-200 text-[13px] leading-relaxed text-center whitespace-pre-line break-words mb-3 px-2">
           {bio}
         </p>
       )}
-
-      {/* 5 — The merchant's three link pills: thin outlined stadiums, the
-          icon leading the (LTR) address text on the left, as drawn. */}
-      {s.show_links && links.length > 0 && (
-        <div dir="ltr" className={`grid gap-3 mb-3 px-1.5 ${cols(links.length)}`}>
-          {links.map((w, i) => (
-            <a
-              key={i}
-              href={w.url}
-              target="_blank"
-              rel="noopener noreferrer nofollow"
-              className="relative lv-hit h-7 rounded-full border border-white/15 bg-transparent flex items-center justify-center gap-1.5 px-2.5 text-zinc-200 active:scale-[0.98] transition-transform min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-            >
-              <Icon name={w.icon} className="w-3 h-3 shrink-0 text-zinc-400" />
-              <span className="text-[12px] font-medium truncate" dir="auto">
-                {linkPillLabel(w)}
-              </span>
-            </a>
-          ))}
-        </div>
-      )}
-
-      {/* 6 — The merchant's three info cards: borderless filled tiles,
-          content centered, the icon on the row's leading side. */}
-      {s.show_info_cards && facts.length > 0 && (
-        <div dir="rtl" className={`grid gap-3 mb-4 ${cols(facts.length)}`}>
-          {facts.map((w, i) => (
-            <div key={i} className="sf-fact px-2 py-2.5 flex items-center justify-center gap-2 min-w-0">
-              <Icon name={w.icon} className="w-4 h-4 shrink-0 text-zinc-400" />
-              <div className="min-w-0">
-                <p className="text-zinc-100 text-[12.5px] font-medium truncate leading-tight">{w.title}</p>
-                {w.subtitle && <p className="text-zinc-500 text-[11px] truncate leading-tight">{w.subtitle}</p>}
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
+      {!profile && details}
 
       {/* A closed store says so, without saying why — that is between the
           merchant and Levonis (§51). `open` is the cart's own answer; a shop
@@ -342,8 +335,7 @@ export function ProfileRows({ block, store, bio }: { block: HeroProps['block']; 
         </div>
       )}
 
-      {/* 7 — Actions: the contact button and the follow pill with the share
-          link inside its far-left end, as drawn. The host draws them live. */}
+      {/* 7 — Contact, follow and share are independent controls. */}
       {s.show_actions && (
         <div className="mb-4">
           <rt.ProfileActions accent={accent} />
@@ -356,18 +348,18 @@ export function ProfileRows({ block, store, bio }: { block: HeroProps['block']; 
 function ProfileStat({ value, label }: { value: string; label: string }) {
   return (
     <div className="flex-1 py-1 px-1 text-center min-w-0">
-      <div className="text-white font-bold text-[14px] leading-tight" dir="ltr">
+      <div className="text-white font-bold text-sm break-words leading-tight" dir="ltr">
         {value}
       </div>
-      <div className="text-zinc-500 text-[11px] truncate">{label}</div>
+      <div className="text-zinc-400 text-[12px] break-words">{label}</div>
     </div>
   );
 }
 
-export function Avatar({ store, size }: { store: StorefrontStore; size: string }) {
+export function Avatar({ store, size, profile }: { store: StorefrontStore; size: string; profile?: boolean }) {
   const { accent } = useStoreTheme();
   return (
-    <div className={`${size} rounded-full sf-bg border-2 ${accent.ring} overflow-hidden flex items-center justify-center shrink-0`}>
+    <div className={`${size} rounded-full sf-bg ${profile ? 'border-2 border-white/10' : 'border-2 ' + accent.ring} overflow-hidden flex items-center justify-center shrink-0`}>
       {store.logoUrl ? (
         <img {...storeImgProps(store.logoUrl, '72px')} alt="" className="w-full h-full object-cover" decoding="async" />
       ) : (
@@ -386,7 +378,7 @@ export function HeroCta({ block, data, className = '' }: Pick<HeroProps, 'block'
     <LinkTo
       link={block.settings.cta_link}
       data={data}
-      className={`inline-flex items-center justify-center min-h-[44px] px-5 rounded-xl font-bold text-[13px] ${accent.btn} active:scale-[0.98] transition-transform ${className}`}
+      className={`inline-flex items-center justify-center min-h-11 max-w-full text-center break-words px-5 rounded-xl font-bold text-[13px] ${accent.btn} active:scale-[0.98] transition-transform ${className}`}
     >
       {label}
     </LinkTo>

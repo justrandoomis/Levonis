@@ -235,6 +235,11 @@ export default function StoreRenderer({
   const [bgStopped, setBgStopped] = useState(false);
   const notice = <NoticeLine header={layout.header} store={store} data={data} now={clock} solid={withBg} />;
   const noticeUnderBar = layout.header.variant === 'bar';
+  // Only a full-bleed hero picture can sit behind both corner buttons. A
+  // hidden first block can expose a different title at either breakpoint.
+  const first = blocks[0];
+  const overPicture = first?.type === 'hero' && first.visibility.mobile && first.visibility.desktop &&
+    (first.variant === 'cover' || (first.variant === 'profile' && first.settings.show_cover));
 
   return (
     <StoreTheme tokens={layout.tokens} storeAccent={store.accent} className={`relative text-zinc-300 ${className}`}>
@@ -250,7 +255,7 @@ export default function StoreRenderer({
             </Suspense>
           </OnGround>
         ) : (
-          <div className="sf-stack">
+          <div className={layout.header.variant === 'overlay' && !overPicture ? 'sf-stack pt-16' : 'sf-stack'}>
             {blocks.map((b, i) => (
               <Fragment key={b.id}>
                 <Block block={b} store={store} data={data} wrap={withBg} scheduled={!live && !!b.schedule} />

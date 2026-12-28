@@ -213,6 +213,9 @@ const ALLOWED_IMPORTS = [
   // are the app's one segmented control — a radio group already in the entry
   // chunk (the language/theme sheet), so a store visit downloads nothing new.
   /^src\/components\/ui\/Segmented$/,
+  // The store hero can load its earned badges on demand. badgesUi.test.ts
+  // also verifies the empty state and the two hero variants.
+  /^src\/components\/community\/reputation\/BadgeChips$/,
   // 2026-10-13 (owner: «ضغط الصور»): the one list of picture widths and the
   // srcset builder — a pure module with no imports, already in the entry chunk
   // (ui/SafeImage), so a store visit downloads nothing new for its small copies.
@@ -239,6 +242,11 @@ test('blocks import only what a storefront may carry — never builder, dashboar
   for (const f of files) {
     for (const spec of importsOf(f)) {
       if (spec.startsWith(`${STOREFRONT_DIR}/`)) continue;
+      if (spec === 'src/components/community/reputation/BadgeChips') {
+        assert.equal(f, `${STOREFRONT_DIR}/blocks/Hero.tsx`);
+        assert.match(read(f), /lazy\(\(\) => import\('\.\.\/\.\.\/community\/reputation\/BadgeChips'\)\)/);
+        assert.doesNotMatch(read(f), /from\s+['"][^'"]*\/reputation\/BadgeChips['"]/);
+      }
       if (!ALLOWED_IMPORTS.some((re) => re.test(spec))) offenders.push(`${f} -> ${spec}`);
     }
   }
@@ -304,14 +312,14 @@ test('the classic page (default layout) has today\'s sections in today\'s order 
   const order = [
     STORE_NAME,
     '@raf3d',
-    'تقييم إيجابي',
-    'منتجات',
-    'متابعون',
-    'ورشة طباعة ثلاثية الأبعاد في بغداد',
     'instagram.com/raf3d',
     'موقعنا',
     '4 طابعات',
     'شحن سريع',
+    'تقييم إيجابي',
+    'منتجات',
+    'متابعون',
+    'ورشة طباعة ثلاثية الأبعاد في بغداد',
     'تواصل مع المتجر',
     'المنتجات',
     'الأقسام',
