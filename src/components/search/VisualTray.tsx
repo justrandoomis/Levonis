@@ -61,7 +61,7 @@ export default function VisualTray({ preview, sample, children, close, edit, onG
       style={{ transition, height: percent + '%', backgroundColor: sample }}>
       {preview && src && <img src={src} alt="" className="h-full w-full object-contain" />}
       {sample && <bdi dir="ltr" className="rounded-full bg-black/60 px-5 py-2 font-mono text-lg font-bold text-white">{sample}</bdi>}
-      {edit && down && <button type="button" onClick={edit} className="absolute bottom-3 flex min-h-11 items-center gap-2 rounded-full bg-black/75 px-4 text-sm font-bold text-white">
+      {edit && down && <button type="button" onClick={edit} className="lv-button lv-button-ghost absolute bottom-3 rounded-full bg-black/75 text-white">
         <Pencil size={15} aria-hidden="true" />{refine}
       </button>}
     </div>}
@@ -91,7 +91,7 @@ export default function VisualTray({ preview, sample, children, close, edit, onG
           {sample && <span className="block size-full rounded-lg" style={{ backgroundColor: sample }} />}
           {edit && <span style={{ bottom: -4 }} className="absolute -end-1 rounded-full bg-primary-fill p-1 text-canvas"><Pencil size={12} /></span>}
         </button>}
-        <button type="button" onClick={onText} className="mx-1 flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1 rounded-full border border-border-subtle bg-surface px-2 text-sm font-bold">
+        <button type="button" onClick={onText} className="lv-button lv-button-secondary mx-1 min-w-0 flex-1 gap-1 rounded-full px-2">
           <Search size={17} className="shrink-0" aria-hidden="true" />{loc('بحث بالاسم', 'Search', 'گەڕان')}
         </button>
         <button type="button" className={icon} aria-label={loc('فتح الكاميرا', 'Open camera', 'کامێرا بکەرەوە')} onClick={onCamera} data-testid="visual-search-camera"><Camera size={21} /></button>

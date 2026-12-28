@@ -136,6 +136,16 @@ export function selectionEstimated(
   return finishing.length === 0 ? productEstimated(doc) : finishing.some((r) => skuEstimated(doc, r.combo_key));
 }
 
+/** Public selector cells only. The caller quotes each choice through the
+ * existing storefront and checks individual selections on overflow. */
+export function sellableSelections(doc: ProductDoc, view: ProductRelationsView | undefined) {
+  const { skus, overflow } = sellableSkus(doc, view);
+  return {
+    overflow,
+    cells: skus.map(s => ({ values: s.option_value_ids, color: s.color?.id ?? null })),
+  };
+}
+
 /**
  * The structurally sellable SKUs (the V2 writer's own universe, `sellableSkus`)
  * with no live price row. Empty unless the document is strict; empty too when

@@ -44,6 +44,7 @@ import { baseUsdOf } from '../../worker/lib/pricingEngine/orderBasis';
 import { productRoutes, homeRoutes } from '../../worker/routes/products';
 import { searchDay, searchTrendingRoutes } from '../../worker/routes/searchTrending';
 import { searchImageRoutes } from '../../worker/routes/searchImage';
+import { adminVisualRoutes } from '../../worker/lib/visual/indexer';
 import { bundlesRoutes, adminCompositionAnalyticsRoutes } from '../../worker/routes/bundles';
 import { cartRoutes } from '../../worker/routes/cart';
 import { orderRoutes } from '../../worker/routes/orders';
@@ -184,6 +185,7 @@ export const BASE_MOUNTS: readonly MountSpec[] = [
   ['/api/products', productRoutes as Router],
   ['/api/search', searchTrendingRoutes as Router],
   ['/api/search', searchImageRoutes as Router],
+  ['/api/admin/visual-index', adminVisualRoutes as Router],
   ['/api/bundles', bundlesRoutes as Router],
   ['/api/admin/bundles', adminBundlesRoutes as Router],
   ['/api/admin/mystery', adminMysteryRoutes as Router],

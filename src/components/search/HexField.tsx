@@ -8,7 +8,7 @@ export function CopyHex({ hex }: { hex: string }) {
   const [copied, setCopied] = useState<'ok' | 'select'>();
   const label = loc('انسخ كود اللون', 'Copy HEX', 'کۆدی ڕەنگ کۆپی بکە');
   return <button type="button" title={label} aria-label={label} data-testid="visual-search-copy"
-    className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-xl px-2 text-xs hover:bg-surface-selected focus-visible:ring-2 focus-visible:ring-focus"
+    className="lv-button lv-button-ghost min-w-11 gap-1 px-2 text-xs hover:bg-surface-selected"
     onClick={async event => {
       const button = event.currentTarget;
       try {
@@ -50,14 +50,14 @@ export default function HexField({ value = '', submit }: { value?: string; submi
         <input type="color" className="absolute inset-0 size-full cursor-pointer opacity-0" value={hex || '#556B2F'}
           data-testid="visual-search-picker" onChange={e => update(e.currentTarget.value.toUpperCase())} />
       </label>
-      <input type="text" dir="ltr" className="min-h-11 min-w-0 flex-1 rounded-lg bg-transparent px-1 font-mono text-base font-bold text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-focus"
+      <input type="text" dir="ltr" className="lv-input min-w-0 flex-1 px-1 font-mono text-base font-bold"
         aria-label={label} data-testid="visual-search-hex" value={draft} placeholder="#RRGGBB" maxLength={24}
         spellCheck={false} autoComplete="off" aria-invalid={invalid} aria-describedby={invalid ? id : undefined}
         onChange={e => update(e.currentTarget.value)}
         onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); search(); } }} />
       {hex && <CopyHex key={hex} hex={hex} />}
       <button type="button" data-testid="visual-search-hex-submit" aria-label={loc('ابحث باللون', 'Match colour', 'بە ڕەنگ بگەڕێ')}
-        className="grid size-11 shrink-0 place-items-center rounded-xl bg-primary-fill text-canvas focus-visible:ring-2 focus-visible:ring-focus" onClick={search}>
+        className="lv-button lv-button-primary size-11 shrink-0 px-0" onClick={search}>
         <Search size={19} aria-hidden="true" />
       </button>
     </div>

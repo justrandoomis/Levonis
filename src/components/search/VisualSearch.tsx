@@ -363,7 +363,7 @@ function VisualSession({ session, initialFile, initialHex, close, onText }: Sess
         </div>
         {!camera && !answer && tabs}
         <p className="text-[13px] leading-relaxed text-text-secondary">
-        {mode === 'photo' ? loc('عند تأكيد البحث نرسل نسخة مصغّرة من القصاصة إلى خادم ليفونيس للمقارنة.', 'When you confirm, we send a resized crop to the Levonis server for comparison.', 'کاتێک پشتڕاست دەکەیتەوە، وێنەی بچووککراوەی بەشە دیاریکراوەکە بۆ بەراورد دەنێرین بۆ ڕاژەکاری لیڤۆنیس.')
+        {mode === 'photo' ? loc('عند تأكيد البحث نرسل نسخة مصغّرة من القصاصة إلى خادم Levonis للمقارنة.', 'When you confirm, we send a resized crop to the Levonis server for comparison.', 'کاتێک پشتڕاست دەکەیتەوە، وێنەی بچووککراوەی بەشە دیاریکراوەکە بۆ بەراورد دەنێرین بۆ ڕاژەکاری Levonis.')
           : scan ? loc('نقرأ الباركود على جهازك ونرسل الرمز فقط. لن نفتح روابط QR.', 'We scan on your device and send only the code. QR links stay closed.', 'بارکۆد لەسەر ئامێرەکەت دەخوێنینەوە و تەنها کۆدەکە دەنێرین. بەستەرەکانی QR ناکەینەوە.')
           : loc('نرسل قيمة اللون فقط. الإضاءة والشاشة واللمعان والشفافية قد تغيّر مظهر اللون.', 'We send only the colour value. Lighting, displays, gloss and transparency can change how it looks.', 'تەنها بەهای ڕەنگ دەنێرین. ڕووناکی، شاشە، بریقە و شەفافی دەکرێت دەرکەوتنی ڕەنگ بگۆڕن.')}
       </p>

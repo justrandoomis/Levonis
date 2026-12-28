@@ -36,6 +36,9 @@ import { variantSrcSet } from '../packages/contracts/src/imageSizing';
 /** Raw `<img>` tags that deliberately show their file as it is: file → the `src` expression → why. */
 const ALLOWED_RAW: Record<string, Record<string, string>> = {
   // «مهرجان الشتاء» (DECISIONS row 386): three static photos shipped in public/winter/, already small webp — not stored media.
+  'src/components/search/VisualTray.tsx': {
+    src: 'The crop preview and its thumbnail share a short-lived object URL made from the local Blob. There are no stored media variants.',
+  },
   'src/components/home/WinterStory.tsx': { src: 'the winter story’s three static product photos (public/winter/u1.webp, a1.webp, a1combo.webp, ~20 KB each, lazy): not stored media, so no variants exist' },
   // Admin redesign (DECISIONS row 403): the kit's person chip shows a staff or customer profile photo at 24–40 px, lazy; profile photos are not catalogue media and have no variants.
   'src/components/adminKit/display.tsx': { src: 'the admin kit Avatar: a profile photo at 24–40 px, lazy (no stored-media variants exist for it)' },

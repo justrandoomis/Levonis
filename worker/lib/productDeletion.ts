@@ -413,6 +413,14 @@ export interface FrozenTable {
 
 export const FROZEN_HISTORY: FrozenTable[] = [
   {
+    table: 'visual_images',
+    columns: ['product_id', 'option_value_id', 'color_id', 'variant_id'],
+    why:
+      '0273. These NOT NULL identifiers describe an image in a versioned search index. Editing a published ' +
+      'snapshot would break restore and rollback. Search rechecks live catalogue bindings before returning ' +
+      'a hit. Retiring the visual_versions row cascades deletion of its image mappings.',
+  },
+  {
     table: 'trade_in_stock',
     columns: ['product_id'],
     appendOnly: true,

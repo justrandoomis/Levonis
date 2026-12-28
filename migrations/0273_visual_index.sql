@@ -74,8 +74,10 @@ CREATE TRIGGER IF NOT EXISTS visual_removed_photo AFTER DELETE ON product_images
 BEGIN
   UPDATE visual_control SET dirty = 1 WHERE singleton = 1 AND dirty = 0 AND active IS NOT NULL;
 END;
+-- UPDATE OF also tolerates an older products table without light_image.
+-- An unchanged assignment can request a harmless reconciliation. It never
+-- publishes a replacement unless the set of eligible sources has changed.
 CREATE TRIGGER IF NOT EXISTS visual_changed_product AFTER UPDATE OF status,images,light_image ON products
-WHEN OLD.status IS NOT NEW.status OR OLD.images IS NOT NEW.images OR OLD.light_image IS NOT NEW.light_image
 BEGIN
   UPDATE visual_control SET dirty = 1 WHERE singleton = 1 AND dirty = 0 AND active IS NOT NULL;
 END;

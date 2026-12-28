@@ -245,7 +245,7 @@ const STRINGS = {
     complaintOn: 'على',
     attachAdd: 'إرفاق صورة أو فيديو أو رسالة صوتية',
     attachSignIn: 'سجّل الدخول لإرفاق صور أو فيديو أو رسائل صوتية.',
-    photoQuestion: 'عند الإرسال يقارن ليفونيس نسخة مصغّرة بمنتجات المتجر من دون حفظها.',
+    photoQuestion: 'عند الإرسال يقارن Levonis نسخة مصغّرة بمنتجات المتجر من دون حفظها.',
     photoUnavailable: 'تعذّر تحليل الصورة الآن. أرسل اسم المنتج أو رقم الموديل أو رابط صفحته لأبحث عنه في المتجر.',
     attachAck: 'استلمت المرفق. سيصل إلى الفريق مع التذكرة عندما تختار «تحدث مع الفريق».',
     fromChat: 'من المحادثة:',
@@ -436,7 +436,7 @@ const STRINGS = {
     complaintOn: 'لەسەر',
     attachAdd: 'وێنە، ڤیدیۆ یان نامەی دەنگی هاوپێچ بکە',
     attachSignIn: 'بچۆ ژوورەوە بۆ هاوپێچکردنی وێنە، ڤیدیۆ یان نامەی دەنگی.',
-    photoQuestion: 'لە کاتی ناردن، لیڤۆنیس وێنەیەکی بچووک بە بەرهەمەکان بەراورد دەکات و هەڵیناگرێت.',
+    photoQuestion: 'لە کاتی ناردن، Levonis وێنەیەکی بچووک بە بەرهەمەکان بەراورد دەکات و هەڵیناگرێت.',
     photoUnavailable: 'نەمتوانی وێنەکە بخوێنمەوە. ناوی بەرهەمەکە یان ژمارەی مۆدێل یان بەستەری لاپەڕەکەی بنێرە تا لە فرۆشگاکەدا بۆی بگەڕێم.',
     attachAck: 'وەرمگرت. کاتێک «قسە لەگەڵ تیمەکە بکە» هەڵدەبژێریت، لەگەڵ تیکێتەکە دەگاتە تیمەکە.',
     fromChat: 'لە گفتوگۆکەوە:',
@@ -1276,7 +1276,7 @@ export default function Support() {
         // retry after a dropped connection still lands where it was going.
         setMessages((prev) => [
           ...prev,
-          { role: 'assistant', text: e instanceof ApiError ? e.message : s.netError, error: true, retry: payload.photo_key ? undefined : { payload, label }, fresh: true },
+          { role: 'assistant', text: e instanceof ApiError ? e.message : s.netError, error: true, ...(payload.photo_key ? {} : { retry: { payload, label } }), fresh: true },
         ]);
       } finally {
         if (payload.photo_key) {

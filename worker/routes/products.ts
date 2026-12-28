@@ -27,6 +27,7 @@ import {
   productEstimated,
   selectionEstimated,
   sellableNowOf,
+  sellableSelections,
   selectionKey,
   selectionUnoffered,
   skuPriced,
@@ -151,7 +152,6 @@ import { activePoolProductIds } from '../lib/mysteryDraw';
 import { applyOfferToResolved, loadOffers, OFFER_NOT_SUSPENDED_SQL, occasionOf, offerEligible, offerKey, scheduleState, subjectOf, type OfferView } from '../lib/offers';
 import { offerSavingPercent } from '../lib/offerUsd';
 import { isPrinterProduct } from '../lib/printerIdentity';
-import { sellableSkus } from '../lib/pricingEngine/legacy';
 import { skuLevelResolveInput, skuLevelSelections, skuPreorderTwins, type SkuLevelSelection } from '../lib/skuLevels';
 import { activeFitsFor, MAINTENANCE_ROOT_ID, maintenanceFor, printerFitsInstalled, type FitPrinter } from '../lib/printerFits';
 import { resolveSiteMedia } from '../lib/siteMedia';
@@ -6729,7 +6729,7 @@ export async function visualQuotes(db: D1Database, rows: Record<string, unknown>
     const doc = view ? applyRelations(parseProductRow(row), view) : parseProductRow(row);
     const variants = new Map((view?.variants ?? []).map(v => [v.combo_key,v]));
     const prices = new Map(skuLevelSelections(doc,view).map(s => [s.combo_key,s]));
-    return [id, {row, view, doc, choices: sellableSkus(doc, view), variants, prices}];
+    return [id, {row, view, doc, choices: sellableSelections(doc, view), variants, prices}];
   }));
   return (card: Record<string, unknown>, requested: string[], colour: string | null, expand: boolean) => {
     const id = String(card.id);
@@ -6738,12 +6738,11 @@ export async function visualQuotes(db: D1Database, rows: Record<string, unknown>
       return requested.length || colour || expand ? [] : [{product:card, ids:[], colour:null, label:''}];
     }
     const inventory = snapshotFrom(view, {stock:doc.stock,reserved:Number(row.stock_reserved ?? 0),low_stock_threshold:null});
-    const matched = choices.skus.filter(s => requested.every(v => s.option_value_ids.includes(v)) && (!colour || s.color?.id === colour));
+    const matched = choices.cells.filter(s => requested.every(v => s.values.includes(v)) && (!colour || s.color === colour));
     if (!matched.length && !choices.overflow && (requested.length || colour)) return [];
     // Expand only genuine complete cells from the same bounded grid as pricing.
     // The caller paginates the results, including multiple packs of one shade.
-    const targets = expand ? matched.map(s => ({values:s.option_value_ids, color:s.color?.id ?? null})) :
-      [{values:requested, color:colour}];
+    const targets = expand ? matched : [{values:requested, color:colour}];
     return targets.flatMap(({values, color}) => {
       const ids = quoteOptionValueIds(values, null, view);
       const key = selectionKey(ids,color);

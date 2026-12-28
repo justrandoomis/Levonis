@@ -150,7 +150,7 @@ export default function SearchCamera({
         <div className="relative flex min-h-11 shrink-0 items-center justify-end gap-1.5 pe-3"
           style={{ paddingInlineStart: 66, marginTop: 'calc(env(safe-area-inset-top) + 12px)' }}>
           <button type="button" onClick={onCancel} data-testid="visual-search-stop-camera"
-            className={'inline-flex min-h-11 min-w-0 items-center justify-center gap-2 rounded-full bg-black/60 px-3 text-center text-[13px] font-semibold leading-tight ' + focus}>
+            className={'lv-button lv-button-ghost min-w-0 rounded-full bg-black/60 px-3 text-center text-[13px] leading-tight text-snow ' + focus}>
             <CameraOff aria-hidden="true" size={17} className="shrink-0" />
             {loc('إيقاف الكاميرا', 'Stop camera', 'کامێرا بوەستێنە')}
           </button>
@@ -182,7 +182,7 @@ export default function SearchCamera({
                   <p className="max-w-xs leading-relaxed">{camera.state === 'denied'
                     ? loc('اسمح بالكاميرا من إعدادات المتصفح أو اختر صورة.', 'Allow camera access in your browser or choose a picture.', 'ڕێگە بە کامێرا بدە یان وێنەیەک هەڵبژێرە.')
                     : loc('الكاميرا غير متاحة. اختر صورة من جهازك.', 'Camera unavailable. Choose a picture instead.', 'کامێرا بەردەست نییە. وێنەیەک لە ئامێرەکەت هەڵبژێرە.')}</p>
-                  <button type="button" onClick={camera.retry} className={'inline-flex min-h-11 shrink-0 items-center gap-2 rounded-full bg-black/60 px-5 font-bold ' + focus}>
+                  <button type="button" onClick={camera.retry} className={'lv-button lv-button-secondary shrink-0 rounded-full px-5 ' + focus}>
                     <RotateCcw size={16} aria-hidden="true" />{loc('إعادة المحاولة', 'Retry', 'دووبارە هەوڵ بدەرەوە')}
                   </button>
                 </>}

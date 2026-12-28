@@ -16,6 +16,7 @@ import { adminMembershipBenefitRoutes } from '../../worker/routes/adminMembershi
 import { adminOrderServiceTaskRoutes, adminPrinterServiceRoutes } from '../../worker/routes/adminPrinterServices';
 import { adminTaxonomyRoutes } from '../../worker/routes/adminTaxonomy';
 import { mediaRoutes } from '../../worker/routes/media';
+import { adminVisualRoutes } from '../../worker/lib/visual/indexer';
 import { adminPriceReportRoutes } from '../../worker/routes/priceReports';
 import { adminPrintQuoteRoutes } from '../../worker/routes/printQuote';
 import { warrantyAdminRoutes } from '../../worker/routes/warranty';
@@ -66,6 +67,18 @@ export default {
         // §29 serial tracking by section (0178): the owner's switch alone, the
         // same `isOwner` rule as S1's other owner-only acts that carry no cost.
         'PUT /catalogs/:id/serial-policy': { cls: 'owner', refusal: { status: 403, code: 'OWNER_ONLY' } },
+      },
+    },
+    {
+      prefix: '/api/admin/visual-index',
+      name: 'adminVisualRoutes',
+      router: adminVisualRoutes,
+      routes: {
+        'POST /:action': {
+          cls: 'op',
+          path: '/api/admin/visual-index/status',
+          noBody: 'Status accepts {} and reports image coverage and index versions. No cost or price is returned.',
+        },
       },
     },
     {

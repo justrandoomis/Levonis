@@ -28,7 +28,7 @@ function ColourOptions({ facets, filters, change }: {
       {(Object.keys(names) as (keyof typeof names)[]).map(key => (
         <label key={key} className="min-w-0 flex-1">
           {names[key]}
-          <select className="mt-1 min-h-11 w-full min-w-0 truncate rounded-xl border border-border-subtle bg-surface px-1 text-sm text-text-primary" value={filters[key] ?? ''}
+          <select className="lv-input mt-1 min-w-0 truncate px-1 text-sm" value={filters[key] ?? ''}
             onChange={e => change({ ...filters, [key]: e.target.value || undefined })}>
             <option value="">{loc('الكل', 'All', 'هەموو')}</option>
             {facets[key].map(value => <option key={value} value={value} dir="auto">{value}</option>)}

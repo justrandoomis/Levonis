@@ -88,6 +88,16 @@ export async function visualItems(c: Context<AppContext>, hits: Candidate[], kee
   });
 }
 
+// Each compound query stays below the D1 limit of five terms. The first
+// gathers four independently indexed SKU sources, the next adds store codes.
+const skuSources = `sku_matches(product_id,scope,id) AS (
+      SELECT product_id,'variant',id FROM product_variants WHERE active=1 AND sku=?1 COLLATE NOCASE
+      UNION SELECT product_id,scope_kind,scope_id FROM product_external_ids
+        WHERE searchable=1 AND value=?1 COLLATE NOCASE AND id_type IN ('gtin','ean','upc','part_code','bambu_sku_code','mpn','color_code')
+      UNION SELECT product_id,'option_value',id FROM product_option_values WHERE active=1 AND sku_part=?1 COLLATE NOCASE AND merged_into=''
+      UNION SELECT product_id,'color',id FROM product_colors WHERE active=1 AND sku_part=?1 COLLATE NOCASE
+    )`;
+
 // Compare the exact text against live rows, including zeros. No substring,
 // normalised-GTIN, internal device/receipt number or serial-number lookup.
 export async function barcodeItems(c: Context<AppContext>, code: unknown, format: unknown) {
@@ -99,13 +109,7 @@ export async function barcodeItems(c: Context<AppContext>, code: unknown, format
   const key = kit || /^\d{5}$/.test(checked.text) ? identifierKey(checked.text) : '';
   const alias = kit && /^b[-_]/i.test(checked.text) ? key.slice(1) : '';
   const {results} = await c.env.DB.prepare(`
-    WITH sku_matches(product_id,scope,id) AS (
-      SELECT product_id,'variant',id FROM product_variants WHERE active=1 AND sku=?1 COLLATE NOCASE
-      UNION SELECT product_id,scope_kind,scope_id FROM product_external_ids
-        WHERE searchable=1 AND value=?1 COLLATE NOCASE AND id_type IN ('gtin','ean','upc','part_code','bambu_sku_code','mpn','color_code')
-      UNION SELECT product_id,'option_value',id FROM product_option_values WHERE active=1 AND sku_part=?1 COLLATE NOCASE AND merged_into=''
-      UNION SELECT product_id,'color',id FROM product_colors WHERE active=1 AND sku_part=?1 COLLATE NOCASE
-    ), codes(product_id,scope,id) AS (
+    WITH ${skuSources}, codes(product_id,scope,id) AS (
       SELECT product_id,scope,id FROM sku_matches
       UNION SELECT id,'product','' FROM products WHERE sku=?1 COLLATE NOCASE
       UNION SELECT product_id,scope_kind,scope_id FROM search_identifiers
@@ -150,7 +154,7 @@ const colourKeys = `('color_hex','colour_hex','material.color_hex','material.col
 
 // Cloudflare D1 refuses a compound SELECT spanning all six sources.
 // Keep indexed selector reads separate from product and verified specs.
-export const paletteQuery = (listed:string) => `WITH selectors(product_id,id,kind,hex,label,code,source) AS MATERIALIZED (
+const selectorSources = `selectors(product_id,id,kind,hex,label,code,source) AS MATERIALIZED (
     SELECT product_id,id,'c',hex,${colorLabel},sku_part,'catalog'
     FROM product_colors INDEXED BY visual_color_hex WHERE active=1 AND hex<>''
     UNION ALL
@@ -167,7 +171,8 @@ export const paletteQuery = (listed:string) => `WITH selectors(product_id,id,kin
     FROM product_option_groups g JOIN product_option_values v ON v.group_id=g.id
     WHERE ${liveOption} AND ${colorGroup}
       AND (v.name_en LIKE '%#%' OR v.name_ar LIKE '%#%' OR v.name_ckb LIKE '%#%' OR v.variant_label LIKE '%#%')
-  ), colors AS (
+  )`;
+export const paletteQuery = (listed:string) => `WITH ${selectorSources}, colors AS (
     SELECT * FROM selectors
     UNION ALL
     SELECT q.id,'','p','','','','catalog' FROM products q

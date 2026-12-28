@@ -223,6 +223,11 @@ export function preloadDepsOf(_filename: string, deps: string[], context: { host
 
 function manualChunks(id: string, meta: ChunkMeta): string | undefined {
   if (id.includes('/src/translations.ts')) return 'vendor-i18n';
+  // Keep the two pure selection-key helpers together on lazy result screens.
+  if (/[\\/]src[\\/]components[\\/](?:search[\\/]resultLink|finder[\\/]choiceKeys)\.ts$/.test(id)) return 'selectionKeys';
+  // Both scanners need the one-dimensional readers. Give the lazy adapter
+  // and its dependencies a shared chunk, leaving QR code support separate.
+  if (/[\\/]src[\\/]components[\\/]scanner[\\/]zxingReader\.ts$/.test(id)) return 'zxingReader';
   // Cards, product pages and the basket read both before painting the price.
   // These two dependency-free helpers only need one request.
   if (/[\\/]src[\\/]lib[\\/](?:priceStatus|promoStorage)\.ts$/.test(id)) return 'priceStatus';
