@@ -96,11 +96,17 @@ risks. Verification evidence is in `docs/TEST_RESULTS.md`.
   debit are reported by reconciliation, never repaired.
 - **Audit**: `audit_log` records admin/financial mutations (actor, action,
   target, bounded detail; never passwords or tokens).
-- **Headers**: `X-Content-Type-Options`, `X-Frame-Options: DENY`,
-  `Referrer-Policy`, `Permissions-Policy` on API responses; uploaded files
-  are additionally served with `Content-Security-Policy: default-src 'none'; sandbox`.
-- **Errors**: clients receive safe messages; stack traces and internals stay
-  in Worker logs.
+- **Response privacy**. The shop uses `strict-origin` for referrers and
+  preserves a document's stricter `no-referrer` choice. API responses without
+  an explicit cache policy and responses that set cookies are private and
+  non-storable. Private responses discard CDN-specific cache overrides.
+  Shared catalogue copies respect the route's privacy decision on read and
+  write. Session-specific community verdicts stay outside the public cache.
+- **Logging**. Worker errors use route templates, fixed exception categories
+  and safe error codes. The shop and Studio keep application logs enabled
+  with automatic [invocation logging](https://developers.cloudflare.com/workers/observability/logs/workers-logs/#invocation-logs)
+  disabled to limit storage of request URLs. Other sinks and historical logs
+  have independent retention. Avoid sending sensitive values to any logger.
 
 ## 3. Remaining risks & honest limitations
 
@@ -117,14 +123,15 @@ risks. Verification evidence is in `docs/TEST_RESULTS.md`.
    shop runs on the Workers Paid plan, whose CPU budget allows it (on the
    free plan's 10 ms a sign-in would fail). The work factor is one constant
    in `worker/lib/crypto.ts`.
-5. **Rate limiting is per-IP fixed-window** in D1 — adequate for abuse
-   damping, not a DDoS defense (Cloudflare's own WAF/rate rules can be added
-   in the dashboard in Phase 3).
-6. **No Content-Security-Policy on the HTML document yet.** The SPA loads
-   Google Sign-In scripts and remote images; a strict CSP needs careful
-   allowlisting and testing against Google's script requirements — planned
-   for Phase 3 verification rather than shipped untested (the app never uses
-   `dangerouslySetInnerHTML`; XSS surface is limited to React-escaped text).
+5. **Traffic controls**. The application limits selected actions and stores
+   security event counts. Verify zone rules and managed protection separately
+   in Cloudflare. A blocked request or a decoy hit does not confirm that a
+   person accessed real records.
+6. **Browser policy**. `worker/lib/securityPolicy.ts` generates the shop CSP
+   for both static assets and application responses. Check changes with
+   `tests/securityPolicy.test.ts` and the live header workflow. The Studio
+   renderer and CAD engine have separate constraints in
+   [Studio security](../studio/SLICER_SECURITY.md).
 7. **SSRF residual**: hostname-based blocking cannot see post-DNS rebinding.
    The endpoint is admin-only, rate-limited, and Workers egress has no
    route to your private infrastructure, so residual risk is low.
@@ -141,10 +148,12 @@ risks. Verification evidence is in `docs/TEST_RESULTS.md`.
 
 ## 4. Dependency & secret scan
 
-- `npm audit` at build time: see `docs/TEST_RESULTS.md`.
-- Source scan for embedded secrets found **no real credentials** in the
-  archive (only placeholder `.env.example` values and the hardcoded JWT
-  fallback string, both now removed).
+Run `npm audit --package-lock-only` and repeat with `--omit=dev` in the
+repository root, `studio/` and the reference project `studio/mobile/`.
+Use a redacted secret scan for tracked history and the generated client
+directories. Review matches in context without printing credential values.
+Keep sensitive reports out of Git and public CI artifacts. A clean scan
+covers the rules and advisories available at that point in time.
 
 ## 5. The deception layer — decoys, trap data and blocks (DECISIONS row 206)
 

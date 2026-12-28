@@ -342,9 +342,9 @@ test("web, iOS, and Android share one capability-gated printer connection surfac
   assert.match(bridge, /idempotencyKey = crypto\.randomUUID\(\)/);
   assert.doesNotMatch(bridge, /localStorage|sessionStorage|indexedDB/i);
 
-  assert.equal(mobilePackage.dependencies["@capacitor/core"], "8.5.0");
-  assert.equal(mobilePackage.dependencies["@capacitor/ios"], "8.5.0");
-  assert.equal(mobilePackage.dependencies["@capacitor/android"], "8.5.0");
+  assert.equal(mobilePackage.dependencies["@capacitor/core"], "8.7.2");
+  assert.equal(mobilePackage.dependencies["@capacitor/ios"], "8.7.2");
+  assert.equal(mobilePackage.dependencies["@capacitor/android"], "8.7.2");
   assert.match(mobileMain, /import SlicerClient from "\.\.\/\.\.\/app\/slicer-client"/);
   assert.match(iosPlugin, /registerPluginType\(LevoPrinterPlugin\.self\)/);
   assert.match(iosPlugin, /"bridgeVersion": "0\.1\.0"/);

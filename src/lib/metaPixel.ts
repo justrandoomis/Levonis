@@ -87,6 +87,33 @@ const currentPath = (): string => (typeof window === 'undefined' ? '' : window.l
 let started = false;
 
 /**
+ * fbevents reads the full URL and document.referrer itself. A public route
+ * can still have a search, a private link parameter or a previous private
+ * page. For these visits keep only the path-only Conversions API event.
+ * Recheck at interaction and delivery, even if the pathname did not change.
+ */
+function canSendBrowserPageView(): boolean {
+  const { pathname, search, hash, origin } = window.location;
+  if (!isMetaPixelPath(pathname) || hash) return false;
+  if (search) {
+    for (const [key, value] of new URLSearchParams(search)) {
+      if (key === 'fbclid' && /^[A-Za-z0-9_-]{1,512}$/.test(value)) continue;
+      if (/^utm_(?:source|medium|campaign|id|content|term)$/.test(key) && /^[\p{L}\p{M}\p{N} _.-]{1,160}$/u.test(value)) continue;
+      if (/^(?:occasion|category|category_id|sort|kind|available|members|page)$/.test(key) && /^[\p{L}\p{M}\p{N}_-]{1,80}$/u.test(value)) continue;
+      return false;
+    }
+  }
+  if (!document.referrer) return true;
+  try {
+    const ref = new URL(document.referrer);
+    if (!/^https?:$/.test(ref.protocol) || ref.username || ref.password || ref.search || ref.hash) return false;
+    return ref.pathname === '/' || (ref.origin === origin && isMetaPixelPath(ref.pathname));
+  } catch {
+    return false;
+  }
+}
+
+/**
  * WHAT LOADS META'S SCRIPT: the visitor's first tap, click, key or wheel turn
  * (PageSpeed round 2026-12-13) — not "idle after load" any more.
  *
@@ -152,7 +179,7 @@ function sendBrowserPageView(fbq: Fbq, id: string): void {
 function flushHeld(): void {
   const fbq = (window as PixelWindow).fbq;
   const here = currentPath();
-  const mine = isMetaPixelPath(here) ? held.filter((e) => e.path === here) : [];
+  const mine = canSendBrowserPageView() ? held.filter((e) => e.path === here) : [];
   held = [];
   if (fbq) for (const e of mine) sendBrowserPageView(fbq, e.id);
 }
@@ -184,6 +211,7 @@ export function startMetaPixel(): void {
   const load = () => {
     const script = document.createElement('script');
     script.async = true;
+    script.referrerPolicy = 'no-referrer';
     script.src = META_PIXEL_SCRIPT_URL;
     script.onload = () => {
       scriptReady = true;
@@ -200,7 +228,7 @@ export function startMetaPixel(): void {
   let requested = false;
   const onFirstInteraction = () => {
     if (requested) return; // one tap is pointerdown AND touchstart: one script
-    if (!isMetaPixelPath(currentPath())) return; // rule 3: not from a page that is not reported
+    if (!canSendBrowserPageView()) return; // rule 3
     requested = true;
     for (const type of META_PIXEL_LOAD_EVENTS) window.removeEventListener(type, onFirstInteraction, listen);
     load();
@@ -249,14 +277,16 @@ function toServer(event: { event: 'PageView' | 'ViewContent'; id: string; path: 
 export function trackMetaPageView(): void {
   const fbq = (window as PixelWindow).fbq;
   if (!fbq) return;
-  const id = newEventId();
   const path = currentPath();
+  if (!isMetaPixelPath(path)) return;
+  const id = newEventId();
+  toServer({ event: 'PageView', id, path });
+  if (!canSendBrowserPageView()) return;
   if (scriptReady) sendBrowserPageView(fbq, id);
   else if (!scriptFailed) {
     held.push({ path, id });
     if (held.length > MAX_HELD) held.shift();
   }
-  toServer({ event: 'PageView', id, path });
 }
 
 /**

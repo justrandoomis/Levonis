@@ -7,6 +7,7 @@ import { homeLangFromCookie, homeStillPreloads } from './lib/homeOpeningStill';
 import { ANONYMOUS_LIFETIME, edgeMemo, noStoreUnlessSet, peekAnonymousCopy, productCardKey, purgeCatalogueFromJob, setEdgeRefreshDispatcher } from './lib/edgePolicy';
 import { openingLeadFromDetail } from './lib/productOpeningLead';
 import { securityEventsDoor } from './lib/securityEvents';
+import { errorKind, requestLogContext } from './lib/logPrivacy';
 import { exportAuditDoor } from './lib/exportAudit';
 import { FINANCE_METER_PREFIXES, financeMeterDoor } from './lib/financeMeter';
 import { HttpError, originCheck, requireMainHost, securityHeaders } from './lib/http';
@@ -985,10 +986,11 @@ async function anonymousResolve(c: Context<AppContext>): Promise<Record<string, 
 // with its round trip. This is the evidence the Smart Placement and D1
 // location decisions wait on (wrangler.jsonc «SMART PLACEMENT», DECISIONS row
 // 171). Never on the request's own path, never a failure the visitor sees.
-function logDocumentRegion(c: Context<AppContext>, path: string, docMs: number): void {
+function logDocumentRegion(c: Context<AppContext>, docMs: number): void {
   if (Math.random() >= 0.02) return;
   try {
     const cf = (c.req.raw as Request & { cf?: { colo?: string; country?: string } }).cf;
+    const { path } = requestLogContext(c);
     const t0 = Date.now();
     const probe = c.env.DB.prepare('SELECT 1')
       .all()
@@ -1220,7 +1222,7 @@ async function assetWithPreview(c: Context<AppContext>): Promise<Response> {
     const viewerDependent = !!c.get('user') || headers.has('Set-Cookie');
     if (mount) headers.append('Vary','Cookie');
     const cacheControl = (apexProduct && listingRow) || (mount && lang !== 'ar') ? 'private, no-store' : documentCacheControl(viewerDependent);
-    logDocumentRegion(c, url.pathname, Date.now() - startedAt);
+    logDocumentRegion(c, Date.now() - startedAt);
     return conditional(new Response(html, { status: asset.status, headers }), c.req.header('If-None-Match'), cacheControl);
   } catch {
     // Preserve the app on an upstream failure, never cache a transient shell as a missing product.
@@ -1260,8 +1262,8 @@ app.notFound((c) => {
 // WHAT DOES NOT CROSS THIS LINE. No stack, no table name, no column name, no
 // SQL and no driver text ever reaches a customer — only which of the two
 // shapes it was, as a code the storefront turns into its own sentence in the
-// customer's own language (`src/components/ui/AsyncStates.tsx`). The full
-// error keeps going to the server log, where it already went.
+// customer's own language (`src/components/ui/AsyncStates.tsx`). Server logs
+// use the route pattern and error category, never the raw path or exception.
 //
 // LINE COMMENTS, NOT A BLOCK, and that is not a style choice: the naive
 // comment stripper in tests/storefrontIsolation.test.ts treats the slash-star
@@ -1287,9 +1289,8 @@ app.onError((err, c) => {
   if (pricingRefusal) {
     return c.json({ success: false, error: pricingRefusal.message, code: pricingRefusal.code }, 409);
   }
-  // Detailed diagnostics stay server-side; clients get a safe generic error.
-  console.error('Unhandled error', c.req.method, c.req.path, err);
   const code = safeErrorCode(err);
+  console.error('Unhandled error', { ...requestLogContext(c), kind: errorKind(err), code });
   return c.json(
     code
       ? { success: false, error: SAFE_ERROR_TEXT[code], code }
@@ -1437,7 +1438,7 @@ export default {
     if (jobs === 'minute') {
       ctx.waitUntil(
         drainOrderFinanceRecovery(env).catch((error) => {
-          console.error('scheduled order finance recovery rejected:', error);
+          console.error('scheduled order finance recovery rejected:', errorKind(error));
         })
       );
       // DECISIONS row 370 (owner 2026-11-30: «fix them»): delivered lines still waiting for a cost that the owner
@@ -1456,14 +1457,14 @@ export default {
       // every attempt — no administrator in the loop (DECISIONS row 188).
       ctx.waitUntil(
         finalizeDueQuickBuySessions(env, ctx).catch((error) => {
-          console.error('scheduled quick buy finalisation rejected:', error);
+          console.error('scheduled quick buy finalisation rejected:', errorKind(error));
         })
       );
       // The one-time wallet rebase onto the official rate (DECISIONS row 252): within a minute of the
       // deploy that brings it, once — its marker makes every later tick a cached no-op.
       ctx.waitUntil(
         runWalletRateRebase(env).catch((error) => {
-          console.error('scheduled wallet rate rebase rejected:', error instanceof Error ? error.message : 'unknown');
+          console.error('scheduled wallet rate rebase rejected:', errorKind(error));
         })
       );
       return;
@@ -1488,7 +1489,7 @@ export default {
       ctx.waitUntil(
         runFxScheduler(fxEnv, { now: new Date(), scheduledTime }, { trigger: 'cron' })
           .catch((error) => {
-            console.error('scheduled fx rejected:', error instanceof Error ? error.name : 'unknown');
+            console.error('scheduled fx rejected:', errorKind(error));
           })
           .then(async () => {
             if (scheduledTime.getUTCHours() !== 0) return;
@@ -1498,7 +1499,7 @@ export default {
             await continueNightlyRecompute(fxEnv, { budget: share - RECOMPUTE_START_STATEMENTS });
           })
           .catch((error) => {
-            console.error('scheduled nightly recompute rejected:', error instanceof Error ? error.name : 'unknown');
+            console.error('scheduled nightly recompute rejected:', errorKind(error));
           })
       );
       return;
@@ -1508,7 +1509,7 @@ export default {
     if (jobs === 'supplier_feed') {
       ctx.waitUntil(
         runSupplierFeedSync(env).catch((error) => {
-          console.error('scheduled supplier feed rejected:', error instanceof Error ? error.name : 'unknown');
+          console.error('scheduled supplier feed rejected:', errorKind(error));
         })
       );
       return;
@@ -1537,21 +1538,21 @@ export default {
     // data while it runs: quarterHourBudget.ts says why); the job's durable
     // cursor resumes on the next run and the jobs take turns.
     const staff = drainStaffReconciliations(tickEnv, STAFF_RECONCILIATION_TICK).catch((error) => {
-      console.error('scheduled staff reconciliation rejected:', error);
+      console.error('scheduled staff reconciliation rejected:', errorKind(error));
     });
     ctx.waitUntil(staff);
     // See (1) above: the entrypoint contains what the steps already contain.
     // Its search-index catch-up is not run inside it: it runs below, after
     // the jobs, within what they left.
     const durable = runDurableJobs(tickEnv, { searchCatchUp: 'after_jobs' }).catch((error) => {
-      console.error('scheduled durable jobs rejected outside any step:', error);
+      console.error('scheduled durable jobs rejected outside any step:', errorKind(error));
     });
     ctx.waitUntil(durable);
     // Upload sessions past `expires_at` (§9.4): abort the R2 multipart upload
     // so its parts stop costing storage, expire the row, ≤ 200 per tick.
     // Contained the same way as the durable jobs above.
     const uploads = sweepExpiredUploadSessions(tickEnv).catch((error) => {
-      console.error('scheduled upload-session sweep rejected:', error);
+      console.error('scheduled upload-session sweep rejected:', errorKind(error));
     });
     ctx.waitUntil(uploads);
     // The small copies of every public picture already in R2 (owner
@@ -1560,7 +1561,7 @@ export default {
     // so it takes nothing from the shared budget above. Never throws.
     ctx.waitUntil(
       sweepImageVariants(env).catch((error) => {
-        console.error('scheduled image copy sweep rejected:', error instanceof Error ? error.name : 'unknown');
+        console.error('scheduled image copy sweep rejected:', errorKind(error));
       })
     );
     // Once the jobs above have settled, two passes that spend from what they
@@ -1577,16 +1578,16 @@ export default {
       Promise.allSettled([staff, durable, uploads])
         .then(() => catchUpSearchIndex(tickEnv, { budget: statementBudget(quarterHourSearchBudget(used())), ceiling: QUARTER_HOUR_TICK_LIMIT }))
         .catch((error) => {
-          console.error('scheduled search index catch-up rejected:', error instanceof Error ? error.message : String(error));
+          console.error('scheduled search index catch-up rejected:', errorKind(error));
         })
         .then(() => sweepStaleEnginePrices(tickEnv, { trigger: 'sweep', budget: statementBudget(quarterHourSweepBudget(used())) }))
         .catch((error) => {
-          console.error('scheduled engine repricing rejected:', error instanceof Error ? error.name : 'unknown');
+          console.error('scheduled engine repricing rejected:', errorKind(error));
         })
         .then(() => recoverReceivedPricing(tickEnv.DB, statementBudget(Math.min(200, quarterHourSearchBudget(used())))))
         .then((report) => (report.slugs.length ? purgeCatalogueFromJob(env, report.slugs) : undefined))
         .catch((error) => {
-          console.error('received pricing recovery rejected:', error instanceof Error ? error.name : 'unknown');
+          console.error('received pricing recovery rejected:', errorKind(error));
         })
         // LAST: products whose required-field verdict is missing or stale
         // (owner brief 2026-10-10), within what the engine sweep left; a product
@@ -1594,7 +1595,7 @@ export default {
         .then(() => sweepCompleteness(tickEnv.DB, statementBudget(quarterHourCompletenessBudget(used()))))
         .then((report) => (report && report.flipped.length ? purgeCatalogueFromJob(env, report.flipped) : undefined))
         .catch((error) => {
-          console.error('scheduled completeness sweep rejected:', error instanceof Error ? error.name : 'unknown');
+          console.error('scheduled completeness sweep rejected:', errorKind(error));
         })
         // Then (DECISIONS row 240): price requests whose product or selection is now priced — the
         // customer told in the same batch as the state flip — then the admin digest (at most hourly),
@@ -1605,21 +1606,21 @@ export default {
           await digestPriceRequests(tickEnv, budget);
         })
         .catch((error) => {
-          console.error('scheduled price-request sweep rejected:', error instanceof Error ? error.name : 'unknown');
+          console.error('scheduled price-request sweep rejected:', errorKind(error));
         })
         // LAST (Services S-P2): trade-in offers and credits that ended, the cut-over
         // stamp, completions the delivered hook missed, credits given back — its own
         // 120 statements, cut to what the price-request sweep left. Never throws.
         .then(() => runServicesSweep(tickEnv, statementBudget(quarterHourServicesBudget(used()))))
         .catch((error) => {
-          console.error('scheduled services sweep rejected:', error instanceof Error ? error.name : 'unknown');
+          console.error('scheduled services sweep rejected:', errorKind(error));
         })
         // LAST (P1-04, DECISIONS row 266): the request-model cache — version-1 print rows whose
         // model was never materialised, built from the same synthesis every reader uses, within
         // its own 40 statements cut to what the services sweep left. Never throws.
         .then(() => catchUpRequestModels(tickEnv, { budget: statementBudget(quarterHourRequestModelBudget(used())) }))
         .catch((error) => {
-          console.error('scheduled request-model cache rejected:', error instanceof Error ? error.name : 'unknown');
+          console.error('scheduled request-model cache rejected:', errorKind(error));
         })
         // LAST (DECISIONS row 271): Print Cloud's durable background work — order and
         // credit expiry, file analysis, URL imports, the scheduler, slicing leases,
@@ -1627,7 +1628,7 @@ export default {
         // the steps above left (quarterHourPrintCloudBudget). Never throws.
         .then(() => printCloudTick(tickEnv, { limit: 8, budget: quarterHourPrintCloudBudget(used()), used }))
         .catch((error) => {
-          console.error('scheduled print cloud tick rejected:', error instanceof Error ? error.name : 'unknown');
+          console.error('scheduled print cloud tick rejected:', errorKind(error));
         })
         // LAST (money-fix F4, DECISIONS row 401): the night's recompute of every order's figures, while a run
         // is open, within its own 300 of what Print Cloud left (quarterHourRecomputeBudget); one read when no
@@ -1637,13 +1638,13 @@ export default {
           return continueNightlyRecompute(tickEnv, { budget, fullShare: budget >= FINANCE_RECOMPUTE_TICK_BUDGET });
         })
         .catch((error) => {
-          console.error('scheduled nightly recompute rejected:', error instanceof Error ? error.name : 'unknown');
+          console.error('scheduled nightly recompute rejected:', errorKind(error));
         })
         // LAST (money-fix F5, DECISIONS row 402): one closed month without stored figures, within its own 300 of what the
         // recompute left (quarterHourClosedBooksBudget), only when its expected cost fits; one read when all are stored.
         .then(() => closedMonthsStoreTick(tickEnv.DB, quarterHourClosedBooksBudget(used())))
         .catch((error) => {
-          console.error('scheduled closed-months store rejected:', error instanceof Error ? error.name : 'unknown');
+          console.error('scheduled closed-months store rejected:', errorKind(error));
         })
     );
   },

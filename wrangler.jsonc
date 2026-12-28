@@ -315,7 +315,8 @@
     "TURNSTILE_SITE_KEY": "0x4AAAAAAGdLIln6FXsA5-5k"
   },
 
-  "observability": { "enabled": true },
+  // Keep application logs. Automatic invocation entries include request URLs.
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
 
   // Delivered-order finance recovery runs each minute; delivery wages still
   // post synchronously. Other durable jobs retain their fifteen-minute tick.
@@ -462,7 +463,7 @@
         // Turnstile's public site key (see the top-level block).
         "TURNSTILE_SITE_KEY": "0x4AAAAAAGdLIln6FXsA5-5k"
       },
-      "observability": { "enabled": true },
+      "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
       "triggers": { "crons": ["*/15 * * * *", "* * * * *", "0 */6 * * *", "10,40 * * * *"] }
     },
 
@@ -612,7 +613,7 @@
         { "binding": "ADS", "service": "levonis-ads-dark" },
         { "binding": "NOTIFICATIONS", "service": "levonis-notifications-dark" }
       ],
-      "observability": { "enabled": true },
+      "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
       // The same cadence as the live core (D5): the per-minute trigger is part
       // of the G2 change set, not of a dark deploy. `pumpAfter` in `waitUntil`
       // delivers what a request just committed, so the dark end-to-end proof

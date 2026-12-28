@@ -174,7 +174,8 @@ function policy(directives: Array<[string, string[]]>): string {
 export const STATIC_SECURITY_HEADERS: Readonly<Record<string, string>> = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
-  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  // Same-origin requests also omit paths and queries (reset links, searches).
+  'Referrer-Policy': 'strict-origin',
   // camera=(self): the warranty and serial-inventory barcode scanners
   // (src/components/scanner) — this origin only, never a frame or a third party.
   // microphone=(self): a voice note in the order chat and the support

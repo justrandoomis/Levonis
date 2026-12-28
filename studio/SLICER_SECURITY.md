@@ -25,7 +25,8 @@ Every application response receives:
 - a same-origin Content Security Policy; `wasm-unsafe-eval` is required by WebAssembly, `unsafe-eval` is currently required by OpenCascade's generated Emscripten/Embind bindings for CAD import, `blob:` is required for workers/downloads, and current Vinext hydration still requires inline allowances;
 - `frame-ancestors 'none'` and `X-Frame-Options: DENY`;
 - `X-Content-Type-Options: nosniff`;
-- a strict-origin referrer policy;
+- a strict-origin referrer policy, with no referrer on authentication routes,
+- private, no-store responses for authentication, API data, HTML, React Server Components and any response that sets a cookie. Static assets keep their cache directives unless they set a cookie;
 - a permissions policy disabling camera, microphone, geolocation, payment, and USB.
 
 Moving CAD parsing into an isolated worker/build that avoids Emscripten's dynamic binding generation, and replacing `unsafe-inline` with nonce-aware Vinext hydration, are the main CSP hardening items. No third-party script origin is permitted.
@@ -40,7 +41,7 @@ Moving CAD parsing into an isolated worker/build that avoids Emscripten's dynami
 ### Recorded trade-offs (deliberate, not defects)
 
 - **Session liveness fails open** (GAP-MAP conflict 55; `isStudioSessionStillAuthorized`). When the main site cannot answer the liveness check — handoff unconfigured, unreachable, a 5xx, a malformed body — an existing Studio session stays usable until the main site answers again or its 14 days run out. It reaches only that account's Studio projects, never the main site (its cookie is stripped), and it cannot mint anything new: a new sign-in needs a live main-site session at the handoff. A definite `inactive` revokes every Studio session of that user within a minute (the verdict is cached per isolate for 60 s); a Studio sign-out is immediate. Failing closed would sign every Studio user out whenever the main site had a bad minute.
-- **The handoff code appears in the invocation log** (GAP-MAP conflict 59). Workers Logs is enabled (`wrangler.jsonc`) and records the `/auth/callback?code=…` request URL; the Worker cannot edit that record, and no Studio code logs the code itself. The risk is low because the code is dead before any log is read: single-use and consumed atomically at redemption, valid for 60 seconds, bound to the destination origin, and redeemable only server-to-server with the shared secret. No long-lived secret reaches a log: the Studio session token appears only in a `Set-Cookie` response header and the main-site cookie is stripped. Moving the code into a POST auto-submit form would add an inline script or an extra click on a main-site page; that is the alternative if the requirement must be met literally.
+- **Sign-in callback privacy** (GAP-MAP conflict 59). The shop and Studio Worker configurations keep application logging enabled and turn off automatic invocation records in all environments. Those records include request URLs and could persist a one-time handoff code. The callback also uses `no-referrer` and `private, no-store`. Earlier records and other sinks such as independent log exports have their own retention settings. These controls do not erase historical logs. See [Workers invocation logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/#invocation-logs).
 
 ## Printer credentials and output trust
 

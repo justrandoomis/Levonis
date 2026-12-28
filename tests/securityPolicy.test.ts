@@ -285,6 +285,18 @@ function appWith(env: Record<string, string>) {
   });
   app.use('*', securityHeaders());
   app.get('/api/x', (c) => c.json({ ok: true }));
+  app.get('/handoff', (c) => {
+    c.header('Referrer-Policy', 'no-referrer');
+    c.header('Cache-Control', 'public, max-age=60');
+    c.header('CDN-Cache-Control', 'public, max-age=60');
+    c.header('Cloudflare-CDN-Cache-Control', 'public, max-age=60');
+    c.header('Set-Cookie', 'test=fixture; Secure; HttpOnly');
+    return c.redirect('/');
+  });
+  app.get('/api/public/catalog', (c) => {
+    c.header('Cache-Control', 'public, max-age=60');
+    return c.json({ ok: true });
+  });
   app.get('/doc', (c) => {
     asDocument(c);
     return c.html('<!doctype html><p>x</p>');
@@ -303,6 +315,22 @@ test('every ordinary response carries the SPA policy and HSTS', async () => {
   assert.equal(res.headers.get('Strict-Transport-Security'), STRICT_TRANSPORT_SECURITY);
   assert.equal(res.headers.get('X-Content-Type-Options'), 'nosniff');
   assert.equal(res.headers.get('X-Frame-Options'), 'DENY');
+});
+
+test('private responses stay off disk and strict referrer choices survive the outer middleware', async () => {
+  const app = appWith(PROD);
+  const api = await app.request('/api/x');
+  assert.equal(api.headers.get('Cache-Control'), 'private, no-store');
+  assert.equal(api.headers.get('Referrer-Policy'), 'strict-origin');
+  assert.ok(assetHeadersFile().includes('  Referrer-Policy: strict-origin\n'));
+  const handoff = await app.request('/handoff');
+  assert.equal(handoff.headers.get('Referrer-Policy'), 'no-referrer');
+  assert.equal(handoff.headers.get('Cache-Control'), 'private, no-store');
+  assert.ok(handoff.headers.has('Set-Cookie'));
+  assert.equal(handoff.headers.has('CDN-Cache-Control'), false);
+  assert.equal(handoff.headers.has('Cloudflare-CDN-Cache-Control'), false);
+  const catalog = await app.request('/api/public/catalog');
+  assert.equal(catalog.headers.get('Cache-Control'), 'public, max-age=60');
 });
 
 test('a route that chose its own policy keeps it: print documents and the R2 file sandbox', async () => {

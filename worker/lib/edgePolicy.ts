@@ -400,6 +400,14 @@ async function markedAt(markers: Cache, key: Request): Promise<number | null> {
   return Number.isFinite(at) && at > 0 ? at : null;
 }
 
+// A route can make a narrower decision than its anonymous cache wrapper.
+// Respect it both before publishing a new copy and before using an older one.
+function requiresPrivateResponse(headers: Headers): boolean {
+  return headers.has('Set-Cookie') ||
+    /(?:^|,)\s*(?:private|no-store|no-cache)\s*(?:=|,|$)/i.test(headers.get('Cache-Control') ?? '') ||
+    /(?:^|,)\s*(?:authorization|\*)\s*(?:,|$)/i.test(headers.get('Vary') ?? '');
+}
+
 export interface EdgeServeOptions {
   /** The canonical key (`canonicalKey`). */
   key: Request;
@@ -434,7 +442,7 @@ export async function edgeServe(c: Context<AppContext>, opts: EdgeServeOptions, 
 
   if (cache && !isRefresh) {
     const [hit, purged] = await Promise.all([cache.match(key).catch(() => undefined), purgedAt(key).catch(() => null)]);
-    if (hit?.headers.get(PROJECTION_HEADER) === PUBLIC_PROJECTION_REVISION) {
+    if (hit?.headers.get(PROJECTION_HEADER) === PUBLIC_PROJECTION_REVISION && !requiresPrivateResponse(hit.headers)) {
       const storedAt = Number(hit.headers.get(STORED_AT_HEADER));
       const known = Number.isFinite(storedAt) && storedAt > 0;
       // A copy stored before this release carries no time: the Cache API drops it at its old s-maxage.
@@ -456,9 +464,14 @@ export async function edgeServe(c: Context<AppContext>, opts: EdgeServeOptions, 
   // purge is retired by that purge's marker even if it is stored after it.
   const startedAt = Date.now();
   const built = await build();
-  // The sitemap can return its static navigation alone when D1 is unavailable.
-  // Never retain that degraded response as the complete catalogue.
-  if (built.status !== 200 || (c.req.path === '/sitemap.xml' && built.headers.get('Cache-Control') === 'no-store')) return built;
+  if (built.status !== 200) return built;
+  // Includes the degraded sitemap, whose route explicitly emits no-store.
+  if (requiresPrivateResponse(built.headers)) {
+    if (built.headers.get('Cache-Control') === 'no-store') return built;
+    const headers = new Headers(built.headers);
+    headers.set('Cache-Control', SESSION_CACHE_CONTROL);
+    return new Response(built.body, { status: built.status, statusText: built.statusText, headers });
+  }
 
   const text = await built.text();
   if (text.length === 0) return new Response(text, { status: 200, headers: built.headers });
@@ -494,7 +507,7 @@ export async function peekAnonymousCopy(c: Context<AppContext>, path: string, li
   try {
     const key = canonicalKey(new URL(path, c.req.url).toString(), [], c.req.header('Host'));
     const [hit, purged] = await Promise.all([cache.match(key), purgedAt(key)]);
-    if (!hit || hit.headers.get(PROJECTION_HEADER) !== PUBLIC_PROJECTION_REVISION) return null;
+    if (!hit || hit.headers.get(PROJECTION_HEADER) !== PUBLIC_PROJECTION_REVISION || requiresPrivateResponse(hit.headers)) return null;
     const storedAt = Number(hit.headers.get(STORED_AT_HEADER));
     if (!(Number.isFinite(storedAt) && storedAt > 0)) return null;
     const state = freshnessOf(Date.now() - storedAt, lifetime);
@@ -605,6 +618,7 @@ export async function edgeMemo<T>(
       const storedAt = Number(hit.headers.get(STORED_AT_HEADER));
       const usable =
         hit.headers.get(PROJECTION_HEADER) === PUBLIC_PROJECTION_REVISION &&
+        !requiresPrivateResponse(hit.headers) &&
         Number.isFinite(storedAt) &&
         storedAt > 0 &&
         !(purged !== null && storedAt <= purged);

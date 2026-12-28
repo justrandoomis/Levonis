@@ -24,6 +24,38 @@ test('structured JSON lines carry the design fields, redact secrets and never pr
   assert.deepEqual(redact(new Error('boom')), { name: 'Error', message: 'boom' });
 });
 
+test('base, child and per-event fields use the same redaction policy without mutating inputs', () => {
+  const lines: string[] = [];
+  const base = { cid: 'trace-1', accessToken: 'private-a', owner: { customerEmail: 'private-b' } };
+  const child = createLogger({ svc: 'test', base, sink: (line) => lines.push(line) }).child({
+    sid: 'private-c', headers: { 'X-Api-Key': 'private-d', 'Set-Cookie': 'private-e' },
+  });
+  child.money('audit.saved', {
+    nested: [{ refresh_token: 'private-f', phoneNumber: 'private-g', requestBody: 'private-h', clientSecret: 'private-i' }],
+    token_count: 2, bodyBytes: 70, outcome: 'ok',
+  });
+  assert.doesNotMatch(lines[0], /private-/);
+  const line = JSON.parse(lines[0]);
+  assert.equal(line.accessToken, '[redacted]');
+  assert.equal(line.headers['X-Api-Key'], '[redacted]');
+  assert.equal(line.nested[0].requestBody, '[redacted]');
+  assert.deepEqual([line.cid, line.token_count, line.bodyBytes, line.outcome, line.money], ['trace-1', 2, 70, 'ok', true]);
+  assert.equal(base.owner.customerEmail, 'private-b');
+});
+
+test('messages, nested text and exception details omit common credential and contact markers', () => {
+  const lines: string[] = [];
+  createLogger({ svc: 'test', sink: (line) => lines.push(line) }).error('contact user@example.invalid', {
+    err: new TypeError('Bearer example-credential'),
+    reasons: ['+964 770 123 4567', 'https://example.invalid/?access_token=example-secret', 'Cookie: sid=example'],
+  });
+  const line = JSON.parse(lines[0]);
+  assert.equal(line.msg, '[redacted]');
+  assert.deepEqual(line.err, { name: 'TypeError', message: '[redacted]' });
+  assert.deepEqual(line.reasons, ['[redacted]', '[redacted]', '[redacted]']);
+  assert.equal(redact('x'.repeat(2001)), 'x'.repeat(2000) + '…');
+});
+
 test('info is head-sampled; warn, error and money lines are never sampled', () => {
   const lines: string[] = [];
   let r = 0.99;

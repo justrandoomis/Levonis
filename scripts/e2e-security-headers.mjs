@@ -50,7 +50,7 @@ const REQUIRED = {
   'strict-transport-security': /max-age=\d+/,
   'x-frame-options': /^DENY$/i,
   'x-content-type-options': /^nosniff$/i,
-  'referrer-policy': /strict-origin-when-cross-origin/,
+  'referrer-policy': /^(?:strict-origin|no-referrer)$/i,
   'permissions-policy': /geolocation=\(\)/,
 };
 

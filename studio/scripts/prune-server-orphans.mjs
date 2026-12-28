@@ -15,8 +15,9 @@
  */
 import { readdirSync, readFileSync, statSync, unlinkSync, existsSync } from "node:fs";
 import { join, basename } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const root = new URL("../dist/server", import.meta.url).pathname;
+const root = fileURLToPath(new URL("../dist/server", import.meta.url));
 const assetsDir = join(root, "ssr", "assets");
 if (!existsSync(join(root, "index.js"))) {
   console.error("prune-server-orphans: dist/server/index.js missing — run the build first");

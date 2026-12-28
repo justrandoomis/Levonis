@@ -50,6 +50,8 @@ import { merchantPrinterRoutes } from '../worker/routes/merchantPrinters';
 import { storeLayoutRoutes } from '../worker/routes/storeLayout';
 import {
   ANONYMOUS_CACHE_CONTROL,
+  anonymousCached,
+  peekAnonymousCopy,
   SESSION_CACHE_CONTROL,
   VIEWER_VARY,
   browserMayReuse,
@@ -173,6 +175,48 @@ async function withZoneCache(run: (cache: ReturnType<typeof zoneCache>) => Promi
 const settle = () => Promise.all(pending);
 
 // ------------------------------------------------------------ the policy
+
+test('an anonymous route can veto sharing and a stored response must still be safe to reuse', async () => {
+  await withZoneCache(async (cache) => {
+    const path = '/api/fixture';
+    let headers = new Headers();
+    let builds = 0;
+    const app = stubApp(asD1(freshDb()), null, (a) => {
+      a.get(path, (c) => anonymousCached(c, {}, async () => {
+        builds++;
+        return Response.json({ builds }, { headers });
+      }));
+      a.get('/peek', async (c) => c.json({ value: await peekAnonymousCopy(c, path) }));
+    });
+    for (const [name, value] of [
+      ['Set-Cookie', 'test=fixture; Secure; HttpOnly'],
+      ['Cache-Control', 'max-age=60, Private'],
+      ['Cache-Control', 'no-store'],
+      ['Cache-Control', 'No-Cache'],
+      ['Vary', 'Origin, Authorization'],
+      ['Vary', '*'],
+    ]) {
+      headers = new Headers({ [name]: value });
+      const res = await get(app, path);
+      assert.match(res.headers.get('Cache-Control') ?? '', /no-store/);
+      if (name === 'Set-Cookie') assert.equal(res.headers.get(name), value);
+      await settle();
+      assert.equal(cache.store.size, 0);
+    }
+    headers = new Headers();
+    await get(app, path);
+    await settle();
+    assert.equal(cache.store.size, 1);
+    const stored = [...cache.store.values()][0];
+    stored.headers.set('Set-Cookie', 'old=fixture');
+    assert.deepEqual(await (await get(app, '/peek')).json(), { value: null });
+    const before = builds;
+    const rebuilt = await get(app, path);
+    assert.equal(builds, before + 1);
+    assert.equal(rebuilt.headers.has('Set-Cookie'), false);
+    await settle();
+  });
+});
 
 test('every route in the list: a guest leaves with the anonymous policy, a weak ETag, and a 304 on If-None-Match', async () => {
   const w = world();

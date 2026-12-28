@@ -1,8 +1,9 @@
 /**
  * Structured JSON logs (`01-TARGET.md` §11.1). One line per event; `info` is
  * head-sampled per isolate (Workers Logs bills per event), `error` and money/
- * audit outcomes are never sampled. Never logs tokens, cookies, secrets, full
- * emails/phones or request bodies — keys matching REDACTED_KEYS are replaced.
+ * audit outcomes are never sampled. Use static event names and structured fields.
+ * Key filtering and common free-text markers are a backstop. Avoid passing
+ * raw request data, upstream payloads or customer prose to the logger.
  */
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
@@ -23,20 +24,28 @@ export interface LoggerOptions {
   base?: LogFields;
 }
 
-export const REDACTED_KEYS = /^(authorization|cookie|set-cookie|token|secret|password|password_hash|api_key|apikey|x-levonis-principal|session|sid|otp|nonce|receipt|email|phone|body)$/i;
+// Cover prefixed fields (customerEmail, refresh_token, X-Api-Key) while
+// retaining counts and status metadata such as token_count and bodyBytes.
+export const REDACTED_KEYS = /(?:authorization|cookies?|tokens?|secret|password(?:[_-]?hash)?|(?:api|private|access|signing)[_-]?key|x-levonis-principal|session(?:[_-]?id)?|otp(?:[_-]?code)?|nonce|receipt|e[_-]?mail(?:[_-]?address)?|phone(?:[_-]?number)?|body|signature|^sid|^csrf|^ip|^cf-connecting-ip|^x-forwarded-for)$/i;
 const REDACTED = '[redacted]';
+
+function redactText(value: string): string {
+  // Omit the whole field instead of retaining part of a credential or contact.
+  if (/\b(?:basic|bearer)\s+\S+|\b(?:authorization|cookie|set-cookie)\s*[:=]|[^\s@]@[^\s@]|\b(?:964|0)[ .-]?7(?:[ .-]?\d){9}\b/i.test(value)) return REDACTED;
+  if (/(?:token|secret|password|api[_-]?key|session|otp|signature)["']?\s*[:=]\s*\S/i.test(value)) return REDACTED;
+  return value.length > 2000 ? value.slice(0, 2000) + '…' : value;
+}
 
 export function redact(value: unknown, depth = 0): unknown {
   if (depth > 6) return '[depth]';
   if (Array.isArray(value)) return value.map((v) => redact(v, depth + 1));
   if (value && typeof value === 'object') {
-    if (value instanceof Error) return { name: value.name, message: value.message };
+    if (value instanceof Error) return { name: redactText(value.name), message: redactText(value.message) };
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[k] = REDACTED_KEYS.test(k) ? REDACTED : redact(v, depth + 1);
     return out;
   }
-  if (typeof value === 'string' && value.length > 2000) return value.slice(0, 2000) + '…';
-  return value;
+  return typeof value === 'string' ? redactText(value) : value;
 }
 
 export interface Logger {
@@ -58,7 +67,8 @@ export function createLogger(opts: LoggerOptions): Logger {
   const make = (base: LogFields): Logger => {
     const emit = (level: LogLevel, msg: string, fields: LogFields | undefined, sampled: boolean) => {
       if (sampled && rate < 1 && random() >= rate) return;
-      const line = { ts: now(), level, svc: opts.svc, ver: opts.ver ?? 'dev', env: opts.env ?? 'local', ...base, ...(redact(fields ?? {}) as LogFields), msg };
+      const safeFields = redact({ ...base, ...fields }) as LogFields;
+      const line = { ts: now(), level, svc: opts.svc, ver: opts.ver ?? 'dev', env: opts.env ?? 'local', ...safeFields, msg: redactText(msg) };
       sink(JSON.stringify(line));
     };
     return {

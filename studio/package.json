@@ -5,7 +5,7 @@
   "author": "LEVONIS",
   "license": "AGPL-3.0-or-later",
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=22.19.0"
   },
   "scripts": {
     "dev": "WRANGLER_LOG_PATH=.wrangler/wrangler.log vite",
@@ -27,7 +27,7 @@
     "three-slicer": "0.2.2"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "1.37.1",
+    "@cloudflare/vite-plugin": "1.72.4",
     "@cloudflare/workers-types": "^4.20260702.1",
     "@tailwindcss/postcss": "4.2.1",
     "@types/node": "22.19.19",
@@ -44,8 +44,17 @@
     "tailwindcss": "4.2.1",
     "typescript": "5.9.3",
     "vinext": "0.0.50",
-    "vite": "8.0.13",
-    "wrangler": "4.92.0"
+    "vite": "8.4.6",
+    "wrangler": "4.176.1"
+  },
+  "overrides": {
+    "vinext@0.0.50": {
+      "image-size": "2.0.4",
+      "@vercel/og": "1.4.0"
+    },
+    "@esbuild-kit/core-utils@3.3.2": {
+      "esbuild": "0.25.12"
+    }
   },
   "type": "module",
   "displayName": "LEVO Studio"

@@ -195,3 +195,71 @@ test('a PageView held for the script is dropped if the browser has left its page
     if (saved.navigator) Object.defineProperty(globalThis, 'navigator', saved.navigator);
   }
 });
+
+test('browser delivery rechecks query, fragment and referrer while the server keeps only the public path', async () => {
+  const m = await import(new URL('../src/lib/metaPixel.ts?private-query', import.meta.url).href) as typeof import('../src/lib/metaPixel');
+  const location = new URL('https://shop.test/products?search=private-text');
+  const listeners = new Map<string, () => void>();
+  const win = {
+    location,
+    addEventListener: (type: string, fn: () => void) => listeners.set(type, fn),
+    removeEventListener: (type: string) => listeners.delete(type),
+  };
+  const scripts: { onload: () => void; referrerPolicy: string }[] = [];
+  const doc = {
+    referrer: 'https://social.test/',
+    createElement: () => ({}),
+    head: { appendChild: (script: typeof scripts[number]) => scripts.push(script) },
+  };
+  const beacons: Blob[] = [];
+  const g = globalThis as Record<string, unknown>;
+  const saved = { window: g.window, document: g.document, navigator: Object.getOwnPropertyDescriptor(globalThis, 'navigator') };
+  g.window = win;
+  g.document = doc;
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
+    sendBeacon: (_url: string, blob: Blob) => { beacons.push(blob); return true; },
+  } });
+  const views = () => (g.window as { fbq: { queue: unknown[][] } }).fbq.queue.filter(([name]) => name === 'trackSingle');
+  try {
+    m.reportMetaPage('/products');
+    listeners.get('keydown')!();
+    assert.equal(scripts.length, 0, 'a public search does not load the third-party script');
+    assert.equal(beacons.length, 1, 'the first-party path-only copy still goes out');
+    location.search = '?fbclid=ABC_123-xyz&utm_campaign=winter+sale&category=fdm';
+    m.reportMetaPage('/products');
+    listeners.get('keydown')!();
+    assert.equal(scripts.length, 1);
+    assert.equal(scripts[0].referrerPolicy, 'no-referrer');
+    location.hash = '#private-link';
+    scripts[0].onload();
+    assert.equal(views().length, 0, 'same pathname, different fragment while the script loaded');
+    m.reportMetaPage('/products');
+    location.hash = '';
+    for (const query of ['?q=private', '?fbclid=abc&reset=private', '?new_field=private', '?utm_term=me%40example.test']) {
+      location.search = query;
+      m.reportMetaPage('/products');
+    }
+    location.search = '';
+    for (const ref of ['https://shop.test/orders/example', 'https://shop.test/products?search=private', 'https://other.test/private', 'invalid']) {
+      doc.referrer = ref;
+      m.reportMetaPage('/products');
+    }
+    assert.equal(views().length, 0, 'private details block immediate sends too');
+    doc.referrer = 'https://social.test/';
+    location.search = '?utm_source=instagram&fbclid=ABC_123-xyz';
+    m.reportMetaPage('/products');
+    assert.equal(views().length, 1, 'campaign attribution still works');
+    location.pathname = '/wallet';
+    m.trackMetaPageView();
+    assert.equal(views().length, 1);
+    for (const beacon of beacons) {
+      const event = JSON.parse(await beacon.text());
+      assert.deepEqual(event, { event: 'PageView', id: event.id, path: '/products' });
+    }
+  } finally {
+    g.window = saved.window;
+    g.document = saved.document;
+    if (saved.navigator) Object.defineProperty(globalThis, 'navigator', saved.navigator);
+    else delete g.navigator;
+  }
+});

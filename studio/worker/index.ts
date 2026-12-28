@@ -26,9 +26,9 @@ import { apiRouter, refuseCrossOriginApiWrite } from "./api/router";
 import { scheduledCleanup } from "./api/cleanup";
 import { handleAuthRoute, isAuthRoute } from "./auth/callback";
 import { isMemoryConstrainedApple } from "./platform";
+import { applyResponsePrivacy, type StudioResponseRoute } from "./response-privacy";
 import {
   type StudioAuthEnv,
-  isStudioSessionStillAuthorized,
   sanitizeRequestHeaders,
   withUserHeader,
   loadLiveStudioSession,
@@ -57,7 +57,7 @@ interface ExecutionContext {
 const SECURITY_HEADERS: Record<string, string> = {
   "Content-Security-Policy": "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; manifest-src 'self'",
   "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
-  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "Referrer-Policy": "strict-origin",
   "Cross-Origin-Resource-Policy": "same-origin",
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",
@@ -100,18 +100,17 @@ const ISOLATION_HEADERS: Record<string, string> = {
 // Still exported from here — it is part of this module's public surface.
 export { isMemoryConstrainedApple };
 
-function withSecurityHeaders(response: Response, request?: Request): Response {
+function withSecurityHeaders(
+  response: Response,
+  request: Request,
+  route: StudioResponseRoute = "app",
+): Response {
   const headers = new Headers(response.headers);
   for (const [name, value] of Object.entries(SECURITY_HEADERS)) headers.set(name, value);
-  if (!isMemoryConstrainedApple(request?.headers.get("User-Agent") ?? "")) {
+  if (!isMemoryConstrainedApple(request.headers.get("User-Agent") ?? "")) {
     for (const [name, value] of Object.entries(ISOLATION_HEADERS)) headers.set(name, value);
   }
-  // HTML always flows through the worker and is never cached: identity is
-  // per-request and a cached page would dodge future header/policy changes.
-  const contentType = headers.get("Content-Type") || "";
-  if (contentType.includes("text/html") && !headers.has("Cache-Control")) {
-    headers.set("Cache-Control", "private, no-store");
-  }
+  applyResponsePrivacy(headers, route);
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
@@ -143,7 +142,7 @@ const worker = {
 
     // Same-origin auth endpoints (login/callback/logout/me + legacy paths).
     if (isAuthRoute(url.pathname)) {
-      return withSecurityHeaders(await handleAuthRoute(request, env), request);
+      return withSecurityHeaders(await handleAuthRoute(request, env), request, "auth");
     }
 
     // Storage API (owned by worker/api/*): receives the validated session so
@@ -152,7 +151,7 @@ const worker = {
     if (url.pathname === "/api" || url.pathname.startsWith("/api/")) {
       // P1-10: a cross-origin write is refused before the session lookup.
       const refused = refuseCrossOriginApiWrite(request);
-      if (refused) return withSecurityHeaders(refused, request);
+      if (refused) return withSecurityHeaders(refused, request, "api");
       // Studio's own session lasts 14 days, so without the liveness rule a
       // main-site logout would leave the account signed in here for a
       // fortnight. The answer is cached for a minute and only a definite
@@ -161,7 +160,7 @@ const worker = {
       // becomes a GUEST, not an error: editing keeps working, account
       // features stop.
       const session = await loadLiveStudioSession(request, env);
-      return withSecurityHeaders(await apiRouter(request, env, ctx, session), request);
+      return withSecurityHeaders(await apiRouter(request, env, ctx, session), request, "api");
     }
 
     if (url.pathname === "/_vinext/image") {

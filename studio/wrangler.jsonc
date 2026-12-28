@@ -69,7 +69,8 @@
     "MAIN_SITE_ORIGIN": ""
   },
 
-  "observability": { "enabled": true },
+  // Keep application logs. Automatic invocation entries include request URLs.
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
 
   // Hourly storage cleanup (STUDIO_PLAN decision 4, step CLEANUP), handled by
   // the `scheduled` export in worker/index.ts -> worker/api/cleanup.ts.
@@ -115,7 +116,7 @@
         "APP_ORIGIN": "",
         "MAIN_SITE_ORIGIN": ""
       },
-      "observability": { "enabled": true },
+      "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
       "triggers": { "crons": ["0 * * * *"] }
     }
   }

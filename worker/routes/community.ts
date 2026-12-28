@@ -14,7 +14,7 @@ import { DIRECTORY_SERVICES, DIRECTORY_TECHS, DIRECTORY_WORKS_MAX, REQUEST_OFFER
 import { communityAdminDoor, communityClosedRefusal, communityGate, communityMayEnter, readCommunityGate } from '../lib/communityGate';
 import { audit } from '../lib/audit';
 import { likePattern, sqlLikeClause } from '../lib/sqlLike';
-import { anonymousCached } from '../lib/edgePolicy';
+import { anonymousCached, isAnonymousGet } from '../lib/edgePolicy';
 import { publishRequest } from './printRequests';
 import { publicRequest, requestForReader } from './marketplace';
 import { boardSummarySql } from '../lib/requestModel';
@@ -167,7 +167,7 @@ communityRoutes.get('/access', (c) =>
   anonymousCached(c, { perViewer: true }, async () => {
     const gate = await readCommunityGate(c.env.DB);
     const user = c.get('user');
-    c.header('Cache-Control', 'no-store');
+    if (!isAnonymousGet(c)) c.header('Cache-Control', 'no-store');
     return c.json({
       success: true,
       closed: !gate.open,
