@@ -285,7 +285,14 @@ function manualChunks(id: string, meta: ChunkMeta): string | undefined {
 
 export default defineConfig(() => {
   return {
-    plugins: [react(), tailwindcss(), documentComments()],
+    plugins: [react(), tailwindcss(), documentComments(), {
+      // The release entry names gated admin URLs. Retire older immutable
+      // entry URLs even if the application source itself did not change.
+      name: 'admin-asset-urls',
+      augmentChunkHash(chunk) {
+        return chunk.isEntry ? 'admin-asset-urls-v1' : undefined;
+      },
+    }],
     /**
      * ONE LICENCE NOTICE PER FILE, AT ITS END (PageSpeed round, 2026-12-13).
      * lucide-react ships its ISC notice at the top of every icon module, and

@@ -35,6 +35,7 @@ import {
   ANONYMOUS_CACHE_CONTROL,
   ANONYMOUS_LIFETIME,
   PURGE_MARKER_CACHE,
+  MAX_BACKGROUND_REBUILDS,
   STORED_AT_HEADER,
   freshnessOf,
   isEdgeRefresh,
@@ -416,6 +417,41 @@ test('one refresh per key at a time, and none without a dispatcher: then a stale
     assert.equal(res.headers.get('Age'), null);
     const home = await get(w.guest, '/api/home');
     assert.equal(home.headers.get('Age'), null, 'past s-maxage with nobody to refresh it: built inline');
+  });
+});
+
+test('background catalogue rebuilds stay bounded across different keys and resume when capacity returns', async () => {
+  await withCaches(async () => {
+    const w = world();
+    const paths = Array.from({ length: MAX_BACKGROUND_REBUILDS + 1 }, (_, i) => '/api/products?limit=' + (i + 1));
+    for (const path of paths) assert.equal((await get(w.guest, path)).status, 200);
+    await settle();
+    advance(200);
+    const calls: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((done) => { release = done; });
+    setEdgeRefreshDispatcher(async (req) => {
+      calls.push(req.url);
+      await gate;
+      return new Response('rebuilt');
+    });
+    try {
+      for (const path of paths) {
+        const res = await get(w.guest, path);
+        assert.equal(res.headers.get('Age'), '200', 'use only a copy still within its declared window');
+      }
+    } finally {
+      release();
+      await settle();
+    }
+    assert.equal(calls.length, MAX_BACKGROUND_REBUILDS);
+    await get(w.guest, paths[paths.length - 1]);
+    await settle();
+    assert.equal(calls.length, paths.length);
+    assert.equal(new Set(calls).size, paths.length);
+    advance(600);
+    const expired = await get(w.guest, paths[0]);
+    assert.equal(expired.headers.get('Age'), null, 'busy refreshes do not extend the expiry');
   });
 });
 

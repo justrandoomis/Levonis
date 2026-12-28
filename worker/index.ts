@@ -10,7 +10,8 @@ import { securityEventsDoor } from './lib/securityEvents';
 import { errorKind, requestLogContext } from './lib/logPrivacy';
 import { exportAuditDoor } from './lib/exportAudit';
 import { FINANCE_METER_PREFIXES, financeMeterDoor } from './lib/financeMeter';
-import { HttpError, originCheck, requireMainHost, securityHeaders } from './lib/http';
+import { HttpError, originCheck, requireAdmin, requireMainHost, securityHeaders } from './lib/http';
+import { serveAdminAsset } from './lib/adminAssets';
 import { loadSessionUser, sessionFreePublicGet } from './lib/session';
 import { isAnonymousPublicMediaKey } from './lib/mediaStorage';
 import {
@@ -212,6 +213,7 @@ import { safeErrorCode } from './lib/membershipBenefits';
 import { engineDbRefusal } from './lib/pricingDbRefusals';
 import { gatewayAssertion } from './entrypoints/gatewayAssertion';
 import { bodyLimit } from './lib/bodyLimit';
+import { trafficGuard } from './lib/trafficGuard';
 import { searchedListLimit } from './lib/searchedListLimit';
 // The deception layer (owner brief 2026-10-10, DECISIONS row 206): the gate,
 // the decoys it stands in front of, and the owner's «الأمان» console.
@@ -265,6 +267,8 @@ app.use('*', async (c, next) => {
 app.use('*', bodyLimit());
 app.use('*', gatewayAssertion);
 app.use('*', originCheck());
+// Cheap admission before any session read, bot scoring, or application work.
+app.use('*', trafficGuard);
 
 /**
  * Classify the request host ONCE, before anything else looks at it.
@@ -455,6 +459,9 @@ app.use('/api/admin/*', requireMainHost);
 
 // No shared or stored copy of an admin or cart answer — see edgePolicy.ts.
 app.use('/api/admin/*', noStoreUnlessSet);
+// Only an active platform administrator may load a split admin module.
+// This does not grant access to any data. Every API still checks its own scope.
+app.get('/api/admin/ui/:file', requireAdmin, serveAdminAsset);
 
 // The owner's security log (push 1s, S7): cost-door refusals, 429s on the
 // pricing and FX buckets, freshness refusals, and an owner cost request from a

@@ -45,7 +45,7 @@ import { HttpError, badRequest, notFound, int, str } from '../lib/http';
 import { getSetting, getSettings, PUBLIC_SETTING_KEYS, projectPublicSettings, publicPrintServiceRates } from '../lib/settings';
 import { getPublicDisplayRate } from '../lib/fx/displayRate';
 import { normalizeHomeBanners, normalizeSectionItems } from '../lib/homeContent';
-import { DIMENSION_FIELDS, parseProductRow, projectPublic, projectAdmin } from '../lib/productModel';
+import { DIMENSION_FIELDS, parseProductRow, projectPublic, projectAdmin, publicProductMetadata, publicSpecFields } from '../lib/productModel';
 import { customerAvailability, customerLinePrice, customerUsdTwins, offerFigures, offerLabelTier } from '../lib/customerPricing';
 import { isUsdCents } from '@levonis/pricing/usdCents';
 import type { ProductDoc } from '../lib/productModel';
@@ -2329,7 +2329,11 @@ export function publicSpecifications(
 
 function publicShape(doc: ProductDoc, coarse = false): Record<string, unknown> {
   const projected = projectPublic(doc, coarse);
-  return { ...projected, ...legacyAliases(doc), specifications: publicSpecifications(projected.spec_groups, doc) };
+  const aliases = publicProductMetadata({
+    ...legacyAliases(doc),
+    specifications: publicSpecifications(projected.spec_groups, doc),
+  });
+  return { ...projected, ...aliases };
 }
 
 function adminShape(doc: ProductDoc): Record<string, unknown> {
@@ -4070,7 +4074,7 @@ productRoutes.get('/print-calculator', async (c) => {
 
   const filaments: Array<Record<string, unknown>> = [];
   for (const row of results ?? []) {
-    const specs = safeParse<Record<string, string>>(String(row.spec_fields ?? '{}'), {});
+    const specs = publicSpecFields(row.spec_fields);
     // The materials template stores net weight in grams (templateFamilies.ts).
     // Accepts "1000", "1000 g", "1,000g" — and refuses anything else rather
     // than coercing a stray value into a price.

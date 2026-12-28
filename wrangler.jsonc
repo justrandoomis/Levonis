@@ -109,7 +109,7 @@
   // platform's mark. Only the Worker sees the Host header, so only the Worker
   // can answer with the identity of the host that asked (worker/routes/manifest.ts).
   "assets": {
-    "directory": "./dist",
+    "directory": "./dist/release",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
     "run_worker_first": [
@@ -331,6 +331,13 @@
     // in .github/workflows/deploy-staging-code.yml and docs/WORKERS.md).
     "staging": {
       "name": "levonis-staging",
+      // Separate from services/gateway (1001/1002, 2001/2002). Weighted work
+      // units per location, per traffic class. See worker/lib/trafficGuard.ts.
+      "ratelimits": [
+        { "name": "SHOP_BURST", "namespace_id": "3101", "simple": { "limit": 600, "period": 10 } },
+        { "name": "SHOP_SUSTAINED", "namespace_id": "3102", "simple": { "limit": 2400, "period": 60 } },
+        { "name": "SHOP_PRESSURE", "namespace_id": "3103", "simple": { "limit": 12000, "period": 10 } }
+      ],
       // ONE DOOR ONLY (security round 2026-12-02, DECISIONS row 384). The
       // live Worker answers on the zone's routes and nowhere else: its
       // `*.workers.dev` address and its preview URLs served the whole live
@@ -346,7 +353,7 @@
       "preview_urls": false,
       // See the top-level `assets` block for why each of these paths is here.
       "assets": {
-        "directory": "./dist",
+        "directory": "./dist/release",
         "binding": "ASSETS",
         "not_found_handling": "single-page-application",
         "run_worker_first": [
@@ -488,7 +495,7 @@
       "name": "levonis-core-dark",
       // See the top-level `assets` block for why each of these paths is here.
       "assets": {
-        "directory": "./dist",
+        "directory": "./dist/release",
         "binding": "ASSETS",
         "not_found_handling": "single-page-application",
         "run_worker_first": [

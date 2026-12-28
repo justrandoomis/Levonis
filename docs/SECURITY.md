@@ -102,6 +102,31 @@ risks. Verification evidence is in `docs/TEST_RESULTS.md`.
   non-storable. Private responses discard CDN-specific cache overrides.
   Shared catalogue copies respect the route's privacy decision on read and
   write. Session-specific community verdicts stay outside the public cache.
+- **Traffic and spam control**. The shop applies [Cloudflare rate limits](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)
+  before a session read. Short and sustained network budgets are separate
+  from the aggregate per-location pressure budget. Each traffic class has
+  its own pool. For example, media and assistant activity cannot spend the
+  checkout pool. A refusal costs no D1 query and carries HTTP 429,
+  `Retry-After` and `private, no-store`. These counters are approximate.
+  A carrier can put several customers behind one network address. Keep
+  the separate account, destination and shared spending limits in D1.
+  If a binding is unavailable, the other checks still run. Background
+  catalogue refreshes share an eight-job limit within each isolate and
+  never extend the allowed lifetime of a cached response.
+  The support route rejects invisible-only ticket text. Replaying a known
+  client message ID returns the accepted reply without another notification.
+  Repeated identical replies on a ticket have a separate short cooldown.
+- **Admin data and assets**. `npm run build` produces `dist/release`,
+  the only deployable asset tree. Raw `dist` exists for build checks only.
+  Admin-only modules use a Worker-first path guarded by a live platform
+  admin session. The app discards shared cache overrides on staff responses.
+  The release step excludes private chunks from the public manifest and
+  rejects unexpected files and source maps. Treat any code sent to a browser
+  as readable. A signed-in admin still needs the appropriate permission on
+  each API. Public catalogue output projects nested product fields, limits
+  spec keys to known public fields and strips financial aliases before
+  rendering or caching. Keep raw costs, supplier records and credentials
+  on the server even if the module that needs them requires sign-in.
 - **Logging**. Worker errors use route templates, fixed exception categories
   and safe error codes. The shop and Studio keep application logs enabled
   with automatic [invocation logging](https://developers.cloudflare.com/workers/observability/logs/workers-logs/#invocation-logs)

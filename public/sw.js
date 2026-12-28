@@ -107,8 +107,10 @@
 // first visit downloads in the background: 390 KB of icons before, 251 KB now.
 const VERSION = 'v5';
 
-const DOCUMENT_CACHE = 'levonis-document-' + VERSION;
-const ASSET_CACHE = 'levonis-assets-' + VERSION;
+// Retire shells and public chunks from before the admin asset gate.
+// The install icons keep their version. Gated modules use network-only /api/.
+const DOCUMENT_CACHE = 'levonis-document-' + VERSION + '-public';
+const ASSET_CACHE = 'levonis-assets-' + VERSION + '-public';
 const STATIC_CACHE = 'levonis-static-' + VERSION;
 const CURRENT_CACHES = [DOCUMENT_CACHE, ASSET_CACHE, STATIC_CACHE];
 

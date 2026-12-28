@@ -88,6 +88,7 @@ import {
   badRequest,
   conflict,
   notFound,
+  tooMany,
   str,
   int,
   oneOf,
@@ -2985,6 +2986,10 @@ async function consultClaude(
   }
 }
 
+// A message may use joining marks, vowel marks or emoji selectors. They alone
+// do not form a question or a ticket. Keep the original visible text intact.
+const hasVisibleText = (value: string) => /[^\p{White_Space}\p{C}\p{M}\p{Default_Ignorable_Code_Point}]/u.test(value);
+
 supportRoutes.post('/assistant', async (c) => {
   await rateLimit(c, 'support-assistant', 40, 300);
   const user = c.get('user'); // may be null — public intents work anonymously
@@ -2994,6 +2999,7 @@ supportRoutes.post('/assistant', async (c) => {
   // Product share links can carry a long path and query string.
   const hasUrl = typeof body.text === 'string' && /https?:\/\/|\.[a-z]{2,24}\//i.test(body.text);
   let freeText = str(body.text, 'text', { max: hasUrl ? 2200 : 500, required: false });
+  if (!hasVisibleText(freeText)) freeText = '';
   // Every answer is this viewer's own (their tier's prices, their devices).
   c.header('Cache-Control', 'private, no-store');
 
@@ -3096,10 +3102,10 @@ supportRoutes.post('/assistant', async (c) => {
    * read the maker's wiki and say what it means. Tried first when the wiki
    * lookup is on; a refusal of any kind falls through to the rules below.
    */
-  if (freeText && typeof body.intent !== 'string' && ERROR_CODE_MENTION.test(freeText)) {
-    const ai = await consultClaude(c, freeText, loc, user ?? null, body.history, { codeOnly: true });
-    if (ai?.kind === 'reply') return c.json({ success: true, reply: { ...ai.reply, context } });
-  }
+  const codeLookup = freeText && typeof body.intent !== 'string' && ERROR_CODE_MENTION.test(freeText)
+    ? await consultClaude(c, freeText, loc, user ?? null, body.history, { codeOnly: true })
+    : undefined;
+  if (codeLookup?.kind === 'reply') return c.json({ success: true, reply: { ...codeLookup.reply, context } });
 
   // Community questions are resolved locally before the site catalogue or optional AI.
   // A new explicit tap always wins over any earlier prompt.
@@ -3224,7 +3230,9 @@ supportRoutes.post('/assistant', async (c) => {
        * hands the turn to one of the handlers below, which keep their own
        * sign-in and ownership checks. Anything else is the menu, as before.
        */
-      const ai = await consultClaude(c, freeText, loc, user ?? null, body.history);
+      // A failed code lookup already had its chance to spend a turn. Only
+      // undefined means this request has not tried the provider yet.
+      const ai = codeLookup === undefined ? await consultClaude(c, freeText, loc, user ?? null, body.history) : codeLookup;
       if (ai?.kind === 'reply') return send(ai.reply);
       if (ai?.kind === 'route') {
         intent = ai.route;
@@ -3538,7 +3546,7 @@ function ticketMessageInput(body: Record<string, unknown>, ticketId: string): { 
   const text = str(body.body, 'body', { min: 0, max: 4000, required: false });
   const rawKey = body.fileKey;
   if (rawKey === undefined || rawKey === null || rawKey === '') {
-    if (text.trim().length === 0) throw badRequest('Message is empty');
+    if (!hasVisibleText(text)) throw badRequest('Message is empty');
     return { body: text, kind: 'text', fileKey: null };
   }
   if (!isSafeMediaKey(rawKey)) throw badRequest('Invalid file reference');
@@ -3589,6 +3597,7 @@ supportRoutes.post('/tickets', requireAuth, async (c) => {
   if (body.confirm !== true) throw badRequest('Explicit confirmation is required before creating a ticket', 'CONFIRM_REQUIRED');
   const subject = str(body.subject, 'subject', { min: 3, max: 200 });
   const message = str(body.body, 'body', { min: 5, max: 4000 });
+  if (!hasVisibleText(subject) || !hasVisibleText(message)) throw badRequest('Ticket subject and message must contain text');
   const orderId = str(body.order_id, 'order_id', { max: 40, required: false }).toUpperCase();
   const unitId = str(body.unit_id, 'unit_id', { max: 40, required: false });
   const source = body.source === 'manual' ? 'manual' : 'assistant';
@@ -3790,18 +3799,31 @@ supportRoutes.post('/tickets/:id/messages', requireAuth, async (c) => {
   const msgId = newId('tkm');
   // A customer reply on a resolved ticket honestly reopens it (waiting_staff).
   const clientId = clientIdFrom(body.client_id);
+  // Keep ordinary repeated replies, but stop a fourth identical line on the
+  // same ticket within 30 seconds. Use the indexed ticket/time range inside
+  // the insert so simultaneous sends share one decision. A known client_id
+  // still reaches the unique constraint and the normal outbox replay path.
+  const since = new Date(Date.parse(now) - 30_000).toISOString();
   const repeat = await onceByClientId(
     clientId,
-    (withId) =>
-      c.env.DB.batch([
+    async (withId) => {
+      const [written] = await c.env.DB.batch([
         c.env.DB.prepare(
           `INSERT INTO support_ticket_messages (id, ticket_id, sender_id, is_staff, body, kind, file_key, created_at${withId ? ', client_id' : ''})
-           VALUES (?, ?, ?, 0, ?, ?, ?, ?${withId ? ', ?' : ''})`
-        ).bind(msgId, ticket.id, user.id, message, input.kind, input.fileKey, now, ...(withId ? [clientId] : [])),
+           SELECT ?1, ?2, ?3, 0, ?4, ?5, ?6, ?7${withId ? ', ?9' : ''}
+           WHERE NOT EXISTS (
+             SELECT 1 FROM support_ticket_messages
+              WHERE ticket_id = ?2 AND created_at >= ?8 AND sender_id = ?3 AND is_staff = 0
+                AND body = ?4 AND file_key IS ?6 LIMIT 1 OFFSET 2
+           )${withId ? ' OR EXISTS (SELECT 1 FROM support_ticket_messages WHERE ticket_id = ?2 AND sender_id = ?3 AND client_id = ?9)' : ''}`
+        ).bind(msgId, ticket.id, user.id, message, input.kind, input.fileKey, now, since, ...(withId ? [clientId] : [])),
         c.env.DB.prepare(
-          "UPDATE support_tickets SET state = 'waiting_staff', updated_at = ?, last_customer_msg_at = ?, resolved_at = NULL, resolved_by = NULL WHERE id = ?"
-        ).bind(now, now, ticket.id),
-      ]),
+          `UPDATE support_tickets SET state = 'waiting_staff', updated_at = ?, last_customer_msg_at = ?, resolved_at = NULL, resolved_by = NULL
+            WHERE id = ? AND EXISTS (SELECT 1 FROM support_ticket_messages WHERE id = ?)`
+        ).bind(now, now, ticket.id, msgId),
+      ]);
+      if (written.meta.changes === 0) throw tooMany();
+    },
     () => storedTicketLine(c.env.DB, ticket.id, user.id, clientId)
   );
   // A repeated send is answered and nothing else: no event, no announcement, no notice, no audit row.

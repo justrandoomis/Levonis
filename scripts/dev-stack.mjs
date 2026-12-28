@@ -119,9 +119,9 @@ if (missing.length) {
   console.error(`dev-stack: missing config(s): ${missing.map((m) => m.config).join(', ')}`);
   process.exit(1);
 }
-if (!existsSync(join(ROOT, 'dist', 'index.html'))) {
+if (!existsSync(join(ROOT, 'dist', 'release', 'index.html'))) {
   console.error(
-    'dev-stack: dist/ has no index.html. The dark core serves the SPA from it, and workerd will refuse the assets block.\n' +
+    'dev-stack: dist/release/ has no index.html. The dark core serves the SPA from it, and workerd will refuse the assets block.\n' +
       '  Run `npm run build` first.'
   );
   process.exit(1);

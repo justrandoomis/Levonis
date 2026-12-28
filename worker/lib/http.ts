@@ -142,7 +142,10 @@ export function securityHeaders() {
     // Cover errors returned before the API cache middleware. Leave successful
     // public content to the handler that knows how it should be delivered.
     const apiError = c.res.status >= 400 && c.req.path.startsWith('/api/');
-    if (c.res.headers.has('Set-Cookie') || (apiError && !c.res.headers.has('Cache-Control'))) {
+    // Also cover admin operations mounted below feature prefixes. A nested
+    // handler's cache hint must never publish a staff-only response.
+    const staffResponse = c.req.path.startsWith('/api/') && /\/admin(?:\/|$)/.test(c.req.path);
+    if (staffResponse || c.res.headers.has('Set-Cookie') || (apiError && !c.res.headers.has('Cache-Control'))) {
       c.header('Cache-Control', 'private, no-store');
     }
     // CDN-specific caching directives override the browser policy at the edge.

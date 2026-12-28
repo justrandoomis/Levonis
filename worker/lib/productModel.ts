@@ -17,7 +17,7 @@
  */
 
 import { safeParse } from './types';
-import { stripFinancials } from './adminScope';
+import { financialName, stripFinancials } from './adminScope';
 import { isOwnedMediaUrl, isSafeMediaKey } from './mediaStorage';
 import { safeLink } from './homeContent';
 import { badRequest } from './http';
@@ -32,7 +32,7 @@ import {
   variantKeyFrom,
   variantLabelFallback,
 } from './availability';
-import { specGroupsFromFields } from './templateFamilies';
+import { allTemplateGroups, specGroupsFromFields } from './templateFamilies';
 import { isValidFeePercent, mergeOpsPolicy, parseFeePercent, readOpsWarranty } from './warrantyPlans';
 import type { ProductDeliveryOptions, ProductDeliveryRule } from './shipping';
 import { parseConditionDoc, serializeConditionDoc, type ConditionDoc } from './condition';
@@ -1692,6 +1692,29 @@ export function publicColor(c: ColorV2): Record<string, unknown> {
 export const publicPreorderRoutes = (routes: readonly TransportOffer[]) =>
   routes.filter((t) => t.active).map((t) => ({ method: t.method, active: t.active }));
 
+// Only declared public spec values feed the raw map and the translated table.
+// Historic imports can have additional admin-only keys or objects in a scalar slot.
+const PUBLIC_SPEC_IDS = new Set(allTemplateGroups().flatMap((group) =>
+  group.fields.filter((field) => !field.compare?.hidden).map((field) => field.id)
+));
+
+export function publicSpecFields(raw: unknown): Record<string, string> {
+  return Object.fromEntries(Object.entries(readSpecFields(raw)).filter(([key]) => PUBLIC_SPEC_IDS.has(key)));
+}
+
+// Extra names reserved specifically on a storefront item. Some of these names
+// are legitimate on a merchant's own worksheets, so keep the policy local.
+const PRIVATE_PRODUCT_NAMES = new Set([
+  'cost', 'unit_cost', 'product_cost', 'purchase_cost', 'purchase_price', 'buying_cost',
+  'landed_cost', 'profit', 'margin', 'markup_percent', 'break_even_iqd', 'failure_reserve_iqd',
+  'exact_iqd', 'direct_exact_iqd', 'deltas_usd', 'discount_usd', 'usd_ceil6',
+  'internal_notes', 'admin_notes', 'supplier_notes',
+].map(financialName));
+
+export function publicProductMetadata<T>(value: T): T {
+  return stripFinancials(value, PRIVATE_PRODUCT_NAMES);
+}
+
 /** The per-level stock counters a coarse projection blanks (§8.2 row 18). */
 const coarseLevel = <T extends Record<string, unknown>>(x: T): T =>
   ({ ...x, stock: null, low_stock_threshold: null }) as T;
@@ -1720,7 +1743,8 @@ export function projectPublic(doc: ProductDoc, coarse = false) {
   // owner's (DECISIONS row 220; the public API v1 drops it the same way), and
   // no storefront screen reads it: the picture is served from our own key.
   const media = canonicalProductMedia(doc.media).map((m) => ({ ...m, source_url: '' }));
-  return {
+  const specs = publicSpecFields(doc.spec_fields);
+  return publicProductMetadata({
     id: doc.id,
     slug: doc.slug,
     status: doc.status,
@@ -1747,7 +1771,7 @@ export function projectPublic(doc: ProductDoc, coarse = false) {
     sub_category_id: doc.sub_category_id,
     template_family: doc.template_family,
     sku: doc.sku,
-    spec_fields: stripFinancials(doc.spec_fields),
+    spec_fields: specs,
     // Public physical facts are needed to resolve a selected model/colour
     // field-by-field. Relation rows only carry overrides; without this base
     // the storefront would turn an inherited dimension into an unknown one.
@@ -1780,7 +1804,7 @@ export function projectPublic(doc: ProductDoc, coarse = false) {
      * here, in the same shape, means the page needed no new renderer and the
      * admin needed no second place to type a spec.
      */
-    spec_groups: [...doc.spec_groups, ...specGroupsFromFields(doc.spec_fields)],
+    spec_groups: [...doc.spec_groups, ...specGroupsFromFields(specs)],
     labels: doc.labels.filter((l) => l.visible),
     warranty_plans: doc.warranty_plans.filter((w) => w.active),
     /** Base coverage from delivery — a fact about the product, so the page can
@@ -1802,7 +1826,7 @@ export function projectPublic(doc: ProductDoc, coarse = false) {
     how_to_use_ckb: doc.how_to_use_ckb,
     usage_guide: doc.usage_guide,
     created_at: doc.created_at,
-  };
+  });
 }
 
 export const PRODUCT_COLUMNS = [

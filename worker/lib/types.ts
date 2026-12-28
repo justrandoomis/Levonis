@@ -5,6 +5,10 @@ import { DISPUTES_GRANT, KYC_REVIEW_GRANT, canMoveMoney, canReviewMerchantsHint,
 
 export interface Env {
   DB: D1Database;
+  /** Local edge counters used by the live storefront before D1/session access. */
+  SHOP_BURST?: RateLimit;
+  SHOP_SUSTAINED?: RateLimit;
+  SHOP_PRESSURE?: RateLimit;
   /** Legacy mixed bucket. Kept during migration and as a local fallback. */
   BUCKET: R2Bucket;
   /** New public-safe media bucket. Optional during rolling/local setup. */

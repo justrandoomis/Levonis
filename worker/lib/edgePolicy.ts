@@ -74,6 +74,7 @@
  * proves the store/hit path with a stand-in `caches.default`.
  */
 import { withCacheEpoch } from './publicApi/cache';
+import { errorKind } from './logPrivacy';
 import type { Context, MiddlewareHandler } from 'hono';
 import type { AppContext } from './types';
 import { conditional, edgeCache, weakEtag } from './publicApi/cache';
@@ -130,7 +131,8 @@ export const ANONYMOUS_CACHE_CONTROL = cacheControlFor(ANONYMOUS_LIFETIME);
  * pages, quotes and the public API carry the estimate label (`price_estimate`,
  * `price.estimate`) — a body cached before would show an estimated price as a
  * confirmed one. */
-export const PUBLIC_PROJECTION_REVISION = 'price-estimate-2026-11';
+// Invalidate documents built before the nested catalogue privacy projection.
+export const PUBLIC_PROJECTION_REVISION = 'catalogue-privacy-2026-12-28';
 const PROJECTION_HEADER = 'X-Levonis-Public-Projection';
 
 /**
@@ -307,8 +309,14 @@ const refreshRequests = new WeakSet<Request>();
 export function isEdgeRefresh(request: Request): boolean {
   return refreshRequests.has(request);
 }
-/** One refresh per key per isolate at a time. */
+// Budget only background work across all keys in this isolate. When busy,
+// let the next hit retry. This never extends the TTL or overrides a purge.
+export const MAX_BACKGROUND_REBUILDS = 8;
 const refreshing = new Map<string, Promise<void>>();
+const memoRefreshing = new Map<string, Promise<void>>();
+function rebuildsBusy(): boolean {
+  return refreshing.size + memoRefreshing.size >= MAX_BACKGROUND_REBUILDS;
+}
 
 function executionCtxOf(c: Context<AppContext>): unknown {
   try {
@@ -328,7 +336,7 @@ function refreshUrlOf(key: Request): string {
 function scheduleRefresh(c: Context<AppContext>, cache: Cache, key: Request): boolean {
   const dispatch = refreshDispatcher;
   if (!dispatch) return false;
-  if (refreshing.has(key.url)) return true;
+  if (refreshing.has(key.url) || rebuildsBusy()) return true;
   // NOT the visitor's address (speed lane review, «NEVER FRAMED»): with no Sec-Fetch-*
   // header the replay would be, to the deception layer, a TOOL presenting the visitor's
   // URL — a planted link's trap data — from the visitor's network: a block on a carrier's
@@ -351,7 +359,7 @@ function scheduleRefresh(c: Context<AppContext>, cache: Cache, key: Request): bo
     if (res.status === 404 || res.status === 410) await cache.delete(key).catch(() => false);
   })()
     .catch((e) => {
-      console.error('edge refresh failed (the copy ages out within its window):', new URL(key.url).pathname, e instanceof Error ? e.message : e);
+      console.error('edge refresh failed (the copy ages out within its window):', errorKind(e));
     })
     .finally(() => {
       refreshing.delete(key.url);
@@ -554,7 +562,6 @@ export async function peekAnonymousCopy(c: Context<AppContext>, path: string, li
 // nothing here waits on a body it does not read: an expired copy is released,
 // never awaited (releasing a cloned body can wait for ever on its other branch —
 // Node's tee does — and an answer must not).
-const memoRefreshing = new Map<string, Promise<void>>();
 
 export async function edgeMemo<T>(
   c: Context<AppContext>,
@@ -594,7 +601,7 @@ export async function edgeMemo<T>(
     );
   };
   const refresh = () => {
-    if (memoRefreshing.has(key.url)) return;
+    if (memoRefreshing.has(key.url) || rebuildsBusy()) return;
     const work = (async () => {
       // After the answer has gone: the rebuild shares this isolate's one thread.
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -604,7 +611,7 @@ export async function edgeMemo<T>(
       else await store(value, startedAt);
     })()
       .catch((e) => {
-        console.error('edge memo refresh failed (the copy ages out within its window):', new URL(key.url).pathname, e instanceof Error ? e.message : e);
+        console.error('edge memo refresh failed (the copy ages out within its window):', errorKind(e));
       })
       .finally(() => {
         memoRefreshing.delete(key.url);
@@ -751,11 +758,11 @@ export async function purgeAnonymousCache(origin: string, paths: readonly string
               headers: { [PURGED_AT_HEADER]: at, 'Cache-Control': `public, max-age=${PURGE_MARKER_SECONDS}, s-maxage=${PURGE_MARKER_SECONDS}` },
             }))
             .catch((e) => {
-              console.error('edge purge marker failed (parameterised copies age out within their window):', p, e instanceof Error ? e.message : e);
+              console.error('edge purge marker failed (parameterised copies age out within their window):', errorKind(e));
             })
         : undefined;
       const failed = (e: unknown) => {
-        console.error('edge purge failed (the entry expires within s-maxage):', p, e instanceof Error ? e.message : e);
+        console.error('edge purge failed (the entry expires within s-maxage):', errorKind(e));
       };
       await Promise.all([
         marked,

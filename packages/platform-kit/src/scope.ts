@@ -577,21 +577,25 @@ export const FINANCIAL_FIELDS = [
 
 type AnyRecord = Record<string, unknown>;
 
+// Imported records and legacy mobile clients also use unitCostIQD, UNIT_COST_IQD
+// and hyphenated names. Compare the whole field, preserving unrelated customer
+// amounts such as shipping_cost. Build the lookup once for all nested values.
+export const financialName = (key: string) => key.replace(/[_.\s-]/g, '').toLowerCase();
+const PRIVATE_FINANCIAL_NAMES = new Set(FINANCIAL_FIELDS.map(financialName));
+
 /**
  * Recursively removes financial fields from a serializable value. Recursive
  * on purpose: cost lives at product, option, colour AND variant level, and a
  * shallow delete would leak every nested one.
  */
-export function stripFinancials<T>(value: T): T {
-  if (Array.isArray(value)) return value.map((v) => stripFinancials(v)) as unknown as T;
+export function stripFinancials<T>(value: T, extraPrivateNames?: ReadonlySet<string>): T {
+  if (Array.isArray(value)) return value.map((v) => stripFinancials(v, extraPrivateNames)) as unknown as T;
   if (value && typeof value === 'object') {
     const out: AnyRecord = {};
     for (const [k, v] of Object.entries(value as AnyRecord)) {
-      // camelCase too: the lot receipt answered unitCostIqd, shippingShareIqd
-      // and totalCostIqd, and a list of snake_case names matched none of them.
-      const snake = k.replace(/[A-Z]/g, (ch) => `_${ch.toLowerCase()}`);
-      if ((FINANCIAL_FIELDS as readonly string[]).includes(k) || (FINANCIAL_FIELDS as readonly string[]).includes(snake)) continue;
-      out[k] = stripFinancials(v);
+      const name = financialName(k);
+      if (PRIVATE_FINANCIAL_NAMES.has(name) || extraPrivateNames?.has(name)) continue;
+      out[k] = stripFinancials(v, extraPrivateNames);
     }
     return out as unknown as T;
   }
