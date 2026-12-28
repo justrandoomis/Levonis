@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import { APEX, asD1, freshDb, json, memoryBucket, post, stubApp, type StubUser } from './fixtures/app';
 import { supportRoutes } from '../worker/routes/support';
 import { ASSIST_AI_SETTING_KEY } from '../worker/lib/assist/ai/settings';
-import { stageAssistPhoto, takeAssistPhoto } from '../src/lib/assistPhoto';
+import { clearAssistSession, stageAssistPhoto, takeAssistPhoto } from '../src/lib/assistOwner';
 import { ERROR_CODE_MENTION, readHistory, supportAiTransport, WIKI_DOMAINS } from '../worker/lib/assist/ai/claude';
 import { backfillSearchIndex } from '../worker/lib/search/store';
 import { wantsPhotoProducts } from '../worker/lib/assist/ai/photoProducts';
@@ -178,6 +178,9 @@ test('a camera handoff is private to one account and consumed exactly once', () 
   assert.equal(takeAssistPhoto('wrong-ref', 'u_1'), null);
   assert.equal(takeAssistPhoto(right, 'u_1'), image);
   assert.equal(takeAssistPhoto(right, 'u_1'), null);
+  const dropped = stageAssistPhoto(image, 'u_1');
+  clearAssistSession();
+  assert.equal(takeAssistPhoto(dropped, 'u_1'), null);
 });
 
 test('a later support prompt does not carry query tokens from previously pasted product links', () => {

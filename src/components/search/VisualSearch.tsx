@@ -11,7 +11,7 @@ import { Skeleton } from '../ui/Skeleton';
 import { useAuth } from '../../AuthContext';
 import { useMediaQuery } from '../../lib/useMediaQuery';
 import { useSignInPrompt } from '../../lib/guest';
-import { stageAssistPhoto } from '../../lib/assistPhoto';
+import { stageAssistPhoto } from '../../lib/assistOwner';
 import { classifyLabel, type DecodedCode } from '../../../packages/catalog/src/deviceSerials';
 import { isKitNumber } from '../../../worker/lib/search/kitNumbers';
 import { chatFile, photoCodes, type CameraMode } from './searchPhoto';
@@ -87,7 +87,9 @@ export default function VisualSearch({
   const { theme } = useTheme();
   const navigate = useNavigate();
   const wide = useMediaQuery('(min-width: 560px) and (max-height: 520px)');
+  const narrow = useMediaQuery('(max-width: 639px)');
   const [step, setStep] = useState<Step>({ kind: 'camera' });
+  const fullscreen = step.kind === 'camera' && (wide || narrow);
   const [mode, setMode] = useState<CameraMode>('photo');
   const [recent, setRecent] = useState<string[]>([]);
   const active = useRef<AbortController | null>(null);
@@ -188,12 +190,11 @@ export default function VisualSearch({
       anchor={anchor}
       solid={step.kind === 'camera'}
       testId="visual-search"
-      className={step.kind === 'camera' ? (wide ? 'p-0!' : 'max-sm:p-0!') : ''}
-      panelClassName={step.kind === 'camera'
-        ? wide
-          ? 'h-full w-full max-h-full! overflow-hidden rounded-none!'
-          : 'h-full w-full overflow-hidden max-sm:max-h-full! max-sm:rounded-none! sm:max-h-[880px] sm:max-w-[480px]'
-        : 'w-full max-w-md overflow-y-auto'}
+      placement={fullscreen ? 'dock' : 'center'}
+      panelMotion={step.kind === 'camera' ? { style: fullscreen
+        ? { borderRadius: 0, maxHeight: '100%' }
+        : { maxWidth: 480, maxHeight: 880 } } : undefined}
+      panelClassName={step.kind === 'camera' ? 'h-full w-full overflow-hidden' : 'w-full max-w-md overflow-y-auto'}
     >
       {step.kind === 'camera' ? (
         <SearchCamera wide={wide} mode={mode} changeMode={setMode} recent={recent} onPhoto={readPhoto} onCodes={onCodes} onClose={close}

@@ -34,7 +34,7 @@ import type { AssistAttachment } from '../components/support/AssistAttach';
 import AttachmentThumb from '../components/support/AttachmentThumb';
 import type { ThreadTarget } from '../components/support/TicketsTab';
 import { AssistWaiting, FadeBox, RevealText } from '../components/support/AssistWaiting';
-import { takeAssistPhoto } from '../lib/assistPhoto';
+import { takeAssistPhoto } from '../lib/assistOwner';
 import { likelyLookup } from '../lib/assistWait';
 import { questionToSend, shoppingShortcuts, supportTeamRequested } from '../components/support/assistantActions';
 
@@ -1519,7 +1519,7 @@ export default function Support() {
             <div hidden={linked} className="space-y-3" role="log" aria-live="polite" aria-relevant="additions">
             {messages.map((m, i) => (
               <div key={i} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-                <FadeBox fade={!!m.fresh && m.role === 'assistant'} className="max-w-[92%] space-y-2 sm:max-w-[82%]">
+                <FadeBox fade={!!m.fresh && m.role === 'assistant'} className="min-w-0 max-w-xl space-y-2">
                   {m.attachments && m.attachments.length > 0 && (
                     <div className="flex flex-wrap justify-end gap-2" data-assist-attachment>
                       {m.attachments.map((a) => (
@@ -1753,7 +1753,7 @@ export default function Support() {
                     </button>
                   </div>
                 ))}
-                {queuedPhotos.length > 0 && <span className="min-w-32 text-xs text-text-secondary">{s.photoQuestion}</span>}
+                {queuedPhotos.length > 0 && <span className="shrink-0 text-xs text-text-secondary">{s.photoQuestion}</span>}
               </div>
             )}
             {attachOpen && isAuthenticated && (

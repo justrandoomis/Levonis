@@ -1,10 +1,10 @@
 /**
- * WHOSE SUPPORT CONVERSATION THIS TAB HOLDS, and nothing else.
+ * WHOSE SUPPORT CONVERSATION THIS TAB HOLDS, and its one-use camera attachment.
  *
  * The auth layer (src/AuthContext.tsx) calls `adoptAssistOwner` on every
  * identity change through a dynamic import, so this module is a chunk of its
- * own, outside the entry: it imports nothing and holds only the owner stamp
- * and the drop. The conversation itself (load and save) stays in
+ * own, outside the entry: it imports nothing and holds only the owner stamp, the drop
+ * and a transient reference to a photo. The conversation itself (load and save) stays in
  * src/lib/assistSession.ts, which only the lazy Support page imports.
  * tests/bundleBudget.test.ts measures the entry.
  */
@@ -22,6 +22,8 @@ export const ASSIST_CLEARED_EVENT = 'levonis:assist-cleared';
 
 /** Drops the transcript, the draft, the attachment keys and the context, for this tab. */
 export function clearAssistSession(): void {
+  if (pending) clearTimeout(pending.expires);
+  pending = null;
   try {
     sessionStorage.removeItem(ASSIST_CONTEXT_KEY);
     sessionStorage.removeItem(ASSIST_STATE_KEY);
@@ -118,4 +120,28 @@ export function tabOwner(): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * A capture may be large and private. Route state holds only a one-use reference,
+ * never a File, data URL or private upload key in browser history.
+ */
+let pending: { id: string; file: File; owner: string; expires: ReturnType<typeof setTimeout> } | null = null;
+
+export function stageAssistPhoto(file: File, owner: string): string {
+  const id = crypto.randomUUID();
+  if (pending) clearTimeout(pending.expires);
+  const expires = setTimeout(() => {
+    if (pending?.id === id) pending = null;
+  }, 60_000);
+  pending = { id, file, owner, expires };
+  return id;
+}
+
+export function takeAssistPhoto(id: unknown, owner: string): File | null {
+  if (!pending || pending.id !== id) return null;
+  const capture = pending;
+  clearTimeout(capture.expires);
+  pending = null;
+  return capture.owner === owner ? capture.file : null;
 }

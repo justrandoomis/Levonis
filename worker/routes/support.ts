@@ -694,7 +694,8 @@ function materialsSubject(text: string): string {
   ]);
   return stripWords(splitGluedNegation(text), [
     ...(entry.phrases ?? []),
-    ...(entry.stems ?? []).filter((w) => !MATERIAL_NAMES.has(w)),
+    ...(entry.stems ?? []).filter((w) => !MATERIAL_NAMES.has(w))
+      .flatMap((w) => /^[ء-ي]+$/.test(w) ? [w, 'ال' + w] : [w]),
     ...asking,
     ...FILLER,
     ...ASKING_FORMS,
