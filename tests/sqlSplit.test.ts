@@ -56,14 +56,27 @@ test('the real 0049 migration splits into its three statements', () => {
   assert.match(parts[1], /^CREATE TRIGGER IF NOT EXISTS trg_coupon_redemption_limits[\s\S]*END$/);
 });
 
+// Wrangler now retains SQL comments. Compare the executable text of each
+// returned statement individually. Flattening the list would hide a merge.
+function executableStatement(statement: string): string {
+  const parts: string[] = splitStatements(statement);
+  assert.equal(parts.length, 1, 'a Wrangler entry must contain exactly one executable statement');
+  return parts[0];
+}
+
+test('migration comparison keeps quoted comment markers and detects merged statements', () => {
+  assert.equal(executableStatement("-- note;\nSELECT '--literal', '/* text */';"), "SELECT '--literal', '/* text */'");
+  assert.throws(() => executableStatement('SELECT 1; SELECT 2;'), /exactly one/);
+  assert.throws(() => executableStatement('/* only a comment */'), /exactly one/);
+});
+
 test('the newest migration matches Wrangler local D1 statement boundaries', () => {
   const newest = readdirSync('migrations').filter((file) => file.endsWith('.sql')).sort().at(-1);
   assert.ok(newest, 'no migration file found');
 
   const sql = readFileSync(`migrations/${newest}`, 'utf8');
-  const normalize = (statement: string) => statement.replace(/\s+/g, ' ').trim();
-  const local = splitStatements(sql).map(normalize);
-  const wrangler = splitWithWrangler(sql).map(normalize);
+  const local = splitStatements(sql);
+  const wrangler = splitWithWrangler(sql).map(executableStatement);
 
   assert.deepEqual(
     wrangler,
@@ -81,13 +94,12 @@ test('every migration from 0179 on matches Wrangler local D1 statement boundarie
   // it would stop looking at 0179 the day 0180 lands; this one keeps reading
   // every file from 0179 on. Older files are applied everywhere and stay as
   // they are (additive migrations only).
-  const normalize = (statement: string) => statement.replace(/\s+/g, ' ').trim();
   const files = readdirSync('migrations').filter((file) => /^\d{4}_.*\.sql$/.test(file) && Number(file.slice(0, 4)) >= 179).sort();
   assert.ok(files.includes('0179_fx_rates.sql'), 'the FX migration is read');
   for (const file of files) {
     const sql = readFileSync(`migrations/${file}`, 'utf8');
     const code = splitStatements(sql).join(';\n');
     assert.doesNotMatch(code, /\bEND\)/i, `${file}: write END ) with a space so Wrangler closes the CASE`);
-    assert.deepEqual(splitWithWrangler(sql).map(normalize), splitStatements(sql).map(normalize), `${file}: Wrangler would merge or split its statements differently`);
+    assert.deepEqual(splitWithWrangler(sql).map(executableStatement), splitStatements(sql), `${file}: Wrangler would merge or split its statements differently`);
   }
 });
