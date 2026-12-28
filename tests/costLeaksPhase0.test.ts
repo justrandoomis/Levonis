@@ -205,7 +205,7 @@ test('L9 — the validator judges price against cost only for a caller who can s
 
 // ---------------------------------------------------------------- L12
 
-test('L12 — admin and cart answers are private, no-store, unless the route chose a policy', async () => {
+test('L12 — staff answers cannot opt into browser storage, ordinary routes can keep explicit policies', async () => {
   const a = new Hono<AppContext>();
   a.use('/api/admin/*', noStoreUnlessSet);
   a.get('/api/admin/x', (c) => c.json({ ok: true }));
@@ -213,8 +213,14 @@ test('L12 — admin and cart answers are private, no-store, unless the route cho
     c.header('Cache-Control', 'private, max-age=60');
     return c.text('file');
   });
+  a.use('/api/cart/*', noStoreUnlessSet);
+  a.get('/api/cart/item', (c) => c.json({ ok: true }));
+  a.use('/api/catalog/*', noStoreUnlessSet);
+  a.get('/api/catalog/file', (c) => c.text('file', 200, { 'Cache-Control': 'private, max-age=60' }));
   assert.equal((await a.request('/api/admin/x')).headers.get('Cache-Control'), 'private, no-store');
-  assert.equal((await a.request('/api/admin/file')).headers.get('Cache-Control'), 'private, max-age=60');
+  assert.equal((await a.request('/api/admin/file')).headers.get('Cache-Control'), 'private, no-store');
+  assert.equal((await a.request('/api/cart/item')).headers.get('Cache-Control'), 'private, no-store');
+  assert.equal((await a.request('/api/catalog/file')).headers.get('Cache-Control'), 'private, max-age=60');
 });
 
 test('L12 — the middleware is mounted on admin and cart in the Worker', async () => {
