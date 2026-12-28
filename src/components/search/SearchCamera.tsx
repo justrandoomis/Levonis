@@ -4,6 +4,7 @@ import { useLanguage } from '../../LanguageContext';
 import type { DecodedCode } from '../../../packages/catalog/src/deviceSerials';
 import { capturePhoto, scaledPhoto, type CameraMode } from './searchPhoto';
 import { useSearchCamera } from './useSearchCamera';
+import VariantImg from '../ui/VariantImg';
 
 interface Props {
   wide: boolean;
@@ -229,7 +230,7 @@ export default function SearchCamera({ wide, mode, changeMode, recent, onPhoto, 
               {recent.map((src, i) => (
                 <button type="button" key={i} disabled={loading} className="size-16 shrink-0 rounded-lg overflow-hidden"
                   aria-label={`${album} ${i + 1}`} onClick={() => needsLogin ? signIn() : onPhoto(src, mode)}>
-                  <img alt="" src={src} className="size-full object-cover" />
+                  <VariantImg alt="" src={src} sizes="64px" className="size-full object-cover" />
                 </button>
               ))}
             </div>
