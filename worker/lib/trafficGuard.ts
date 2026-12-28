@@ -9,6 +9,8 @@
  */
 import type { Context, Next } from 'hono';
 import type { AppContext } from './types';
+import { sha256Hex } from './crypto';
+import { LOCAL_LIMITS, StandbyCounters, WorkSlots } from './localAdmission';
 import { tooMany } from './http';
 import { SEARCHED_LISTS } from './searchedListLimit';
 
@@ -60,34 +62,65 @@ export function networkOf(ip: string | undefined): string | null {
   return parts.slice(0, 4).map((part: string) => part.replace(/^0+(?=.)/, '')).join(':') + '::/64';
 }
 
-// A provider outage should not lock the whole store. Leave the other bindings
-// and exact route limits in force. No additional database traffic for logging.
-async function allowed(binding: RateLimit | undefined, key: string, delta: number): Promise<boolean> {
-  if (!binding) return true;
-  try {
-    return (await binding.limit({ key, delta })).success;
-  } catch {
-    return true;
-  }
+// Provider failures use bounded, in-memory counters for the affected tier.
+// Successful checks keep using the distributed service. Never re-evaluate
+// a native refusal with a more permissive local allowance.
+const standby = new StandbyCounters();
+const assistantSlots = new WorkSlots(8);
+const photoSlots = new WorkSlots(3);
+const searchSlots = new WorkSlots(16);
+
+function refusal(c: Context<AppContext>, seconds: number) {
+  const error = tooMany();
+  return c.json({ success: false, error: error.message, code: error.code }, 429, {
+    'Retry-After': String(seconds),
+    'Cache-Control': 'private, no-store',
+  });
 }
 
 export async function trafficGuard(c: Context<AppContext>, next: Next) {
   const { SHOP_BURST, SHOP_SUSTAINED, SHOP_PRESSURE } = c.env;
-  if (!SHOP_BURST && !SHOP_SUSTAINED && !SHOP_PRESSURE) return next();
+  // Unbound local tools have no peer metadata. A live Cloudflare request
+  // still has local protection even if all three bindings are missing.
+  if (!SHOP_BURST && !SHOP_SUSTAINED && !SHOP_PRESSURE && !(c.req.raw as Request & { cf?: unknown }).cf) return next();
+
   const kind = trafficClass(c.req.method, c.req.path, c.req.url);
   const network = networkOf(c.req.header('CF-Connecting-IP'));
   const weight = WEIGHT[kind];
   const key = kind + '|' + network;
-  // Refused bursts never spend the other customers' pool. Stop immediately,
-  // without querying a session, running a route or writing a security event.
-  let retry = 0;
-  if (network && !await allowed(SHOP_BURST, key, weight)) retry = 10;
-  else if (network && !await allowed(SHOP_SUSTAINED, key, weight)) retry = 60;
-  else if (!await allowed(SHOP_PRESSURE, kind, weight)) retry = 10;
-  if (!retry) return next();
-  const error = tooMany();
-  return c.json({ success: false, error: error.message, code: error.code }, 429, {
-    'Retry-After': String(retry),
-    'Cache-Control': 'private, no-store',
-  });
+  let digest: string | undefined;
+  async function allowed(tier: keyof typeof LOCAL_LIMITS): Promise<boolean> {
+    const binding = c.env[tier];
+    const shared = tier === 'SHOP_PRESSURE';
+    if (binding) {
+      try {
+        const decision = await binding.limit({ key: shared ? kind : key, delta: weight });
+        if (typeof decision?.success === 'boolean') return decision.success;
+      } catch {
+        // No retry storm, remote error payload, or extra D1 event on refusal.
+      }
+    }
+    if (!shared && network && !digest) digest = (await sha256Hex(network)).slice(0, 24);
+    return standby.admit(tier, kind, digest ?? '', weight, Date.now());
+  }
+
+  // Network denials don't consume the capacity of unrelated customers.
+  if (network && !await allowed('SHOP_BURST')) return refusal(c, LOCAL_LIMITS.SHOP_BURST.period);
+  if (network && !await allowed('SHOP_SUSTAINED')) return refusal(c, LOCAL_LIMITS.SHOP_SUSTAINED.period);
+  if (!await allowed('SHOP_PRESSURE')) return refusal(c, LOCAL_LIMITS.SHOP_PRESSURE.period);
+
+  // Reserve slots only for known costly JSON handlers. Never pool checkout,
+  // identity, admin modules, uploads, sockets, webhooks or streaming responses.
+  const slots = c.req.method === 'POST' && kind === 'photo' ? photoSlots
+    : c.req.method === 'POST' && kind === 'assistant' ? assistantSlots
+    : c.req.method === 'GET' && kind === 'search' && c.req.path !== '/api/search/trending' ? searchSlots
+    : null;
+  if (!slots) return next();
+  const release = slots.acquire(Date.now());
+  if (!release) return refusal(c, 3);
+  try {
+    await next();
+  } finally {
+    release();
+  }
 }

@@ -27,6 +27,17 @@ export async function identifierKey(identifier: string): Promise<string> {
   return sha256Hex(identifier.trim().toLowerCase());
 }
 
+// Attach the reset time only to this refusal. Some callers catch it and
+// continue (e.g. a partial file copy), so setting a response header here
+// would also tell successful requests to retry. Never retain the caller key.
+const retryAt = new WeakMap<Error, number>();
+
+export function rateLimitRetryAfter(error: Error): number | null {
+  const reset = retryAt.get(error);
+  // A slow database call may finish just after the charged window ended.
+  return reset === undefined ? null : Math.max(1, reset - Math.floor(Date.now() / 1000));
+}
+
 export async function rateLimit(
   c: Context<AppContext>,
   bucket: string,
@@ -63,7 +74,9 @@ export async function rateLimit(
 
   if (row && row.count > limit) {
     refusedBy.set(c.req.raw, bucket);
-    throw tooMany();
+    const refusal = tooMany();
+    retryAt.set(refusal, windowStart + windowSeconds);
+    throw refusal;
   }
 }
 

@@ -110,9 +110,20 @@ risks. Verification evidence is in `docs/TEST_RESULTS.md`.
   `Retry-After` and `private, no-store`. These counters are approximate.
   A carrier can put several customers behind one network address. Keep
   the separate account, destination and shared spending limits in D1.
-  If a binding is unavailable, the other checks still run. Background
-  catalogue refreshes share an eight-job limit within each isolate and
-  never extend the allowed lifetime of a cached response.
+  If an edge counter is missing or throws, that tier uses a bounded standby
+  counter inside the current Worker isolate. A native refusal is always final.
+  The fallback keeps only counts and short network digests, never raw addresses
+  or session data. A fresh isolate starts with empty counters. These are
+  best-effort limits during a partial outage. D1 quota refusals now carry the
+  remaining time to reset, even near a window boundary.
+  The image search, assistant and text search handlers have independent
+  in-flight limits of 3, 8 and 16 respectively. Excess work receives 429
+  immediately with a short retry interval. Request handlers release their
+  slot on return or error, with a two-minute expiry for interrupted handlers.
+  This protects memory during slow service responses without queueing bodies.
+  It does not limit open streams or deferred work after a response.
+  Background catalogue refreshes share an eight-job limit within each isolate
+  and never extend the allowed lifetime of a cached response.
   The support route rejects invisible-only ticket text. Replaying a known
   client message ID returns the accepted reply without another notification.
   A fourth identical customer reply within 30 seconds is refused. A staff

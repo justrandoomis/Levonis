@@ -6,6 +6,7 @@ import { parseJsonc } from './lib/wrangler';
 import { APEX, ctx } from './fixtures/app';
 import worker from '../worker/index';
 import { networkOf, trafficClass, trafficGuard } from '../worker/lib/trafficGuard';
+import { LOCAL_LIMITS, StandbyCounters, WorkSlots } from '../worker/lib/localAdmission';
 import { securityHeaders } from '../worker/lib/http';
 import type { AppContext, Env } from '../worker/lib/types';
 
@@ -108,4 +109,100 @@ test('a missing or temporarily unavailable binding leaves every other guard in p
   assert.equal(h.work(), 0);
   assert.equal((await harness({ SHOP_BURST: failed }).run('/api/orders')).status, 200);
   assert.equal((await harness({}).run('/api/orders')).status, 200);
+});
+
+// In-process scheduling tests. A held promise models a slow JSON provider.
+// There is no network listener and no provider, database or external address.
+test('each expensive JSON handler has independent, recoverable capacity', async () => {
+  const bindings = { SHOP_BURST: pass, SHOP_SUSTAINED: pass, SHOP_PRESSURE: pass } satisfies Partial<Env>;
+  for (const [path, method, capacity] of [
+    ['/api/search/image', 'POST', 3],
+    ['/api/support/assistant', 'POST', 8],
+    ['/api/products?search=sample', 'GET', 16],
+  ] as const) {
+    const app = new Hono<AppContext>();
+    app.use('*', securityHeaders());
+    app.use('*', trafficGuard);
+    let admitted = 0;
+    let open!: () => void;
+    const blocked = new Promise<void>(resolve => { open = resolve; });
+    app.all('*', async (c) => {
+      if (c.req.path === path.split('?')[0]) {
+        admitted++;
+        await blocked;
+      }
+      return c.body(null, 204);
+    });
+    const visit = (target: string, verb: string) => app.request(target, { method: verb, headers: caller }, bindings);
+    const active = Array.from({ length: capacity }, () => visit(path, method));
+    // All limiters are resolved in memory. Yield once to run the continuations.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    try {
+      assert.equal(admitted, capacity);
+      const excess = await visit(path, method);
+      assert.equal(excess.status, 429);
+      assert.equal(excess.headers.get('Retry-After'), '3');
+      assert.equal(excess.headers.get('Cache-Control'), 'private, no-store');
+      assert.ok(excess.headers.has('Content-Security-Policy'));
+      assert.equal(admitted, capacity, 'excess work never ran');
+      for (const other of ['/api/orders', '/api/cart', '/api/auth/logout', '/api/auth/login']) {
+        assert.equal((await visit(other, 'POST')).status, 204);
+      }
+      const independent = path === '/api/support/assistant' ? '/api/search/image' : '/api/support/assistant';
+      assert.equal((await visit(independent, 'POST')).status, 204);
+    } finally {
+      open();
+      await Promise.all(active);
+    }
+    assert.equal((await visit(path, method)).status, 204);
+    assert.equal(admitted, capacity + 1);
+  }
+});
+
+test('exceptional exits and lost continuations cannot permanently occupy a slot', async () => {
+  const app = new Hono<AppContext>();
+  app.use('*', trafficGuard);
+  app.onError((_e, c) => c.body(null, 503));
+  let fail = true;
+  app.post('/api/search/image', (c) => {
+    if (fail) throw new Error('synthetic provider error');
+    return c.body(null, 204);
+  });
+  const visit = () => app.request('/api/search/image', { method: 'POST', headers: caller },
+    { SHOP_BURST: pass, SHOP_SUSTAINED: pass, SHOP_PRESSURE: pass } satisfies Partial<Env>);
+  for (let n = 0; n < 4; n++) assert.equal((await visit()).status, 503);
+  fail = false;
+  assert.equal((await visit()).status, 204);
+
+  const slots = new WorkSlots(1);
+  const lost = slots.acquire(0);
+  assert.ok(lost);
+  assert.equal(slots.acquire(119999), null);
+  const replacement = slots.acquire(120000);
+  assert.ok(replacement);
+  lost();
+  assert.equal(slots.acquire(120001), null, 'a late completion cannot free another request’s slot');
+  replacement();
+  assert.ok(slots.acquire(120002));
+});
+
+test('standby windows agree with the deployed settings, bound memory and recover independently', () => {
+  const config = parseJsonc(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
+  const staging = (config.env as Record<string, { ratelimits: Array<{name: string; simple: unknown}> }>).staging;
+  const existing = Object.fromEntries(staging.ratelimits.map(limit => [limit.name, limit.simple]));
+  assert.deepEqual(LOCAL_LIMITS, existing);
+  const fallback = new StandbyCounters();
+  assert.equal(fallback.admit('SHOP_SUSTAINED', 'read', 'fixture', 2400, 0), true);
+  assert.equal(fallback.admit('SHOP_SUSTAINED', 'read', 'fixture', 1, 59999), false);
+  assert.equal(fallback.admit('SHOP_SUSTAINED', 'read', 'fixture', 1, 60000), true);
+  assert.equal(fallback.admit('SHOP_PRESSURE', 'photo', 'a', 12000, 0), true);
+  assert.equal(fallback.admit('SHOP_PRESSURE', 'photo', 'b', 1, 0), false);
+  assert.equal(fallback.admit('SHOP_PRESSURE', 'checkout', 'a', 1, 0), true);
+  assert.equal(fallback.admit('SHOP_PRESSURE', 'photo', 'a', 1, 10000), true);
+  for (let i = 0; i < 2048; i++) assert.equal(fallback.admit('SHOP_BURST', 'read', String(i), 600, 0), true);
+  assert.equal(fallback.admit('SHOP_BURST', 'read', 'extra-one', 600, 1), true);
+  assert.equal(fallback.admit('SHOP_BURST', 'read', 'extra-two', 1, 2), false);
+  assert.equal(fallback.admit('SHOP_BURST', 'read', '0', 1, 3), false);
+  assert.equal(fallback.admit('SHOP_BURST', 'checkout', 'extra-two', 6, 3), true);
+  assert.equal(fallback.admit('SHOP_BURST', 'read', '0', 1, 10000), true);
 });

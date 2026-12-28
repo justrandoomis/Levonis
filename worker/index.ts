@@ -12,6 +12,7 @@ import { errorKind, requestLogContext } from './lib/logPrivacy';
 import { exportAuditDoor } from './lib/exportAudit';
 import { FINANCE_METER_PREFIXES, financeMeterDoor } from './lib/financeMeter';
 import { HttpError, originCheck, requireAdmin, requireMainHost, securityHeaders } from './lib/http';
+import { rateLimitRetryAfter } from './lib/ratelimit';
 import { serveAdminAsset } from './lib/adminAssets';
 import { loadSessionUser, sessionFreePublicGet } from './lib/session';
 import { isAnonymousPublicMediaKey } from './lib/mediaStorage';
@@ -1286,6 +1287,8 @@ const SAFE_ERROR_TEXT: Record<'SERVICE_SETUP' | 'SERVICE_BUSY', string> = {
 
 app.onError((err, c) => {
   if (err instanceof HttpError) {
+    const retry = err.status === 429 ? rateLimitRetryAfter(err) : null;
+    if (retry !== null) c.header('Retry-After', String(retry));
     return c.json(
       { success: false, error: err.message, code: err.code, ...(err.details ? { details: err.details } : {}) },
       err.status as 400
