@@ -1,0 +1,6 @@
+*
+!requirements.lock
+!service.py
+!vision.py
+!matcher.py
+!Dockerfile

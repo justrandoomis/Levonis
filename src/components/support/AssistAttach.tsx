@@ -19,7 +19,7 @@ import { formatElapsed, useVoiceRecorder } from '../../lib/voiceRecorder';
  *     (src/lib/voiceRecorder.ts); where a browser has none, an audio picker
  *     with `capture` asks the phone to record instead.
  *
- * Every file goes to `/api/uploads` with purpose `assist`: private, under the
+ * Only ticket attachments and non-image files go to `/api/uploads` with purpose `assist`: private, under the
  * uploader, with the server sniffing the bytes and holding the size limits.
  * Photos wait in the composer for an optional question before analysis.
  * Other files go to the team with the ticket «تحدث مع الفريق» opens.
@@ -115,6 +115,7 @@ export default function AssistAttach({
   lang,
   remaining,
   capture,
+  localPhotos,
   onAttached,
   onClose,
 }: {
@@ -123,6 +124,7 @@ export default function AssistAttach({
   remaining: number;
   /** A picture selected on the search camera, already scoped to this account. */
   capture?: File;
+  localPhotos?: boolean;
   onAttached: (attachment: AssistAttachment, image?: File) => void;
   onClose: () => void;
 }) {
@@ -154,6 +156,17 @@ export default function AssistAttach({
       for (const file of files) {
         if (left <= 0) break;
         if (!owner || owner !== screenOwner()) return;
+        if (localPhotos && (file.type.startsWith('image/') || /\.(png|jpe?g|webp|heic|heif|gif|svg)$/i.test(file.name))) {
+          if (file.size > 20 * 1024 * 1024) { setError(t.tooLarge); return; }
+          if (!['image/jpeg','image/webp','image/png'].includes(file.type)) {
+            setError(/hei[cf]/i.test(file.type+file.name) ? t.heic : t.kind);
+            return;
+          }
+          const url = URL.createObjectURL(file);
+          onAttached({key:url, url, kind:'image', mime:file.type}, file);
+          left -= 1;
+          continue;
+        }
         const up = await uploadChatFile(file, null, { owner, purpose: 'assist' });
         if (owner !== screenOwner()) return;
         const mime = up.mime ?? file.type ?? '';

@@ -298,6 +298,11 @@ const EXPECTED_CALLS: Record<string, { visible: number; sellable: number; states
   // The search engine and its identifier lane ask the CALLER's visibility through a callback (`opts.visible(ids)`,
   // docs/SEARCH.md «Hidden products take no ranking slot», «Identifiers»): the listing route passes its own
   // `listedScope` read, so a hidden product takes no ranking slot, is never an exact answer, and its code is a miss.
+  // Search candidates and catalogue coverage are VISIBLE. catalogByIds rechecks the viewer's
+  // sellability and prices before presentation. No visual API is a purchase path.
+  'worker/lib/visual/choices.ts': { visible: 2, sellable: 0, states: 0 },
+  'worker/lib/visual/colour.ts': { visible: 1, sellable: 0, states: 0 },
+  'worker/lib/visual/indexing/catalog.ts': { visible: 1, sellable: 0, states: 0 },
   'worker/lib/search/store.ts': { visible: 1, sellable: 0, states: 0 },
   'worker/lib/search/identifiers.ts': { visible: 1, sellable: 0, states: 0 },
   // The Creative Studio's store connector (DECISIONS row 270): an owner screen, but an advert is a customer
@@ -337,7 +342,9 @@ test('camera and chat photo candidates use the storefront listing, without a sep
   const route = readFileSync(join(ROOT, 'worker/routes/searchImage.ts'), 'utf8');
   const service = readFileSync(join(ROOT, 'worker/lib/search/photoCatalog.ts'), 'utf8');
   assert.match(route, /await searchPhoto\(/);
-  assert.match(service, /await listCatalogProducts\(/);
+  const choices = readFileSync(join(ROOT, 'worker/lib/visual/choices.ts'), 'utf8');
+  assert.match(service, /await visualItems\(/);
+  assert.match(choices, /await catalogByIds\(/);
   assert.doesNotMatch(route + service, /\b(?:from|join)\s+products\b/i);
 });
 

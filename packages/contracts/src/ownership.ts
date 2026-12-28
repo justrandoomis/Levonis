@@ -154,6 +154,8 @@ export const TABLE_OWNER_ENTRIES: ReadonlyArray<readonly [string, Owner]> = [
     // Its identifier lane (0206): every code a product is keyed by, derived
     // from the same rows and written in the same batch as its tokens.
     'search_identifiers',
+    // Derived image mappings, activation pointer and source metadata (0273).
+    'visual_control', 'visual_versions', 'visual_images', 'visual_files',
     // Daily product selections from catalogue search (0212), deduplicated by
     // daily visitor hash and retained for seven days to derive public ranks.
     'search_selection_visitors',

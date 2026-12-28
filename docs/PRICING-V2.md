@@ -819,6 +819,14 @@ IQD, with a pre-order discount of $50 = 75,000.
 
 ## 9. Catalog-only products and price requests (DECISIONS rows 239 and 240, migration 0193)
 
+Visual discovery uses VISIBLE for the image catalogue, barcode candidates,
+coverage and filament swatches (migrations 0273 and 0274). All three modes
+resolve candidates through `catalogByIds` before responding. The listing
+still supplies the SELLABLE flag and the membership context. A matched
+selection is checked by the quote route's live stock and pricing helpers.
+No visual route publishes the archived ladder or authorizes a purchase.
+
+
 **Two predicates, not one** (`worker/lib/listing.ts`):
 
 - **VISIBLE**: the product is `active` and the owner's «إخفاء المنتجات الناقصة» switch does not hold it

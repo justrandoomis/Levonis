@@ -16,17 +16,7 @@ async function readLabel(source: File | string): Promise<string | null> {
     if (ean) labels.add(ean);
     if (isKitNumber(raw.text)) labels.add(raw.text.trim().toUpperCase());
   }
-  if (labels.size) return labels.size === 1 ? [...labels][0] : null;
-  // Original gallery downloads are content-addressed WebP. Re-encoding
-  // strips metadata but changes the bytes, so retain only the public file
-  // reference when the downloaded name agrees with the content.
-  if (typeof source !== 'string' && source.type === 'image/webp' && source.size <= 8_000_000
-    && /^[a-f0-9]{64}(?: \(\d+\))?\.webp$/i.test(source.name)) {
-    const digest = await crypto.subtle.digest('SHA-256', await source.arrayBuffer());
-    const key = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
-    if (source.name.toLowerCase().startsWith(key)) return 'gallery:' + key;
-  }
-  return null;
+  return labels.size === 1 ? [...labels][0] : null;
 }
 
 export async function localProductCode(source: File | string): Promise<string | null> {

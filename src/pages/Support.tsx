@@ -4,7 +4,7 @@ import { useLanguage } from '../LanguageContext';
 import { useAuth } from '../AuthContext';
 import { useSignInPrompt } from '../lib/guest';
 import { api, ApiError, newIdempotencyKey } from '../lib/api';
-import { chatApi, screenOwner, useScreenAccount } from '../lib/chatAccount';
+import { chatApi, useScreenAccount } from '../lib/chatAccount';
 import { ticketSubject } from '../lib/ticketSubject';
 import {
   ArrowLeft,
@@ -245,7 +245,7 @@ const STRINGS = {
     complaintOn: 'على',
     attachAdd: 'إرفاق صورة أو فيديو أو رسالة صوتية',
     attachSignIn: 'سجّل الدخول لإرفاق صور أو فيديو أو رسائل صوتية.',
-    photoQuestion: 'اسأل عن الصورة أو أرسلها للبحث عن المنتج',
+    photoQuestion: 'عند الإرسال يقارن ليفونيس نسخة مصغّرة بمنتجات المتجر من دون حفظها.',
     photoUnavailable: 'تعذّر تحليل الصورة الآن. أرسل اسم المنتج أو رقم الموديل أو رابط صفحته لأبحث عنه في المتجر.',
     attachAck: 'استلمت المرفق. سيصل إلى الفريق مع التذكرة عندما تختار «تحدث مع الفريق».',
     fromChat: 'من المحادثة:',
@@ -347,7 +347,7 @@ const STRINGS = {
     complaintOn: 'about',
     attachAdd: 'Attach a photo, video or voice note',
     attachSignIn: 'Sign in to attach photos, videos or voice notes.',
-    photoQuestion: 'Ask about the photo or send it to find the product',
+    photoQuestion: 'Send a small copy to LEVONIS for product matching. It won’t be saved.',
     photoUnavailable: 'I could not read this photo. Send the product name, model number or page link so I can search the shop.',
     attachAck: 'Got it. It goes to the team with the ticket when you choose «Talk to the team».',
     fromChat: 'From the conversation:',
@@ -436,7 +436,7 @@ const STRINGS = {
     complaintOn: 'لەسەر',
     attachAdd: 'وێنە، ڤیدیۆ یان نامەی دەنگی هاوپێچ بکە',
     attachSignIn: 'بچۆ ژوورەوە بۆ هاوپێچکردنی وێنە، ڤیدیۆ یان نامەی دەنگی.',
-    photoQuestion: 'دەربارەی وێنەکە بپرسە یان بۆ دۆزینەوەی بەرهەمەکە بینێرە',
+    photoQuestion: 'لە کاتی ناردن، لیڤۆنیس وێنەیەکی بچووک بە بەرهەمەکان بەراورد دەکات و هەڵیناگرێت.',
     photoUnavailable: 'نەمتوانی وێنەکە بخوێنمەوە. ناوی بەرهەمەکە یان ژمارەی مۆدێل یان بەستەری لاپەڕەکەی بنێرە تا لە فرۆشگاکەدا بۆی بگەڕێم.',
     attachAck: 'وەرمگرت. کاتێک «قسە لەگەڵ تیمەکە بکە» هەڵدەبژێریت، لەگەڵ تیکێتەکە دەگاتە تیمەکە.',
     fromChat: 'لە گفتوگۆکەوە:',
@@ -1135,6 +1135,7 @@ export default function Support() {
     const files = photoFiles.current;
     const reset = () => {
       accountEpoch.current += 1;
+      for (const url of files.keys()) URL.revokeObjectURL(url);
       files.clear();
       pendingRef.current = undefined;
       contextRef.current = undefined;
@@ -1157,6 +1158,7 @@ export default function Support() {
     return () => {
       // Stop a batch while its next photo is still being read locally.
       if (files.size) accountEpoch.current += 1;
+      for (const url of files.keys()) URL.revokeObjectURL(url);
       files.clear();
       window.removeEventListener(ASSIST_CLEARED_EVENT, reset);
     };
@@ -1191,7 +1193,7 @@ export default function Support() {
       const sent: ChatMsg = {
         role: 'user', text: label,
         ...(payload.text ? { typed: true } : {}),
-        ...(photo ? { attachments: [photo] } : {}),
+        ...(photo && !photo.key.startsWith('blob:') ? { attachments: [photo] } : {}),
       };
       // «إعادة المحاولة»: the question is already on screen; only the failed bubble goes.
       setMessages((prev) => (again ? prev.filter((m) => !m.retry) : [...prev, sent]));
@@ -1202,22 +1204,22 @@ export default function Support() {
       // and sending it anyway would let a stale slot override a clear answer.
       const expects = payload.intent ? undefined : pendingRef.current;
       try {
+        let crop: string | undefined;
         let photoCode: string | null = null;
         if (payload.photo_key) {
           const key = payload.photo_key;
-          const owner = screenOwner();
-          if (!owner || !key.startsWith('assist/' + owner + '/')) return;
           const file = photoFiles.current.get(key);
-          if (file) {
-            photoCode = await import('../components/search/localProductCode')
-              .then(({ localProductCode }) => localProductCode(file))
-              .catch(() => null);
-            if (account !== accountEpoch.current || owner !== screenOwner() || photoFiles.current.get(key) !== file) return;
-            photoFiles.current.delete(key);
-          }
+          if (!key.startsWith('blob:') || !file) return;
+          const { scaledPhoto } = await import('../components/search/searchPhoto');
+          crop = await scaledPhoto(file);
+          photoCode = await import('../components/search/localProductCode')
+            .then(({ localProductCode }) => localProductCode(crop!)).catch(() => null);
+          if (account !== accountEpoch.current || photoFiles.current.get(key) !== file) return;
         }
         const d = await chatApi.post<{ reply: AsstReply | null }>('/api/support/assistant', {
           ...payload,
+          photo_key: undefined,
+          photo: crop,
           ...(photoCode ? { photoCode } : {}),
           expects,
           context: contextRef.current,
@@ -1228,11 +1230,10 @@ export default function Support() {
            * what is on the screen: typed lines and the assistant's own words,
            * never an error bubble. Nothing is stored server-side.
            */
-          ...(payload.text || payload.photo_key ? { history: chatHistory(messagesRef.current) } : {}),
+          ...(payload.text && !payload.photo_key ? { history: chatHistory(messagesRef.current) } : {}),
         }, { timeoutMs: ASSIST_CLIENT_TIMEOUT_MS });
         if (account !== accountEpoch.current) return;
         if (!d.reply) {
-          // Refused, unreadable or capped images remain available for a support ticket.
           setMessages((prev) => [...prev, { role: 'assistant', text: s.photoUnavailable, fresh: true }]);
           return;
         }
@@ -1275,9 +1276,13 @@ export default function Support() {
         // retry after a dropped connection still lands where it was going.
         setMessages((prev) => [
           ...prev,
-          { role: 'assistant', text: e instanceof ApiError ? e.message : s.netError, error: true, retry: { payload, label }, fresh: true },
+          { role: 'assistant', text: e instanceof ApiError ? e.message : s.netError, error: true, retry: payload.photo_key ? undefined : { payload, label }, fresh: true },
         ]);
       } finally {
+        if (payload.photo_key) {
+          photoFiles.current.delete(payload.photo_key);
+          URL.revokeObjectURL(payload.photo_key);
+        }
         if (account === accountEpoch.current) setBusy(false);
       }
     },
@@ -1390,7 +1395,6 @@ export default function Support() {
     setQueuedPhotos([]);
     for (const photo of queuedPhotos) {
       if (account !== accountEpoch.current) break;
-      setAttachments((prev) => [...prev, photo].slice(0, ATTACH_MAX));
       await send({ text: q, photo_key: photo.key }, q, false, photo);
     }
   };
@@ -1771,7 +1775,7 @@ export default function Support() {
                       aria-label={s.removeAttachment}
                       onClick={() => {
                         removeAttachment(file.key);
-                        photoFiles.current.delete(file.key);
+                        if (photoFiles.current.delete(file.key)) URL.revokeObjectURL(file.key);
                         setQueuedPhotos((prev) => prev.filter((item) => item.key !== file.key));
                       }}
                       className="absolute end-0 top-0 grid size-9 place-items-center rounded-full bg-black/75 text-white"
@@ -1790,6 +1794,7 @@ export default function Support() {
                     lang={lang}
                     remaining={ATTACH_MAX - formFiles.length - (linked ? 0 : queuedPhotos.length)}
                     capture={capture}
+                    localPhotos={!linked && !showTicketForm}
                     onAttached={onAttached}
                     onClose={closeAttach}
                   />

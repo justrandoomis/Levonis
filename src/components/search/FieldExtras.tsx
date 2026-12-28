@@ -1,12 +1,13 @@
-import React, { Suspense, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Camera, History } from 'lucide-react';
 import { useLanguage } from '../../LanguageContext';
+import { useVisualEnabled } from './useVisualEnabled';
 import AnimatedPlaceholder from './AnimatedPlaceholder';
 import { addRecent, clearRecent, readRecent } from './recentTerms';
 
 /** Scan and photo search, fetched on the camera button's press. */
 const loadVisual = () => import('./VisualSearch');
-const VisualSearch = React.lazy(loadVisual);
+type VisualModule = Awaited<ReturnType<typeof loadVisual>>;
 
 /** The event the field sends to open scan / photo search from elsewhere (its «no results» row). */
 export const OPEN_VISUAL_EVENT = 'lv:visual-search';
@@ -41,8 +42,12 @@ export default function FieldExtras({
 }) {
   const { loc } = useLanguage();
   const cameraRef = useRef<HTMLButtonElement>(null);
-  const [armed, setArmed] = useState(false);
-  const [open, setOpen] = useState(false);
+  const enabled = useVisualEnabled();
+  const [visual, setVisual] = useState<VisualModule>();
+  const [failed, setFailed] = useState(false);
+  const [file, setFile] = useState<File>();
+  const [session, setSession] = useState<AbortController>();
+  const open = !!session;
   const inputOf = () => eventTarget.current?.querySelector('input[type="search"]') as HTMLInputElement | null | undefined;
   // A chosen recent search or a scanned code goes into the field AS IF TYPED: the field's own
   // onChange runs (value, panel, live answer), so the field carries no extra door for it.
@@ -103,33 +108,70 @@ export default function FieldExtras({
   useEffect(() => {
     const el = eventTarget.current;
     if (!el) return;
-    const onOpen = () => {
+    if (!enabled || open) return;
+    const onOpen = (image?: File) => {
       // The panel under the field steps aside, as Escape in the field does, and the field lets go
       // of the focus: the window takes it, and a field with text that got it back would reopen the panel.
-      const input = inputOf();
+      const input = el.querySelector<HTMLInputElement>('input[type="search"]');
       input?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       input?.blur();
-      setArmed(true);
-      setOpen(true);
+      setFile(image);
+      setFailed(false);
+      setSession(new AbortController());
     };
-    el.addEventListener(OPEN_VISUAL_EVENT, onOpen);
-    return () => el.removeEventListener(OPEN_VISUAL_EVENT, onOpen);
-  }, [eventTarget]);
+    const onClick = () => onOpen();
+    const paste = (e: ClipboardEvent) => {
+      const image = e.clipboardData?.files[0];
+      if (!image?.type.startsWith('image/')) return;
+      e.preventDefault();
+      onOpen(image);
+    };
+    const drag = (e: DragEvent) => {
+      if (e.dataTransfer?.types.includes('Files')) e.preventDefault();
+    };
+    const drop = (e: DragEvent) => {
+      const image = e.dataTransfer?.files[0];
+      if (!image) return;
+      e.preventDefault();
+      onOpen(image);
+    };
+    el.addEventListener(OPEN_VISUAL_EVENT, onClick);
+    el.addEventListener('paste', paste);
+    el.addEventListener('dragover', drag);
+    el.addEventListener('drop', drop);
+    return () => {
+      el.removeEventListener(OPEN_VISUAL_EVENT, onClick);
+      el.removeEventListener('paste', paste);
+      el.removeEventListener('dragover', drag);
+      el.removeEventListener('drop', drop);
+    };
+  }, [eventTarget, enabled, open]);
+
+  useEffect(() => {
+    if (!open || visual) return;
+    let active = true;
+    void loadVisual().then(module => { if (active) setVisual(module); }).catch(() => {
+      if (active) {
+        setFailed(true);
+        setSession(undefined);
+        setFile(undefined);
+      }
+    });
+    return () => { active = false; };
+  }, [open, visual]);
 
   return (
     <>
       {empty && <AnimatedPlaceholder style={mirrorStyle} className={`font-medium ${textClass}`} onReady={setTyping} />}
-      {empty && (
+      {empty && enabled && (
         <button
           ref={cameraRef}
           type="button"
           data-testid="search-camera"
-          aria-label={loc('ابحث بالباركود أو بصورة', 'Search by barcode or photo', 'گەڕان بە بارکۆد یان وێنە')}
-          onPointerDown={() => void loadVisual()}
-          onClick={() => {
-            setArmed(true);
-            setOpen(true);
-          }}
+          aria-label={loc('البحث بالصورة', 'Search by photo', 'گەڕان بە وێنە')}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          onClick={() => eventTarget.current?.dispatchEvent(new Event(OPEN_VISUAL_EVENT))}
           className="absolute inset-y-0 end-0 flex w-11 items-center justify-center rounded-lg text-text-muted transition-colors hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
         >
           <Camera aria-hidden="true" className="size-[18px]" />
@@ -171,10 +213,16 @@ export default function FieldExtras({
           ))}
         </div>
       )}
-      {armed && (
-        <Suspense fallback={null}>
-          <VisualSearch open={open} onClose={() => setOpen(false)} anchor={cameraRef} onQuery={onQuery} />
-        </Suspense>
+      {open && !visual && <span role="status" className="sr-only">{loc('نفتح البحث بالصورة…', 'Opening photo search…', 'گەڕان بە وێنە دەکرێتەوە…')}</span>}
+      {failed && !focused && (
+        <span role="alert" className="absolute inset-x-0 top-full z-20 mt-2 rounded-lg bg-surface-raised p-3 text-sm text-text-primary shadow-lg">
+          {loc('تعذّر فتح البحث بالصورة. حاول مجدداً أو اكتب اسم المنتج.', 'Could not open photo search. Retry or type the product name.', 'گەڕان بە وێنە نەکرایەوە. دووبارە هەوڵ بدە یان ناوی بەرهەمەکە بنووسە.')}
+        </span>
+      )}
+      {visual && (
+        <visual.default session={session?.signal} initialFile={file} anchor={cameraRef}
+          onClose={() => { session?.abort(); setSession(undefined); setFile(undefined); }}
+          onText={() => inputOf()?.focus({ preventScroll: true })} />
       )}
     </>
   );

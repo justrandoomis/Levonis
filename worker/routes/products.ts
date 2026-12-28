@@ -151,6 +151,7 @@ import { activePoolProductIds } from '../lib/mysteryDraw';
 import { applyOfferToResolved, loadOffers, OFFER_NOT_SUSPENDED_SQL, occasionOf, offerEligible, offerKey, scheduleState, subjectOf, type OfferView } from '../lib/offers';
 import { offerSavingPercent } from '../lib/offerUsd';
 import { isPrinterProduct } from '../lib/printerIdentity';
+import { sellableSkus } from '../lib/pricingEngine/legacy';
 import { skuLevelResolveInput, skuLevelSelections, skuPreorderTwins, type SkuLevelSelection } from '../lib/skuLevels';
 import { activeFitsFor, MAINTENANCE_ROOT_ID, maintenanceFor, printerFitsInstalled, type FitPrinter } from '../lib/printerFits';
 import { resolveSiteMedia } from '../lib/siteMedia';
@@ -6711,4 +6712,78 @@ async function homeSections(c: Context<AppContext>): Promise<Response> {
     filament: pick(filament),
     super_deals: pick(featured),
   });
+}
+
+/** Enrich already-listed cards only. As in the quote route, prices and sales
+ * modes come from the live relations for this viewer, never from the index. */
+export async function visualQuotes(db: D1Database, rows: Record<string, unknown>[], ctx: PricingCtx) {
+  const ids = rows.map(r => String(r.id));
+  const [views, offers, pools] = await Promise.all([
+    loadRelationsViews(db, rows.map(r => ({id:String(r.id),inventory_mode:r.inventory_mode}))),
+    loadOffers(db, ids.map(id => subjectOf(id))),
+    activePoolProductIds(db, ids),
+  ]);
+  const products = new Map(rows.map(row => {
+    const id = String(row.id);
+    const view = views.get(id);
+    const doc = view ? applyRelations(parseProductRow(row), view) : parseProductRow(row);
+    return [id, {row, view, doc, choices: sellableSkus(doc, view)}];
+  }));
+  return (card: Record<string, unknown>, requested: string[], colour: string | null, expand: boolean) => {
+    const id = String(card.id);
+    const {row,view,doc,choices} = products.get(id)!;
+    if (!view || row.composition || pools.has(id)) {
+      return requested.length || colour ? [] : [{product:card, ids:[], colour:null, label:''}];
+    }
+    const inventory = snapshotFrom(view, {stock:doc.stock,reserved:Number(row.stock_reserved ?? 0),low_stock_threshold:null});
+    const matched = choices.skus.filter(s => requested.every(v => s.option_value_ids.includes(v)) && (!colour || s.color?.id === colour));
+    if (!matched.length && !choices.overflow && (requested.length || colour)) return [];
+    const targets = expand && matched.length ? matched.slice(0, 32).map(s => ({values:s.option_value_ids, color:s.color?.id ?? null})) :
+      [{values:requested, color:colour}];
+    return targets.flatMap(({values, color}) => {
+      const ids = quoteOptionValueIds(values, null, view);
+      const key = selectionKey(ids,color);
+      const label = [...ids.map(v => view.values.find(o => o.id === v)?.name_en),
+        view.colors.find(o => o.id === color)?.name_en].filter(Boolean).join(' / ');
+      const product = { ...card };
+      const base = { product, ids, colour:color, label };
+      if (ids.length !== values.length) return [];
+      if (choices.overflow && !checkSelection(doc,view,ids,color).ok && (ids.length || color)) return [];
+      if (ids.length || color) {
+        if (selectionUnoffered(doc, view, ids, color)) return [];
+        if (doc.sku_strict && !skuPriced(doc, key) && namesUnpricedChoice(doc,view,ids,color)) return [];
+      }
+      const state = saleAvailability(doc, {
+        optionValueIds:ids, colorId:color, qty:1, inventory, links:view.links,
+        transportDefaults:ctx.transportDefaults, capacity:capacityFrom(view,ids),
+      });
+      if (!state.selection.complete) return [base];
+      const sellable = !!Number(row.sellable_now) && card.price_status === 'priced' && (!doc.sku_strict || skuPriced(doc,key));
+      const available = sellable && state.modes.some(m => m.type === 'direct_sale' && m.usable);
+      const preorder = sellable && !available && state.modes.some(m => m.type === 'pre_order' && m.usable);
+      if (ids.length || color) {
+        product.direct_stock_available = available ? state.stock.available : 0;
+        product.sale_types = available ? ['direct_sale'] : preorder ? ['pre_order'] : [];
+        product.selling_type = preorder ? 'pre_order' : 'direct_sale';
+        if (Number(row.stock_count_hidden)) product.stock_count_hidden = true;
+      }
+      if (sellable && (ids.length || color)) {
+        const sku = skuLevelSelections(doc,view).find(s => s.combo_key === key);
+        const price = levelPrice(doc,ctx,offers.get(offerKey(subjectOf(id))),ids[0] ?? null,color,Date.now(),
+          available || !sku ? {combo_key:key,option_id:ids[0] ?? null, option_value_ids:ids,color_id:color,transport_method:null} : sku);
+        if (price.applied_iqd > 0) {
+          for (const field of Object.keys(product)) if (field.startsWith('display_') && field.includes('usd')) delete product[field];
+          Object.assign(product, {
+            display_price_iqd:price.applied_iqd, display_regular_iqd:price.regular_iqd,
+            display_offer_before_iqd:price.offer_before_iqd ?? null,
+            display_offer_saving_percent:offerSavingPercent(price.offer_before_iqd ?? null,price.applied_iqd),
+            display_prime_iqd:null, display_pro_iqd:null, display_from:false,
+            display_applied_tier:price.applied_tier, price_estimate:selectionEstimated(doc,ids,color),
+          });
+          delete product.automatic_coupon;
+        }
+      }
+      return [{...base,available,preorder}];
+    });
+  };
 }

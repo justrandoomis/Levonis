@@ -1,10 +1,10 @@
 import { callTool } from '../registry';
-import { limitPhotoSearch, searchPhoto } from '../../search/photoCatalog';
-import { ERROR_CODE_MENTION, supportAiTransport } from './claude';
+import { searchPhoto } from '../../search/photoCatalog';
+import { ERROR_CODE_MENTION } from './claude';
 import type { Context } from 'hono';
 import type { AppContext } from '../../types';
 import type { CardRenderer, Viewer } from '../types';
-import type { ClaudeImage } from './photo';
+import { photoOf } from '../../search/imageSearch';
 
 const COPY = {
   ar: {
@@ -43,29 +43,25 @@ export function wantsPhotoProducts(text: string, troubleshooting: boolean): bool
 export async function photoProducts(
   c: Context<AppContext>,
   viewer: Viewer,
-  image: ClaudeImage,
-  caption: string,
+  raw: unknown,
   renderer: CardRenderer,
   photoCode?: unknown
 ) {
-  if (image.media_type === 'image/gif') return null;
-  await limitPhotoSearch(c);
-  const found = await searchPhoto(
-    c.env, { mime: image.media_type, data: image.data }, () => viewer.pricing, caption, supportAiTransport, photoCode
-  );
-  // A screen or fault with no product in it still goes through diagnostics.
-  if (found.verdict === 'none' && !found.query && !SHOPPING.test(caption)) return null;
+  const photo = photoOf(raw);
+  if (!photo) return null;
+  const bytes = Uint8Array.from(atob(photo.data), v => v.charCodeAt(0));
+  const found = await searchPhoto(c, bytes, photo.mime, photoCode);
   const copy = COPY[viewer.locale];
-  const ids = found.products.map((item) => String(item.id));
-  const exact = ids.filter((id) => found.confidence[id] === 'high');
-  const shown = found.verdict === 'same' && exact.length ? exact : ids;
-  if (shown.length && found.verdict !== 'none') {
-    const items = await callTool('catalog.byIds', c.env.DB, viewer, { ids: shown });
+  const ids = found.items.map(item => String(item.product.id));
+  if (ids.length) {
+    const items = await callTool('catalog.byIds', c.env.DB, viewer, { ids });
     if (items.ok && items.data.length) {
-      const cards = items.data.map(({ id, card, row }) => renderer.card(viewer.locale, card, row, found.matched[id]));
-      return { intent: 'product_search', text: found.verdict === 'same' && exact.length ? copy.same : copy.similar, cards };
+      const cards = items.data.map(({ id, card, row }) => {
+        const hit = found.items.find(item => item.product.id === id);
+        return renderer.card(viewer.locale, hit?.product ?? card, row, hit?.selection);
+      });
+      return { intent: 'product_search', text: found.status === 'match' ? copy.same : copy.similar, cards };
     }
   }
-  return { intent: 'product_search', text: found.via === 'code' && found.query
-    ? `${found.query} — ${copy.missing}` : copy.missing };
+  return { intent: 'product_search', text: copy.missing };
 }

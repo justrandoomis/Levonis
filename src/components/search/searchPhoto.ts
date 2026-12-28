@@ -1,6 +1,6 @@
 import { DecodeEngine, guideCrop, type Crop } from '../scanner/decodeEngine';
 
-export type CameraMode = 'scan' | 'photo' | 'ask' | 'translate';
+export type CameraMode = 'scan' | 'photo' | 'colour';
 
 /** Draw only the area the visitor framed. Never send an uncropped video frame or a file's metadata. */
 function jpeg(source: CanvasImageSource, crop: Crop): string {

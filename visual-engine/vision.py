@@ -1,0 +1,227 @@
+"""Bounded CPU feature extraction. This module never opens a path or a URL."""
+import hashlib
+from dataclasses import dataclass
+from io import BytesIO
+import os
+import struct
+import warnings
+
+# Set before NumPy loads, including when imported by a test runner.
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+os.environ["OMP_NUM_THREADS"] = "1"
+os.environ["OPENCV_OPENCL_RUNTIME"] = "disabled"
+
+import cv2 as cv
+import imagehash
+import numpy as np
+from PIL import Image, ImageCms, ImageOps
+
+cv.setNumThreads(1)
+cv.ocl.setUseOpenCL(False)
+# Corrupt EXIF or ICC data must never appear in logs.
+warnings.filterwarnings("error", category=UserWarning, module=r"PIL\..*")
+
+PROCESSING = "cv1"
+SIDE = 480
+ORB_LIMIT, SIFT_LIMIT, SEGMENTS = 300, 176, 6
+SETTINGS = {
+    "space": "sRGB", "alpha": "#ffffff", "side": SIDE, "orientation": "exif",
+    "orb": ORB_LIMIT, "wtaK": 2, "sift": SIFT_LIMIT, "blockMeanMode": 0,
+    "hashSize": 8, "colorBits": 3, "cropSegments": SEGMENTS,
+    "cropSide": 80, "minSegment": 48, "gray": "RGB2GRAY",
+    "opencv": cv.__version__, "imagehash": imagehash.__version__,
+    "pillow": Image.__version__,
+}
+MAX_PIXELS = int(os.getenv("VISUAL_PIXELS", "16000000"))
+MAX_SIDE = int(os.getenv("VISUAL_SIDE", "8192"))
+QUERY_LIMIT = int(os.getenv("VISUAL_QUERY_BYTES", "2097152"))
+SOURCE_LIMIT = int(os.getenv("VISUAL_SOURCE_BYTES", "8388608"))
+SCHEMA = struct.Struct("<4s32sHHHHHH")
+# Fixed widths, no pickle, unbounded decompression or object arrays.
+MAGIC = b"LCV1"
+
+
+class BadImage(ValueError):
+    pass
+
+
+def check_dimensions(w, h):
+    if min(w, h) < 16 or max(w, h) > MAX_SIDE or w*h > MAX_PIXELS or max(w, h) > 24*min(w, h):
+        raise BadImage()
+
+
+def signature(data):
+    # WebP's decoder may allocate during Image.open, so inspect its dimensions first.
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        if len(data) < 30 or int.from_bytes(data[4:8], "little") + 8 != len(data):
+            raise BadImage()
+        kind = data[12:16]
+        if kind == b"VP8X" and not data[20] & 2:
+            check_dimensions(1 + int.from_bytes(data[24:27], "little"),
+                             1 + int.from_bytes(data[27:30], "little"))
+        elif kind == b"VP8L" and data[20] == 0x2f:
+            size = int.from_bytes(data[21:25], "little")
+            check_dimensions(1 + (size & 16383), 1 + ((size >> 14) & 16383))
+        elif kind == b"VP8 " and data[23:26] == b"\x9d\x01\x2a":
+            w, h = struct.unpack_from("<HH", data, 26)
+            check_dimensions(w & 16383, h & 16383)
+        else:
+            raise BadImage()
+        return "WEBP"
+    if data.startswith(b"\xff\xd8\xff") and data.endswith(b"\xff\xd9"):
+        return "JPEG"
+    if data.startswith(b"\x89PNG\r\n\x1a\n") and data.endswith(b"IEND\xaeB\x60\x82"):
+        return "PNG"
+    raise BadImage()
+
+
+def decode(data: bytes, limit=QUERY_LIMIT) -> Image.Image:
+    """Same full-frame pipeline for gallery and customer crop, without retaining metadata."""
+    if not data or len(data) > limit:
+        raise BadImage()
+    fmt = signature(data)
+    try:
+        if fmt == "PNG":
+            with Image.open(BytesIO(data), formats=[fmt]) as test:
+                check_dimensions(*test.size)
+                if "loop" in test.info or test.is_animated:
+                    raise BadImage()
+                test.verify()
+        with Image.open(BytesIO(data), formats=[fmt]) as src:
+            check_dimensions(*src.size)
+            if getattr(src, "n_frames", 1) != 1 or src.format != fmt:
+                raise BadImage()
+            src.load()
+            ImageOps.exif_transpose(src, in_place=True)
+            profile = src.info.get("icc_profile")
+            if profile is not None and len(profile) > 512 * 1024:
+                raise BadImage()
+            alpha = src.convert("RGBA").getchannel("A") if src.has_transparency_data else None
+            if profile:
+                base = src if src.mode in ("RGB", "L", "CMYK") else src.convert("RGB")
+                rgb = ImageCms.profileToProfile(base, BytesIO(profile), ImageCms.createProfile("sRGB"),
+                                                outputMode="RGB")
+            else:
+                rgb = src.convert("RGB")
+            if alpha is not None:
+                opaque = Image.new("RGB", rgb.size, "white")
+                opaque.paste(rgb, mask=alpha)
+                rgb = opaque
+            rgb.info.clear()
+            rgb.thumbnail((SIDE, SIDE), Image.Resampling.LANCZOS)
+            return rgb
+    except Exception:
+        # Some codecs raise plugin-specific errors containing data from the image.
+        raise BadImage() from None
+
+
+@dataclass(frozen=True, slots=True)
+class Points:
+    xy: np.ndarray
+    desc: np.ndarray
+
+
+@dataclass(frozen=True, slots=True)
+class Features:
+    size: tuple[int, int]
+    hashes: np.ndarray
+    crops: np.ndarray
+    hist: np.ndarray
+    shape: np.ndarray
+    orb: Points
+    sift: Points
+
+
+def points(gray, detector, limit, columns, dtype):
+    keypoints, descriptors = detector.detectAndCompute(gray, None)
+    if descriptors is None:
+        return Points(np.empty((0, 2), np.float32), np.empty((0, columns), dtype))
+    order = sorted(range(len(keypoints)), key=lambda i: -keypoints[i].response)[:limit]
+    return Points(np.array([keypoints[i].pt for i in order], np.float32), descriptors[order])
+
+
+def appearance(rgb, gray):
+    # Contours only inform ranking when a single large, enclosed boundary is visible.
+    edges = cv.Canny(cv.GaussianBlur(gray, (5, 5), 1), 30, 90)
+    closed = cv.morphologyEx(edges, cv.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    contours, _ = cv.findContours(closed, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
+    contours = sorted(contours, key=cv.contourArea, reverse=True)
+    shape, mask = np.empty((0, 2), np.int32), None
+    if contours:
+        main = contours[0]
+        area = cv.contourArea(main)
+        x, y, w, h = cv.boundingRect(main)
+        if (0.075 < area / gray.size < 0.88 and min(x, y) > 1 and
+                x + w < gray.shape[1]-1 and y + h < gray.shape[0]-1 and
+                (len(contours) == 1 or area > cv.contourArea(contours[1])*2)):
+            poly = cv.approxPolyDP(main, 0.006 * cv.arcLength(main, True), True)
+            if 3 <= len(poly) <= 128:
+                shape = poly.reshape(-1, 2)
+                mask = cv.drawContours(np.zeros_like(gray), [main], -1, 255, cv.FILLED)
+    if mask is None:
+        # Suppress the border's contribution only to the auxiliary colour statistic.
+        mask = cv.ellipse(np.zeros_like(gray), tuple(n//2 for n in gray.shape[::-1]),
+                          tuple(round(n*.46) for n in gray.shape[::-1]), 0, 0, 360, 255, -1)
+    hsv = cv.cvtColor(rgb, cv.COLOR_RGB2HSV)
+    hist = cv.calcHist([hsv], [0, 1, 2], mask, [12, 4, 4], [0, 180, 0, 256, 0, 256])
+    return cv.normalize(hist, None, 1, 0, cv.NORM_L1).flatten(), shape
+
+
+def extract(data: bytes, limit=QUERY_LIMIT) -> Features:
+    cv.setRNGSeed(17)
+    image = decode(data, limit)
+    rgb = np.asarray(image)
+    gray = cv.cvtColor(rgb, cv.COLOR_RGB2GRAY)
+    mono = Image.fromarray(gray)
+    ph = imagehash.phash(mono, hash_size=8)
+    dh = imagehash.dhash(mono, hash_size=8)
+    ch = imagehash.colorhash(image, binbits=3)
+    block = cv.img_hash.blockMeanHash(gray, mode=0)
+    hashes = np.concatenate([np.packbits(ph.hash), np.packbits(dh.hash), np.packbits(ch.hash),
+                             block.ravel()])
+    segments = imagehash.crop_resistant_hash(
+        mono, hash_func=imagehash.dhash, segmentation_image_size=SETTINGS["cropSide"],
+        min_segment_size=SETTINGS["minSegment"], limit_segments=SEGMENTS)
+    crops = np.stack([np.packbits(h.hash) for h in segments.segment_hashes])
+    hist, contour = appearance(rgb, gray)
+    orb = points(gray, cv.ORB_create(nfeatures=ORB_LIMIT, WTA_K=2, edgeThreshold=16),
+                 ORB_LIMIT, 32, np.uint8)
+    sift = points(gray, cv.SIFT_create(nfeatures=SIFT_LIMIT), SIFT_LIMIT, 128, np.float32)
+    return Features(image.size, hashes, crops, hist, contour, orb, sift)
+
+
+def encode(feature: Features, digest: bytes) -> bytes:
+    head = SCHEMA.pack(MAGIC, digest, *feature.size, len(feature.crops), len(feature.shape),
+                       len(feature.orb.xy), len(feature.sift.xy))
+    # OpenCV's native SIFT values are integral in [0,255]. Store losslessly, match as float32.
+    arrays = (feature.hashes, feature.crops, feature.hist.astype("<f4"), feature.shape.astype("<u2"),
+              feature.orb.xy.astype("<f4"), feature.orb.desc, feature.sift.xy.astype("<f4"),
+              feature.sift.desc.astype(np.uint8))
+    result = head + b"".join(x.tobytes() for x in arrays)
+    return result + hashlib.sha256(result).digest()
+
+
+def unpack(data: bytes, ident: str) -> Features:
+    if not SCHEMA.size + 32 < len(data) <= 131072 or hashlib.sha256(data[:-32]).digest() != data[-32:]:
+        raise ValueError()
+    magic, digest, w, h, n, c, o, s = SCHEMA.unpack_from(data)
+    if (magic != MAGIC or digest.hex() != ident or not 1 <= n <= SEGMENTS or
+            c > 128 or c in (1, 2) or o > ORB_LIMIT or s > SIFT_LIMIT or not 0 < min(w, h) <= max(w, h) <= SIDE):
+        raise ValueError()
+    cursor = SCHEMA.size
+
+    def take(rows, cols=1, dtype="u1"):
+        nonlocal cursor
+        array = np.frombuffer(data, dtype=dtype, count=rows*cols, offset=cursor)
+        cursor += array.nbytes
+        if dtype == "<f4" and not np.isfinite(array).all():
+            raise ValueError()
+        return array.reshape(rows, cols) if cols != 1 else array
+
+    hashes, crops, hist, contour = take(54), take(n, 8), take(192, dtype="<f4"), take(c, 2, "<u2")
+    orb = Points(take(o, 2, "<f4"), take(o, 32))
+    sift = Points(take(s, 2, "<f4"), take(s, 128).astype(np.float32))
+    if (cursor + 32 != len(data) or not .99 < hist.sum() < 1.01 or hist.min() < 0 or
+            any((xy < 0).any() or (xy >= [w, h]).any() for xy in (orb.xy, sift.xy, contour))):
+        raise ValueError()
+    return Features((w, h), hashes, crops, hist, contour.astype(np.int32), orb, sift)

@@ -10,7 +10,7 @@ import type { ModelDto, ProviderStatusDto } from '../../../packages/creativeDoc/
  * THE ANTHROPIC KEY IN «إعدادات المتجر» (owner, 2026-11-18: «Anthropic key
  * make it on store_settings»).
  *
- * One key for the whole shop: search by photo, the support chat and the
+ * One key for the whole shop: the support chat and the
  * Creative Studio all use it. This card writes through the SAME owner-only
  * doors as the studio's provider page (`/api/admin/creative/provider/*`), so
  * the key is sealed with CREATIVE_STUDIO_ENC_KEY before it reaches the
@@ -19,7 +19,7 @@ import type { ModelDto, ProviderStatusDto } from '../../../packages/creativeDoc/
  * `admin_settings` — that table is not encrypted.
  *
  * Below the key: the model (from the provider's live list, with whether it can
- * read pictures — search by photo needs one that can), a connection test,
+ * read pictures), a connection test,
  * and search by photo's switch and daily total.
  */
 type Busy = null | 'key' | 'remove' | 'model' | 'test' | 'search';
@@ -165,9 +165,9 @@ export default function AnthropicKeyPanel() {
         </h2>
         <p className="mt-1 text-sm text-text-secondary">
           {loc(
-            'مفتاح واحد للمتجر كله: البحث بالصورة، ومساعد الدعم، واستوديو التصميم. يُحفظ مشفّرًا ولا يظهر مرة أخرى.',
-            'One key for the whole shop: photo search, the support assistant and the Creative Studio. It is stored encrypted and never shown again.',
-            'یەک کلیل بۆ هەموو فرۆشگاکە: گەڕان بە وێنە، یاریدەدەری پشتگیری و ستۆدیۆی دیزاین. بە نهێنی پاشەکەوت دەکرێت و جارێکی تر نیشان نادرێت.'
+            'مفتاح لمساعد الدعم واستوديو التصميم. البحث بالصورة يعمل محليًا من دونه. يُحفظ مشفّرًا ولا يظهر مرة أخرى.',
+            'This key serves text support and Creative Studio. Photo search works independently. It is stored encrypted and never shown again.',
+            'کلیل بۆ یاریدەدەری پشتگیری و ستۆدیۆی دیزاین. بە نهێنی پاشەکەوت دەکرێت و جارێکی تر نیشان نادرێت.'
           )}
         </p>
       </div>
@@ -233,7 +233,7 @@ export default function AnthropicKeyPanel() {
         {status.model && vision === false && (
           <p className="flex items-center gap-2 text-sm text-warning">
             <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
-            {loc('هذا النموذج لا يقرأ الصور: البحث بالصورة يحتاج نموذجًا عليه 👁', 'This model cannot read pictures: photo search needs one marked 👁', 'ئەم مۆدێلە وێنە ناخوێنێتەوە: گەڕان بە وێنە مۆدێلێکی 👁 ی دەوێت')}
+            {loc('هذا النموذج لا يقرأ صور الاستوديو', 'This model cannot read studio pictures', 'ئەم مۆدێلە وێنەی ستۆدیۆ ناخوێنێتەوە')}
           </p>
         )}
         {status.last_test && (

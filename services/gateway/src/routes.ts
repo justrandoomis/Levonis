@@ -147,6 +147,7 @@ export const ROUTES: readonly RouteRule[] = [
   { prefix: '/api/price-requests', hosts: 'root', owner: 'CATALOG', flipPhase: 5, requires: 'auth', rateClass: 'write' },
 
   // -------------------------------------------------------- catalog (admin)
+  { prefix: '/api/admin/visual-index', hosts: 'main', owner: 'CATALOG', flipPhase: 5, requires: 'admin', rateClass: 'admin-write' },
   { prefix: '/api/admin/bundles', hosts: 'main', owner: 'CATALOG', flipPhase: 5, requires: 'admin', rateClass: 'admin-write' },
   // The mystery pools, their weights and the eligible-stock preview: catalogue
   // configuration, and its own mount because its own router carries its own

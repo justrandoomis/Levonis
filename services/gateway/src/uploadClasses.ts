@@ -36,7 +36,7 @@ export interface BodyClass {
   /** matched with `startsWith` against the request path */
   prefix: string;
   methods: readonly string[];
-  kind: 'multipart' | 'json';
+  kind: 'multipart' | 'json' | 'binary';
   /** the largest legitimate payload the route accepts */
   maxBytes: number;
   /** `<file>#<constant>` — where the number comes from */
@@ -66,6 +66,9 @@ export const UPLOAD_CLASSES: readonly BodyClass[] = [
   // Photo search (DECISIONS row 350): ONE JSON body carrying the shopper's photo as a data URL,
   // at most IMAGE_MAX_BYTES of picture, i.e. ~4/3 of that in base64 plus the envelope (~2.0 MB).
   // The route re-checks the real byte length itself; this only lets a legitimate photo past the edge.
+  // Explicit binary crop and a transient resized attachment inside the existing assistant envelope.
+  { prefix: '/api/search/visual/product', methods: ['POST'], kind: 'binary', maxBytes: 2 * MB, source: 'worker/routes/searchImage.ts#CROP_BYTES', routeFile: 'searchImage.ts' },
+  { prefix: '/api/support/assistant', methods: ['POST'], kind: 'json', maxBytes: 2 * MB, source: 'worker/lib/search/imageSearch.ts#IMAGE_MAX_BYTES', routeFile: 'support.ts' },
   { prefix: '/api/search/image', methods: ['POST'], kind: 'json', maxBytes: 2 * MB, source: 'worker/lib/search/imageSearch.ts#IMAGE_MAX_BYTES', routeFile: 'searchImage.ts' },
   { prefix: '/api/print-quote/uploads', methods: ['POST'], kind: 'multipart', maxBytes: 40 * MB, source: 'worker/routes/printQuote.ts#MODEL_MAX_BYTES', routeFile: 'printQuote.ts' },
   // Levonis Print Cloud (0215): a customer's model, STL/3MF/OBJ; the owner may lower the limit in settings, never raise it past this.

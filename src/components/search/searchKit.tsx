@@ -5,6 +5,7 @@ import { useLanguage } from '../../LanguageContext';
 import { useMoney } from '../../CurrencyContext';
 import type { ApiProduct, ProductsListResponse, SearchChip } from '../../lib/api';
 import AvailabilityLine from '../product/AvailabilityLine';
+import { useVisualEnabled } from './useVisualEnabled';
 import { linkWithSelection } from './resultLink';
 
 /**
@@ -274,6 +275,7 @@ export function SearchSections({ rows, query }: { rows: readonly ApiProduct[]; q
  */
 export function PhotoHint() {
   const { loc } = useLanguage();
+  if (!useVisualEnabled()) return null;
   return (
     <button
       type="button"

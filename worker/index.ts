@@ -1,4 +1,5 @@
 import { searchTrendingRoutes } from './routes/searchTrending';
+import { adminVisualRoutes, runIndexTick } from './lib/visual/indexer';
 import { searchImageRoutes } from './routes/searchImage';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
@@ -505,6 +506,7 @@ app.route('/api/admin/analytics', adminCompositionAnalyticsRoutes);
 app.route('/api/home', homeRoutes);
 app.route('/api/search', searchTrendingRoutes);
 app.route('/api/search', searchImageRoutes);
+app.route('/api/admin/visual-index', adminVisualRoutes);
 app.route('/api/cart', cartRoutes);
 app.route('/api/orders', orderRoutes);
 app.route('/api/quick-buy', quickBuyRoutes);
@@ -1653,6 +1655,8 @@ export default {
         .catch((error) => {
           console.error('scheduled closed-months store rejected:', errorKind(error));
         })
+        // Bounded, resumable visual maintenance only after all existing jobs.
+        .then(() => { if (env.VISUAL_ENABLED === '1' && quarterHourSearchBudget(used()) >= 200) return runIndexTick(tickEnv); })
     );
   },
 };

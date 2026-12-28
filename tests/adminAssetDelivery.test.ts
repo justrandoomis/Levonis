@@ -50,6 +50,16 @@ function fixture(t: TestContext) {
   return { dist, publicDir, put, release: join(dist, 'release'), run: () => prepareReleaseAssets(dist, publicDir) };
 }
 
+test('only the hashed visual kernel and its dedicated worker bypass the Vite manifest', t => {
+  const { put, run, release } = fixture(t);
+  for (const name of ['assets/visualPixels-abcDEF12.wasm','assets/visualPixels.worker-abcDEF12.js']) put(name, 'safe');
+  run();
+  assert.ok(existsSync(join(release,'assets/visualPixels-abcDEF12.wasm')));
+  const other = fixture(t);
+  other.put('assets/arbitrary-abcDEF12.wasm','must be rejected');
+  assert.throws(other.run,/Unexpected release asset/);
+});
+
 test('the upload tree gates only admin modules and styles, including nested cycles and Vite preload entries', t => {
   const { run, release } = fixture(t);
   assert.equal(run(), 4);

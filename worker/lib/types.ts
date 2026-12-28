@@ -15,6 +15,9 @@ export interface Env {
   R2_PUBLIC?: R2Bucket;
   /** New authenticated/sensitive media bucket. Optional during rolling/local setup. */
   R2_PRIVATE?: R2Bucket;
+  VISUAL_ENABLED?: string;
+  VISUAL_URL?: string;
+  VISUAL_TOKEN?: string;
   /**
    * Cloudflare Workers Images — server-side format conversion.
    *

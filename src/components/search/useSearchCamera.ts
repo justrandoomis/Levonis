@@ -1,12 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
-import { DecodeEngine, guideCrop } from '../scanner/decodeEngine';
-import type { DecodedCode } from '../../../packages/catalog/src/deviceSerials';
+import { guideCrop } from '../scanner/decodeEngine';
+import { drawRegion } from './visualImage';
+import type { VisualCode } from './visualCode';
 
 type CameraState = 'starting' | 'ready' | 'denied' | 'unavailable' | 'failed';
 type Lens = 'user' | 'environment';
 
+export function cameraFrame(view: HTMLVideoElement, guide: HTMLElement, maxSide?: number) {
+  const crop = guideCrop(view, guide, 0);
+  if (!crop || view.readyState < 2) throw new Error('BAD_IMAGE');
+  return drawRegion(view, { x: crop.sx, y: crop.sy, width: crop.sw, height: crop.sh }, maxSide);
+}
+
 /** Only one stream owns the video. A late permission grant after a close, flip or background must be released too. */
-export function useSearchCamera(scan: boolean, onCodes: (codes: DecodedCode[]) => void) {
+export function useSearchCamera(session: AbortSignal, scan: boolean, onCodes: (codes: VisualCode[]) => void) {
   const video = useRef<HTMLVideoElement>(null);
   const guide = useRef<HTMLDivElement>(null);
   const [lens, setLens] = useState<Lens>('environment');
@@ -21,12 +28,12 @@ export function useSearchCamera(scan: boolean, onCodes: (codes: DecodedCode[]) =
 
   useEffect(() => {
     const view = video.current;
-    if (!view) return;
+    if (!view || session.aborted) return;
     let stream: MediaStream | undefined;
     let generation = 0;
     const release = () => {
       generation++;
-      stream?.getTracks().forEach(track => track.stop());
+      stream?.getTracks().forEach(track => { track.onended = null; track.stop(); });
       stream = undefined;
       view.srcObject = null;
     };
@@ -34,7 +41,7 @@ export function useSearchCamera(scan: boolean, onCodes: (codes: DecodedCode[]) =
       release();
       setState('starting');
       setTorch(null);
-      if (document.hidden) return;
+      if (document.hidden || session.aborted) return;
       const devices = navigator.mediaDevices;
       if (!window.isSecureContext || !devices?.getUserMedia) return setState('unavailable');
       const id = generation;
@@ -72,37 +79,47 @@ export function useSearchCamera(scan: boolean, onCodes: (codes: DecodedCode[]) =
           : name === 'NotFoundError' || name === 'OverconstrainedError' ? 'unavailable' : 'failed');
       }
     };
-    void start();
+    // Defer to avoid duplicate permission prompts when React replays a mount.
+    void Promise.resolve().then(() => { if (generation === 0) return start(); });
+    session.addEventListener('abort', release, { once: true });
     document.addEventListener('visibilitychange', start);
     window.addEventListener('pagehide', release);
     return () => {
+      session.removeEventListener('abort', release);
       document.removeEventListener('visibilitychange', start);
       window.removeEventListener('pagehide', release);
       release();
     };
-  }, [lens, attempt]);
+  }, [lens, attempt, session]);
 
   useEffect(() => {
     setScanFailed(false);
-    if (state !== 'ready' || !scan) return;
-    let cancelled = false;
+    if (state !== 'ready' || !scan || session.aborted) return;
     let timer: number;
-    const reader = new DecodeEngine({ qr: true });
-    const failed = () => { if (!cancelled) setScanFailed(true); };
+    const reader = new AbortController();
+    const stop = () => { reader.abort(); window.clearTimeout(timer); };
+    session.addEventListener('abort', stop, { once: true });
+    const failed = () => { if (!reader.signal.aborted) setScanFailed(true); };
     const tick = async () => {
-      if (cancelled) return;
+      const { readCodes } = await import('./visualBarcode');
+      if (reader.signal.aborted) return;
       const view = video.current;
-      const crop = view && guide.current && guideCrop(view, guide.current);
-      if (view && crop && view.readyState >= 2) {
-        const codes = await reader.decode(view, crop);
-        if (cancelled) return;
-        if (codes.length) return deliver.current(codes);
+      if (view && guide.current && view.readyState >= 2) {
+        const stream = view.srcObject;
+        const frame = cameraFrame(view, guide.current, 960);
+        try {
+          const { codes, excluded } = await readCodes(frame, reader.signal, true);
+          if (reader.signal.aborted || !stream || view.srcObject !== stream) return;
+          if (codes.length || excluded) return deliver.current(codes);
+        } finally {
+          frame.width = frame.height = 0;
+        }
       }
-      timer = window.setTimeout(() => { void tick().catch(failed); }, 160);
+      timer = window.setTimeout(() => { void tick().catch(failed); }, 240);
     };
-    void reader.init().then(tick).catch(failed);
-    return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [scan, state]);
+    void tick().catch(failed);
+    return () => { session.removeEventListener('abort', stop); stop(); };
+  }, [scan, state, session]);
 
   async function toggleTorch() {
     const view = video.current;

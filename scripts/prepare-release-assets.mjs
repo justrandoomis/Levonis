@@ -9,7 +9,7 @@ const ENTRY = 'index.html';
 const MANIFEST = '.vite/manifest.json';
 const PRIVATE = 'api/admin/ui/';
 const CHUNK = /^assets\/[\w.-]+-[\w-]{8}\.(?:js|css)$/;
-const STATIC = /^(?:favicon\.ico|sw\.js|icons\/[\w.-]+\.png|winter\/[\w.-]+\.webp|fonts\/(?:[\w-]+\/)?(?:[\w.-]+\.woff2|LICENSE))$/;
+const STATIC = /^(?:visual-licenses\.txt|favicon\.ico|sw\.js|icons\/[\w.-]+\.png|winter\/[\w.-]+\.webp|fonts\/(?:[\w-]+\/)?(?:[\w.-]+\.woff2|LICENSE))$/;
 
 function filesIn(dir, prefix = '') {
   const stat = lstatSync(dir);
@@ -124,9 +124,9 @@ export function prepareReleaseAssets(dist = 'dist', publicDir = 'public') {
   const stage = join(dist, '.staging');
   mkdirSync(stage);
   for (const file of files) {
-    // Vite builds the file hashing worker separately, outside its manifest.
+    // Worker entry points and the imported pixel kernel sit outside the manifest.
     if (!shared.has(file) && !paths.has(file) && !STATIC.test(file) &&
-        ![MANIFEST, ENTRY, '_headers'].includes(file) && !/^assets\/sha256\.worker-[\w-]{8}\.js$/.test(file)) {
+        ![MANIFEST, ENTRY, '_headers'].includes(file) && !/^assets\/(?:(?:sha256|visualPixels)\.worker-[\w-]{8}\.js|visualPixels-[\w-]{8}\.wasm)$/.test(file)) {
       throw new Error('Unexpected release asset: ' + file);
     }
     const input = join(dist, file);

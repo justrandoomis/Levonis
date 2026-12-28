@@ -641,6 +641,10 @@ export function OptionsSection({
       const label = [...combo.option_value_ids.map(id => optionById.get(id)?.name_en), colorById.get(combo.color_id ?? '')?.name_en].filter(Boolean).join(' / ');
       return <Drawer title={t('تفاصيل التركيبة','Combination details','وردەکاری پێکهاتە')} name={label} onClose={close}>
         {alert(fieldErrors[`variant:${row.variant?.id}`])}
+        <Field ar="رمز التركيبة أو الباركود" en="Variant SKU or barcode" ckb="کۆدی پێکهاتە یان بارکۆد">
+          <TextInput dir="ltr" autoComplete="off" maxLength={64} value={row.variant?.sku ?? ''}
+            onChange={e => patchCombination(combo, { sku: e.target.value })} />
+        </Field>
         {pricingV2?.combo?.(combo)}
         <DimensionsSection dimensions={row.variant?.dimensions ?? emptyDimensions()} inherited={inheritedDimensionsForSelection(rel, baseDimensions, combo)}
           collapsible label={t('أبعاد التركيبة','Combination dimensions','ڕەهەندەکانی پێکهاتە')} onChange={dimensions => patchCombination(combo, { dimensions })} />

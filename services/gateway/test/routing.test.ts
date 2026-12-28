@@ -35,6 +35,7 @@ const EXPECTED_OWNER: Record<string, string> = {
   '/api/price-requests': 'CATALOG',
   '/api/admin/price-reports': 'CATALOG',
   '/api/bundles': 'CATALOG',
+  '/api/admin/visual-index': 'CATALOG',
   '/api/admin/bundles': 'CATALOG',
   '/api/admin/mystery': 'CATALOG',
   '/api/admin/offers': 'COMMERCE',

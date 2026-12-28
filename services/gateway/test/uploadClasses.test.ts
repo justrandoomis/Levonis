@@ -63,6 +63,9 @@ test('the cap is 1 MB unless a class raises it, and multipart gets its envelope 
   // Photo search: the route's own cap (base64 of IMAGE_MAX_BYTES + 4 KB) must fit under the class.
   const photo = constantValue('worker/lib/search/imageSearch.ts', 'IMAGE_MAX_BYTES');
   assert.ok(photo && maxBodyBytes('/api/search/image', 'POST') >= Math.ceil((photo * 4) / 3) + 4096, 'a legitimate photo passes the edge');
+  assert.equal(maxBodyBytes('/api/search/visual/product', 'POST'), constantValue('worker/routes/searchImage.ts','CROP_BYTES'));
+  assert.ok(photo && maxBodyBytes('/api/support/assistant','POST') >= Math.ceil((photo * 4) / 3) + 4096);
+  assert.equal(maxBodyBytes('/api/search/visual/colour','POST'), DEFAULT_MAX_BODY_BYTES);
   assert.equal(maxBodyBytes('/api/search/popular', 'GET'), DEFAULT_MAX_BODY_BYTES);
 });
 

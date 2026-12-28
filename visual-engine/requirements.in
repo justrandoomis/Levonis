@@ -1,0 +1,5 @@
+# Python 3.12 only. Do not install any other cv2 provider.
+imagehash==4.3.2
+opencv-contrib-python-headless>=4.12,<5
+Pillow>=12,<13
+uvicorn>=0.38,<1

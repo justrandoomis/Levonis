@@ -39,7 +39,7 @@ export function trafficClass(method: string, path: string, url: string): Traffic
   }
   if (path === '/api/auth/logout') return 'signOut';
   if (path.startsWith('/api/auth/')) return 'signIn';
-  if (path === '/api/search/image') return 'photo';
+  if (path === '/api/search/image' || path === '/api/search/visual/product') return 'photo';
   if (path === '/api/support/assistant') return 'assistant';
   if (/^\/api\/(?:support|chats|community|price-reports|price-requests)(?:\/|$)/.test(path)) return 'message';
   if (/^\/api\/(?:orders|cart)(?:\/|$)/.test(path)) return 'checkout';

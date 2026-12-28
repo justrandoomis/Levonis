@@ -130,26 +130,16 @@ test('a provider failure on a code falls back to the rules\' triage', async () =
 // The smallest byte run the sniffer takes for a JPEG.
 const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xd9]);
 
-test('an attached photo of the customer\'s own is read and answered', async () => {
-  const sent = provider([
-    final({ is_product: false, codes: [], queries: [] }),
-    final({ reply: 'أقرأ بالصورة الرمز 0300-0D00-0001-0003 …', product_ids: [], route: 'none' }),
-  ]);
+test('even an owned ticket image is never passed to the assistant provider', async () => {
+  const sent = provider([]);
   try {
     const db = await shop(ON);
     const bucket = memoryBucket();
     await bucket.put('assist/u_1/attachments/p.jpg', JPEG, { httpMetadata: { contentType: 'image/jpeg' } });
     const res = await ask(db, member, { photo_key: 'assist/u_1/attachments/p.jpg' }, { R2_PRIVATE: bucket });
-    const reply = (await json(res)).reply as Rec;
-    assert.equal(reply?.mode, 'ai');
-    assert.equal(sent.length, 2);
-    const content = sent[1].messages.at(-1).content as Rec[];
-    assert.equal(content[0].type, 'image');
-    assert.equal(content[0].source.media_type, 'image/jpeg');
-    assert.equal(content[1].type, 'text');
-  } finally {
-    done();
-  }
+    assert.equal((await json(res)).reply,null);
+    assert.equal(sent.length,0);
+  } finally { done(); }
 });
 
 test('a photo that is not theirs, or with photos off, is never sent: reply null', async () => {
@@ -205,60 +195,19 @@ test('a product photo searches the live catalogue with its caption and maintains
       preorder_transports,images,inventory_mode,ops_policy,category_id)
     VALUES ('p_a1','bambu-lab-a1','Bambu Lab A1','طابعة بامبو لاب A1','',1000000,'active',5,'[]','[]','direct_sale','["direct_sale"]','[]','[]','BASE','{}','cat_printers_fdm')`).run();
   await backfillSearchIndex(db, { limit: 50 });
-  const bucket = memoryBucket();
-  const photo_key = 'assist/u_1/attachments/printer.jpg';
-  await bucket.put(photo_key, JPEG, { httpMetadata: { contentType: 'image/jpeg' } });
-  const read = final({ is_product: true, model: 'A1', brand: 'Bambu Lab', kind: 'printer', queries: ['Bambu Lab A1'] });
-  const pick = (confidence: string) => final({ verdict: 'same', picks: [
-    { key: 'p1', confidence, option: '' },
-    { key: 'not-in-the-catalogue', confidence: 'high', option: '' },
-  ] });
-  const sent = provider([read, pick('high'), read, pick('medium')]);
+  const sent = provider([]);
   try {
-    const text = 'اريد نفس المنتج بالصورة عندكم';
-    const reply = (await json(await ask(db, member, { text, photo_key }, { R2_PRIVATE: bucket }))).reply as Rec;
+    const photo = 'data:image/jpeg;base64,'+Buffer.from(JPEG).toString('base64');
+    const reply = (await json(await ask(db,member,{photo,text:'Bambu Lab A1'},{VISUAL_ENABLED:'1'}))).reply as Rec;
     assert.equal(reply?.intent, 'product_search');
-    assert.match(JSON.stringify(sent[0].messages), /اريد نفس المنتج بالصورة عندكم/);
-    assert.equal(reply.cards.length, 1);
     assert.equal(reply.cards[0].link.to, '/product/bambu-lab-a1');
     assert.equal(reply.cards[0].price_iqd, 1000000);
-    assert.deepEqual(reply.context.shown, ['p_a1']);
-    const price = (await json(await ask(db, member, { text: 'بكم؟', context: reply.context }))).reply as Rec;
-    assert.equal(price.cards[0].product_id, 'p_a1');
-    const similar = (await json(await ask(db, member, { photo_key }, { R2_PRIVATE: bucket }))).reply as Rec;
-    assert.equal(similar.cards[0].product_id, 'p_a1');
-    assert.match(similar.text, /مشابهة/);
-    await db.prepare("UPDATE products SET sku='ZH019' WHERE id='p_a1'").run();
-    await db.prepare("DELETE FROM search_tokens WHERE product_id='p_a1'").run();
-    await backfillSearchIndex(db, { limit: 50 });
-    const labeled = (await json(await ask(db, member, { text, photo_key, photoCode: 'ZH019' }, { R2_PRIVATE: bucket }))).reply as Rec;
-    assert.equal(labeled.cards[0].product_id, 'p_a1');
-    assert.deepEqual(labeled.context.shown, ['p_a1']);
-    assert.equal(sent.length, 4);
-  } finally {
-    done();
-  }
-});
-
-test('a fault caption bypasses product matching and an unknown product asks for details', async () => {
-  const db = await shop(ON);
-  const bucket = memoryBucket();
-  const photo_key = 'assist/u_1/attachments/label.jpg';
-  await bucket.put(photo_key, JPEG, { httpMetadata: { contentType: 'image/jpeg' } });
-  const sent = provider([
-    final({ reply: EXPLAINED, product_ids: [], route: 'none' }),
-    final({ is_product: true, model: 'ZQ9199', queries: ['ZQ9199'] }),
-  ]);
-  try {
-    const error = (await json(await ask(db, member, { text: 'طلعلي HMS 0300-0D00-0001-0003', photo_key }, { R2_PRIVATE: bucket }))).reply as Rec;
-    assert.equal(error.text, EXPLAINED);
-    const missing = (await json(await ask(db, member, { text: 'نفس المنتج', photo_key }, { R2_PRIVATE: bucket }))).reply as Rec;
-    assert.equal(missing.cards, undefined);
-    assert.match(missing.text, /الباركود/);
-    assert.equal(sent.length, 2);
-  } finally {
-    done();
-  }
+    assert.ok(reply.context.shown.includes('p_a1'));
+    assert.equal(sent.length,0);
+    const error = await ask(db,member,{photo,text:'HMS 0300-0D00-0001-0003'},{VISUAL_ENABLED:'1'});
+    assert.equal((await json(error)).reply,null);
+    assert.equal(sent.length,0);
+  } finally { done(); }
 });
 
 test('an ordinary question is answered without the wikis, inside the shorter deadline', async () => {
