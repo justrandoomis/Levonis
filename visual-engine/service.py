@@ -13,7 +13,7 @@ import time
 
 import uvicorn
 
-from vision import (PROCESSING, SETTINGS, QUERY_LIMIT, SOURCE_LIMIT, BadImage, encode,
+from vision import (PROCESSING, SETTINGS, LEGACY_SETTINGS, QUERY_LIMIT, SOURCE_LIMIT, BadImage, encode,
                     extract, unpack)
 from matcher import Catalog
 
@@ -39,13 +39,14 @@ class IndexStore:
 
     def ready(self):
         return dict(ready=True, processing=PROCESSING, settings=SETTINGS,
+                    compatible=[dict(processing="cv1", settings=LEGACY_SETTINGS)],
                     versions=[dict(version=v, count=len(c.ids)) for v, c in self.published.items()])
 
     def search(self, version, body):
         catalog = self.published.get(version)
         if catalog is None:
             raise Conflict()
-        return catalog.search(extract(body))
+        return catalog.search_image(body)
 
     def load(self, version, body, expires):
         try:

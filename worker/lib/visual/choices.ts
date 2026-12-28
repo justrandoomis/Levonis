@@ -1,6 +1,8 @@
 import type { Context } from 'hono';
 import { productCode } from '@levonis/catalog/visualCode';
 import { parseSkuComboKey } from '@levonis/pricing/skuChannel';
+import { isKitNumber } from '../search/kitNumbers';
+import { identifierKey } from '../search/identifiers';
 import { HttpError } from '../http';
 import { catalogByIds } from '../assist/tools/catalog';
 import { pricingCtx, visualQuotes } from '../catalog/cardsRead';
@@ -60,6 +62,11 @@ export async function visualItems(c: Context<AppContext>, hits: Candidate[]) {
 export async function barcodeItems(c: Context<AppContext>, code: unknown, format: unknown) {
   const checked = typeof code === 'string' && typeof format === 'string' && productCode({text:code,format});
   if (!checked) throw new HttpError(400,'Invalid product code','INVALID_CODE');
+  // Query the same indexed option keys used by text and support search.
+  // Never shorten a serial, GTIN or a numeric kit suffix into a sibling.
+  const kit = isKitNumber(checked.text);
+  const key = kit || /^\d{5}$/.test(checked.text) ? identifierKey(checked.text) : '';
+  const alias = kit && /^b[-_]/i.test(checked.text) ? key.slice(1) : '';
   const {results} = await c.env.DB.prepare(`
     WITH sku_matches(product_id,scope,id) AS (
       SELECT product_id,'variant',id FROM product_variants WHERE active=1 AND sku=?1 COLLATE NOCASE
@@ -71,11 +78,11 @@ export async function barcodeItems(c: Context<AppContext>, code: unknown, format
       SELECT product_id,scope,id FROM sku_matches
       UNION SELECT id,'product','' FROM products WHERE sku=?1 COLLATE NOCASE
       UNION SELECT product_id,scope_kind,scope_id FROM search_identifiers
-        WHERE key=?2 AND kind IN ('part_code','bambu_sku','color_code') AND ?3=1
+        WHERE key IN (?2,?3) AND kind IN ('part_code','bambu_sku','color_code','sku','variant_sku') AND ?2<>''
     )
     SELECT codes.* FROM codes CROSS JOIN products p WHERE p.id=codes.product_id AND `+visibleSql('p',true)+`
     ORDER BY scope='variant' DESC,scope='product',codes.product_id,codes.id LIMIT 65`)
-    .bind(checked.text,checked.text.toUpperCase(),Number(/^[A-Z]{2}\d{3}$/i.test(checked.text)))
+    .bind(checked.text,key,alias)
     .all<{product_id:string;scope:string;id:string}>();
   const items = await visualItems(c,results.map(h => ({product_id:h.product_id,
     ...(h.scope === 'variant' ? {variant_id:h.id} : h.scope === 'color' ? {color_id:h.id}

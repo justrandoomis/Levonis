@@ -2,7 +2,46 @@
 
 This report accompanies [the implementation and reproduction guide](VISUAL-SEARCH.md). Measurements are local experiments. No production data, billing, deployment or production latency is represented.
 
-## Retrieval on public LEVONIS product media
+## Current release running cv2
+
+See [Cloudflare setup and verification](VISUAL-CLOUDFLARE.md) and the [repeatable cv2 benchmark](../visual-engine/BENCHMARK.md) for protocol details. These results supersede the earlier cv1 measurements below. No independent customer phone data was used.
+
+| Controlled comparison, 50 references | cv1 | cv2 |
+| --- | ---: | ---: |
+| Partial JPEG, Top 1 | 14/32 | 30/32 |
+| Synthetic screenshots, Top 1 | 18/32 | 32/32 |
+| Held-out additional views, Top 1 | 4/12 | 4/12 |
+| Held-out additional views, Top 5 | 4/12 | 5/12 |
+| Out-of-index false accepts | 0/7 | 0/7 |
+| Warm CPU median | 100.65 ms | 101.57 ms |
+| Warm CPU p95 | 239.54 ms | 252.65 ms |
+| Peak process memory | 157.5 MiB | 169.8 MiB |
+| Feature bytes | 1,780,124 | 3,615,900 |
+
+The first comparison was performed sequentially on a shared machine. A separate run during contention had a cv2 p95 of 1,443.93 ms. The old 44-reference regression improved from 118 to 128 first choices in 128 controlled variations. An earlier set of eight different views, used for diagnosis, improved from zero to two. The twelve newly held-out views above are a better indication of what remains difficult. Similar printer bodies, kits and very different angles can still return a sibling or no result. Do not infer product availability from a failed visual match.
+
+The private transport test exercised Miniflare, workerd HTTP service bindings, a real Durable Object, Images metadata (1254 × 1254), a local native Python service and the actual serialization and search endpoints. It checked digest identity, publication and a successful match. A local container adapter stood in for Docker. Wrangler validated the private Worker bundle with container rollout skipped. The default container build was blocked by the missing Docker runtime. No production Worker, database, container or account setting changed.
+
+### Current local integration checks
+
+The release build, all seven asset markers, targeted lint and all three TypeScript checks (application, Worker and tests) passed. The updated build produced a 50.50 kB visual editor chunk (18.84 kB gzip), a 3.98 kB printed-code reader (2.02 kB gzip) and a 316.45 kB barcode chunk (88.25 kB gzip). The main application entry was 206.71 kB (71.56 kB gzip). The native engine passed 16 tests. The 48 targeted TypeScript tests across eight suites passed, including indexed kit numbers, ambiguous siblings, Arabic digits, colour, barcode, upload safety, R2 recovery and private transport. The six index tests include a 105-image simulated cold recovery, concurrent recovery and cv1 rollback. These are focused tests. The earlier full workspace counts below belong to the previous version.
+
+Both 1366 × 900 desktop and 360 × 740 Arabic RTL browser runs passed with the actual compiled storefront. They exercised camera permission denial and reuse, 3× framing, touch, keyboard, suggested crop, reset, JavaScript fallback, late response isolation and a unique variant URL. Desktop used a simulated camera with a startup of 1,912 ms. Time from photo submission to the first response was 2,049 ms on desktop and 455 ms in mobile emulation, one observation each under shared host load. A repeat that explicitly awaited the decoded product and colour thumbnails passed on both screen sizes. Its corresponding times were 2,350 ms, 1,964 ms and 1,899 ms. The local development telemetry collector reported a span export timeout under load. The HTTP checks and both browser passes succeeded. The crop upload was 167,533 bytes. Barcode and colour submitted 40 and 30 bytes of JSON. The two supplied example screenshots produced the expected ZS024 and ZH019 headers. These two particular submissions were intercepted in the browser before transfer. Mapping to options was tested separately with local fixtures. No production availability was checked.
+
+The following measurements include local HTTP, Worker, native CPU where applicable, current pricing and D1 on a disposable three-product store. Reproduce with `scripts/visual-dev/measure.mjs`. First requests went to running processes. The sample is too small for capacity planning.
+
+| Route | First ms | Further requests | Warm p50 ms | Warm p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Barcode | 907.8 | 11 | 32.7 | 41.0 |
+| Filament colour | 30.7 | 11 | 30.6 | 37.8 |
+| Product photo | 326.5 | 4 | 184.6 | 267.8 |
+| Assistant photo | 177.1 | 0 | — | — |
+
+## Earlier release running cv1
+
+All subsequent tables describe the first local implementation before the cv2 upgrade.
+
+### Retrieval on public LEVONIS product media
 
 The initial reference index used 44 different pictures. Twelve products were reserved for manual calibration. Thirty-two held-out products each supplied four queries without file names, text, product codes or EXIF. The separate gallery experiment used eight unindexed assets. A rejection counts as a miss. The calibrated pHash control uses Hamming distance at most 12. See [engine benchmarks](../visual-engine/BENCHMARK.md) for calibration choices, the unconditional pHash comparison and failures by category.
 

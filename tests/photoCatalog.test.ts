@@ -62,6 +62,25 @@ test('UPC and EAN leading zeros, sharing, current availability and private scope
   assert.equal((await json(await barcode('036000291452'))).status,'none');
 });
 
+test('the visual code path uses indexed option codes, preserves suffixes and separates serials',async()=>{
+  const {barcode,raw}=shop();
+  raw.exec(`INSERT INTO search_identifiers(key,product_id,scope_kind,scope_id,kind,source) VALUES
+    ('ZS024','p_pla','color','red','part_code','colour_name'),
+    ('ZS0241','p_pla','color','blue','part_code','colour_name'),
+    ('ZH019','p_pla','variant','v1','part_code','variant_key'),
+    ('KS020','p_pla','variant','v2','part_code','variant_key')`);
+  for(const [input,colour] of [['zs024','red'],['B-ZS024','red'],['zs ٠٢٤','red'],['ZS024 - 1','blue'],
+    ['zs024/1','blue'],['zh019','red'],['ks020','blue']]) {
+    const result=await json(await barcode(input));
+    assert.equal(result.status,'match',input);
+    assert.equal(result.items[0]?.selection.color_id,colour,input);
+  }
+  assert.equal((await json(await barcode('zs024-2'))).status,'none');
+  assert.equal((await barcode('zs 024','QR_CODE')).status,400);
+  assert.equal((await barcode('https://example.org/ZS024')).status,400);
+  raw.close();
+});
+
 test('D50 Lab, Sharma reference pair, exact matches, real palette filters, no non-filament entries',async()=>{
   const a=new Color('lab',[50,2.6772,-79.7751]), b=new Color('lab',[50,0,-82.7485]);
   assert.ok(Math.abs(a.deltaE(b,'2000')-2.0425)<0.0001);

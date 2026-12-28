@@ -2,10 +2,10 @@
 from dataclasses import dataclass
 from threading import Lock
 
-from vision import Features, cv, np
+from vision import Features, cv, np, decode, describe, panels, EDGE_SIDE
 
-HASH_K = 5
-LOCAL_K = 4
+HASH_K = 6
+LOCAL_K = 5
 MIN_SIMILAR = .53
 MIN_MATCH = .84
 AMBIGUITY = .05
@@ -46,13 +46,22 @@ def make_matcher(kind):
     return cv.FlannBasedMatcher(dict(algorithm=1, trees=3), dict(checks=48))
 
 
+def descriptor(points, kind, modern):
+    if not modern or kind == "orb":
+        return points.desc
+    # Hellinger distance on SIFT histograms via L2 on square-root-normalized values.
+    values = points.desc
+    return np.sqrt(values / np.maximum(values.sum(1, keepdims=True), 1))
+
+
 class LocalIndex:
     """Keep the strongest points from each image for independent shortlist voting."""
 
     def __init__(self, kind, references):
         self.kind = kind
-        limit = 48 if kind == "orb" else 64
-        arrays = [getattr(f, kind).desc[:limit] for f in references]
+        self.modern = references[0].edges is not None
+        limit = (72 if self.modern else 48) if kind == "orb" else (128 if self.modern else 64)
+        arrays = [descriptor(getattr(f, kind), kind, self.modern)[:limit] for f in references]
         self.owner = np.repeat(np.arange(len(arrays)), [len(a) for a in arrays])
         self.lock = Lock()
         self.matcher = make_matcher(kind)
@@ -61,12 +70,13 @@ class LocalIndex:
             self.matcher.train()
 
     def votes(self, query):
-        desc = getattr(query, self.kind).desc[:128]
+        desc = descriptor(getattr(query, self.kind), self.kind, self.modern)[:256 if self.modern else 128]
         if len(desc) == 0 or len(self.owner) < 2:
             return []
         with self.lock:
             pairs = self.matcher.knnMatch(desc, k=2)
-        votes = [self.owner[m.trainIdx] for m in good_neighbors(pairs, RATIO[self.kind])]
+        ratio = .83 if self.modern and self.kind == "sift" else RATIO[self.kind]
+        votes = [self.owner[m.trainIdx] for m in good_neighbors(pairs, ratio)]
         counts = np.bincount(votes)
         return [int(i) for i in np.argsort(-counts, kind="stable") if counts[i] >= 2]
 
@@ -87,6 +97,7 @@ class Geometry:
     coverage: float = 0
     error: float = 0
     score: float = 0
+    alignment: float = 0
 
 
 def verify_geometry(a, b, src, dest):
@@ -128,6 +139,54 @@ def verify_geometry(a, b, src, dest):
     return Geometry(count, ratio, coverage, error, score)
 
 
+def affine_support(a, b, q, ref):
+    """Use a lower-DOF fit for small or differently framed areas and verify pixels."""
+    if len(a) < 7:
+        return Geometry()
+    m, mask = cv.estimateAffinePartial2D(a, b, method=cv.RANSAC, ransacReprojThreshold=4,
+                                        maxIters=350, confidence=.995)
+    if m is None or mask is None or not np.isfinite(m).all():
+        return Geometry()
+    ok = mask.ravel().astype(bool)
+    n, ratio = int(ok.sum()), float(ok.mean())
+    if n < 7 or ratio < .18:
+        return Geometry()
+    x, y = a[ok], b[ok]
+    qa, ra = spread(x, q.size), spread(y, ref.size)
+    coverage = min(qa, ra)
+    if coverage < .012 or max(qa, ra) < .045:
+        return Geometry()
+    for coords, size in ((x, q.size), (y, ref.size)):
+        if (np.max(np.abs(coords/size - .5), axis=1) < .34).sum() < 3:
+            return Geometry()
+    error = float(np.median(np.linalg.norm(cv.transform(x[None], m)[0] - y, axis=1)))
+    if error > 2.9:
+        return Geometry()
+    matrix = np.diag(EDGE_SIDE/np.asarray(ref.size)) @ m @ np.diag([*q.size, EDGE_SIDE])/EDGE_SIDE
+    if not .045 < np.linalg.det(matrix[:, :2]) < 20:
+        return Geometry()
+    dim = (EDGE_SIDE, EDGE_SIDE)
+    aligned = cv.warpAffine(q.edges, matrix, dim)
+    overlap = cv.warpAffine(np.ones_like(q.edges), matrix, dim, flags=cv.INTER_NEAREST)
+    valid = cv.erode(overlap, np.ones((5, 5), np.uint8)).astype(bool)
+    if valid.sum() < 600:
+        return Geometry()
+    # Both directions must agree. Clamp isolated high-contrast watermark strokes.
+    def profile(z):
+        return cv.GaussianBlur(np.minimum(z, 100), (3, 3), .7)[valid].astype(np.float32)
+    u, v = profile(aligned), profile(ref.edges)
+    if min(u.std(), v.std()) < 4:
+        return Geometry()
+    u -= u.mean()
+    v -= v.mean()
+    alignment = float(np.clip(u@v/(np.linalg.norm(u)*np.linalg.norm(v)), 0, 1))
+    if alignment < .22 or (n < 12 and alignment < .43):
+        return Geometry()
+    score = (.25*min(n/22, 1) + .20*ratio + .20*min(coverage/.12, 1)
+             + .12*(1-error/4) + .23*alignment)
+    return Geometry(n, ratio, coverage, error, score, alignment)
+
+
 def local_signals(q, ref):
     # ORB and SIFT can observe the same corner. De-duplicate spatially before RANSAC.
     used_q, used_r = set(), set()
@@ -137,9 +196,12 @@ def local_signals(q, ref):
         left, right = getattr(q, kind), getattr(ref, kind)
         if not len(left.xy) or len(right.xy) < 2:
             continue
-        matches = make_matcher(kind).knnMatch(left.desc, right.desc, k=2)
+        modern = q.edges is not None
+        matches = make_matcher(kind).knnMatch(descriptor(left, kind, modern),
+                                              descriptor(right, kind, modern), k=2)
         counts[kind] = 0
-        for match in good_neighbors(matches, RATIO[kind]):
+        ratio = .80 if modern and kind == "sift" else RATIO[kind]
+        for match in good_neighbors(matches, ratio):
             x, y = left.xy[match.queryIdx], right.xy[match.trainIdx]
             key_q, key_r = tuple((x/5).astype(int)), tuple((y/5).astype(int))
             if key_q in used_q or key_r in used_r:
@@ -151,6 +213,10 @@ def local_signals(q, ref):
             counts[kind] += 1
     x, y = np.float32(a), np.float32(b)
     geometry = verify_geometry(x, y, q.size, ref.size)
+    if q.edges is not None:
+        affine = affine_support(x, y, q, ref)
+        if affine.alignment and (not geometry.inliers or affine.alignment > .42):
+            geometry = affine
     extent = min(spread(x, q.size), spread(y, ref.size))
     local = min(len(a)/30, 1)*min(extent/.12, 1) if counts else None
     return counts, geometry, local, extent
@@ -172,7 +238,8 @@ def rank_pair(q, ref, similarity):
     transformed = geo.inliers >= 14 and geo.ratio >= .88 and geo.coverage >= .05
     planar = (geo.inliers >= 10 and geo.coverage >= .045 and geo.score >= .55 and
               (similarity >= .62 or geo.inliers >= 17 or transformed))
-    if not (exact_like or nonplanar or planar):
+    piece = geo.alignment >= .43 and (geo.inliers >= 10 or geo.alignment >= .65)
+    if not (exact_like or nonplanar or planar or piece):
         return None
     # Downweight the entire appearance family for a tight crop or a lit background.
     appearance = .40 if transformed and similarity < .72 else 1.
@@ -180,12 +247,17 @@ def rank_pair(q, ref, similarity):
                (.30, geo.score if geo.inliers else None), (.08*appearance, histogram), (.04*appearance, shape)]
     active = [(w, v) for w, v in weights if v is not None]
     score = sum(w*v for w, v in active) / sum(w for w, _ in active)
+    if piece:
+        # An aligned crop can be very different globally. Keep it ambiguous unless the
+        # original full-frame calculation also establishes a strong match.
+        score = max(score, min(.83, .24 + .33*geo.alignment + .27*geo.score + .08*min(n/20, 1)))
     if score < MIN_SIMILAR:
         return None
     evidence = {
         "hash": round(float(similarity), 4), "orb": counts.get("orb", 0),
         "sift": counts.get("sift", 0), "inliers": geo.inliers, "ratio": round(geo.ratio, 3),
         "coverage": round(geo.coverage, 4), "error": round(geo.error, 3),
+        "alignment": round(geo.alignment, 3),
         "histogram": round(histogram, 4), "shape": None if shape is None else round(shape, 4),
     }
     return round(float(min(score, 1)), 5), evidence
@@ -199,6 +271,9 @@ class Catalog:
         self.by_id = by_id
         self.ids = sorted(by_id)
         refs = [by_id[i] for i in self.ids]
+        self.legacy = refs[0].edges is None
+        if any((r.edges is None) != self.legacy for r in refs):
+            raise ValueError("mixed processing versions")
         self.hashes = np.stack([r.hashes for r in refs])
         self.counts = np.array([len(r.crops) for r in refs])
         self.crops = np.zeros((len(refs), max(self.counts), 8), np.uint8)
@@ -213,11 +288,30 @@ class Catalog:
         orb, sift = self.orb.votes(query), self.sift.votes(query)
         return ph, hashes, global_order, orb, sift
 
+    def search_image(self, data):
+        image = decode(data)
+        primary = self.search(describe(image, self.legacy))
+        if self.legacy or primary["status"] == "match":
+            return primary
+        for panel in panels(image):
+            alternate = self.search(describe(panel))
+            if not alternate["candidates"]:
+                continue
+            # Merge by best view, never count repeated observations twice.
+            all_hits = primary["candidates"] + alternate["candidates"]
+            best = {v["id"]: v for v in sorted(all_hits, key=lambda v: v["score"])}
+            result = sorted(best.values(), key=lambda v: (-v["score"], v["id"]))
+            return dict(status="similar", candidates=result)
+        return primary
+
     def search(self, query: Features, trace=None):
+        if self.legacy != (query.edges is None):
+            raise ValueError("incompatible query processing")
         ph, hashes, order, orb, sift = self.shortlist(query)
         if trace is not None:
             trace.update(ph=ph, hashes=order, orb=orb, sift=sift)
-        union = dict.fromkeys(order[:HASH_K] + orb[:LOCAL_K] + sift[:LOCAL_K])
+        h, k = (5, 4) if self.legacy else (HASH_K, LOCAL_K)
+        union = dict.fromkeys(order[:h] + orb[:k] + sift[:k])
         accepted = []
         for i in union:
             ident = self.ids[i]

@@ -37,9 +37,31 @@ export function rotateBox(box: Box, image: Size): Box {
   return { x: image.height - box.y - box.height, y: box.x, width: box.height, height: box.width };
 }
 
-export function viewport(image: Size, focus: Point, zoom: number): Box {
-  const width = image.width / zoom;
-  const height = image.height / zoom;
+/** Only pixels fully inside the visible area may be included by "Crop to view". */
+export function visibleSelection(view: Box): Box | null {
+  const x = Math.ceil(view.x), y = Math.ceil(view.y);
+  const width = Math.floor(view.x + view.width) - x, height = Math.floor(view.y + view.height) - y;
+  return width > 0 && height > 0 ? { x, y, width, height } : null;
+}
+
+/** Reframe a selected object in its own aspect ratio (a tall screenshot may
+ * contain a wide product). This only changes the viewport, never the crop. */
+export function fittedSize(image: Size, crop: Box): Size {
+  const pad = Math.ceil(Math.max(crop.width, crop.height) * 0.06);
+  return { width: Math.min(image.width, crop.width + 2 * pad), height: Math.min(image.height, crop.height + 2 * pad) };
+}
+
+export function moveCrop(crop: Box, dx: number, dy: number, image: Size): Box {
+  return {
+    ...crop,
+    x: clamp(crop.x + dx, 0, image.width - crop.width),
+    y: clamp(crop.y + dy, 0, image.height - crop.height),
+  };
+}
+
+export function viewport(image: Size, focus: Point, zoom: number, frame: Size = image): Box {
+  const width = frame.width / zoom;
+  const height = frame.height / zoom;
   return {
     x: clamp(focus.x - width / 2, 0, image.width - width),
     y: clamp(focus.y - height / 2, 0, image.height - height),

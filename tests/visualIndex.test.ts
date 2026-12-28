@@ -6,7 +6,7 @@ import { SqliteD1 } from './fixtures/d1';
 import type { Env } from '../worker/lib/types';
 import { matches } from '../worker/lib/visual/indexing/catalog';
 import { engine } from '../worker/lib/visual/indexing/engine';
-import { activate, buildIndex, control, dryRun, inspect, runIndexTick, start, step } from '../worker/lib/visual/indexing/jobs';
+import { activate, buildIndex, control, dryRun, inspect, manifest, runIndexTick, start, step, stepReport } from '../worker/lib/visual/indexing/jobs';
 import { indexSearch } from '../worker/lib/visual/indexing/search';
 
 const webp = 'image/webp';
@@ -36,7 +36,7 @@ test('the Worker refuses redirects and enforces the service origin and kill swit
 function setup(t: TestContext) {
   const raw = freshDb();
   const db = new SqliteD1(raw) as unknown as D1Database;
-  const counts = { heads: 0, photos: 0, features: 0, loads: 0, writes: 0, queries: 0 };
+  const counts = { heads: 0, photos: 0, features: 0, loads: 0, writes: 0, queries: 0, probes: 0, chunks: 0 };
   const sources = new Map<string, Uint8Array>();
   const blobs = new Map<string, Uint8Array>();
   const bucket = (store: Map<string, Uint8Array>) => {
@@ -64,7 +64,8 @@ function setup(t: TestContext) {
   } as unknown as Env;
   const versions = new Map<string, Set<string>>();
   const staging = new Map<string, Set<string>>();
-  const state = { failure: false, processing: 'cv1' };
+  const state = { failure: false, processing: 'cv1', allowOld: false, failUpload: false,
+    beforeUpload: undefined as (() => Promise<void>) | undefined };
   const saved = globalThis.fetch;
   t.after(() => { globalThis.fetch = saved; raw.close(); });
   globalThis.fetch = (async (path: string, init: RequestInit) => {
@@ -72,10 +73,14 @@ function setup(t: TestContext) {
     assert.equal(url.origin, 'http://127.0.0.1:8123');
     assert.equal(init.redirect, 'manual');
     assert.equal(new Headers(init.headers).get('Authorization'), 'Bearer test-only');
-    if (url.pathname === '/ready') return Response.json({
-      ready: true, processing: state.processing, settings: { pixels: 100 },
-      versions: [...versions].map(([version, set]) => ({version, count: set.size})),
-    });
+    if (url.pathname === '/ready') {
+      counts.probes++;
+      return Response.json({
+        ready: true, processing: state.processing, settings: { pixels: 100 },
+        compatible: state.allowOld ? [{processing:'cv1', settings:{pixels:100}}] : [],
+        versions: [...versions].map(([version, set]) => ({version, count: set.size})),
+      });
+    }
     if (url.pathname === '/v1/features') {
       counts.features++;
       if (state.failure) return new Response('', { status: 503 });
@@ -84,17 +89,22 @@ function setup(t: TestContext) {
     const version = url.pathname.split('/').pop()!;
     if (url.pathname.startsWith('/v1/index/')) {
       const data = JSON.parse(String(init.body));
+      counts.chunks++;
+      await state.beforeUpload?.();
+      if (state.failUpload) return new Response('', {status:503});
+      if (!data.reset && !staging.has(version)) return new Response('', {status:409});
+      assert.ok(data.entries.filter((entry: {data?: string}) => entry.data).length <= 24);
       const set = staging.get(version) ?? new Set<string>();
       for (const entry of data.entries) {
         if (entry.data === undefined) assert.ok(versions.get(data.base)?.has(entry.id));
         else assert.equal(entry.data, 'AgQG');
         set.add(entry.id);
       }
-      staging.set(version, set);
+      staging.clear();
       if (data.final) {
         assert.equal(set.size, data.total);
         versions.set(version, set);
-      }
+      } else staging.set(version, set);
       return Response.json({ version, count: set.size, ready: data.final });
     }
     assert.equal(url.pathname, '/v1/search/' + version);
@@ -111,7 +121,7 @@ function setup(t: TestContext) {
       .run(id,product,'/files/'+key,key,variant);
   };
   const lookup = (n: number) => indexSearch(env, new Uint8Array([n]), webp);
-  return { env, db, raw, state, counts, sources, blobs, versions, add, lookup };
+  return { env, db, raw, state, counts, sources, blobs, versions, staging, add, lookup };
 }
 
 test('only eligible images, multiview and all selectors, shared images stay ambiguous, bounded live recheck', async t => {
@@ -172,6 +182,7 @@ test('interrupted build, stale job fencing, content reuse, cold restore, explici
   const a = await buildIndex(env);
   add('new', 2);
   const b = await start(env);
+  assert.equal((await stepReport(db,b)).remaining, 2);
   state.failure = true;
   await assert.rejects(step(env,b), /engine_unavailable/);
   assert.equal((await control(db)).active, a);
@@ -203,6 +214,88 @@ test('interrupted build, stale job fencing, content reuse, cold restore, explici
   assert.equal((await lookup(2)).hits.length,0);
   assert.equal((await lookup(9)).hits.length,1);
   assert.equal((await control(db)).paused,0);
+});
+
+test('one cold writer, no query replay during partial loads, bounded cron and safe interrupted transfer', async t => {
+  const { env, db, state, counts, versions, staging, add, lookup } = setup(t);
+  for (let i=0;i<105;i++) add('photo'+i,i);
+  const id = await buildIndex(env);
+  versions.clear();
+  const baseline = {...counts};
+  let release!: () => void;
+  const parked = new Promise<void>(resolve => { release = resolve; });
+  const waiting = new Promise<void>(resolve => {
+    state.beforeUpload = async () => { resolve(); await parked; };
+  });
+  const customer = assert.rejects(lookup(2), /index_not_ready/);
+  await waiting;
+  try {
+    await assert.rejects(lookup(3), /index_not_ready/);
+    await runIndexTick(env);
+    assert.equal(counts.queries - baseline.queries, 1);
+    assert.equal(counts.loads - baseline.loads, 24);
+    assert.equal(counts.chunks - baseline.chunks, 1);
+  } finally {
+    release();
+  }
+  await customer;
+  state.beforeUpload = undefined;
+  assert.equal((await manifest(db,id)).loaded,24);
+  state.failUpload = true;
+  await assert.rejects(lookup(2), /engine_unavailable/);
+  assert.equal((await manifest(db,id)).loaded,24);
+  state.failUpload = false;
+  staging.clear(); // CPU restart invalidated its staging buffer
+  await assert.rejects(lookup(2),/index_not_ready/);
+  assert.equal((await manifest(db,id)).loaded,0);
+  assert.equal(counts.queries - baseline.queries,1);
+  const before = {...counts};
+  await runIndexTick(env);
+  assert.equal(counts.loads - before.loads,96);
+  assert.equal(counts.chunks - before.chunks,4);
+  assert.equal((await manifest(db,id)).loaded,96);
+  await runIndexTick(env);
+  assert.equal(counts.loads - before.loads,105);
+  assert.equal((await manifest(db,id)).loaded,0);
+  assert.equal((await lookup(2)).hits[0].product_id,'a');
+  assert.equal(counts.photos,baseline.photos);
+  assert.equal(counts.writes,baseline.writes);
+});
+
+test('processing upgrades require a new build, old formats must be explicitly compatible, private warming is opt-in', async t => {
+  const {env, db, state, counts, versions, add, lookup} = setup(t);
+  add('v1-photo',1);
+  const v1 = await buildIndex(env);
+  state.processing = 'cv2';
+  versions.clear();
+  const loads = counts.loads;
+  await assert.rejects(lookup(1),/index_not_ready/);
+  assert.equal(counts.loads,loads);
+  for (let i=0;i<3;i++) await runIndexTick(env);
+  const after = await control(db);
+  assert.notEqual(after.active,v1);
+  assert.equal(after.previous,v1);
+  assert.equal(counts.features,2);
+  await assert.rejects(activate(env,v1,true),/processing_changed/);
+  state.allowOld = true;
+  await activate(env,v1,true);
+  assert.equal((await control(db)).paused,1);
+  versions.clear();
+  const probes = counts.probes;
+  env.VISUAL_CPU = { fetch: async (req:Request) => {
+    const path = new URL(req.url).pathname;
+    return fetch('http://127.0.0.1:8123'+path, {
+      method:req.method, headers:req.headers, redirect:req.redirect,
+      body:req.method==='GET' ? undefined : await req.text(),
+    });
+  } } as unknown as Fetcher;
+  env.VISUAL_URL = undefined;
+  await runIndexTick(env);
+  assert.equal(counts.probes,probes);
+  env.VISUAL_KEEP_WARM = '1';
+  await runIndexTick(env);
+  assert.ok(versions.has(v1));
+  assert.equal((await control(db)).paused,1);
 });
 
 test('imports, legacy mirror and periodic repair skip unchanged source bytes and reuse resident descriptors', async t => {

@@ -9,10 +9,12 @@ import unittest
 from unittest.mock import patch
 
 from benchmark import SAMPLE, convert, photo, variants
+from evaluate_views import transforms
 from matcher import (Catalog, Geometry, good_neighbors, hash_signals, local_signals,
                      rank_pair, verify_geometry)
 from service import Conflict, IndexStore
-from vision import (Image, ImageCms, BadImage, SCHEMA, cv, decode, encode, extract, np, unpack)
+from vision import (Image, ImageCms, BadImage, SCHEMA, cv, decode, encode, extract, np, unpack,
+                    EDGE_SIDE, LEGACY_SETTINGS, panels)
 
 
 def pattern(seed=401):
@@ -84,6 +86,8 @@ class Pixels(unittest.TestCase):
         for left, right in ((f.hist, g.hist), (f.orb.desc, g.orb.desc), (f.sift.desc, g.sift.desc),
                             (f.crops, g.crops), (f.hashes, g.hashes), (f.shape, g.shape)):
             np.testing.assert_array_equal(left, right)
+        self.assertEqual(g.edges.shape, (EDGE_SIDE, EDGE_SIDE))
+        np.testing.assert_array_equal(g.edges, f.edges)
         self.assertEqual(g.orb.desc.dtype, np.uint8)
         self.assertEqual(g.sift.desc.dtype, np.float32)
         self.assertGreater(SCHEMA.size, 32)
@@ -140,6 +144,24 @@ class Matching(unittest.TestCase):
         empty = extract(convert(Image.new("RGB", q.size)))
         self.assertIsNone(rank_pair(replace(q, orb=empty.orb, sift=empty.sift), q, 1))
 
+    def test_partial_and_panel_retain_original_and_reject_small_logo(self):
+        data = convert(pattern())
+        for kind, view in transforms(data):
+            with self.subTest(kind=kind):
+                self.assertEqual(self.catalog.search_image(view)["candidates"][0]["id"], "true")
+        # A genuine rectangular inset causes one extra hypothesis. Cropping never
+        # rewrites the primary frame or duplicates a digest in the response.
+        frame = Image.new("RGB", (410, 460), "#415980")
+        frame.paste(pattern().resize((252, 250)), (90, 100))
+        self.assertEqual(len(list(panels(frame))), 1)
+        items = self.catalog.search_image(convert(frame))["candidates"]
+        self.assertEqual([v["id"] for v in items].count("true"), 1)
+        logo = pattern(900).resize((80, 71))
+        reference = pattern(2)
+        reference.paste(logo, (0, 0))
+        result = Catalog({"ref": extract(convert(reference))}).search_image(convert(logo))
+        self.assertEqual(result["status"], "none")
+
     def test_geometry_degenerate_corner_and_outliers(self):
         points = np.float32([[x, y] for x in (15, 80, 150, 230) for y in (10, 92, 180, 220)])
         size = (256, 256)
@@ -166,6 +188,26 @@ class Matching(unittest.TestCase):
 
 
 class AtomicIndex(unittest.TestCase):
+    def test_legacy_snapshot_compatible_without_mixing(self):
+        data = convert(pattern())
+        digest = sha256(data)
+        prior = extract(data, legacy=True)
+        blob = encode(prior, digest.digest())
+        self.assertEqual(blob[:4], b"LCV1")
+        old = unpack(blob, digest.hexdigest())
+        self.assertIsNone(old.edges)
+        current = extract(data)
+        catalog = Catalog({"old": old})
+        self.assertTrue(catalog.legacy)
+        self.assertEqual(catalog.search_image(data)["status"], "match")
+        with self.assertRaises(ValueError):
+            catalog.search(current)
+        with self.assertRaises(ValueError):
+            Catalog({"old": old, "new": current})
+        store = IndexStore()
+        self.assertEqual(store.ready()["compatible"], [{"processing": "cv1", "settings": LEGACY_SETTINGS}])
+        self.assertEqual(store.ready()["processing"], "cv2")
+
     def test_partial_replay_publish_rollback_reuse(self):
         store = IndexStore()
         a, b = entry(convert(pattern())), entry(convert(pattern(4)))

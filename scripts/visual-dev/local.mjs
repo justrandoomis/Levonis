@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { config, persist, sample, usingLocalStore } from './local-db.mjs';
+import { config, persist, sample, usingLocalStore, localPort } from './local-db.mjs';
 import { buildIndex, inspect } from '../../worker/lib/visual/indexing/jobs.ts';
 import { indexSearch } from '../../worker/lib/visual/indexing/search.ts';
 
@@ -16,8 +16,9 @@ mkdirSync(persist, {recursive:true});
 
 const engineRoot = resolve('visual-engine');
 const python = resolve(engineRoot,'.venv',process.platform==='win32' ? 'Scripts/python.exe' : 'bin/python');
+const cpuPort = localPort === 8787 ? 8101 : localPort + 1;
 const vars = {
-  VISUAL_ENABLED: '1', VISUAL_URL: 'http://127.0.0.1:8101', VISUAL_TOKEN: randomBytes(32).toString('hex'),
+  VISUAL_ENABLED: '1', VISUAL_URL: 'http://127.0.0.1:' + cpuPort, VISUAL_TOKEN: randomBytes(32).toString('hex'),
 };
 const api = process.argv.includes('--api');
 const smoke = process.argv.includes('--smoke');
@@ -27,7 +28,7 @@ if (!existsSync(python)) throw new Error('Set up visual-engine/.venv first');
 if (!site && !api && !onlyIndex) throw new Error('Build the frontend or use --api for a backend-only test');
 const cpu = spawn(python,['service.py'], {
   cwd:engineRoot, windowsHide:true, stdio:['ignore','inherit','inherit'],
-  env:{...process.env, VISUAL_TOKEN:vars.VISUAL_TOKEN, VISUAL_PORT:'8101', VISUAL_HOST:'127.0.0.1'},
+  env:{...process.env, VISUAL_TOKEN:vars.VISUAL_TOKEN, VISUAL_PORT:String(cpuPort), VISUAL_HOST:'127.0.0.1'},
 });
 let server;
 let stopping = false;
@@ -43,7 +44,7 @@ process.once('exit',() => cpu.kill());
 
 async function ready() {
   for (let i=0; i<100; i++) {
-    if (cpu.exitCode !== null) throw new Error('CPU startup failed. Ensure port 8101 is available');
+    if (cpu.exitCode !== null) throw new Error('CPU startup failed. Ensure the preview CPU port is available');
     const response = await fetch(vars.VISUAL_URL+'/ready', {
       headers:{Authorization:'Bearer '+vars.VISUAL_TOKEN}, redirect:'error', signal:AbortSignal.timeout(1000),
     }).catch(() => null);
@@ -95,7 +96,7 @@ try {
     }));
     const { unstable_dev } = await import('wrangler');
     server = await unstable_dev('worker/index.ts',{
-      config:runtime, vars, envFiles:[], ip:'127.0.0.1', port:8787,
+      config:runtime, vars, envFiles:[], ip:'127.0.0.1', port:localPort,
       persist:true,persistTo:persist,local:true,logLevel:'warn',
       experimental:{disableExperimentalWarning:true,forceLocal:true,watch:false,disableDevRegistry:true},
     });

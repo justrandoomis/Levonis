@@ -21,24 +21,27 @@ cv.ocl.setUseOpenCL(False)
 # Corrupt EXIF or ICC data must never appear in logs.
 warnings.filterwarnings("error", category=UserWarning, module=r"PIL\..*")
 
-PROCESSING = "cv1"
+PROCESSING = "cv2"
 SIDE = 480
-ORB_LIMIT, SIFT_LIMIT, SEGMENTS = 300, 176, 6
-SETTINGS = {
+ORB_LIMIT, SIFT_LIMIT, SEGMENTS = 448, 368, 6
+EDGE_SIDE = 96
+LEGACY_SETTINGS = {
     "space": "sRGB", "alpha": "#ffffff", "side": SIDE, "orientation": "exif",
-    "orb": ORB_LIMIT, "wtaK": 2, "sift": SIFT_LIMIT, "blockMeanMode": 0,
+    "orb": 300, "wtaK": 2, "sift": 176, "blockMeanMode": 0,
     "hashSize": 8, "colorBits": 3, "cropSegments": SEGMENTS,
     "cropSide": 80, "minSegment": 48, "gray": "RGB2GRAY",
     "opencv": cv.__version__, "imagehash": imagehash.__version__,
     "pillow": Image.__version__,
 }
+SETTINGS = dict(LEGACY_SETTINGS, orb=ORB_LIMIT, sift=SIFT_LIMIT, edgeSide=EDGE_SIDE,
+                spatialGrid=6, siftContrast=.018, rootSift=True)
 MAX_PIXELS = int(os.getenv("VISUAL_PIXELS", "16000000"))
 MAX_SIDE = int(os.getenv("VISUAL_SIDE", "8192"))
 QUERY_LIMIT = int(os.getenv("VISUAL_QUERY_BYTES", "2097152"))
 SOURCE_LIMIT = int(os.getenv("VISUAL_SOURCE_BYTES", "8388608"))
 SCHEMA = struct.Struct("<4s32sHHHHHH")
 # Fixed widths, no pickle, unbounded decompression or object arrays.
-MAGIC = b"LCV1"
+MAGIC = b"LCV2"
 
 
 class BadImage(ValueError):
@@ -130,13 +133,28 @@ class Features:
     shape: np.ndarray
     orb: Points
     sift: Points
+    edges: np.ndarray | None = None
 
 
-def points(gray, detector, limit, columns, dtype):
+def points(gray, detector, limit, columns, dtype, balanced=False):
     keypoints, descriptors = detector.detectAndCompute(gray, None)
     if descriptors is None:
         return Points(np.empty((0, 2), np.float32), np.empty((0, columns), dtype))
-    order = sorted(range(len(keypoints)), key=lambda i: -keypoints[i].response)[:limit]
+    order = sorted(range(len(keypoints)), key=lambda i: -keypoints[i].response)
+    if balanced:
+        # Spread strong corners across cells instead of spending most of the
+        # descriptor budget on one wordmark. Prioritize central cells within each round.
+        h, w = gray.shape
+        ranks = {}
+        counts = {}
+        for i in order:
+            x, y = keypoints[i].pt
+            cell = (int(6*x/w), int(6*y/h))
+            distance = max(abs(x/w-.5), abs(y/h-.5))
+            ranks[i] = counts.get(cell, 0) * (1.8 if distance > .38 else 1)
+            counts[cell] = counts.get(cell, 0) + 1
+        order.sort(key=ranks.get)
+    order = order[:limit]
     return Points(np.array([keypoints[i].pt for i in order], np.float32), descriptors[order])
 
 
@@ -167,9 +185,12 @@ def appearance(rgb, gray):
     return cv.normalize(hist, None, 1, 0, cv.NORM_L1).flatten(), shape
 
 
-def extract(data: bytes, limit=QUERY_LIMIT) -> Features:
+def extract(data: bytes, limit=QUERY_LIMIT, *, legacy=False) -> Features:
+    return describe(decode(data, limit), legacy)
+
+
+def describe(image, legacy=False):
     cv.setRNGSeed(17)
-    image = decode(data, limit)
     rgb = np.asarray(image)
     gray = cv.cvtColor(rgb, cv.COLOR_RGB2GRAY)
     mono = Image.fromarray(gray)
@@ -184,19 +205,45 @@ def extract(data: bytes, limit=QUERY_LIMIT) -> Features:
         min_segment_size=SETTINGS["minSegment"], limit_segments=SEGMENTS)
     crops = np.stack([np.packbits(h.hash) for h in segments.segment_hashes])
     hist, contour = appearance(rgb, gray)
-    orb = points(gray, cv.ORB_create(nfeatures=ORB_LIMIT, WTA_K=2, edgeThreshold=16),
-                 ORB_LIMIT, 32, np.uint8)
-    sift = points(gray, cv.SIFT_create(nfeatures=SIFT_LIMIT), SIFT_LIMIT, 128, np.float32)
-    return Features(image.size, hashes, crops, hist, contour, orb, sift)
+    if legacy:
+        orb = points(gray, cv.ORB_create(nfeatures=300, WTA_K=2, edgeThreshold=16), 300, 32, np.uint8)
+        sift = points(gray, cv.SIFT_create(nfeatures=176), 176, 128, np.float32)
+        return Features(image.size, hashes, crops, hist, contour, orb, sift)
+    orb = points(gray, cv.ORB_create(nfeatures=900, WTA_K=2, edgeThreshold=12),
+                 ORB_LIMIT, 32, np.uint8, True)
+    sift = points(gray, cv.SIFT_create(nfeatures=1000, contrastThreshold=.018),
+                  SIFT_LIMIT, 128, np.float32, True)
+    small = cv.resize(gray, (EDGE_SIDE, EDGE_SIDE), interpolation=cv.INTER_AREA)
+    # Local contrast independent of gradient polarity. Never store a thumbnail.
+    edges = cv.convertScaleAbs(cv.Laplacian(small, cv.CV_32F, ksize=3), alpha=.55)
+    return Features(image.size, hashes, crops, hist, contour, orb, sift, edges)
+
+
+def panels(image):
+    """One bounded second view for a photo inset in page chrome. Keep original too."""
+    gray = cv.cvtColor(np.asarray(image), cv.COLOR_RGB2GRAY)
+    edges = cv.Canny(gray, 35, 90)
+    closed = cv.morphologyEx(edges, cv.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+    outlines, _ = cv.findContours(closed, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
+    for outline in sorted(outlines, key=cv.contourArea, reverse=True)[:4]:
+        x, y, w, h = cv.boundingRect(outline)
+        if not (.09 < w*h/gray.size < .78 and min(w, h) >= 90 and .5 < w/h < 2):
+            continue
+        if cv.contourArea(outline)/(w*h) < .88 or np.count_nonzero(edges[y:y+h, x:x+w]) < .025*w*h:
+            continue
+        yield image.crop((x+1, y+1, x+w-1, y+h-1))
+        return
 
 
 def encode(feature: Features, digest: bytes) -> bytes:
-    head = SCHEMA.pack(MAGIC, digest, *feature.size, len(feature.crops), len(feature.shape),
+    head = SCHEMA.pack(MAGIC if feature.edges is not None else b"LCV1", digest, *feature.size, len(feature.crops), len(feature.shape),
                        len(feature.orb.xy), len(feature.sift.xy))
     # OpenCV's native SIFT values are integral in [0,255]. Store losslessly, match as float32.
     arrays = (feature.hashes, feature.crops, feature.hist.astype("<f4"), feature.shape.astype("<u2"),
               feature.orb.xy.astype("<f4"), feature.orb.desc, feature.sift.xy.astype("<f4"),
               feature.sift.desc.astype(np.uint8))
+    if feature.edges is not None:
+        arrays += (feature.edges,)
     result = head + b"".join(x.tobytes() for x in arrays)
     return result + hashlib.sha256(result).digest()
 
@@ -205,7 +252,9 @@ def unpack(data: bytes, ident: str) -> Features:
     if not SCHEMA.size + 32 < len(data) <= 131072 or hashlib.sha256(data[:-32]).digest() != data[-32:]:
         raise ValueError()
     magic, digest, w, h, n, c, o, s = SCHEMA.unpack_from(data)
-    if (magic != MAGIC or digest.hex() != ident or not 1 <= n <= SEGMENTS or
+    if magic == b"LCV1" and (o > 300 or s > 176):
+        raise ValueError()
+    if (magic not in (MAGIC, b"LCV1") or digest.hex() != ident or not 1 <= n <= SEGMENTS or
             c > 128 or c in (1, 2) or o > ORB_LIMIT or s > SIFT_LIMIT or not 0 < min(w, h) <= max(w, h) <= SIDE):
         raise ValueError()
     cursor = SCHEMA.size
@@ -221,7 +270,8 @@ def unpack(data: bytes, ident: str) -> Features:
     hashes, crops, hist, contour = take(54), take(n, 8), take(192, dtype="<f4"), take(c, 2, "<u2")
     orb = Points(take(o, 2, "<f4"), take(o, 32))
     sift = Points(take(s, 2, "<f4"), take(s, 128).astype(np.float32))
+    edges = take(EDGE_SIDE, EDGE_SIDE) if magic == MAGIC else None
     if (cursor + 32 != len(data) or not .99 < hist.sum() < 1.01 or hist.min() < 0 or
             any((xy < 0).any() or (xy >= [w, h]).any() for xy in (orb.xy, sift.xy, contour))):
         raise ValueError()
-    return Features((w, h), hashes, crops, hist, contour.astype(np.int32), orb, sift)
+    return Features((w, h), hashes, crops, hist, contour.astype(np.int32), orb, sift, edges)

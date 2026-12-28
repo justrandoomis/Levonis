@@ -2,7 +2,9 @@
 import {readFileSync} from 'node:fs';
 import {setTimeout as wait} from 'node:timers/promises';
 import assert from 'node:assert/strict';
-const root='http://127.0.0.1:8787';
+const port=Number(process.env.VISUAL_LOCAL_PORT ?? 8787);
+if(!Number.isInteger(port)||port < 1024||port>65533) throw Error('Invalid preview port');
+const root='http://127.0.0.1:'+port;
 const image=readFileSync('visual-engine/.measurements/sample/08.webp');
 const payloads={
   barcode: {code:'036000291452',format:'UPC_A'},

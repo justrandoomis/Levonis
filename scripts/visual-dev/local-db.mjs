@@ -3,7 +3,9 @@ import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { writeV2 } from '../../tests/fixtures/pricingV2.ts';
 
-export const persist = resolve('.wrangler/visual-local');
+export const localPort = Number(process.env.VISUAL_LOCAL_PORT ?? 8787);
+if (!Number.isInteger(localPort) || localPort < 1024 || localPort > 65533) throw new Error('Invalid preview port');
+export const persist = resolve(localPort === 8787 ? '.wrangler/visual-local' : '.wrangler/visual-local-' + localPort);
 export const config = resolve('scripts/visual-dev/local.jsonc');
 
 async function migrate(db, split) {

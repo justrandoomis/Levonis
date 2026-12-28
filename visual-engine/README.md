@@ -19,9 +19,9 @@ On Linux or macOS use `.venv/bin/python`. For a system without uv, create a Pyth
 ## Deployment boundary
 
 ```sh
-docker build -t levonis-visual:cv1 .
+docker build -t levonis-visual:cv2 .
 docker run --rm --read-only --cap-drop ALL --security-opt=no-new-privileges \
-  -e VISUAL_TOKEN -p 127.0.0.1:8099:8099 levonis-visual:cv1
+  -e VISUAL_TOKEN -p 127.0.0.1:8099:8099 levonis-visual:cv2
 ```
 
 Set the secret in the parent environment or inject it from a secret manager. Bind the local port only to loopback. On a separate owned host expose only an authenticated HTTPS route through a private gateway to this service. Disable request and response body logging, header capture, caching, tracing of inputs, proxy retry of customer requests and outbound internet access. Restrict accepted request sizes and connection duration there too. The only network request in the container health check goes to loopback. Docker and Podman were unavailable on the test host. The Python process and real HTTP routes were exercised natively. No infrastructure was provisioned. A dedicated CPU host, memory for the two serving versions plus staging, private transport and R2 operations can add charges. Size and price depend on actual corpus, traffic and provider.
@@ -43,6 +43,10 @@ Use a single Uvicorn process per endpoint. State is process-local. For multiple 
 
 Timeouts return 504. A native operation already executing runs to completion with its concurrency slot held. An expired publication cannot replace an older snapshot. A 429 indicates capacity or the request budget has been reached. No query is stored or logged. Decoder buffers, query evidence and intermediates are confined to the request or its still-running bounded job. Set conservative process limits, especially for untrusted compressed input.
 
+## Rolling upgrade
+
+The cv2 engine reads homogeneous LCV1 snapshots and publishes their exact settings in the compatible list on /ready. It retains the original cv1 preprocessing, feature budgets, ratios, shortlist sizes and ranking path for those snapshots. New extraction always writes LCV2. Use a fresh version with fresh features for a rebuild. Do not reuse binary records across processing versions. Any mixed snapshot is rejected. Keep the prior immutable snapshot until indexing and activation succeed. If rolling back to cv1, switch the Worker pointer first. An old engine cannot parse LCV2. Each publication request still accepts 8 MiB including base64 expansion, so size batches by encoded bytes.
+
 ## Protocol
 
 Use Authorization Bearer on every request. Only send raw image bytes or JSON batches, with no content encoding. Responses have Cache-Control no-store. HTTP 401 indicates an invalid secret, 413 oversized content, 422 invalid pixels, 400 malformed batches, and 409 an unavailable version, incomplete batch or missing reusable entry. A successful search includes a Server-Timing measurement of processing wall time in milliseconds excluding body transfer.
@@ -50,7 +54,7 @@ Use Authorization Bearer on every request. Only send raw image bytes or JSON bat
 | Endpoint | Behavior |
 | --- | --- |
 | GET /ready | Returns readiness, processing version, settings and the two most recently published version IDs with image counts |
-| POST /v1/features | Takes trusted catalog JPEG, PNG or WebP and returns a bounded LCV1 binary record. It contains the source SHA-256, dimensions, counts, hashes, histogram, optional contour, keypoint locations and native descriptors, with an integrity digest. No pickle or archive parsing |
+| POST /v1/features | Takes trusted catalog JPEG, PNG or WebP and returns a bounded LCV2 binary record. It contains the source SHA-256, dimensions, counts, hashes, histogram, optional contour, keypoint locations, native descriptors and a 96 × 96 absolute Laplacian edge map, with an integrity digest. No pickle or archive parsing |
 | POST /v1/index/{version} | JSON includes total unique image count, reset, final and entries, optionally base. An entry has an id equal to the lowercase hex source SHA-256, plus data as base64. Omit data only for reuse of that id from base. Limit 512 entries and 8 MiB per request |
 | POST /v1/search/{version} | Takes raw query JPEG, PNG or WebP and returns status match, similar or none and only accepted candidate IDs, ranking scores and evidence. No score is a probability |
 
@@ -65,17 +69,20 @@ Start a version with reset true. Replays of the same immutable version merge by 
 .venv/Scripts/python.exe benchmark.py cal
 .venv/Scripts/python.exe benchmark.py test
 .venv/Scripts/python.exe benchmark.py gallery
+.venv/Scripts/python.exe evaluate_views.py --legacy
+.venv/Scripts/python.exe evaluate_views.py
 ```
 
-The first test command runs entirely offline and skips one optional store-photo test. The opt-in fetcher reads only the 60 public LEVONIS gallery keys in `sample.txt` on levonis-iq.com. It refuses redirects, non-gallery paths, files above 8 MiB, non-WebP and SHA-256 mismatches. Photos stay under the ignored `.measurements/sample` directory. Their rights remain with their owners. No external image license or redistribution right is assumed. Only the digest paths and product labels are checked in. Running the fetcher again uses validated local copies. If a public URL is retired, use the corresponding authorized catalog export with the same digest. All tests and benchmarks run locally. Matchers see only pixels and reference feature arrays keyed by opaque digests. No filename, EXIF, code or slug enters a query. The benchmark ground truth is held separately.
+The first test command runs entirely offline and skips one optional store-photo test. The opt-in fetcher reads only the 78 public LEVONIS gallery keys in `sample.txt` on levonis-iq.com. It refuses redirects, non-gallery paths, files above 8 MiB, non-WebP and SHA-256 mismatches. Photos stay under the ignored `.measurements/sample` directory. Their rights remain with their owners. No external image license or redistribution right is assumed. Only the digest paths and product labels are checked in. Running the fetcher again uses validated local copies. If a public URL is retired, use the corresponding authorized catalog export with the same digest. All tests and benchmarks run locally. Matchers see only pixels and reference feature arrays keyed by opaque digests. No filename, EXIF, code or slug enters a query. The benchmark ground truth is held separately. [BENCHMARK.md](BENCHMARK.md) gives measured results and limitations for both protocols.
 
 | Implementation | Verification |
 | --- | --- |
 | Pillow and ImageCms in vision.decode | Pixels verifies orientation before stripping metadata, sRGB ICC conversion, alpha on white, unchanged proportions, bounded dimensions, signatures, corrupt files and animation rejection |
 | ImageHash pHash, dHash, colorhash and crop_resistant_hash plus cv.img_hash.blockMeanHash | Matching tests each binary Hamming slice, padding and segment-specific distance. Segments match their nearest counterpart within 12 bits, with missing coverage penalized |
-| ORB WTA_K=2 with BF Hamming, SIFT float32 with FLANN KD-tree L2 | Matching checks both independent votes, two actual neighbors, ratio and uniqueness. Pixels tests exact descriptor round-trip. SIFT storage uses its integral byte values, with float32 restored before matching |
+| ORB WTA_K=2 with BF Hamming, SIFT float32 with FLANN KD-tree L2 | Matching checks both independent votes, two actual neighbors, ratio and uniqueness. Pixels tests exact descriptor round-trip. SIFT storage uses its integral byte values. cv2 uses spatially distributed points and square roots of L1-normalized float32 SIFT histograms before L2 retrieval. ORB remains binary |
 | calcHist, compareHist, findContours and matchShapes | Matching checks identical shape and histogram, missing shape reweighting and rejection of colour-only evidence. Ambiguous contours retain full-frame extraction |
 | RANSAC homography and distributed alternatives | Matching tests outliers, coverage, collapse, reflection, concentration, no planar fit and same-image ties. A mask over the border only affects secondary colour evidence |
+| Partial screenshots and multiview | Catalog.search_image retains the full frame and optionally searches one dense rectangular inset. The best score per digest survives. Affine RANSAC can corroborate a small crop using local edge correlation over the aligned overlap. Tests include a pasted logo, a partial query and an inset |
 | IndexStore and HTTP service | AtomicIndex and Loopback exercise replay, rollback, stale dependencies, timeouts, authorization, malformed inputs, backpressure, no-store and search end to end |
 | Network isolation | Matching patches socket connections to fail during retrieval. The service contains no HTTP client. The opt-in fixture fetcher and tests are excluded from the image |
 

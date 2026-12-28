@@ -691,3 +691,46 @@ export async function renderImageVariant(
     return { ok: false, reason: 'failed', detail: error instanceof Error ? error.message : String(error) };
   }
 }
+
+/** Public R2 originals only. Never run this on customer crops. A metadata
+ * check can reject bad geometry early, but cannot replace the CPU decoder.
+ * Keep the exact bytes for normal images, including orientation and ICC. */
+export async function visualCatalogSource(
+  env: Pick<Env, 'IMAGES' | 'VISUAL_LARGE_IMAGES'>, bytes: Uint8Array,
+): Promise<Uint8Array | 'unsafe' | 'oversize' | 'unavailable'> {
+  const images = env.IMAGES;
+  if (!images?.info) return bytes;
+  if (isAnimatedWebp(bytes)) return 'unsafe';
+  let meta: Awaited<ReturnType<ImagesBinding['info']>>;
+  try {
+    meta = await images.info(new Blob([bytes]).stream());
+  } catch {
+    // An entitlement/network failure must never replace the last usable
+    // index. The native service still validates every byte independently.
+    return bytes;
+  }
+  if (!('width' in meta) || !/^(?:image\/)?webp$/i.test(meta.format)) return 'unsafe';
+  const { width, height } = meta;
+  const small = Math.min(width, height), large = Math.max(width, height);
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) ||
+      small < 16 || large > small * 24 || large > 16384 || width * height > 64_000_000) return 'unsafe';
+  if (large <= 8192 && width * height <= 16_000_000) return bytes;
+  if (env.VISUAL_LARGE_IMAGES !== '1') return 'oversize';
+  try {
+    const output = await images.input(new Blob([bytes]).stream())
+      .transform({ fit: 'scale-down', width: 2048, height: 2048 })
+      .output({ format: 'image/webp', quality: 95 });
+    const response = output.response();
+    if (!response.ok) {
+      await response.body?.cancel();
+      return 'unavailable';
+    }
+    const out = await readResponseBytes(response, {maxBytes: 8 * 1024 * 1024});
+    const size = rasterDimensions(out,'image/webp');
+    if (!size || isAnimatedWebp(out) || Math.max(size.width, size.height) > 2048 ||
+        Math.min(size.width, size.height) < 16) return 'unsafe';
+    return out;
+  } catch {
+    return 'unavailable';
+  }
+}

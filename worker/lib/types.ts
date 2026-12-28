@@ -16,7 +16,12 @@ export interface Env {
   /** New authenticated/sensitive media bucket. Optional during rolling/local setup. */
   R2_PRIVATE?: R2Bucket;
   VISUAL_ENABLED?: string;
+  /** Authenticated private Cloudflare service. Takes precedence over the optional origin. */
+  VISUAL_CPU?: Fetcher;
+  VISUAL_KEEP_WARM?: string;
   VISUAL_URL?: string;
+  /** Explicit opt-in to billable scale-down of oversized *catalogue* originals. */
+  VISUAL_LARGE_IMAGES?: string;
   VISUAL_TOKEN?: string;
   /**
    * Cloudflare Workers Images — server-side format conversion.

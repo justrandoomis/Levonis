@@ -25,10 +25,10 @@ async function call(action, version) {
 }
 
 async function main() {
-  if (!['dry-run','status','build','resume','activate','rollback'].includes(command) ||
+  if (!['dry-run','status','health','build','resume','activate','rollback'].includes(command) ||
       (requested !== undefined && !/^[a-f0-9]{32}$/.test(requested)) ||
       (['activate','rollback'].includes(command) && !requested)) {
-    throw new Error('Usage: visual-index.mjs dry-run | status [version] | build | resume [version] | activate <version> | rollback <previous>');
+    throw new Error('Usage: visual-index.mjs dry-run | health | status [version] | build | resume [version] | activate <version> | rollback <previous>');
   }
   if (origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash ||
       (origin.protocol !== 'https:' && !(local && origin.protocol === 'http:'))) {
@@ -39,7 +39,7 @@ async function main() {
     while ((await call(command, requested)).warming) await sleep(300);
     return;
   }
-  if (command === 'status' || command === 'dry-run') return call(command, requested);
+  if (command === 'health' || command === 'status' || command === 'dry-run') return call(command, requested);
   let report = command === 'build' ? await call('build') : await call('status', requested);
   if (!report.version || report.version !== report.pending) throw new Error('No matching pending build');
   while (report.state !== 'ready') {

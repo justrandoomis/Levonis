@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Camera, CameraOff, Flashlight, FlashlightOff, SwitchCamera } from 'lucide-react';
+import { Camera, CameraOff, Flashlight, FlashlightOff, SwitchCamera, ZoomIn } from 'lucide-react';
 import { useLanguage } from '../../LanguageContext';
 import type { VisualCode } from './visualCode';
 import { cameraFrame, useSearchCamera } from './useSearchCamera';
@@ -18,7 +18,8 @@ const circle = 'grid size-11 place-items-center rounded-full bg-black/60 text-wh
 export default function SearchCamera({ session, scanning, onPhoto, onCodes, onCancel }: Props) {
   const { loc } = useLanguage();
   const [failed, setFailed] = useState(false);
-  const camera = useSearchCamera(session, scanning, onCodes);
+  const [zoom, setZoom] = useState(1);
+  const camera = useSearchCamera(session, scanning, onCodes, zoom);
   const ready = camera.state === 'ready';
   const capture = () => {
     if (!ready || !camera.video.current || !camera.guide.current || session.aborted) return;
@@ -31,7 +32,7 @@ export default function SearchCamera({ session, scanning, onPhoto, onCodes, onCa
       <div data-theme="dark" className="relative grid h-[clamp(185px,39dvh,340px)] place-items-center overflow-hidden rounded-xl bg-onyx text-center text-snow">
         <video ref={camera.video} playsInline muted autoPlay aria-hidden="true"
           className="absolute inset-0 h-full w-full object-cover"
-          style={{ transform: camera.mirrored ? 'scaleX(-1)' : undefined }} />
+          style={{ transform: 'scale(' + (camera.mirrored ? -zoom : zoom) + ',' + zoom + ')' }} />
         <div ref={camera.guide} aria-hidden="true" className="pointer-events-none absolute inset-x-[6%] rounded-lg border-2 border-white/90"
           style={{ height: scanning ? '52%' : '86%', boxShadow: '0 0 0 100vmax rgb(0 0 0 / .42)' }}>
           {scanning && ready && <div className="absolute inset-x-2 top-1/2 h-0.5 bg-success" />}
@@ -65,6 +66,14 @@ export default function SearchCamera({ session, scanning, onPhoto, onCodes, onCa
           </div>
         )}
       </div>
+      {ready && <label className="mt-1 flex min-h-11 items-center gap-3 px-1 text-sm font-bold">
+        <ZoomIn size={18} aria-hidden="true" className="shrink-0" />
+        <span className="sr-only">{loc('تكبير إطار الكاميرا', 'Camera zoom', 'گەورەکردنی چوارچێوەی کامێرا')}</span>
+        <input data-testid="visual-search-camera-zoom" type="range" min={1} max={3} step={0.1}
+          dir="ltr" value={zoom} aria-valuetext={zoom.toFixed(1) + '×'} onChange={e => setZoom(e.currentTarget.valueAsNumber)}
+          className="h-11 min-w-0 flex-1 cursor-pointer accent-accent focus-visible:ring-2 focus-visible:ring-focus" />
+        <bdi dir="ltr" aria-hidden="true" className="tabular-nums">{zoom.toFixed(1)}×</bdi>
+      </label>}
       {ready && <p role="status" className="mt-2 text-center text-sm text-text-secondary">
         {failed || camera.scanFailed
           ? loc('تعذّرت القراءة. جرّب صورة أو التقطها مجدداً.', 'Could not read the frame. Choose or take a picture.', 'خوێندنەوە سەرکەوتوو نەبوو. وێنەیەک هەڵبژێرە یان بگرە.')

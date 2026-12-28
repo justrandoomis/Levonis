@@ -1,0 +1,24 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "levonis-visual-cpu",
+  "main": "index.ts",
+  "compatibility_date": "2026-08-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [],
+  "observability": { "enabled": false },
+  "limits": { "cpu_ms": 1000 },
+  "vars": { "VISUAL_KEEP_WARM": "0" },
+  "containers": [{
+    "class_name": "VisualMatcher",
+    "image": "../../visual-engine/Dockerfile",
+    "image_build_context": "../../visual-engine",
+    "instance_type": "standard-2",
+    "max_instances": 1
+  }],
+  "durable_objects": {
+    "bindings": [{ "name": "MATCHERS", "class_name": "VisualMatcher" }]
+  },
+  "migrations": [{ "tag": "visual-v1", "new_sqlite_classes": ["VisualMatcher"] }]
+}

@@ -20,14 +20,19 @@ interface Answer {
 type Mapping = Required<Omit<Hit,'score' | 'shared'>> & { digest: string; shared: number };
 
 async function matchIndex(env: Env, bytes: Uint8Array, mime: string, signal?: AbortSignal) {
-  const { active } = await control(env.DB);
-  if (!active) throw new IndexError('index_not_ready');
+  if (signal?.aborted) throw new IndexError('aborted');
+  const { active, restoring, busy } = await control(env.DB);
+  if (!active || busy) throw new IndexError('index_not_ready');
   const search = () => engine(env, '/v1/search/' + active, bytes, mime, signal);
+  // The cursor tells us a previous invocation already found a cold service.
+  // Continue with catalog data only. Never upload the crop on intermediate
+  // chunks, and never run two chunks inside one public request.
+  if (restoring && !(await restore(env, active))) throw new IndexError('index_not_ready');
   let raw;
   try {
     raw = await search();
   } catch (error) {
-    if (!(error instanceof IndexError) || error.code !== 'index_not_ready') throw error;
+    if (restoring || signal?.aborted || !(error instanceof IndexError) || error.code !== 'index_not_ready') throw error;
     if (!(await restore(env, active))) throw new IndexError('index_not_ready');
     raw = await search();
   }
@@ -43,11 +48,17 @@ async function matchIndex(env: Env, bytes: Uint8Array, mime: string, signal?: Ab
   const ordered = answer.candidates.sort((a, b) => b.score - a.score);
   const { results } = await env.DB.prepare(matches)
     .bind(active, JSON.stringify(ordered.map(c => c.id))).all<Mapping>();
+  if (!results.length && (await control(env.DB)).active !== active) throw new IndexError('index_not_ready');
+  const byDigest = new Map<string, Mapping[]>();
+  for (const row of results) {
+    const list = byDigest.get(row.digest);
+    if (list) list.push(row);
+    else byDigest.set(row.digest, [row]);
+  }
   const byProduct = new Map<string, Hit>();
-  let ambiguous = !results.some(row => row.digest === ordered[0].id);
+  let ambiguous = !byDigest.has(ordered[0].id);
   for (const { id, score } of ordered) {
-    for (const row of results) {
-      if (row.digest !== id) continue;
+    for (const row of byDigest.get(id) ?? []) {
       const prior = byProduct.get(row.product_id);
       // Best photo only. A close second view with different selectors can
       // support the product but cannot identify a specific variant.

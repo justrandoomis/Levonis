@@ -7,13 +7,15 @@ type CameraState = 'starting' | 'ready' | 'denied' | 'unavailable' | 'failed';
 type Lens = 'user' | 'environment';
 
 export function cameraFrame(view: HTMLVideoElement, guide: HTMLElement, maxSide?: number) {
+  // guideCrop uses the video's transformed bounds, so digital zoom needs no
+  // hardware zoom support and the capture matches the centred on-screen guide.
   const crop = guideCrop(view, guide, 0);
   if (!crop || view.readyState < 2) throw new Error('BAD_IMAGE');
   return drawRegion(view, { x: crop.sx, y: crop.sy, width: crop.sw, height: crop.sh }, maxSide);
 }
 
 /** Only one stream owns the video. A late permission grant after a close, flip or background must be released too. */
-export function useSearchCamera(session: AbortSignal, scan: boolean, onCodes: (codes: VisualCode[]) => void) {
+export function useSearchCamera(session: AbortSignal, scan: boolean, onCodes: (codes: VisualCode[]) => void, zoom: number) {
   const video = useRef<HTMLVideoElement>(null);
   const guide = useRef<HTMLDivElement>(null);
   const [lens, setLens] = useState<Lens>('environment');
@@ -93,6 +95,7 @@ export function useSearchCamera(session: AbortSignal, scan: boolean, onCodes: (c
   }, [lens, attempt, session]);
 
   useEffect(() => {
+    // A zoom adjustment invalidates any partial scan of the previous framing.
     setScanFailed(false);
     if (state !== 'ready' || !scan || session.aborted) return;
     let timer: number;
@@ -119,7 +122,7 @@ export function useSearchCamera(session: AbortSignal, scan: boolean, onCodes: (c
     };
     void tick().catch(failed);
     return () => { session.removeEventListener('abort', stop); stop(); };
-  }, [scan, state, session]);
+  }, [scan, state, session, zoom]);
 
   async function toggleTorch() {
     const view = video.current;

@@ -6,25 +6,37 @@ import { visibleSql } from '../../listing';
 export const columns = 'product_id,origin,image_id,object_key,option_value_id,color_id,variant_id';
 
 export function catalog(bounded = false): string {
+  // A single A1 angle should not materialize every photo, color and option
+  // on the same product. Carry each shortlisted origin through its PK lookup.
+  // Keep the products lookup on its rowid, even before ANALYZE has run.
+  const scope = bounded ? `
+      SELECT p.id,CASE WHEN k.origin GLOB 'legacy-*' THEN p.images END AS images,
+        p.light_image,k.origin,k.image_id
+      FROM shortlist k CROSS JOIN products p NOT INDEXED
+      WHERE p.rowid=(SELECT rowid FROM products WHERE id=k.product_id) AND`
+    : 'SELECT p.id,p.images,p.light_image FROM products p WHERE';
   return `
     visible AS MATERIALIZED (
-      SELECT p.id,p.images,p.light_image FROM products p ${bounded ? 'NOT INDEXED' : ''}
-      WHERE ${bounded ? 'p.rowid IN (SELECT rowid FROM products WHERE id IN (SELECT product_id FROM shortlist)) AND' : ''} ${visibleSql('p', true)}
+      ${scope} ${visibleSql('p', true)}
     ),
     sources(product_id,origin,image_id,url,key_hint,option_value_id,color_id,variant_id) AS (
       SELECT p.id,'gallery',i.id,i.url,i.r2_key,i.option_value_id,i.color_id,i.variant_id
       FROM visible p CROSS JOIN product_images i
       WHERE i.product_id=p.id AND i.quarantined=0 AND i.r2_key<>''
+        ${bounded ? "AND p.origin='gallery' AND i.id=p.image_id" : ''}
       UNION ALL
       SELECT id,'light','light',light_image,NULL,NULL,NULL,NULL FROM visible WHERE light_image<>''
+        ${bounded ? "AND origin='light'" : ''}
       UNION ALL
       SELECT p.id,'option',o.id,o.image,NULL,o.id,NULL,NULL
       FROM visible p CROSS JOIN product_option_values o
       WHERE o.product_id=p.id AND o.image<>''
+        ${bounded ? "AND p.origin='option' AND o.id=p.image_id" : ''}
       UNION ALL
       SELECT p.id,'color',c.id,c.image,NULL,NULL,c.id,NULL
       FROM visible p CROSS JOIN product_colors c
       WHERE c.product_id=p.id AND c.image<>''
+        ${bounded ? "AND p.origin='color' AND c.id=p.image_id" : ''}
       UNION ALL
       -- The legacy gallery applies only to products without relation rows.
       -- A quarantined relation also suppresses this mirror.
@@ -39,6 +51,7 @@ export function catalog(bounded = false): string {
         CASE WHEN j.type='object' THEN json_extract(j.value,'$.variant_id') END
       FROM visible p CROSS JOIN json_each(CASE WHEN json_valid(p.images) THEN p.images ELSE '[]' END) j
       WHERE j.type IN ('text','object') AND typeof(j.key)='integer'
+        ${bounded ? "AND p.origin='legacy-'||j.key" : ''}
         AND NOT EXISTS(SELECT 1 FROM product_images i WHERE i.product_id=p.id)
     ),
     eligible AS MATERIALIZED (
@@ -72,16 +85,18 @@ export const unchanged = `
 
 export const matches = `
   WITH shortlist AS MATERIALIZED (
-    SELECT i.* FROM visual_images i INDEXED BY visual_candidates
-    WHERE version=? AND digest IN (SELECT value FROM json_each(?))
+    SELECT digest,${columns} FROM visual_images i INDEXED BY visual_candidates
+    WHERE version=? AND version=(SELECT active FROM visual_control WHERE singleton=1)
+      AND digest IN (SELECT value FROM json_each(?))
+  ), collisions AS MATERIALIZED (
+    SELECT digest,MIN(product_id)<>MAX(product_id)
+      OR MIN(option_value_id)<>MAX(option_value_id)
+      OR MIN(color_id)<>MAX(color_id)
+      OR MIN(variant_id)<>MAX(variant_id) AS shared
+    FROM shortlist GROUP BY digest
   ), ${catalog(true)}
-  SELECT i.digest,i.product_id,i.image_id,i.option_value_id,i.color_id,i.variant_id,
-    EXISTS (
-      SELECT 1 FROM visual_images d INDEXED BY visual_candidates
-      WHERE d.version=i.version AND d.digest=i.digest
-        AND (d.product_id<>i.product_id OR d.option_value_id<>i.option_value_id
-          OR d.color_id<>i.color_id OR d.variant_id<>i.variant_id)
-    ) AS shared
+  SELECT i.digest,i.product_id,i.image_id,i.option_value_id,i.color_id,i.variant_id,d.shared
   FROM shortlist i JOIN eligible e USING (${columns})
+  JOIN collisions d ON d.digest=i.digest
   JOIN visual_files f ON f.object_key=i.object_key AND f.digest=i.digest
   ORDER BY i.product_id,i.origin,i.image_id`;

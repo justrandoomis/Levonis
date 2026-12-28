@@ -200,7 +200,17 @@ function VisualSession({ session, initialFile, close, onText }: SessionProps) {
     if (mode === 'photo') void run(async signal => {
       const blob = await productCrop(source, crop, signal);
       if (signal.aborted) return;
-      const result = await searchProduct(blob, signal);
+      // Read only a single unambiguous printed kit label on the confirmed
+      // crop. Never include a filename, arbitrary text or a QR payload.
+      let printed: string | null = null;
+      const url = URL.createObjectURL(blob);
+      try {
+        const { printedKitCode } = await import('./printedCode');
+        if (!signal.aborted) printed = await printedKitCode(url);
+      } catch { /* the CPU matcher works without a local label */ }
+      finally { URL.revokeObjectURL(url); }
+      if (signal.aborted) return;
+      const result = await searchProduct(blob, signal, printed ?? undefined);
       if (!signal.aborted) setAnswer(result);
     });
   };

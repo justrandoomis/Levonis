@@ -2,11 +2,17 @@
 
 This change extends the existing React search field and Hono Cloudflare Worker. The camera and support chat share a private CPU matcher and the same catalogue readers. Text search, cart, checkout, membership, printer package confirmation and order rules still live in the existing application.
 
+## Cloudflare and camera upgrades
+
+The [Cloudflare guide](VISUAL-CLOUDFLARE.md) covers the optional private Service binding, native CPU container, one Durable Object, Images preflight, memory limits, costs and the local workerd exercise. This checkout keeps the ready-to-use origin mode for native development. Use either the private `VISUAL_CPU` binding or an owned `VISUAL_URL` service. When both are set, requests go only to the binding.
+
+The camera now offers 1–3× digital framing. The editor can suggest a crop after checking connected regions in a local preview up to 192 pixels square. The full frame remains the default. The customer can accept, move, resize, fit and undo the suggestion. Keyboard and touch controls share coordinates. Only the submitted crop is checked for a clear printed kit label using the existing local glyph rules. The catalogue resolves hints against indexed options, with suffixes and leading zeroes preserved. Uncertain labels do not force a purchase choice.
+
 ## Operating boundary
 
 The production default is off. Set `VISUAL_ENABLED=1` only in the Worker environment that should serve the feature. Remove the variable or set it to `0` to hide the entry point and stop API searches and scheduled maintenance without dropping data. The existing owner photo setting and daily maximum continue to limit product photos. The old administration key `searchImageAi` is preserved for compatibility. No provider credential is used. The admin panel still groups these controls with other store settings.
 
-Use [the sample environment](../scripts/visual-dev/example.env) for names and defaults. Configure a LEVONIS-controlled CPU origin in `VISUAL_URL` with no path, username, query or fragment. Outside local loopback use HTTPS. Supply the same random `VISUAL_TOKEN` through the Worker's secret mechanism and the private CPU host's environment. Do not configure a browser variable, reverse proxy body logging, image analytics, request replay, cache or external processor for these routes. Keep the CPU host private. Use a single process or explicitly warm and route replicas as described in [the service guide](../visual-engine/README.md). Hosting CPU, RAM, private connectivity and Cloudflare storage and requests may cost money. No resources or live migrations are provisioned by this checkout.
+Use [the sample environment](../scripts/visual-dev/example.env) for names and defaults. For origin mode configure a LEVONIS-controlled CPU origin in `VISUAL_URL` with no path, username, query or fragment. Outside local loopback use HTTPS. Supply the same random `VISUAL_TOKEN` through the Worker's secret mechanism and the private CPU host's environment. Do not configure a browser variable, reverse proxy body logging, image analytics, request replay, cache or external processor for these routes. Keep the CPU host private. Use a single process or explicitly warm and route replicas as described in [the service guide](../visual-engine/README.md). Hosting CPU, RAM, private connectivity and Cloudflare storage and requests may cost money. No resources or live migrations are provisioned by this checkout.
 
 ### Reproduce on a clean checkout
 
@@ -23,6 +29,8 @@ Set-Location visual-engine
 .venv/Scripts/python.exe benchmark.py cal
 .venv/Scripts/python.exe benchmark.py test
 .venv/Scripts/python.exe benchmark.py gallery
+.venv/Scripts/python.exe evaluate_views.py --legacy
+.venv/Scripts/python.exe evaluate_views.py
 Set-Location ..
 $env:NODE_OPTIONS='--max-old-space-size=6144'
 $env:TZ='UTC'
@@ -32,7 +40,7 @@ Set-Location studio
 node --test --test-concurrency=1 tests/*.test.mjs
 Set-Location ..
 npm.cmd run build
-node --import tsx --test --test-concurrency=2 tests/imageRenderSites.test.ts tests/listingPredicateGuard.test.ts tests/adminAssetDelivery.test.ts tests/visualPixels.test.ts tests/visualSearchUi.test.ts tests/photoCatalog.test.ts tests/visualIndex.test.ts tests/securityPolicy.test.ts tests/trafficGuard.test.ts tests/assistClaudeHms.test.ts tests/searchImage.test.ts tests/schemaVersion.test.ts
+node --import tsx --test --test-concurrency=2 tests/imageRenderSites.test.ts tests/listingPredicateGuard.test.ts tests/adminAssetDelivery.test.ts tests/visualPixels.test.ts tests/visualSearchUi.test.ts tests/photoCatalog.test.ts tests/visualIndex.test.ts tests/visualCloud.test.ts tests/securityPolicy.test.ts tests/trafficGuard.test.ts tests/assistClaudeHms.test.ts tests/searchImage.test.ts tests/schemaVersion.test.ts
 node --import tsx scripts/visual-dev/local.mjs --smoke
 node --import tsx scripts/visual-dev/local.mjs
 ```
@@ -60,6 +68,7 @@ A checked-in binary is provided. To rebuild the isolated kernel, activate Emscri
 On an authorized installation use an existing administrator session. Set `VISUAL_ORIGIN` to the installation origin and supply `VISUAL_COOKIE` privately as the session Cookie header. Run the following from the repository root, replacing identifiers with values returned by the CLI. Activation is explicit. Rollback pauses automatic updates until the next validated activation.
 
 ```sh
+node scripts/visual-index.mjs health
 node scripts/visual-index.mjs dry-run
 node scripts/visual-index.mjs build
 node scripts/visual-index.mjs status

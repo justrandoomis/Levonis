@@ -3,6 +3,8 @@ import type { AppContext } from '../types';
 import { HttpError } from '../http';
 import { rateLimit } from '../ratelimit';
 import { IMAGE_SEARCH_SETTING_KEY, imageSearchFromSetting } from './imageSearch';
+import { isValidGtin } from '@levonis/catalog/deviceSerials';
+import { isKitNumber } from './kitNumbers';
 import { indexSearch } from '../visual/indexer';
 import { barcodeItems, visualItems } from '../visual/choices';
 
@@ -65,10 +67,15 @@ export async function searchPhoto(c: Context<AppContext>, bytes: Uint8Array, mim
   if (!config.enabled) throw new HttpError(403, 'Disabled', 'DISABLED');
   if (!await takeDaySlot(c.env.DB, config.daily)) throw new HttpError(429, 'Limit reached', 'RATE_LIMIT');
   const found = await indexSearch(c.env, bytes, mime, c.req.raw.signal);
-  // A deterministic local kit-number read may suggest a product, never prove a variant.
-  if (typeof photoCode === 'string' && /^[a-z]{2}\d{3}(?:-\d+)?$/i.test(photoCode)) {
+  // A locally read kit number or GTIN can recover a label-only screenshot.
+  // Recheck live visibility. A printed label alone never proves a variant,
+  // and a conflicting guess cannot displace a strong geometric match.
+  if (typeof photoCode === 'string' && photoCode.length <= 32 &&
+      (isKitNumber(photoCode) || (/^\d{8,14}$/.test(photoCode) && isValidGtin(photoCode)))) {
     const suggestions = await barcodeItems(c, photoCode, 'manual');
-    if (suggestions.items.length) return { status: 'similar' as const, items: suggestions.items };
+    const rows = found.status === 'match'
+      ? suggestions.items.filter(s => s.product.id === found.hits[0]?.product_id) : suggestions.items;
+    if (rows.length) return { status: 'similar' as const, items: rows };
   }
   const items = await visualItems(c, found.hits.slice(0, 10));
   const first = items[0]?.product.id;
