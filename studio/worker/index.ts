@@ -107,6 +107,8 @@ function withSecurityHeaders(
 ): Response {
   const headers = new Headers(response.headers);
   for (const [name, value] of Object.entries(SECURITY_HEADERS)) headers.set(name, value);
+  // Studio may be the first host a visitor opens, before the shop sets HSTS.
+  if (request.url.startsWith("https://")) headers.set("Strict-Transport-Security", "max-age=31536000");
   if (!isMemoryConstrainedApple(request.headers.get("User-Agent") ?? "")) {
     for (const [name, value] of Object.entries(ISOLATION_HEADERS)) headers.set(name, value);
   }

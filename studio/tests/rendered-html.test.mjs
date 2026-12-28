@@ -19,7 +19,7 @@ test("renders the production slicer shell and security policy", needsBuild, asyn
   const { default: worker } = await import(workerUrl.href);
 
   const response = await worker.fetch(
-    new Request("http://localhost/", {
+    new Request("https://localhost/", {
       headers: { accept: "text/html" },
     }),
     {
@@ -41,6 +41,8 @@ test("renders the production slicer shell and security policy", needsBuild, asyn
   assert.match(response.headers.get("content-security-policy") ?? "", /wasm-unsafe-eval/);
   assert.match(response.headers.get("content-security-policy") ?? "", /'unsafe-eval'/);
   assert.equal(response.headers.get("cache-control"), "private, no-store");
+  assert.equal(response.headers.get("strict-transport-security"), "max-age=31536000");
+  assert.equal(response.headers.get("referrer-policy"), "strict-origin");
   assert.equal(response.headers.get("x-content-type-options"), "nosniff");
   assert.equal(response.headers.get("x-frame-options"), "DENY");
   // A desktop browser stays cross-origin isolated, so the engine keeps its

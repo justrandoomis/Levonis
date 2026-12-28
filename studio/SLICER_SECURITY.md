@@ -25,7 +25,8 @@ Every application response receives:
 - a same-origin Content Security Policy; `wasm-unsafe-eval` is required by WebAssembly, `unsafe-eval` is currently required by OpenCascade's generated Emscripten/Embind bindings for CAD import, `blob:` is required for workers/downloads, and current Vinext hydration still requires inline allowances;
 - `frame-ancestors 'none'` and `X-Frame-Options: DENY`;
 - `X-Content-Type-Options: nosniff`;
-- a strict-origin referrer policy, with no referrer on authentication routes,
+- one year of HTTP Strict Transport Security on HTTPS responses
+- a strict-origin referrer policy, with no referrer on authentication routes
 - private, no-store responses for authentication, API data, HTML, React Server Components and any response that sets a cookie. Static assets keep their cache directives unless they set a cookie;
 - a permissions policy disabling camera, microphone, geolocation, payment, and USB.
 
