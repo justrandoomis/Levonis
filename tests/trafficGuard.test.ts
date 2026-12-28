@@ -19,6 +19,8 @@ test('admission classes reserve separate capacity for different storefront work'
   const cases = [
     ['POST', '/api/auth/login', 'signIn'], ['POST', '/api/auth/logout', 'signOut'],
     ['POST', '/api/support/assistant', 'assistant'], ['POST', '/api/search/image', 'photo'],
+    ['POST', '/api/search/visual/product', 'photo'], ['POST', '/api/search/visual/colour', 'search'],
+    ['POST', '/api/search/visual/barcode', 'search'],
     ['GET', '/api/auth/telegram/status', 'read'], ['POST', '/api/chats/abc', 'message'],
     ['GET', '/api/admin/ui/example.js', 'adminUi'], ['PUT', '/api/admin/taxonomy', 'adminWrite'],
     ['GET', '/api/admin/orders', 'adminRead'], ['HEAD', '/files/products/sample.png', 'media'],
@@ -145,6 +147,14 @@ test('each expensive JSON handler has independent, recoverable capacity', async 
       assert.equal(excess.headers.get('Cache-Control'), 'private, no-store');
       assert.ok(excess.headers.has('Content-Security-Policy'));
       assert.equal(admitted, capacity, 'excess work never ran');
+      if (path === '/api/search/image') {
+        assert.equal((await visit('/api/search/visual/product', 'POST')).status, 429);
+      } else if (method === 'GET') {
+        for (const mode of ['barcode', 'colour']) {
+          assert.equal((await visit('/api/search/visual/' + mode, 'POST')).status, 429);
+        }
+        assert.equal((await visit('/api/search/visual/status', 'GET')).status, 204);
+      }
       for (const other of ['/api/orders', '/api/cart', '/api/auth/logout', '/api/auth/login']) {
         assert.equal((await visit(other, 'POST')).status, 204);
       }

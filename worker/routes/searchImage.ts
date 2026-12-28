@@ -1,7 +1,7 @@
 import { Hono, type Context } from 'hono';
 import type { AppContext } from '../lib/types';
 import { HttpError } from '../lib/http';
-import { rateLimit } from '../lib/ratelimit';
+import { rateLimit, rateLimitRetryAfter } from '../lib/ratelimit';
 import { countedBody } from '../lib/bodyLimit';
 import { IMAGE_MAX_BYTES, photoOf } from '../lib/search/imageSearch';
 import { searchPhoto } from '../lib/search/photoCatalog';
@@ -59,7 +59,11 @@ async function handle(c:Context<AppContext>) {
       products:answer.items.map(i=>i.product),matched:Object.fromEntries(answer.items.filter(i=>i.selection).map(i=>[String(i.product.id),i.selection]))});
   } catch (e) {
     if (e instanceof IndexError) return c.json({code:e.code==='index_not_ready'?'INDEX_NOT_READY':e.status<500?'BAD_IMAGE':'UNAVAILABLE'},e.status as 503);
-    if (e instanceof HttpError) return c.json({code:e.status===429?'RATE_LIMIT':e.status===413?'BAD_IMAGE':e.code},e.status as 400);
+    if (e instanceof HttpError) {
+      const retry = e.status === 429 ? rateLimitRetryAfter(e) : null;
+      if (retry !== null) c.header('Retry-After', String(retry));
+      return c.json({code:e.status===429?'RATE_LIMIT':e.status===413?'BAD_IMAGE':e.code},e.status as 400);
+    }
     if (e instanceof SyntaxError) return c.json({code:'INVALID_INPUT'},400);
     return c.json({code:'UNAVAILABLE'},503);
   }

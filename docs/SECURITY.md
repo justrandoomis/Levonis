@@ -116,7 +116,7 @@ risks. Verification evidence is in `docs/TEST_RESULTS.md`.
   or session data. A fresh isolate starts with empty counters. These are
   best-effort limits during a partial outage. D1 quota refusals now carry the
   remaining time to reset, even near a window boundary.
-  The image search, assistant and text search handlers have independent
+  Image search, assistant and catalogue search (including barcode and colour) have independent
   in-flight limits of 3, 8 and 16 respectively. Excess work receives 429
   immediately with a short retry interval. Request handlers release their
   slot on return or error, with a two-minute expiry for interrupted handlers.

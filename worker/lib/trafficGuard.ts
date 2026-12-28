@@ -42,6 +42,7 @@ export function trafficClass(method: string, path: string, url: string): Traffic
   if (path === '/api/auth/logout') return 'signOut';
   if (path.startsWith('/api/auth/')) return 'signIn';
   if (path === '/api/search/image' || path === '/api/search/visual/product') return 'photo';
+  if (method === 'POST' && (path === '/api/search/visual/colour' || path === '/api/search/visual/barcode')) return 'search';
   if (path === '/api/support/assistant') return 'assistant';
   if (/^\/api\/(?:support|chats|community|price-reports|price-requests)(?:\/|$)/.test(path)) return 'message';
   if (/^\/api\/(?:orders|cart)(?:\/|$)/.test(path)) return 'checkout';
@@ -113,7 +114,8 @@ export async function trafficGuard(c: Context<AppContext>, next: Next) {
   // identity, admin modules, uploads, sockets, webhooks or streaming responses.
   const slots = c.req.method === 'POST' && kind === 'photo' ? photoSlots
     : c.req.method === 'POST' && kind === 'assistant' ? assistantSlots
-    : c.req.method === 'GET' && kind === 'search' && c.req.path !== '/api/search/trending' ? searchSlots
+    : kind === 'search' && (c.req.method === 'GET' || c.req.method === 'POST')
+      && c.req.path !== '/api/search/trending' && c.req.path !== '/api/search/visual/status' ? searchSlots
     : null;
   if (!slots) return next();
   const release = slots.acquire(Date.now());

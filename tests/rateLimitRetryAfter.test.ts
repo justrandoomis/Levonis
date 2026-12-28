@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { Hono } from 'hono';
 import worker from '../worker/index';
+import { searchImageRoutes } from '../worker/routes/searchImage';
 import { tooMany } from '../worker/lib/http';
 import { rateLimit, rateLimitedBucket, rateLimitKey, rateLimitRetryAfter } from '../worker/lib/ratelimit';
 import type { AppContext, Env } from '../worker/lib/types';
@@ -40,6 +41,24 @@ test('the Worker returns only the remaining fixed window on a D1 429, with no ca
   assert.equal(reset.status, 400, 'the request reached the missing product IDs check');
   assert.equal(reset.headers.get('Retry-After'), null);
   assert.equal(db.prepare('SELECT count FROM rate_limits').get()?.count, 1);
+});
+
+test('the visual route preserves its compact response while reporting the remaining lookup quota window', async (t) => {
+  const { db, env } = fixture();
+  t.after(() => db.close());
+  const window = 1_800_000_000;
+  t.mock.method(Date, 'now', () => window * 1000 + 12_501);
+  const ip = '192.0.2.8';
+  for (const mode of ['barcode', 'colour']) {
+    db.prepare('INSERT INTO rate_limits VALUES (?, ?, 30)').run(rateLimitKey('visual-' + mode, null, ip), window);
+    const response = await searchImageRoutes.request('/visual/' + mode, {
+      method: 'POST', headers: { 'CF-Connecting-IP': ip },
+    }, { ...env, VISUAL_ENABLED: '1' });
+    assert.equal(response.status, 429);
+    assert.equal(response.headers.get('Retry-After'), '48');
+    assert.match(response.headers.get('Cache-Control') ?? '', /no-store/);
+    assert.deepEqual(await response.json(), { code: 'RATE_LIMIT' });
+  }
 });
 
 test('a handled refusal keeps the audit signal without giving a successful response a retry header', async (t) => {
