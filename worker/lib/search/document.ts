@@ -25,6 +25,7 @@
  * nothing at query time and is correct for exactly as long as the names are.
  */
 
+import { variantKeyFrom, variantLabelFallback } from '../availability';
 import type { SearchDoc } from './index';
 import type { IdentifierSelection } from './identifiers';
 
@@ -187,4 +188,40 @@ export function selectionNamesFrom(list: unknown, forIndex = false) {
     });
   }
   return out;
+}
+
+/**
+ * Use the option rows that will exist after the write. Older imports left
+ * some fields (often a translated name or a supplier label) only in the
+ * JSON mirror. Fill those gaps by id, without restoring removed values or
+ * giving an outdated spelling equal weight with a populated column.
+ */
+export function optionIdentifiersFrom(mirror: unknown, values: unknown): IdentifierSelection[] {
+  const rows = objectList(values);
+  if (!rows.length) return selectionNamesFrom(mirror, true);
+  const byId = new Map(objectList(mirror).map((item) => [item.id, item]));
+  const present = (value: unknown) => typeof value === 'string' && value.trim() !== '';
+  const merged = rows.map((row) => {
+    const old = byId.get(row.id);
+    if (!old) return row;
+    const item = { ...old };
+    for (const key of ['name_en', 'name_ar', 'name_ckb', 'variant_label', 'variant_key', 'sku_part']) {
+      if (present(row[key])) item[key] = row[key];
+    }
+    if (present(row.name_en)) delete item.name;
+    if (present(row.name_ckb)) delete item.name_ku;
+    // upgradeOptions derives missing labels and keys on a document save.
+    // A derived copy of a superseded name must not reintroduce its code.
+    const oldName = old.name_ar || old.name_en || old.name;
+    if (typeof oldName === 'string' && !present(row.variant_label) && old.variant_label === variantLabelFallback(oldName)
+        && oldName !== (item.name_ar || item.name_en || item.name)) {
+      delete item.variant_label;
+    }
+    if (typeof old.variant_label === 'string' && old.variant_label !== item.variant_label
+        && !present(row.variant_key) && old.variant_key === variantKeyFrom(old.variant_label)) {
+      delete item.variant_key;
+    }
+    return item;
+  });
+  return selectionNamesFrom(merged, true);
 }

@@ -4,6 +4,7 @@
  * come exclusively from our storefront cards for this viewer.
  */
 import { extractIdentifiers } from '../search/identifiers';
+import { isKitNumber } from '../search/kitNumbers';
 import { stripWords } from '../assistantNlu';
 import { guardedFetchBytes } from '../fetchGuard';
 import { displayHost, LINK_PAGE_MAX_BYTES, LINK_PARSE_BYTES, LINK_URL_MAX, normalizeLinkUrl, parseOpenGraph } from '../linkCards';
@@ -39,6 +40,9 @@ const LINK = /https?:\/\/[^\s<>"«»؟،؛]+|(?<![\w@./-])(?:[a-z\d-]+\.)+[a-z]{
 const GENERIC_PAGE = /^(?:[a-z]|en|us|ar|en-us|store|shop|shopify|dp|gp|detail|items?|products?|products?[-_]detail|listing|index|view|search|share|collections?|category|pages?|order|cart|login|ref=.*|\d+|[a-f\d]{16,}|b0[\da-z]{8})$/i;
 
 function productName(value: string): string {
+  // Preserve the option suffix before replacing word separators in a URL.
+  const kit = extractIdentifiers(value.slice(0, 256)).codes.find((code) => isKitNumber(code.text));
+  if (kit) return kit.text;
   // Discard navigation and advertising words without losing "A1 Mini" or a nozzle size.
   const name = value
     .split(/[|｜]|[,،]\s+|\s[-–—]\s(?:bambu|amazon|creality|snapmaker|official|shop|store)/i)[0]
@@ -60,7 +64,7 @@ function pathName(url: URL): string {
     // Short link tokens carry no model information.
     if (['e.tb.cn', 's.click.aliexpress.com', 'a.co'].includes(displayHost(url.hostname))) return '';
     // Keep common part-code punctuation for the exact identifier lane.
-    if (/^[a-z]{2,5}-\d{3,6}$/i.test(part)) return part;
+    if (isKitNumber(part) || /^[a-z]{2,5}-\d{3,6}$/i.test(part)) return part;
     const name = productName(part);
     if (name) return name;
   }
@@ -119,7 +123,7 @@ export async function searchProductLink(db: D1Database, viewer: Viewer, text: st
   const captionText = text.replace(match[0], ' ');
   const code = ['sku', 'mpn', 'ean', 'gtin', 'part_code', 'code']
     .map((k) => url.searchParams.get(k))
-    .find((v) => v && /^[a-z\d٠-٩۰-۹ _-]{3,64}$/i.test(v))
+    .find((v) => v && (/^[a-z\d٠-٩۰-۹ _-]{3,64}$/i.test(v) || (v.length <= 20 && isKitNumber(v))))
     ?? extractIdentifiers(captionText).codes.find((c) => c.reportable && /^[A-Z]{2,6}\d{3,8}[A-Z]?$/.test(c.key))?.text;
   if (displayHost(url.hostname) === 'levonis-iq.com') {
     const slug = /^\/(?:product|bundles)\/([\w-]+)\/?$/i.exec(url.pathname)?.[1];

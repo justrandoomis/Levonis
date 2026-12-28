@@ -1,5 +1,5 @@
 /** Read a high-contrast, upright maker-kit number (two capitals and three
- * digits). Works offline on the shopper's device. Never guess a whole
+ * digits, optionally followed by a dash and one digit). Never guess a whole
  * product from an uncertain glyph or pick between two printed numbers. */
 type Box = { x: number; y: number; w: number; h: number };
 type Glyph = { pixels: Float32Array; aspect: number };
@@ -109,6 +109,40 @@ function recognize(row: Box[], mask: Uint8Array, stride: number): string | null 
   return total < 0.42 && hasLetter ? code : null;
 }
 
+/** A hyphen is too short for components(). Inspect the actual ink beside
+ * the last digit, including narrow or clipped marks that could be a suffix. */
+function followingStroke(last: Box, mask: Uint8Array, stride: number): Box | null {
+  const start = last.x + last.w;
+  const limit = Math.min(stride, start + Math.ceil(last.h * 1.6));
+  let left = -1, right = start, top = last.y + last.h, bottom = last.y;
+  for (let x = start; x < limit; x++) {
+    if (left < 0 && x - start > last.h * 0.85) break;
+    for (let y = last.y; y < last.y + last.h; y++) {
+      if (!mask[y * stride + x]) continue;
+      if (left < 0) left = x;
+      right = x;
+      top = Math.min(top, y);
+      bottom = Math.max(bottom, y);
+    }
+    if (left >= 0 && right < x) break;
+  }
+  return left < 0 ? null : { x: left, y: top, w: right - left + 1, h: bottom - top + 1 };
+}
+
+/** A missing separator means a plain code. A damaged or unsupported suffix
+ * must instead reject the entire match, never select its sibling option. */
+export function printedSuffix(last: Box, boxes: Box[], mask: Uint8Array, stride: number): Box | null | 'ambiguous' {
+  const mark = followingStroke(last, mask, stride);
+  if (!mark) return null;
+  const mid = (mark.y + mark.h / 2 - last.y) / last.h;
+  if (mid < 0.4 || mid > 0.75 || mark.h > last.h * 0.25 || mark.w < last.h * 0.18
+    || mark.w > last.h * 0.7 || mark.w < mark.h * 1.5) return 'ambiguous';
+  const next = followingStroke({ ...last, x: mark.x, w: mark.w }, mask, stride);
+  const digit = next && boxes.find(b => b.x === next.x && b.w === next.w
+    && Math.abs(b.y - last.y) <= last.h * 0.12 && Math.abs(b.h - last.h) <= last.h * 0.12);
+  return digit && !followingStroke(digit, mask, stride) ? digit : 'ambiguous';
+}
+
 function scan(data: Uint8ClampedArray, stride: number): string | null {
   const mask = new Uint8Array(data.length / 4), queue = new Int32Array(mask.length);
   const codes = new Set<string>();
@@ -137,7 +171,15 @@ function scan(data: Uint8ClampedArray, stride: number): string | null {
       if (row.length !== 5) continue;
       if (++attempts > 48) return null;
       const code = recognize(row, mask, stride);
-      if (code) codes.add(code);
+      if (!code) continue;
+      const digit = printedSuffix(row[4], boxes, mask, stride);
+      if (digit === 'ambiguous') return null;
+      if (!digit) codes.add(code);
+      else {
+        const full = recognize([...row, digit], mask, stride);
+        if (!full || !full.startsWith(code)) return null;
+        codes.add(code + '-' + full[5]);
+      }
       if (codes.size > 1) return null;
     }
   }

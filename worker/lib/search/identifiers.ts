@@ -48,10 +48,10 @@
  * values however many codes were typed.
  */
 import { extractMeasures, foldText, MEASURE_UNITS } from './normalize';
-import { normalizeKitText } from './kitNumbers';
+import { isKitNumber, normalizeKitText } from './kitNumbers';
 
 /** Written into search_tokens beside `INDEX_STAMP` when a product's identifier rows are current. */
-export const IDENTIFIER_STAMP = '#ids:2';
+export const IDENTIFIER_STAMP = '#ids:3';
 
 export type IdentifierScope = 'product' | 'option_value' | 'variant' | 'color';
 export type IdentifierKind =
@@ -85,7 +85,7 @@ const CODE_SEPARATORS = /[\s\-_./\\#:·+,'"()[\]\u2010-\u2015]+/gu;
 // Printed maker-kit numbers occur inside option labels, including translated
 // ones. Keep the whole number (and its leading zeros). Don't turn printer
 // names, sizes, prose or a substring of a longer SKU into a selection.
-const OPTION_PART = /(?<![a-z0-9])(?:(?:b[-_ ]?)?[a-z]{2}[-_ ]?\d{3}|[a-z]{3,5}[-_]?\d{3,6})(?![a-z0-9])/g;
+const OPTION_PART = /(?<![a-z0-9])(?:(?:b[-_ ]?)?[a-z]{2}[-_ ]?\d{3}(?:[-_/]\d{1,2})?|[a-z]{3,5}[-_]?\d{3,6})(?![a-z0-9])/g;
 
 export interface IdentifierSelection {
   id: string;
@@ -163,7 +163,7 @@ export function identifierRows(src: IdentifierSources): IdentifierRow[] {
   const addPart = (value: unknown, scope: IdentifierScope, id: string, kind: IdentifierKind, source: string) => {
     const key = identifierKey(value);
     add(key, scope, id, kind, source);
-    if (kind !== 'bambu_sku' && /^B[A-Z]{2}\d{3}$/.test(key) && /^b[-_]/i.test(normalizeKitText(foldText(value).trim()))) {
+    if (kind !== 'bambu_sku' && /^B[A-Z]{2}\d{3,5}$/.test(key) && /^b[-_]/i.test(normalizeKitText(foldText(value).trim()))) {
       add(key.slice(1), scope, id, kind, source);
     }
   };
@@ -236,6 +236,9 @@ export function identifierRows(src: IdentifierSources): IdentifierRow[] {
         for (const [code] of normalized.matchAll(OPTION_PART)) {
           if (/^(of|to|at|in|by|up) /.test(code)) continue;
           addPart(code, kind, item.id, 'part_code', kind === 'color' ? 'colour_name' : 'option_name');
+          // Shorthand such as "Black (YC001/4)" also names YC001. A dash
+          // instead denotes a distinct option, so never strip a -1 suffix.
+          if (code.includes('/')) addPart(code.split('/')[0], kind, item.id, 'part_code', kind === 'color' ? 'colour_name' : 'option_name');
         }
       }
       // SKU parts are for exact lookup only. Never put the field in a
@@ -243,7 +246,7 @@ export function identifierRows(src: IdentifierSources): IdentifierRow[] {
       const sku = identifierKey(item.skuPart);
       if (item.skuPart && sku && codeLike(item.skuPart, sku)) addPart(item.skuPart, kind, item.id, 'part_code', 'selection_sku');
       // A grouping key is often an entire slug ("red-hk005"), not a part.
-      if (item.variantKey && /^(?:bv-?[a-z0-9]{6,}|(?:b-)?[a-z]{2,5}[-_]?\d{3,6})$/i.test(foldText(item.variantKey))) {
+      if (item.variantKey && (isKitNumber(item.variantKey) || /^(?:bv-?[a-z0-9]{6,}|(?:b-)?[a-z]{2,5}[-_]?\d{3,6})$/i.test(foldText(item.variantKey)))) {
         addPart(item.variantKey, kind, item.id, 'part_code', 'variant_key');
       }
       add(identifierKey(item.id), kind, item.id, 'part_code', 'selection_id');
@@ -413,7 +416,7 @@ export function extractIdentifiers(text: unknown): QueryIdentifiers {
   const chunks = normalizeKitText(text)
     // A copied title can have the number attached to Arabic or Chinese text.
     .replace(/([\p{Script=Han}\p{Script=Arabic}])[-:：]?(?=(?:b[-_ ]?)?[a-z]{2}[-_ ]?[0-9٠-٩۰-۹]{3}(?![a-z0-9٠-٩۰-۹]))/giu, '$1 ')
-    .replace(/((?<![a-z0-9])(?:b[-_]?)?[a-z]{2}[-_]?[0-9٠-٩۰-۹]{3})(?=\p{Script=Han}|(?=\p{L})\p{Script=Arabic})/giu, '$1 ')
+    .replace(/((?<![a-z0-9])(?:b[-_]?)?[a-z]{2}[-_]?[0-9٠-٩۰-۹]{3}(?:[-_/][0-9٠-٩۰-۹]{1,2})?)(?=\p{Script=Han}|(?=\p{L})\p{Script=Arabic})/giu, '$1 ')
     .split(CHUNK_SPLIT)
     .map((c) => c.replace(EDGE_PUNCTUATION, ''))
     .filter((c) => c !== '');
@@ -474,6 +477,7 @@ export interface IdentifierAnswer {
 
 interface LaneRow {
   src: 'id' | 'measure' | 'token' | 'prefix';
+  source?: string;
   key: string;
   product_id: string;
   scope_kind: string;
@@ -488,10 +492,11 @@ interface LaneRow {
 const IDENTIFIER_HITS = (src: string, param: string, kindTest: string, limit: number) => `
   SELECT * FROM (
     SELECT '${src}' AS src, si.key AS key, si.product_id AS product_id, si.scope_kind AS scope_kind, si.scope_id AS scope_id,
-           si.kind AS kind, COALESCE(ov.active, pc.active, pv.active, si.scope_kind = 'product') AS live,
-           ov.group_id AS group_id, pv.combo_key AS combo_key
+           si.kind AS kind, COALESCE(ov.active AND og.active AND ov.merged_into = '', pc.active, pv.active, si.scope_kind = 'product') AS live,
+           ov.group_id AS group_id, pv.combo_key AS combo_key, si.source AS source
       FROM search_identifiers si
       LEFT JOIN product_option_values ov ON si.scope_kind = 'option_value' AND ov.id = si.scope_id AND ov.product_id = si.product_id
+      LEFT JOIN product_option_groups og ON og.id = ov.group_id AND og.product_id = ov.product_id
       LEFT JOIN product_colors pc ON si.scope_kind = 'color' AND pc.id = si.scope_id AND pc.product_id = si.product_id
       LEFT JOIN product_variants pv ON si.scope_kind = 'variant' AND pv.id = si.scope_id AND pv.product_id = si.product_id
      WHERE si.key IN (SELECT value FROM json_each(${param})) AND ${kindTest}
@@ -513,7 +518,7 @@ const IDENTIFIER_HITS = (src: string, param: string, kindTest: string, limit: nu
 const LANE_SQL = `${IDENTIFIER_HITS('id', '?1', "si.kind <> 'measure'", 400)}
   UNION ALL ${IDENTIFIER_HITS('measure', '?2', "si.kind = 'measure'", 1000)}
   UNION ALL SELECT * FROM (
-    SELECT 'token', json_extract(c.value, '$[0]'), t.product_id, '', '', '', 1, NULL, NULL
+    SELECT 'token', json_extract(c.value, '$[0]'), t.product_id, '', '', '', 1, NULL, NULL, ''
       FROM json_each(?3) c
       JOIN json_each(json_extract(c.value, '$[2]')) p
       JOIN search_tokens t ON t.token = p.value
@@ -522,7 +527,7 @@ const LANE_SQL = `${IDENTIFIER_HITS('id', '?1', "si.kind <> 'measure'", 400)}
      LIMIT 400)
   UNION ALL SELECT 'prefix', '', '', '', '', '',
     (EXISTS (SELECT 1 FROM search_identifiers si WHERE ?4 <> '' AND si.key > ?4 AND si.key < ?5)
-      OR EXISTS (SELECT 1 FROM search_tokens t WHERE ?6 <> '' AND t.token > ?6 AND t.token < ?7)), NULL, NULL`;
+      OR EXISTS (SELECT 1 FROM search_tokens t WHERE ?6 <> '' AND t.token > ?6 AND t.token < ?7)), NULL, NULL, ''`;
 
 /** Narrowest first: a variant names the most, the product the least. */
 const SCOPE_RANK: Readonly<Record<string, number>> = { variant: 0, color: 1, option_value: 1, product: 2 };
@@ -566,32 +571,37 @@ function selectionOf(rows: readonly LaneRow[]): MatchedSelection | null {
  * the products to check. A code like ZH019 can live solely in an option name.
  * Verify the full code on one active option, never across two token fragments.
  */
-async function pendingKitHits(db: D1Database, candidates: LaneRow[], codes: CodeCandidate[]): Promise<LaneRow[]> {
-  const kits = codes.filter((c) => /^B?[A-Z]{2}\d{3}$/.test(c.key));
-  if (!kits.length) return [];
-  const products = [...new Set(candidates.filter((r) => kits.some((c) => c.key === r.key)).map((r) => r.product_id))];
-  if (!products.length) return [];
+async function pendingKitHits(db: D1Database, hits: LaneRow[], candidates: LaneRow[], codes: CodeCandidate[]): Promise<LaneRow[]> {
+  const kits = codes.filter((c) => isKitNumber(c.text));
+  if (!kits.length) return hits;
+  const products = [...new Set([...candidates, ...hits].filter((r) => kits.some((c) => c.key === r.key)).map((r) => r.product_id))];
+  if (!products.length) return hits;
   const { results } = await db.prepare(
-    `SELECT o.product_id, o.id, o.group_id, o.name_en, o.name_ar, o.name_ckb, o.variant_label
+    `SELECT o.product_id, o.id, o.group_id, o.name_en, o.name_ar, o.name_ckb, o.variant_label, o.sku_part, o.variant_key
        FROM product_option_values o
-      WHERE o.product_id IN (SELECT value FROM json_each(?)) AND o.active = 1
+       JOIN product_option_groups g ON g.id = o.group_id AND g.product_id = o.product_id
+      WHERE o.product_id IN (SELECT value FROM json_each(?)) AND o.active = 1 AND g.active = 1 AND o.merged_into = ''
         AND NOT EXISTS (SELECT 1 FROM search_tokens s WHERE s.product_id = o.product_id AND s.token = ?)
       LIMIT 501`
   ).bind(JSON.stringify(products), IDENTIFIER_STAMP).all<{
     product_id: string; id: string; group_id: string; name_en: string; name_ar: string; name_ckb: string; variant_label: string;
+    sku_part: string; variant_key: string;
   }>();
-  if (!results || results.length > 500) return []; // partial groups could choose the wrong value
-  const hits: LaneRow[] = [];
+  if (!results?.length || results.length > 500) return hits; // partial groups could choose the wrong value
+  // #ids:2 indexed both ZL039 and ZL039-1 under ZL039. Replace only
+  // old option-name hits for the rows we can verify, keeping SKU matches.
+  const checked = new Set(results.map((o) => o.id));
+  const verified = hits.filter((r) => !(r.source === 'option_name' && checked.has(r.scope_id) && kits.some((c) => c.key === r.key)));
   for (const o of results) {
     const names = [o.name_en, o.name_ar, o.name_ckb, o.variant_label];
-    const rows = identifierRows({ options: [{ id: o.id, names }] });
+    const rows = identifierRows({ options: [{ id: o.id, names, skuPart: o.sku_part, variantKey: o.variant_key }] });
     for (const c of kits) {
       if (!rows.some((r) => r.kind === 'part_code' && (r.key === c.key || (/^b[-_ ]/i.test(c.text) && r.key === c.key.slice(1))))) continue;
-      hits.push({ src: 'id', key: c.key, product_id: o.product_id, scope_kind: 'option_value', scope_id: o.id,
+      verified.push({ src: 'id', key: c.key, product_id: o.product_id, scope_kind: 'option_value', scope_id: o.id,
         kind: 'part_code', live: 1, group_id: o.group_id, combo_key: null });
     }
   }
-  return hits;
+  return verified;
 }
 
 export interface ResolveOptions {
@@ -626,8 +636,8 @@ export async function resolveIdentifier(db: D1Database, text: string, opts: Reso
   const aliases = new Map<string, CodeCandidate>();
   for (const code of codes) {
     const key = code.key;
-    if (!/^B?[A-Z]{2}\d{3}$/.test(key)) continue;
-    const other = key.length === 5 ? 'B' + key : key.slice(1);
+    if (!isKitNumber(code.text)) continue;
+    const other = /^B[A-Z]{2}/.test(key) ? key.slice(1) : 'B' + key;
     if (!keys.has(other)) aliases.set(other, code);
   }
   let rows: LaneRow[];
@@ -693,12 +703,8 @@ export async function resolveIdentifier(db: D1Database, text: string, opts: Reso
     });
   }
   const isShown = (pid: string) => shown === null || shown.has(pid);
-  const shownHits = codeHits.filter((r) => isShown(String(r.product_id)));
-  const missing = codes.filter((c) => !shownHits.some((r) => r.key === c.key));
-  if (missing.length && tokenRows.length) {
-    const candidates = tokenRows.filter((r) => isShown(String(r.product_id)));
-    shownHits.push(...await pendingKitHits(db, candidates, missing));
-  }
+  const shownHits = await pendingKitHits(db, codeHits.filter((r) => isShown(String(r.product_id))),
+    tokenRows.filter((r) => isShown(String(r.product_id))), codes);
 
   const exact: IdentifierHit[] = [];
   const inExact = new Set<string>();
@@ -722,7 +728,10 @@ export async function resolveIdentifier(db: D1Database, text: string, opts: Reso
     // A short or word-like code («X2D» as a SKU) never narrows the list to itself: only a code-like one does.
     if (hits.length === 0 || !c.reportable) whole = false;
     if (hits.length > 0 || !c.reportable) continue;
-    const spelled = tokenRows.some((r) => r.key === c.key && isShown(String(r.product_id)));
+    // The tokeniser drops a stand-alone one-digit suffix. Its other
+    // fragments cannot establish that the requested sibling exists.
+    const suffixed = isKitNumber(c.text) && /\d{4,}$/.test(c.key);
+    const spelled = !suffixed && tokenRows.some((r) => r.key === c.key && isShown(String(r.product_id)));
     const started = c === typed && rows.some((r) => r.src === 'prefix' && live(r));
     if (!spelled && !started) miss.push(c.text);
   }

@@ -78,10 +78,10 @@ import {
 } from './productModel';
 import { productsHaveColumn, productsHaveConditionDoc } from './conditionProjection';
 import { withClassificationPlacements } from './catalogMembership';
-import { jsonStrings, planSearchIndexRows, variantRefsOf } from './search/store';
+import { jsonStrings, optionRefsSql, planSearchIndexRows, variantRefsOf } from './search/store';
 import { buildIndexRows } from './search/index';
 import { tableColumns } from './schemaColumns';
-import { selectionNamesFrom, toSearchDoc } from './search/document';
+import { optionIdentifiersFrom, selectionNamesFrom, toSearchDoc } from './search/document';
 import { loadSearchSources, type ExternalIdSource } from './search/aliases';
 import { identifierRows } from './search/identifiers';
 import {
@@ -2775,6 +2775,7 @@ export async function planProductSave(
   // be built once the plan is known. The batch order is unchanged — the row
   // first, then everything that references it.
   let relations: ProductSavePlan['relations'] = null;
+  let searchDoc = doc;
   const relationStatements: D1PreparedStatement[] = [];
   /** Filled by the relations planner; queued for R2 removal only after commit. */
   const detachedMedia: string[] = [];
@@ -2825,6 +2826,9 @@ export async function planProductSave(
       // same batch, whether or not this caller sent a document.
       const mirrored: ProductDoc = { ...prev };
       applyPlannedMirror(mirrored, plan.requested, snap, actor.money);
+      // Rebuild the option codes in the same batch even when the form only
+      // saves relations. The rest of the product document remains untouched.
+      searchDoc = mirrored;
       const record = serializeDoc(mirrored);
       relationStatements.push(
         db
@@ -3254,10 +3258,11 @@ export async function planProductSave(
   // its own probe (`searchIndexInstalled`), charged to the quarter-hour budget statement for statement.
   // The identifier table (migration 0206) is asked in the same wave, through
   // the same per-binding cache: absent, the save writes the tokens alone.
-  const [tokenColumns, identifierColumns] = doc
+  const [tokenColumns, identifierColumns] = searchDoc
     ? await Promise.all([tableColumns(db, 'search_tokens'), tableColumns(db, 'search_identifiers')])
     : [null, null];
-  if (doc && (tokenColumns?.size ?? 0) > 0) {
+  if (searchDoc && (tokenColumns?.size ?? 0) > 0) {
+    const doc = searchDoc;
     const writeIdentifiers = (identifierColumns?.size ?? 0) > 0;
     // The names and the stored aliases are independent reads: sent together.
     // Every language each name is written in (`#doc:6`), and the SKUs of the
@@ -3271,10 +3276,11 @@ export async function planProductSave(
                   (SELECT json_group_array(v.sku) FROM product_variants v
                     WHERE v.product_id = ?4 AND v.active = 1 AND v.sku IS NOT NULL AND v.sku <> '') AS skus,
                   (SELECT json_group_array(json_array(v.id, v.sku)) FROM product_variants v
-                    WHERE v.product_id = ?4 AND v.active = 1) AS refs`
+                    WHERE v.product_id = ?4 AND v.active = 1) AS refs,
+                  ${writeIdentifiers && !relations ? optionRefsSql('?4') : 'NULL AS option_refs'}`
         )
         .bind(doc.brand_id ?? '', doc.category_id ?? '', doc.sub_category_id ?? '', productId)
-        .first<{ brand: string | null; main: string | null; sub: string | null; skus: string | null; refs: string | null }>(),
+        .first<{ brand: string | null; main: string | null; sub: string | null; skus: string | null; refs: string | null; option_refs: string | null }>(),
       // One read serves both: the aliases and the scoped external ids come back together.
       intent.searchAliases && (intent.searchExternalIds || !writeIdentifiers) ? Promise.resolve(null) : loadSearchSources(db, [productId]),
     ]);
@@ -3325,7 +3331,7 @@ export async function planProductSave(
             ? relations.requested.variants.filter((v) => v.active === 1).map((v) => ({ id: v.id, sku: v.sku }))
             : variantRefsOf(nameRows?.refs),
           externalIds: intent.searchExternalIds ?? stored?.externalIds.get(productId) ?? [],
-          options: selectionNamesFrom(doc.options, true),
+          options: optionIdentifiersFrom(doc.options, relations ? relations.requested.values : nameRows?.option_refs),
           colors: selectionNamesFrom(doc.colors, true),
         })
       : null;

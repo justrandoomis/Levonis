@@ -498,6 +498,41 @@ test('Bambu numbers select the public option through the listing after an automa
   assert.deepEqual(violations, []);
 });
 
+test('remote kits and their -1 siblings open different options before and after rebuilding old name hits', async () => {
+  const raw = freshDb();
+  const db = limitD1(raw);
+  const options = [
+    { id: 'with', name_en: 'Remote included - ZL039' },
+    { id: 'without', name_en: 'Vehicle only - ZL039-1' },
+    { id: 'arm', name_en: 'Robotic Arm only - ZL023 - 1' },
+    { id: 'card', name_en: 'Black (YC001/4)' },
+  ];
+  raw.prepare(`INSERT INTO products (id,slug,name,price_iqd,status,options)
+    VALUES ('p_rc','remote','RC',1000,'active',?)`).run(JSON.stringify(options));
+  raw.exec("INSERT INTO product_option_groups (id,product_id,name_en) VALUES ('g_rc','p_rc','Model')");
+  for (const o of options) {
+    raw.prepare("INSERT INTO product_option_values (id,product_id,group_id,name_en) VALUES (?,'p_rc','g_rc',?)")
+      .run(o.id, o.name_en);
+  }
+  for (const token of [INDEX_STAMP, '#ids:2', 'zl', '039', '023', 'yc', '001']) {
+    raw.prepare("INSERT INTO search_tokens (product_id,token,weight) VALUES ('p_rc',?,1)").run(token);
+  }
+  raw.exec(`INSERT INTO search_identifiers VALUES
+    ('ZL039','p_rc','option_value','with','part_code','option_name'),
+    ('ZL039','p_rc','option_value','without','part_code','option_name')`);
+  for (const state of ['pending', 'rebuilt']) {
+    if (state === 'rebuilt') assert.equal((await backfillSearchIndex(db, { limit: 50 })).indexed, 1);
+    for (const [q, id] of [['ZL039', 'with'], ['ZL039-1', 'without'], ['zl٠٣٩ - ١', 'without'],
+      ['ZL023-1', 'arm'], ['YC001/4', 'card'], ['YC001', 'card']]) {
+      assert.deepEqual((await search(db, q)).matched?.p_rc.option_value_ids, [id], state + ' ' + q);
+    }
+    assert.deepEqual((await search(db, 'ZL039-2')).products, []);
+    assert.equal((await search(db, 'ZL023')).exact, undefined);
+  }
+  raw.exec("UPDATE product_option_groups SET active=0 WHERE id='g_rc'");
+  assert.equal((await search(db, 'ZL039-1')).matched, undefined);
+});
+
 test('a token-only rewrite (a hashtag rename) drops the identifier stamp, and the catch-up writes the rows again', async () => {
   const raw = await codedShop();
   const db = asD1(raw);

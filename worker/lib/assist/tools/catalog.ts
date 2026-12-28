@@ -50,6 +50,29 @@ export interface CatalogItem {
   matched?: MatchedSelection;
 }
 
+// The grid omits option names from tiles. Read the choices for the handful
+// of visible assistant results together, including when a legacy JSON copy
+// lacks a label. Never copy private SKU parts or inventory onto a card.
+async function withOptionLabels(db: D1Database, items: CatalogItem[]): Promise<CatalogItem[]> {
+  if (!items.length) return items;
+  const { results } = await db.prepare(
+    `SELECT o.product_id,o.id,o.name_en,o.name_ar,o.name_ckb,o.variant_label,
+            (o.active = 1 AND g.active = 1 AND o.merged_into = '') AS active
+       FROM product_option_values o
+       JOIN product_option_groups g ON g.id = o.group_id AND g.product_id = o.product_id
+      WHERE o.product_id IN (SELECT value FROM json_each(?))
+      ORDER BY o.product_id,g.sort,o.sort,o.id`
+  ).bind(JSON.stringify(items.map((item) => item.id))).all<Record<string, unknown>>();
+  const choices = new Map<string, Record<string, unknown>[]>();
+  for (const row of results ?? []) {
+    const id = String(row.product_id);
+    if (!choices.has(id)) choices.set(id, []);
+    choices.get(id)!.push(row);
+  }
+  return items.map((item) => choices.has(item.id)
+    ? { ...item, row: { ...item.row, options: choices.get(item.id) } } : item);
+}
+
 /** A shared product URL or a follow-up carries an untrusted combination.
  * Keep only canonical option/colour ids that belong to this live listing. */
 export function listedSelection(item: CatalogItem, key: string | null): MatchedSelection | undefined {
@@ -110,7 +133,7 @@ export async function catalogSearch(db: D1Database, viewer: Viewer, args: Catalo
     }
   }
   return {
-    items: kept,
+    items: await withOptionLabels(db, kept),
     exactIds,
     exactMiss: miss.filter((m): m is string => typeof m === 'string'),
   };
@@ -143,7 +166,7 @@ export async function catalogByIds(db: D1Database, viewer: Pick<Viewer, 'pricing
     const card = cards.get(id);
     if (row && card) out.push({ id, card, row });
   }
-  return out;
+  return withOptionLabels(db, out);
 }
 
 /** Memoised per isolate: the printer list changes when the owner edits the catalogue, not per request. */

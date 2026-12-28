@@ -1841,7 +1841,7 @@ function assistantProductCard(
   // Model kits often share one parent card. Show only public option names
   // and keep the list focused on the selected model for an exact code.
   const selected = matched?.option_value_ids;
-  const printedCode = /\b[a-z]{2,6}[- ]?\d{3,8}[a-z]?\b/i;
+  const printedCode = /\b[a-z]{2,6}[- ]?\d{3,8}[a-z]?(?:\s*[-_/]\s*\d{1,2})?\b/i;
   const names = selectionNamesFrom(card.options ?? row.options)
     .filter((option) => !selected?.length || selected.includes(option.id))
     .map((option) => option.names.find((name) => printedCode.test(name)) ?? (selected?.length ? option.names[0] : ''))

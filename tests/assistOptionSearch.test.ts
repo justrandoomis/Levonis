@@ -13,6 +13,8 @@ async function assistant(extraLights = 0) {
     { id: 'ov-zs', name_en: 'LED Lamp Kit (ZS024)', active: true },
     { id: 'ov-zh', name_en: 'Lighting Kit ZH019', active: true },
     { id: 'ov-ks', name_en: 'Maker’s Kit KS020', active: true },
+    { id: 'ov-remote', name_en: 'Remote included - ZL039', active: true },
+    { id: 'ov-only', name_en: 'Vehicle only - ZL039-1', active: true },
     ...['MH001','HK001','HK002','HK003','HK004','HK005','ZH068','ZH191'].map((code) => ({
       id: 'ov-' + code, name_en: 'Design Lamp - ' + code, active: true,
     })),
@@ -44,6 +46,9 @@ test('Bambu part codes open their own option in a typed question, a shared URL a
   for (const [text, id] of [
     ['https://www.levonis-iq.com/product/lamp-kit?v=o%3Aov-zh', 'ov-zh'],
     ['Ks020', 'ov-ks'], ['عدكم ks-٠٢٠؟', 'ov-ks'],
+    ['ZL039', 'ov-remote'], ['عدكم ZL039 - ١؟', 'ov-only'],
+    ['https://vendor.example/products/ZL039-1', 'ov-only'],
+    ['https://vendor.example/products?title=Lamp+ZL039-1', 'ov-only'],
     ['ZS024', 'ov-zs'], ['اريد B-ZS024', 'ov-zs'], ['مصباح:ZH019', 'ov-zh'], ['اكو عندكم كود zs-٠٢٤ ؟', 'ov-zs'], ['اريد مصباح zh 019', 'ov-zh'],
     ['شكد سعر ZH019', 'ov-zh'], ['https://vendor.example/product?sku=ZS024', 'ov-zs'],
     ['https://levonis-iq.com/product/lamp-kit?sku=ZH019', 'ov-zh'],
@@ -58,6 +63,7 @@ test('Bambu part codes open their own option in a typed question, a shared URL a
   }
   assert.equal((await ask('https://levonis-iq.com/product/lamp-kit?v=o%3Aforeign')).cards[0].link.to, '/product/lamp-kit');
   assert.equal((await ask('اريد ZS999')).cards, undefined);
+  assert.equal((await ask('اريد ZL039-2')).cards, undefined);
 });
 
 test('Iraqi catalogue requests keep the Bambu qualifier and show real model options, then a specific code', async () => {
@@ -66,6 +72,7 @@ test('Iraqi catalogue requests keep the Bambu qualifier and show real model opti
     const reply = await ask(text);
     assert.deepEqual(reply.context?.shown, ['p_light'], text + ' — ' + reply.text);
     assert.match(reply.cards[0].fields[0].value, /ZS024.*ZH019.*KS020.*ZH191/);
+    assert.match(reply.cards[0].fields[0].value, /ZL039 · ZL039-1/);
     assert.doesNotMatch(reply.text, /أخرى|المواصفات/);
     const model = await ask('Ks020', reply.context);
     assert.equal(model.cards[0].link.to, '/product/lamp-kit?v=o%3Aov-ks');

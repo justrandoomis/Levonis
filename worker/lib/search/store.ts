@@ -27,7 +27,7 @@
  */
 
 import { normalizeText } from './normalize';
-import { selectionNamesFrom, toSearchDoc, variantNamesFrom } from './document';
+import { optionIdentifiersFrom, selectionNamesFrom, toSearchDoc, variantNamesFrom } from './document';
 import { aliasReadCount, loadSearchSources } from './aliases';
 import { IDENTIFIER_STAMP, identifierRows, planSearchIdentifiers, searchIdentifiersInstalled, type IdentifierRow } from './identifiers';
 import { catalogKnowledgeInstalled, catalogKnowledgeKnown } from '../catalogKnowledge';
@@ -281,6 +281,15 @@ export const SEARCH_DOC_COLUMNS = [
   'colors',
 ] as const;
 
+/** Only the option columns needed for exact matching. Both writers bring
+ * them with their existing read, including when the JSON mirror is empty. */
+export function optionRefsSql(productIdSql: string): string {
+  return `(SELECT json_group_array(json_object(
+            'id', ov.id, 'name_en', ov.name_en, 'name_ar', ov.name_ar, 'name_ckb', ov.name_ckb,
+            'variant_label', ov.variant_label, 'variant_key', ov.variant_key, 'sku_part', ov.sku_part))
+          FROM product_option_values ov WHERE ov.product_id = ${productIdSql}) AS option_refs`;
+}
+
 /**
  * `SEARCH_DOC_COLUMNS` as a SELECT list, optionally under a table alias —
  * and the product's VARIANT SKUS beside them, as `variant_skus` (a JSON
@@ -299,6 +308,7 @@ export function searchDocColumns(alias = ''): string {
     // Every active local variant, including imported kits without a SKU.
     `(SELECT json_group_array(json_array(v.id, v.sku)) FROM product_variants v
        WHERE v.product_id = ${owner}.id AND v.active = 1) AS variant_refs`,
+    optionRefsSql(`${owner}.id`),
   ].join(', ');
 }
 
@@ -453,7 +463,7 @@ export async function searchDocsForRows(
             sku: r.sku,
             variants: variantRefsOf(r.variant_refs),
             externalIds: sources.externalIds.get(String(r.id)) ?? [],
-            options: selectionNamesFrom(r.options, true),
+            options: optionIdentifiersFrom(r.options, r.option_refs),
             colors: selectionNamesFrom(r.colors, true),
           }),
         }

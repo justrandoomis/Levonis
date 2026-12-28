@@ -597,15 +597,21 @@ D1 stand-in that refuses what D1 refuses.
   tokens (`planSearchIndexRows(db, id, rows, identifiers)`: a DELETE and one
   packed INSERT per 500 rows), from the same sources read by the same loader
   (`loadSearchSources`, the alias statement with each external id's scope and
-  type), and stamp them `#ids:2` beside `#doc:6`. The catalogue import passes
+  type), and stamp them `#ids:3` beside `#doc:6`. The catalogue import passes
   the external ids its own batch writes (`searchExternalIds`). A writer that
-  rewrites tokens alone — a hashtag rename — deletes the `#ids:2` stamp with
+  rewrites tokens alone — a hashtag rename — deletes the `#ids:3` stamp with
   the rest of the product's rows, and the catch-up selects the product again
-  (its predicate: no `#doc:6`, or, once 0206 is there, no `#ids:2`; whether
+  (its predicate: no `#doc:6`, or, once 0206 is there, no `#ids:3`; whether
   0206 is there is asked inside the selection, through `sqlite_master`, so it
-  costs no statement). The scheduled catch-up replaces the previous `#ids:1`
+  costs no statement). The scheduled catch-up replaces the previous `#ids:2`
   rows at its usual pace. `index-status` counts a product as
   `current` only with both stamps (`identifiers: { installed, stamp, rows }`).
+* **Option codes follow their selections.** Both index writers read the
+  names, labels, keys and SKU parts from the option rows. Legacy mirror
+  fields fill missing spellings by option ID. A numeric suffix identifies
+  a separate selection, so `ZL039` and `ZL039-1` open different choices.
+  During catch-up, searches verify old name hits against active options
+  in active groups. The assistant reads those labels again for follow-ups.
 
 ---
 

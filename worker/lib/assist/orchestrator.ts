@@ -473,7 +473,7 @@ async function catalogReference(
   delete next.shownVariant;
   const intent = hint && LABEL_INTENTS.has(hint) ? hint : 'product_search';
   if (!items.length) {
-    const miss = code ? tr(loc, 'exact_miss', { code: code.key }) : tr(loc, 'products_none');
+    const miss = code ? tr(loc, 'exact_miss', { code: code.text.toUpperCase() }) : tr(loc, 'products_none');
     const text = miss + ' ' + tr(loc, 'catalog_hint');
     return { reply: { intent, text }, context: next };
   }
