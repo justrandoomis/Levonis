@@ -29,6 +29,7 @@
     "perf:psi": "node scripts/psi.mjs"
   },
   "dependencies": {
+    "@cf-wasm/photon": "0.4.2",
     "@react-oauth/google": "^0.13.5",
     "@zxing/browser": "0.2.1",
     "@zxing/library": "0.23.0",

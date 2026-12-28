@@ -359,6 +359,14 @@ async function reconcile(env: Env, c: Control, status?: Readiness) {
 }
 
 export async function runIndexTick(env: Env) {
+  if (env.VISUAL_ENABLED === '1' && env.VISUAL_COMPACT === '1' && !(env.VISUAL_CPU || env.VISUAL_URL)) {
+    try {
+      await (await import('../compactIndex')).compactTick(env);
+    } catch (e) {
+      console.warn('visual_index_tick', e instanceof IndexError ? e.code : 'compact_unavailable');
+    }
+    return;
+  }
   if (env.VISUAL_ENABLED !== '1' || !(env.VISUAL_URL || env.VISUAL_CPU) || !env.VISUAL_TOKEN || !env.R2_PRIVATE) return;
   try {
     const c = await control(env.DB);

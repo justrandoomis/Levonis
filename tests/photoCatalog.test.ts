@@ -68,9 +68,10 @@ test('the visual code path uses indexed option codes, preserves suffixes and sep
     ('ZS024','p_pla','color','red','part_code','colour_name'),
     ('ZS0241','p_pla','color','blue','part_code','colour_name'),
     ('ZH019','p_pla','variant','v1','part_code','variant_key'),
+    ('BKA003','p_pla','variant','v1','bambu_sku','variant_key'),
     ('KS020','p_pla','variant','v2','part_code','variant_key')`);
   for(const [input,colour] of [['zs024','red'],['B-ZS024','red'],['zs ٠٢٤','red'],['ZS024 - 1','blue'],
-    ['zs024/1','blue'],['zh019','red'],['ks020','blue']]) {
+    ['zs024/1','blue'],['zh019','red'],['ks020','blue'],['KA003','red']]) {
     const result=await json(await barcode(input));
     assert.equal(result.status,'match',input);
     assert.equal(result.items[0]?.selection.color_id,colour,input);
@@ -221,6 +222,30 @@ test('feature switch, caps and engine outage stay distinct from an empty result'
   raw.exec(`INSERT OR REPLACE INTO admin_settings(key,value) VALUES ('searchImageAi','{"enabled":false}')`);
   assert.equal((await post(app,endpoint,{image})).status,403);
   assert.equal(await imageDayUsed(db),1);
+});
+
+test('verified label suggestions work during indexing without bypassing visibility or photo limits', async () => {
+  const {app,raw,db}=shop();
+  raw.exec(`INSERT INTO search_identifiers(key,product_id,scope_kind,scope_id,kind,source)
+    VALUES ('ZS024','p_pla','color','blue','part_code','colour_name')`);
+  const image='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const search=async(photoCode:string)=>json(await post(app,'/api/search/image',{image,photoCode}));
+  const label=await search('zs024');
+  assert.equal(label.status,'similar');
+  assert.equal(label.items[0].selection.color_id,'blue');
+  const gtin=await search('036000291452');
+  assert.equal(gtin.status,'similar');
+  assert.equal(gtin.items[0].selection.variant_id,'v1');
+  assert.equal((await search('https://example.org/zs024')).code,'INDEX_NOT_READY');
+  const invalid=await post(app,'/api/search/image',{image:'data:image/jpeg;base64,/9j/4AAA',photoCode:'zs024'});
+  assert.equal(invalid.status,400);
+  raw.exec("UPDATE products SET status='draft' WHERE id='p_pla'");
+  assert.equal((await search('zs024')).code,'INDEX_NOT_READY');
+  assert.equal(await imageDayUsed(db),5);
+  raw.exec(`INSERT OR REPLACE INTO admin_settings(key,value) VALUES ('searchImageAi','{"daily":5}')`);
+  assert.equal((await search('036000291452')).code,'RATE_LIMIT');
+  assert.equal(await imageDayUsed(db),5);
+  raw.close();
 });
 
 test('an availability filter can continue past a window of unavailable colours', async () => {

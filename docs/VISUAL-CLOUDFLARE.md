@@ -1,8 +1,18 @@
 # LEVONIS visual search on Cloudflare
 
-This is an opt-in hosting path for the existing store. Nothing in the local tests requires a Cloudflare account, a live domain or a deployed container. The default storefront configuration does not reference an unprovisioned service.
+The live storefront configuration enables camera, barcode and filament search and the CPU matcher inside the existing Worker. The separate native service remains optional. No new service binding is required to start searching.
 
-## Request path
+## Built-in Worker matcher
+
+The live environment enables `VISUAL_ENABLED=1` and `VISUAL_COMPACT=1`. Set the former to `0` to stop visual routes and indexing or the latter to `0` to stop the compact comparison and its background job. The existing photo switch and daily budget still apply to shop and support photo requests.
+
+The optional native index takes priority. If that index is not ready, a locally read kit or valid GTIN can retrieve a visible selection. For other photos, the Worker uses Photon WebAssembly (Apache-2.0) to decode bounded stills, then compares local contrast and colour in full, trimmed and centre views. The server checks the current image reference, product visibility and pricing before suggesting a product. These are similarity results only. A different viewpoint, obscured subject, small object or altered background may not match. The native service adds geometric verification.
+
+The bundled release seed holds small signatures and references from the public listing. Rebuild it manually from the repository root with `node --import tsx scripts/visual-dev/prime.mjs`. This contacts only the store's public catalogue, verifies immutable WebP digests and resumes via `scratchpad/compact-v1.ndjson`. The seed never enters the browser bundle. Blank covers have no signature. The existing quarter-hour maintenance job processes at most 36 additional public originals per run and reconciles sources after completing a pass, at most once per six hours. Only a private R2 snapshot at `visual/compact-v1/gal.json` is written, using conditional writes. No query or purchase data is stored there. The snapshot is bounded at 10,000 source rows and 6 MiB. Oversized catalogues retain the previous snapshot and require the native index or a capacity review. This uses existing Worker CPU, D1 and R2 quotas. No external recognition service or image transformation is enabled.
+
+For an isolated test with the existing local samples, use `$env:VISUAL_LOCAL_PORT='8837'` and `node --import tsx scripts/visual-dev/compact-check.mjs` in PowerShell. The test exercises all three search endpoints with local D1, R2 and workerd. The test suite `node --import tsx --test tests/visualCompactDecode.test.ts tests/visualCompactMatch.test.ts tests/visualCompactIndex.test.ts` uses synthetic rasters without network access.
+
+## Optional native service request path
 
 1. The camera, crop preview, suggested subject, printed kit number, colour eyedropper and barcode reading run on the device. The customer explicitly confirms a crop before upload. Barcode and colour modes submit only structured data.
 2. The storefront Worker keeps its existing Smart Placement, rate limits, daily photo budget, authorization and membership logic. Exact indexed variant codes and filament colours use D1. Confirmed photos use the private `VISUAL_CPU` service binding when present. The only alternate configuration is a LEVONIS-owned service selected beforehand using `VISUAL_URL`. A failed private request is never retried at that origin.
@@ -14,7 +24,7 @@ This is an opt-in hosting path for the existing store. Nothing in the local test
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
-| `VISUAL_ENABLED` on storefront | off | Enables storefront routes, admin index routes and scheduled work. The owner photo switch also applies. |
+| `VISUAL_ENABLED` on storefront | live on, otherwise off | Enables storefront routes, admin index routes and scheduled work. The owner photo switch also applies. |
 | `VISUAL_TOKEN` on both services | unset | Same secret on both Workers, 32–256 printable non-space ASCII characters. Use a secret manager. Never place it in a browser variable. |
 | `VISUAL_CPU` | absent | A [private HTTP service binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/http/) on the storefront. The binding name is not a URL or an API token. |
 | `VISUAL_URL` | unset in cloud mode | Existing owned HTTPS CPU origin or loopback in development. |

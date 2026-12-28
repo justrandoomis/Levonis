@@ -2,7 +2,7 @@ import type { Context } from 'hono';
 import { productCode } from '@levonis/catalog/visualCode';
 import { parseSkuComboKey } from '@levonis/pricing/skuChannel';
 import { isKitNumber } from '../search/kitNumbers';
-import { identifierKey } from '../search/identifiers';
+import { identifierKey, resolveIdentifier } from '../search/identifiers';
 import { HttpError } from '../http';
 import { catalogByIds } from '../assist/tools/catalog';
 import { pricingCtx, visualQuotes } from '../catalog/cardsRead';
@@ -115,6 +115,15 @@ export async function barcodeItems(c: Context<AppContext>, code: unknown, format
     ORDER BY scope='variant' DESC,scope='product',codes.product_id,codes.id LIMIT 65`)
     .bind(checked.text,key,alias)
     .all<{product_id:string;scope:string;id:string}>();
+  // Catalogues upgrading their identifiers may have the public kit number
+  // solely in an option name or prefixed with B-. Use the same bounded,
+  // live option verification as the store's text search on a miss.
+  if (kit && !results.length) {
+    const resolved = await resolveIdentifier(c.env.DB, checked.text);
+    for (const hit of (resolved?.exact ?? []).slice(0,65)) {
+      results.push({product_id:hit.product_id, scope:hit.scope.kind, id:hit.scope.id});
+    }
+  }
   const items = await visualItems(c,results.map(h => ({product_id:h.product_id,
     ...(h.scope === 'variant' ? {variant_id:h.id} : h.scope === 'color' ? {color_id:h.id}
       : h.scope === 'option_value' ? {option_value_id:h.id} : {})})));

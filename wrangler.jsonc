@@ -465,6 +465,8 @@
         // mail must reach real customers (`worker/lib/outbox.ts`
         // `allowedRecipient`).
         "EMAIL_ALLOWLIST_REQUIRED": "off",
+        "VISUAL_ENABLED": "1",
+        "VISUAL_COMPACT": "1",
         // The breached-password lookup for new passwords (see the top-level block).
         "PASSWORD_BREACH_CHECK": "on",
         // Turnstile's public site key (see the top-level block).

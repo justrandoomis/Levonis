@@ -239,14 +239,14 @@ function VisualSession({ session, initialFile, initialHex, close, onText }: Sess
     if (mode === 'photo') void run(async signal => {
       const blob = await productCrop(source, crop, signal);
       if (signal.aborted) return;
-      // Read only a single unambiguous printed kit label on the confirmed
+      // Read only a single unambiguous kit number or GTIN on the confirmed
       // crop. Never include a filename, arbitrary text or a QR payload.
       setPreview(blob);
       let printed: string | null = null;
       const url = URL.createObjectURL(blob);
       try {
-        const { printedKitCode } = await import('./printedCode');
-        if (!signal.aborted) printed = await printedKitCode(url);
+        const { localProductCode } = await import('./localProductCode');
+        if (!signal.aborted) printed = await localProductCode(url);
       } catch { /* the CPU matcher works without a local label */ }
       finally { URL.revokeObjectURL(url); }
       if (signal.aborted) return;

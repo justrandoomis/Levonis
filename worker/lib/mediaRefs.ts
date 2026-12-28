@@ -663,6 +663,11 @@ export const NON_MEDIA_COLUMNS: Readonly<Record<string, string>> = {
    * `file_objects.object_key` would make the reference set the whole bucket
    * and the sweeper a no-op.
    */
+  // Visual snapshots never own media. The live gallery, colour and option
+  // rows hold the actual reference and are rechecked before showing a hit.
+  'visual_images.image_id': 'row identifier of the indexed catalogue source',
+  'visual_images.object_key': 'derived gallery association in a rebuildable search snapshot',
+  'visual_files.object_key': 'reusable feature cache key for an already indexed source',
   'file_objects.object_key': 'the upload ledger — an inventory of objects, not a page that shows one',
   'media_cleanup_jobs.object_key': 'the deletion queue — treating it as a reference would cancel every delete',
   'media_object_guards.object_key': 'the attach/delete lock — control state, not a page that shows the object',
