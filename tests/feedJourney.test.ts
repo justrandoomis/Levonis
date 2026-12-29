@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import type { DatabaseSync } from 'node:sqlite';
-import { asD1, dbThrough, freshDb, stubApp, get, put, send, post, json, pending, type StubUser } from './fixtures/app';
+import { approveMerchants, asD1, dbThrough, freshDb, stubApp, get, put, send, post, json, pending, type StubUser } from './fixtures/app';
+import { orderByFollows } from '../src/components/community/feed/localOrder';
 import { communitySocialRoutes } from '../worker/routes/communitySocial';
 import { FEED_SWITCH, feedBucket, pruneFeedData } from '../worker/lib/feedPolicy';
 import { communityGate } from '../worker/lib/communityGate';
@@ -38,6 +39,31 @@ function ids(body: Record<string,unknown>) {
   return body.posts.map((p: { id: string }) => p.id);
 }
 const page = (cursor:string, limit=6) => url+'?limit='+limit+'&cursor='+encodeURIComponent(cursor);
+
+test('private suggestions match an approved store by its follow ID without following its owner', async t => {
+  const db = seed(10);
+  t.after(() => db.close());
+  db.exec(`INSERT INTO community_merchants (id,user_id,name,status) VALUES ('m_ali','ali','Ali 3D','active');
+    INSERT INTO merchant_stores (id,merchant_id,user_id,slug,name,status) VALUES ('s_ali','m_ali','ali','ali3d','Ali 3D Store','active');
+    UPDATE community_posts SET store_id='s_ali' WHERE author_id='ali';
+    INSERT INTO follows(user_id,merchant_id) VALUES ('sara','m_ali');`);
+  approveMerchants(db);
+  const app = client(db);
+  const social = await json(await get(app, '/api/community/me/social'));
+  assert.deepEqual(social.following_users, []);
+  assert.deepEqual(social.following_stores, ['m_ali']);
+  const read = async () => (await json(await get(app, url, { 'Sec-GPC': '1' }))).posts as PostCard[];
+  const order = (posts: PostCard[]) => orderByFollows(posts, new Set(social.following_users), new Set(social.following_stores));
+  const result = order(await read());
+  assert.equal(result.matched, true);
+  assert.equal(result.rows[0].store?.id, 's_ali');
+  assert.equal(result.rows[0].store?.merchantId, 'm_ali');
+  assert.equal(result.rows[0].suggestion?.reason, 'following');
+  db.exec("UPDATE community_merchants SET status='suspended' WHERE id='m_ali'");
+  const hidden = await read();
+  assert.ok(hidden.every(p => p.store === null));
+  assert.equal(order(hidden).matched, false);
+});
 
 test('the release enables ranking for eligible readers and migration replay respects a rollback', () => {
   const raw = freshDb();

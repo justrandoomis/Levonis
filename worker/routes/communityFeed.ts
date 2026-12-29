@@ -23,6 +23,7 @@ const privateHeaders = (c: RequestContext) => c.header('Cache-Control', 'private
 // Only the page being hydrated needs marks. Both lookups use the existing
 // (user_id, post_id) keys. No extra round trips and no marks inside a cursor.
 const cardColumns = (db: D1Database, schema: boolean) => `${postColumns(schema)},
+  s.merchant_id AS feed_merchant_id,
   (${optimisticEmbed(db, 'pp')}) AS printer_listed,
   (${optimisticEmbed(db, 'mp')}) AS material_listed,
   (?1<>'' AND EXISTS (SELECT 1 FROM community_likes l WHERE l.user_id=?1 AND l.post_id=p.id)) AS viewer_liked,
@@ -125,7 +126,12 @@ async function deliver(c: RequestContext, policy: FeedPolicy, mode: Mode, rows: 
     const labels = pick?.reason === 'material' ? [card.material.name] : pick?.reason === 'printer' ? [card.printer.name] : card.tags;
     const current = value && labels
       .some(word => word.trim().toLowerCase() === value.toLowerCase());
-    return { ...card, suggestion: { reason: value && !current ? 'discover' : pick?.reason ?? 'recent',
+    // /me/social returns merchant IDs. The project links to a separate
+    // storefront ID. Only an already public, visible store may supply both.
+    const merchantId = rows[index].feed_merchant_id;
+    const store = policy.localOrdering && card.store && typeof merchantId === 'string'
+      ? { ...card.store, merchantId } : card.store;
+    return { ...card, store, suggestion: { reason: value && !current ? 'discover' : pick?.reason ?? 'recent',
       revision: rows[index].updated_at, ...(current && { value }), ...(tokens[index] && { token: tokens[index] }) } };
   });
   return c.json({ success: true, scope: 'foryou', posts, next_cursor: next,

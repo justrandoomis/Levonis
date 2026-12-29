@@ -7,7 +7,7 @@ function post(id: string, author = id, store?: string): PostCard {
   return {
     id, title: id, excerpt: '', kind: 'project', cover: null, media_count: 0,
     author: { id: author, name: author, username: null, avatarUrl: null },
-    store: store ? { id: store, name: store, slug: store, logoUrl: null, url: '/' + store } : null,
+    store: store ? { id: 'store-' + store, merchantId: store, name: store, slug: store, logoUrl: null, url: '/' + store } : null,
     product: null, printer: { name: '', product: null }, material: { name: '', product: null },
     color: '', print_time_minutes: null, dimensions: {}, tags: [],
     counts: { likes: 0, saves: 0, comments: 0, views: 0 },
@@ -37,7 +37,7 @@ test('no matching follows means discovery even when there are reactions or a sim
   source[1].viewer = { liked: true, saved: true };
   source[0].store!.name = 'other';
   for (const posts of [[], source]) {
-    assert.deepEqual(orderByFollows(posts, new Set(['shop']), new Set(['a', 'other'])), { rows: posts, matched: false });
+    assert.deepEqual(orderByFollows(posts, new Set(['shop']), new Set(['a', 'other', 'store-shop'])), { rows: posts, matched: false });
   }
 });
 

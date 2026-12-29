@@ -60,7 +60,7 @@ export interface PostCard {
   cover: { url: string; kind: 'image' | 'video'; width: number | null; height: number | null } | null;
   media_count: number;
   author: PostAuthor;
-  store: { id: string; slug: string; name: string; logoUrl: string | null; url: string } | null;
+  store: { id: string; merchantId?: string; slug: string; name: string; logoUrl: string | null; url: string } | null;
   product: { id: string; slug: string; name: string; name_ar: string; price_iqd: number; url: string } | null;
   printer: { name: string; product: CatalogueRef | null };
   material: { name: string; product: CatalogueRef | null };

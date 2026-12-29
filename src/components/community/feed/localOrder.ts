@@ -19,7 +19,8 @@ export function orderByFollows(
     const discovery: PostCard[] = [];
     for (const post of posts.slice(start, start + PAGE_SIZE)) {
       const author = post.author.id;
-      if (followingUsers.has(author) || (post.store && followingStores.has(post.store.id))) {
+      const merchant = post.store?.merchantId;
+      if (followingUsers.has(author) || (merchant && followingStores.has(merchant))) {
         matched = true;
         const queue = makers.get(author) ?? [];
         queue.push({ ...post, suggestion: { reason: 'following', revision: post.suggestion?.revision } });
