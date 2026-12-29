@@ -362,6 +362,14 @@ const uniqueIds = (ids: readonly string[]) => [...new Set(ids.filter((id) => typ
 const compositionShownSql = (alias: string, installed: boolean, v2: boolean) =>
   `(COALESCE(${alias}.composition, '') = '' OR ${sellableSql(alias, installed, v2)})`;
 
+const embedSql = (alias: string, installed: boolean, v2: boolean) =>
+  `${visibleSql(alias, installed)} AND ${compositionShownSql(alias, installed, v2)}`;
+
+/** Same rule as invisibleIdsOf for an already joined product. Use with runListed. */
+export function optimisticEmbed(db: D1Database, alias: string): string {
+  return embedSql(alias, !absentLately(db), !v2AbsentLately(db));
+}
+
 async function invisibleIdsOf(db: D1Database, installed: boolean, v2: boolean, ids: readonly string[]): Promise<Set<string>> {
   const unique = uniqueIds(ids);
   const out = new Set<string>();
@@ -370,7 +378,7 @@ async function invisibleIdsOf(db: D1Database, installed: boolean, v2: boolean, i
     try {
       const { results } = await db
         .prepare(
-          `SELECT p.id AS id FROM products p WHERE p.id IN (SELECT value FROM json_each(?)) AND NOT (${visibleSql('p', installed)} AND ${compositionShownSql('p', installed, v2)})`
+          `SELECT p.id AS id FROM products p WHERE p.id IN (SELECT value FROM json_each(?)) AND NOT (${embedSql('p', installed, v2)})`
         )
         .bind(JSON.stringify(chunk))
         .all<{ id: string }>();

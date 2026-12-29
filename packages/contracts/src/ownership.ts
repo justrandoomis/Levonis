@@ -322,6 +322,8 @@ export const TABLE_OWNER_ENTRIES: ReadonlyArray<readonly [string, Owner]> = [
     // likes, saves, comments, blocks, mutes and content reports.
     'user_follows', 'community_likes', 'community_saves', 'community_comments',
     'user_blocks', 'user_mutes', 'community_reports',
+    // 0275 — community feed choices, temporary page order and measured views.
+    'community_feed_preferences', 'community_feed_hidden', 'community_feed_pages', 'community_feed_exposures',
     // 0160 — the discussion under a request, the order's timeline, and which
     // row a content report really names (docs/COMMUNITY_ECOSYSTEM.md §9.5).
     'community_request_comments', 'community_order_updates', 'community_report_targets',

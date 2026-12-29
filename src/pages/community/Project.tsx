@@ -28,6 +28,7 @@ import { Button, IconButton } from '../../components/ui/Button';
 import { StoreMark } from '../../components/community/hub/parts';
 import { timeAgo } from '../../components/community/hub/copy';
 import MediaStrip from '../../components/community/projects/MediaStrip';
+import { useProjectMetrics } from '../../components/community/feed/feedMetrics';
 import SpecList from '../../components/community/projects/SpecList';
 import FileRows from '../../components/community/projects/FileRows';
 import type { PostFile } from '../../components/community/files/api';
@@ -54,6 +55,7 @@ export default function ProjectPage() {
   const { money } = useMoney();
   const [post, setPost] = useState<Post | null>(null);
   const [error, setError] = useState<unknown>(null);
+  const metrics = useProjectMetrics(!error && post?.id === id && post.state === 'published' ? post.id : undefined, location.state);
   const [nonce, setNonce] = useState(0);
   const [confirm, confirmDialog] = useConfirm();
   const refusalLang = lang === 'en' ? 'en' : lang === 'ckb' ? 'ckb' : 'ar';
@@ -214,7 +216,7 @@ export default function ProjectPage() {
                 beside the pictures, where the eye goes after the title. */}
             <div className="flex flex-col gap-5 lg:grid lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start lg:gap-8">
               <div className="flex min-w-0 flex-col gap-5">
-                <MediaStrip media={post.media} title={post.title} />
+                <MediaStrip media={post.media} title={post.title} metrics={metrics} />
 
                 <header>
                   <p className="flex items-center gap-2 text-[11px] font-semibold text-gold">
@@ -231,6 +233,7 @@ export default function ProjectPage() {
                     decide the pressed states; the counts move with them. */}
                 <ActionRow
                   post={post}
+                  onShare={metrics?.share}
                   viewer={post.viewer}
                   mine={post.viewer.mine}
                   can={{ edit: post.viewer.can.edit, archive: post.viewer.can.archive, restore: post.state === 'archived', delete: post.viewer.can.delete }}

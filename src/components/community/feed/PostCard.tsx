@@ -29,11 +29,14 @@
  */
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { Box, Play, Printer, ShoppingBag, Store, Tag } from 'lucide-react';
+import { Box, EyeOff, Info, Play, Printer, ShoppingBag, Store, Tag, X } from 'lucide-react';
 import { useLanguage } from '../../../LanguageContext';
 import { useAuth } from '../../../AuthContext';
 import { useMoney } from '../../../CurrencyContext';
 import SafeImage from '../../ui/SafeImage';
+import type { MenuEntry } from '../../ui/Menu';
+import { useKitStrings } from '../kit/strings';
+import { useFeedMetrics } from './feedMetrics';
 import ActionRow from '../social/ActionRow';
 import PostMenu from '../social/PostMenu';
 import FollowUserButton from '../social/FollowUserButton';
@@ -60,14 +63,33 @@ export interface PostPatch {
 
 export default React.memo(PostCard);
 
-function PostCard({ post: p, eager = false, onPatch }: { post: PostCardData; eager?: boolean; onPatch?: (id: string, change: PostPatch) => void }) {
+interface PostCardProps {
+  post: PostCardData;
+  eager?: boolean;
+  onPatch?: (id: string, change: PostPatch) => void;
+  position?: number;
+  onHide?: (post: PostCardData, position: number) => void;
+  onReported?: (post: PostCardData) => void;
+}
+
+function PostCard({ post: p, eager = false, onPatch, position = 0, onHide, onReported }: PostCardProps) {
   const { lang } = useLanguage();
   const { user } = useAuth();
   const s = useHubStrings();
   const ps = useProjectStrings();
   const author = p.author.username ? creatorHref(p.author.username) : null;
   const mine = !!user && user.id === p.author.id;
+  const metrics = useFeedMetrics(p.id, p.suggestion?.token);
+  const [explaining, setExplaining] = React.useState(false);
+  const kit = useKitStrings();
+  const reason = p.suggestion ? s.reasons[p.suggestion.reason] : undefined;
+  const extraItems: MenuEntry[] = [];
+  if (reason) extraItems.push({ id: 'why', label: s.why, icon: <Info className="size-4" />, onSelect: () => setExplaining(true) });
+  if (onHide && !mine) {
+    extraItems.push({ id: 'hide', label: s.notInterested, icon: <EyeOff className="size-4" />, onSelect: () => onHide(p, position) });
+  }
 
+  const menu = <PostMenu post={p} mine={mine} className="-me-2" extraItems={extraItems} onReported={() => onReported?.(p)} />;
   // «PLA Matte · Bambu A1»: the author's words, else the catalogue product's name.
   const material = p.material.name || p.material.product?.name || '';
   const printer = p.printer.name || p.printer.product?.name || '';
@@ -83,11 +105,12 @@ function PostCard({ post: p, eager = false, onPatch }: { post: PostCardData; eag
 
   return (
     <article
+      ref={metrics.ref}
       data-post-card={p.id}
       data-post-kind={p.kind}
       className="cm-card relative flex flex-col gap-3 rounded-xl p-3 shadow-sm has-[a:focus-visible]:ring-2 has-[a:focus-visible]:ring-focus"
     >
-      <header className="flex items-start gap-3">
+      <header className={p.suggestion ? 'flex flex-wrap items-center gap-x-2 gap-y-1' : 'flex items-start gap-3'}>
         <KitAvatar src={p.author.avatarUrl} name={p.author.name} size={48} />
         <div className="min-w-0 flex-1 pt-1">
           <p className="truncate text-[17px] font-bold leading-tight text-text-primary">
@@ -105,7 +128,8 @@ function PostCard({ post: p, eager = false, onPatch }: { post: PostCardData; eag
             </p>
           )}
         </div>
-        <div className="flex shrink-0 flex-col items-start gap-1">
+        {p.suggestion && menu}
+        <div className={p.suggestion ? 'flex w-full flex-wrap items-center justify-between gap-1' : 'flex shrink-0 flex-col items-start gap-1'}>
           <div className="flex items-center gap-1">
             <DemoPill id={p.id} />
             <span
@@ -116,11 +140,24 @@ function PostCard({ post: p, eager = false, onPatch }: { post: PostCardData; eag
               <KindIcon kind={p.kind} />
               {ps.kinds[p.kind]}
             </span>
-            <PostMenu post={p} mine={mine} className="-me-2" />
+            {!p.suggestion && menu}
           </div>
           <FollowUserButton userId={p.author.id} size="sm" name={p.author.name} />
         </div>
       </header>
+
+      {explaining && reason && (
+        <div data-feed-why className="relative z-10 flex items-center gap-2 rounded-lg bg-surface-selected ps-3 text-[13px] text-text-secondary">
+          <p role="status" className="min-w-0 flex-1 break-words py-2">
+            {reason}
+            {p.suggestion?.value && <> · <bdi>{p.suggestion.value}</bdi></>}
+          </p>
+          <button type="button" aria-label={kit.close} onClick={() => setExplaining(false)}
+            className="grid size-11 shrink-0 place-items-center rounded-full focus-visible:ring-2 focus-visible:ring-focus">
+            <X aria-hidden="true" className="size-4" />
+          </button>
+        </div>
+      )}
 
       <div className="min-w-0">
         <h3 dir="auto" className="text-start text-[22px] font-extrabold leading-snug text-text-primary">
@@ -175,6 +212,7 @@ function PostCard({ post: p, eager = false, onPatch }: { post: PostCardData; eag
       <div className="border-t border-border-subtle">
         <Link
           to={p.url}
+          state={metrics.state}
           aria-label={`${ps.viewProject}: ${p.title}`}
           data-post-open
           className="flex min-h-11 items-center gap-1 text-[15px] font-semibold text-gold after:absolute after:inset-0 after:rounded-2xl after:content-[''] focus-visible:outline-none"
@@ -185,6 +223,7 @@ function PostCard({ post: p, eager = false, onPatch }: { post: PostCardData; eag
       </div>
 
       <ActionRow post={p} viewer={p.viewer} mine={mine} variant="labelled" className="-mt-3 border-t border-border-subtle pt-1"
+        onShare={metrics.share}
         onCounts={(counts) => onPatch?.(p.id, { counts })}
         onViewer={(viewer) => onPatch?.(p.id, { viewer })}
       />

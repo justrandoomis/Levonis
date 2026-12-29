@@ -164,8 +164,10 @@ async function tick(raw: DatabaseSync) {
   // the engine sweep left.
   // The nightly recompute LAST of all (money-fix F4): one read when no run is open, as here.
   // …and the closed months' store after it (money-fix F5): one read when every closed month is stored.
-  const cb = d1.log.findIndex((sql) => CLOSED_BOOKS_FIRST.test(sql));
-  const closedAt = cb === -1 ? d1.log.length : cb;
+  const cleanup = d1.log.findIndex(sql => /^DELETE FROM community_feed_pages WHERE/.test(sql));
+  const cleanupAt = cleanup === -1 ? d1.log.length : cleanup;
+  const cb = d1.log.slice(0, cleanupAt).findIndex((sql) => CLOSED_BOOKS_FIRST.test(sql));
+  const closedAt = cb === -1 ? cleanupAt : cb;
   const rc = d1.log.slice(0, closedAt).findIndex((sql) => RECOMPUTE_FIRST.test(sql));
   const recomputeAt = rc === -1 ? closedAt : rc;
   const pc = d1.log.slice(0, recomputeAt).findIndex((sql) => PRINT_CLOUD_FIRST.test(sql));
@@ -184,7 +186,7 @@ async function tick(raw: DatabaseSync) {
   const probes = d1.log.flatMap((sql, i) => (sql === CATCH_UP_FIRST ? [i] : []));
   assert.ok(probes.length <= 1, 'the catch-up probe runs once a tick, and no other job runs it');
   const own = probes.length === 1 && probes[0] < jobs ? probes[0] : jobs;
-  return { total: d1.log.length, own, catchUp: jobs - own, jobs, sweep: sweepEnd - jobs, recovery: end - sweepEnd, completeness: stop - end, services: tail - stop, requestModel: cloud - tail, printCloud: recomputeAt - cloud, recompute: closedAt - recomputeAt, closedBooks: d1.log.length - closedAt, log: d1.log, errors };
+  return { total: d1.log.length, own, catchUp: jobs - own, jobs, sweep: sweepEnd - jobs, recovery: end - sweepEnd, completeness: stop - end, services: tail - stop, requestModel: cloud - tail, printCloud: recomputeAt - cloud, recompute: closedAt - recomputeAt, closedBooks: cleanupAt - closedAt, feedCleanup: d1.log.length - cleanupAt, log: d1.log, errors };
 }
 
 // ------------------------------------------------------------- the world, every job at its bound
@@ -397,7 +399,7 @@ test('the usual tick at its bounds — 200 upload sessions expired and 200 delet
   assert.ok(withSweep.services > 0, 'the services sweep looked');
   assert.ok(withSweep.services <= servicesShare && servicesShare <= SERVICES_TICK_BUDGET, `the services sweep spent ${withSweep.services} of its ${servicesShare}`);
   // The request-model cache (P1-04) after it: one indexed read when nothing is pending.
-  const beforeCloud = withSweep.total - withSweep.printCloud - withSweep.recompute - withSweep.closedBooks;
+  const beforeCloud = withSweep.total - withSweep.printCloud - withSweep.recompute - withSweep.closedBooks - withSweep.feedCleanup;
   assert.ok(withSweep.requestModel >= 1 && withSweep.requestModel <= quarterHourRequestModelBudget(beforeCloud - withSweep.requestModel), `the request-model cache spent ${withSweep.requestModel}`);
   // Print Cloud's tasks (DECISIONS row 271) last of all, within their own share of what everything before them left.
   const cloudShare = quarterHourPrintCloudBudget(beforeCloud);
@@ -405,9 +407,13 @@ test('the usual tick at its bounds — 200 upload sessions expired and 200 delet
   assert.ok(withSweep.log.slice(beforeCloud, beforeCloud + withSweep.printCloud).every((sql) => /\bpc_[a-z_]+|^SELECT COUNT\(\*\) AS n FROM sqlite_master/.test(sql)), 'nothing but Print Cloud after its step began');
   // The nightly recompute after it (money-fix F4): with no run open, its one read, within its share of what was left.
   assert.equal(withSweep.recompute, 1, 'the nightly recompute reads whether a run is open, once');
-  // The closed months' store LAST (money-fix F5): with every closed month stored, its one read, within its share.
+  // Feed cleanup must be charged to the remaining budget after closed months.
+  assert.equal(withSweep.feedCleanup, 2, 'one bounded delete each for cursors and receipts');
+  assert.match(withSweep.log.at(-1)!, /^DELETE FROM community_feed_exposures WHERE/);
+  assert.ok(withSweep.total <= QUARTER_HOUR_TICK_LIMIT, 'retention fits within the same shared limit');
+  // The closed months' store (money-fix F5): with every closed month stored, its one read, within its share.
   assert.equal(withSweep.closedBooks, 1, 'the closed months\' store reads whether a month waits, once');
-  assert.ok(withSweep.closedBooks <= quarterHourClosedBooksBudget(withSweep.total - withSweep.closedBooks), 'within what the recompute left');
+  assert.ok(withSweep.closedBooks <= quarterHourClosedBooksBudget(withSweep.total - withSweep.closedBooks - withSweep.feedCleanup), 'within what the recompute left');
   assert.ok(withSweep.total - 1 <= QUARTER_HOUR_TICK_LIMIT, 'the tick, the recompute included, within the shared limit');
   console.log(`usual quarter-hour tick at its bounds: jobs ${withSweep.jobs}, sweep ${withSweep.sweep} (share ${share}), completeness ${withSweep.completeness} (share ${completenessShare}), services ${withSweep.services} (share ${servicesShare}), total ${withSweep.total} < ${D1_INVOCATION_STATEMENT_LIMIT}`);
 });

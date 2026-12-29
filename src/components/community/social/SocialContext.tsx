@@ -17,6 +17,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../../AuthContext';
 import { socialApi, type SocialMe } from './api';
+import { feedCache } from '../hub/feedCache';
 
 export interface SocialState {
   /** True once the graph has been fetched for the current account. */
@@ -124,6 +125,7 @@ export function SocialProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (lastUser.current === userId) return;
     lastUser.current = userId;
+    feedCache.clear();
     setSets(emptySets());
     setLoaded(false);
     fetchedFor.current = null;

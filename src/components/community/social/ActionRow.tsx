@@ -37,6 +37,8 @@ export interface ActionRowProps {
   onCounts?: (counts: Partial<PostCard['counts']>) => void;
   /** The viewer's own mark moved (liked, saved); a list that remembers its rows mirrors it. */
   onViewer?: (viewer: { liked?: boolean; saved?: boolean }) => void;
+  /** Called only if the native share succeeds, never on open, copy or cancellation. */
+  onShare?: () => void;
   size?: 'sm' | 'md';
   /** `icons` (default): the round marks and «⋯». `labelled`: the four worded cells of the feed card, no menu. */
   variant?: 'icons' | 'labelled';
@@ -45,7 +47,7 @@ export interface ActionRowProps {
   className?: string;
 }
 
-export default function ActionRow({ post, viewer, mine = false, can, onAuthorAction, onCounts, onViewer, size = 'md', variant = 'icons', openComments = false, className = '' }: ActionRowProps) {
+export default function ActionRow({ post, viewer, mine = false, can, onAuthorAction, onCounts, onViewer, onShare, size = 'md', variant = 'icons', openComments = false, className = '' }: ActionRowProps) {
   const s = useSocialStrings();
   const { lang } = useLanguage();
   const l = socialLang(lang);
@@ -70,6 +72,7 @@ export default function ActionRow({ post, viewer, mine = false, can, onAuthorAct
     try {
       if (navigator.share) {
         await navigator.share({ title: post.title, url });
+        onShare?.();
         return;
       }
     } catch {

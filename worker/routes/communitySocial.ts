@@ -45,6 +45,9 @@ import { audit } from '../lib/audit';
 import { notifyGrouped, peopleAr, stampGroupedCkb } from '../lib/notifications';
 import { rootDomainFrom, storeUrl } from '../lib/hosts';
 import { feedCursor } from '../lib/feedCursor';
+import { forYou, changeHidden, changePreference, validateFeedPage } from './communityFeed';
+import { feedPolicy } from '../lib/feedPolicy';
+import { recordFeedEvents } from '../lib/feedMetrics';
 import { optionalOneOf } from '../lib/listParams';
 import { COMMENT_ORDERS, CREATOR_SORTS, DIRECTORY_WORKS_MAX, FEED_FROM } from '@levonis/contracts/communityFilters';
 import { likePattern, sqlLikeClause } from '../lib/sqlLike';
@@ -712,9 +715,31 @@ communitySocialRoutes.post('/reports', requireAuth, async (c) => {
 
 // --------------------------------------------------------------------- feed
 
+communitySocialRoutes.post('/feed/validate', async c => {
+  await rateLimit(c, 'feed-validation', 90, 60);
+  return validateFeedPage(c);
+});
+communitySocialRoutes.put('/feed/hidden/:id', requireAuth, async c => {
+  await rateLimit(c, 'feed-hide', 180, 3600);
+  return changeHidden(c, idParam(c), true);
+});
+communitySocialRoutes.delete('/feed/hidden/:id', requireAuth, async c => {
+  await rateLimit(c, 'feed-undo', 180, 3600);
+  return changeHidden(c, idParam(c), false);
+});
+communitySocialRoutes.put('/feed/preference', requireAuth, async c => {
+  await rateLimit(c, 'feed-preference', 60, 3600);
+  return changePreference(c);
+});
+communitySocialRoutes.post('/feed/events', requireAuth, async c => {
+  c.header('Cache-Control', 'private, no-store');
+  await rateLimit(c, 'feed-events', 90, 60);
+  if (!(await feedPolicy(c)).personalized) return c.json({ success: true });
+  return recordFeedEvents(c);
+});
+
 /**
- * THE FEED. «لك»: public posts newest first, minus the people the viewer
- * muted or blocked (and who blocked them). «أتابع»: by the makers the viewer
+ * «لك» has its own optional ranker. «أتابع»: by the makers the viewer
  * follows, and by the owners of the stores they follow — one follow of a
  * store is a follow of its maker's posts too (Q3's proposal, the reading side).
  * `from` (plan B3) reads one half of «أتابع»: `makers` (the people followed)
@@ -724,6 +749,8 @@ communitySocialRoutes.get('/feed', async (c) => {
   const scope = oneOf(c.req.query('scope') ?? 'foryou', 'scope', ['foryou', 'following'] as const);
   const from = optionalOneOf(c.req.query('from'), 'from', FEED_FROM) || 'all';
   const limit = int(c.req.query('limit'), 'limit', { min: 1, max: 30, def: 12 });
+  if (scope === 'foryou') return forYou(c, limit);
+  c.header('Cache-Control', 'private, no-store');
   const cursor = feedCursor(c.req.query('cursor'));
   const viewer = c.get('user') ?? null;
   if (scope === 'following' && !viewer) throw unauthorized();

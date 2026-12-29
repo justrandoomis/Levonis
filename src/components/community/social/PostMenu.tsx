@@ -31,13 +31,15 @@ export interface PostMenuProps {
   /** Which author rows to offer; defaults to edit, archive and delete when `mine`. */
   can?: Partial<Record<AuthorAction, boolean>>;
   onAuthorAction?: (action: AuthorAction) => void;
+  extraItems?: MenuEntry[];
+  onReported?: () => void;
   /** The trigger's size; `sm` keeps the 44 px target and draws a 16 px glyph. */
   size?: 'sm' | 'md';
   align?: 'start' | 'end';
   className?: string;
 }
 
-export default function PostMenu({ post, mine, can, onAuthorAction, size = 'md', align = 'end', className = '' }: PostMenuProps) {
+export default function PostMenu({ post, mine, can, onAuthorAction, extraItems, onReported, size = 'md', align = 'end', className = '' }: PostMenuProps) {
   const s = useSocialStrings();
   const { lang } = useLanguage();
   const { isAuthenticated } = useAuth();
@@ -91,6 +93,7 @@ export default function PostMenu({ post, mine, can, onAuthorAction, size = 'md',
 
   const allowed: Partial<Record<AuthorAction, boolean>> = can ?? (mine ? { edit: true, archive: post.state === 'published', restore: post.state === 'archived', delete: true } : {});
   const items: MenuEntry[] = [
+    ...(extraItems ?? []),
     { id: 'copy', label: s.copyLink, icon: <Link2 className="h-4 w-4" />, onSelect: () => void copyLink() },
     ...(mine
       ? [
@@ -132,7 +135,7 @@ export default function PostMenu({ post, mine, can, onAuthorAction, size = 'md',
         )}
       />
       {/* Mounted only once asked: a feed of forty cards must not carry forty idle sheets. */}
-      {!mine && reporting && <ReportSheet open onClose={() => setReporting(false)} target={{ type: 'post', id: post.id }} />}
+      {!mine && reporting && <ReportSheet open onClose={() => setReporting(false)} onReported={onReported} target={{ type: 'post', id: post.id }} />}
       {confirmDialog}
     </>
   );

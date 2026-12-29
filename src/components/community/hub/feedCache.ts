@@ -5,12 +5,16 @@
  * into its own chunk (tests/bundleBudget.test.ts, the storefront's budget).
  */
 import type { FeedKind } from './api';
+import type { FeedRanking } from '../social/api';
 
 export interface FeedEntry {
   rows: Array<{ id: string }>;
   next: string | null;
   total: number | null;
   at: number;
+  ranking?: FeedRanking;
+  /** Do not let a page already in flight put back a dismissed post. */
+  dismissed?: ReadonlySet<string>;
 }
 
 export const FRESH_MS = 2 * 60_000;
@@ -19,7 +23,7 @@ export const feedCache = new Map<string, FeedEntry>();
 /** Forget one kind's pages (every term), e.g. after a follow changed what they say. */
 export function forgetCommunityFeed(kind: FeedKind, exceptKey?: string) {
   for (const key of feedCache.keys()) {
-    if (key !== exceptKey && key.split('|')[1] === kind) feedCache.delete(key);
+    if (key !== exceptKey && !(exceptKey && key.startsWith(exceptKey + '|')) && key.split('|')[1] === kind) feedCache.delete(key);
   }
 }
 

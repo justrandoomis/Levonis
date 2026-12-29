@@ -10,7 +10,7 @@
  * the sections track, the featured project and three trending cards; the
  * aside beside it holds the requests, the makers and Studio, its top level
  * with the track. Below both: the featured stores, the community products,
- * the latest projects (the feed, mounted as it approaches), the «وسوم رائجة»
+ * the projects feed (mounted as it approaches), the «وسوم رائجة»
  * row, the maker tools and the colophon.
  *
  * Every section but the feed is one read of ./useHomeData.ts (trending is the
@@ -50,7 +50,8 @@ import { StoresRail } from './rails';
 import { colophon, hubLang, useHubStrings } from './strings';
 import { useHomeData } from './useHomeData';
 
-const FeedList = React.lazy(() => import('../feed/FeedList'));
+const loadFeed = () => import('../feed/FeedList');
+const FeedList = React.lazy(loadFeed);
 
 /** What a public row may carry: the whitelist, copied field by field, so no budget can ride along (plan R2). */
 export function publicCard(r: CommunityRequest): PublicRequestCard {
@@ -179,7 +180,7 @@ export function HomeBelow({ viewer, composerLink, tools }: { viewer: string; com
         </Reveal>
       )}
 
-      <FeedSection composerLink={composerLink} />
+      <FeedSection key={viewer} composerLink={composerLink} />
 
       <TrendingTags tags={data.tags} />
 
@@ -197,23 +198,33 @@ export function HomeBelow({ viewer, composerLink, tools }: { viewer: string; com
   );
 }
 
-/** «أحدث المشاريع» — the feed, mounted as its section approaches. */
+/** Only the Worker knows which order it served. Use a neutral heading until then. */
 function FeedSection({ composerLink }: { composerLink: DoorLink }) {
   const s = useHubStrings();
   const ref = useRef<HTMLDivElement | null>(null);
+  const approaching = useInView(ref, { once: true, margin: '1200px 0px' });
   const near = useInView(ref, { once: true, margin: '400px 0px' });
+  // Warm only the code while scrolling. Mounting starts the private request.
+  React.useEffect(() => {
+    if (approaching && !near) void loadFeed().catch(() => {});
+  }, [approaching, near]);
+  const skeleton = (
+    <>
+      <SectionHead id="community-s-feed" title={s.tabs.projects} to="/community/projects" />
+      <PostSkeleton />
+    </>
+  );
   return (
     <section ref={ref} aria-labelledby="community-s-feed" data-community-section="feed">
-      <SectionHead id="community-s-feed" title={s.latestProjects} to="/community/projects" />
       {near ? (
-        <Suspense fallback={<PostSkeleton />}>
+        <Suspense fallback={skeleton}>
           {/* A reading column on a wide screen: a post is not a banner. */}
           <div className="lg:max-w-2xl">
             <FeedList scope="foryou" dock={composerLink} empty={<FeedEmpty composerLink={composerLink} />} />
           </div>
         </Suspense>
       ) : (
-        <PostSkeleton />
+        skeleton
       )}
     </section>
   );

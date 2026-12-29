@@ -12,7 +12,7 @@
  */
 import { api } from '../../../lib/api';
 import type { PostCard } from '../projects/api';
-import type { CommentOrder, CreatorSort, FeedFrom } from '../../../../packages/contracts/src/communityFilters';
+import type { CommentOrder, CreatorSort } from '../../../../packages/contracts/src/communityFilters';
 
 export { creatorHref, projectHref } from '../projects/api';
 export type { PostCard } from '../projects/api';
@@ -108,6 +108,15 @@ export interface CreatorFilters {
   approved?: boolean;
 }
 
+export interface FeedRanking {
+  mode: 'personalized' | 'discovery' | 'latest';
+  version: string;
+  enabled: boolean;
+  /** The viewer's preference, independent of which experiment group they see. */
+  personalized: boolean;
+  privacy?: boolean;
+}
+
 export interface PostPage {
   posts: PostCard[];
   next: string | null;
@@ -179,13 +188,6 @@ export const socialApi = {
   report: (input: ReportInput) => api.post<{ report_id: string; replayed?: boolean }>('/api/community/reports', input),
 
   // ---- lists --------------------------------------------------------------
-  /** `from` reads one half of «أتابعهم» (plan B3): the makers followed, or the owners of the stores followed. */
-  feed: (scope: FeedScope, cursor: string | null = null, limit = 12, from?: FeedFrom) =>
-    api
-      .get<{ posts: PostCard[]; next_cursor?: string | null }>(
-        `/api/community/feed${paged(cursor, limit, from && from !== 'all' ? { scope, from } : { scope })}`
-      )
-      .then(toPosts),
   creators: (filters: CreatorFilters = {}, cursor: string | null = null, limit = 18) => {
     const extra: Record<string, string> = {};
     if (filters.q) extra.q = filters.q;

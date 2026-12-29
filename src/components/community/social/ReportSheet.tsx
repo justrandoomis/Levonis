@@ -17,14 +17,16 @@ import { Sheet } from '../../ui/Sheet';
 import { toast } from '../../ui/Toast';
 import { REPORT_REASONS, socialApi, type ReportReason, type ReportTarget } from './api';
 import { socialLang, useSocialStrings } from './strings';
+import { forgetCommunityFeed } from '../hub/feedCache';
 
 export interface ReportSheetProps {
   open: boolean;
   onClose: () => void;
+  onReported?: () => void;
   target: { type: ReportTarget; id: string };
 }
 
-export default function ReportSheet({ open, onClose, target }: ReportSheetProps) {
+export default function ReportSheet({ open, onClose, onReported, target }: ReportSheetProps) {
   const s = useSocialStrings();
   const { lang } = useLanguage();
   const { isAuthenticated } = useAuth();
@@ -50,6 +52,8 @@ export default function ReportSheet({ open, onClose, target }: ReportSheetProps)
       const r = await socialApi.report({ target_type: target.type, target_id: target.id, reason, details: details.trim() || undefined });
       if (r.replayed) toast.info(s.reportedBefore);
       else toast.success(s.reportSent);
+      if (target.type === 'post') forgetCommunityFeed('feed:foryou');
+      onReported?.();
       onClose();
     } catch (e) {
       setError(apiRefusal(e, socialLang(lang), s.actionFailed));

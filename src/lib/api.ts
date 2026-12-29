@@ -124,6 +124,8 @@ export const DEFAULT_TIMEOUT_MS = 20000;
 /** The event the access-blocked notice listens for, with the reference to quote. */
 export const ACCESS_BLOCKED_EVENT = 'levonis:access-blocked';
 let apiSessionEpoch = 0;
+/** Discard queued, session-scoped work when a login/logout overtook it. */
+export const currentApiSessionEpoch = () => apiSessionEpoch;
 function noteAccessBlocked(details: Record<string, unknown> | undefined): void {
   try {
     const reference = typeof details?.reference === 'string' ? details.reference : '';

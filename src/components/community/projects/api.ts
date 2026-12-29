@@ -43,7 +43,16 @@ export interface PostMedia {
   duration_s: number | null;
 }
 
+export interface FeedSuggestion {
+  revision?: string;
+  reason: 'material' | 'printer' | 'tag' | 'maker' | 'following' | 'recent' | 'popular' | 'discover';
+  value?: string;
+  token?: string;
+}
+
 export interface PostCard {
+  /** Only on a For You card. A cover alone is never evidence of a video play. */
+  suggestion?: FeedSuggestion;
   id: string;
   kind: PostKind;
   title: string;

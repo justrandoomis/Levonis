@@ -16,12 +16,12 @@ import { Link } from 'react-router-dom';
 import { Plus } from 'lucide-react';
 import { useHubStrings } from '../hub/strings';
 
-export default function ComposerDock({ to, state }: { to: string; state?: unknown }) {
+export default function ComposerDock({ to, state, inline }: { to: string; state?: unknown; inline?: boolean }) {
   const s = useHubStrings();
   const hidden = useOverlayOpen();
   return (
     <div
-      className={`pointer-events-none sticky mt-4 flex justify-center transition-opacity ${hidden ? 'opacity-0' : ''}`}
+      className={`pointer-events-none ${inline ? '' : 'sticky'} mt-4 flex justify-center transition-opacity ${hidden ? 'opacity-0' : ''}`}
       style={{ insetBlockEnd: 'calc(max(var(--shell-bottom-inset, 0px), var(--nav-stack)) + 0.5rem)', zIndex: 'calc(var(--z-bottom-nav) - 10)' }}
       data-community-dock
     >

@@ -14,9 +14,12 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { communityHubApi, type FeedKind, type Page, type RequestFilters, type StoreFilters } from './api';
-import { socialApi } from '../social/api';
+import { socialApi, type FeedRanking, type FeedScope } from '../social/api';
+import { feedApi } from '../feed/api';
+import { ApiError } from '../../../lib/api';
 import type { CreatorSort, FeedFrom } from '../../../../packages/contracts/src/communityFilters';
-import { FRESH_MS, feedCache as cache, forgetCommunityFeed, type FeedEntry as Entry } from './feedCache';
+import { FRESH_MS, forgetCommunityFeed, type FeedEntry as Entry } from './feedCache';
+import { appendRows, changeVisibility, forgetPage, freshPage, pageKey, rankingKey, rememberPage } from './feedPages';
 
 export { forgetCommunityFeed };
 
@@ -49,7 +52,19 @@ const creatorsFeatured = (q: string, filters: FeedFilters) => !q && !filters.sor
  * makers' directory searches by it. All page with limit+1 on the server, so
  * `next` is null on the last page.
  */
-const LOADERS: Record<FeedKind, (q: string, cursor: string | null, filters: FeedFilters) => Promise<Page<{ id: string }>>> = {
+type ListPage = Page<{ id: string }> & { ranking?: FeedRanking };
+
+/** Keep the cursor and recommendation response adapter in the lazy community list. */
+async function readFeed(scope: FeedScope, cursor: string | null, from?: FeedFrom): Promise<ListPage> {
+  const result = await feedApi.feed(scope, cursor, 12, from);
+  return { rows: result.posts, next: result.next, total: null, ranking: result.ranking };
+}
+
+function readyPage(key: string) {
+  const hit = freshPage(key);
+  return hit?.ranking ? null : hit;
+}
+const LOADERS: Record<FeedKind, (q: string, cursor: string | null, filters: FeedFilters) => Promise<ListPage>> = {
   products: (q, cursor) => communityHubApi.products(q, cursor),
   merchants: (q, cursor, f) =>
     communityHubApi.merchants(q, cursor, {
@@ -73,15 +88,10 @@ const LOADERS: Record<FeedKind, (q: string, cursor: string | null, filters: Feed
         18
       )
       .then((p) => ({ rows: p.creators, next: p.next, total: p.total })),
-  'feed:foryou': (_q, cursor) => socialApi.feed('foryou', cursor, 12).then((p) => ({ rows: p.posts, next: p.next, total: null })),
+  'feed:foryou': (_q, cursor) => readFeed('foryou', cursor),
   'feed:following': (_q, cursor, f) =>
-    socialApi.feed('following', cursor, 12, (f.from || undefined) as FeedFrom | undefined).then((p) => ({ rows: p.posts, next: p.next, total: null })),
+    readFeed('following', cursor, (f.from || undefined) as FeedFrom | undefined),
 };
-
-function fresh(key: string): Entry | null {
-  const e = cache.get(key);
-  return e && Date.now() - e.at < FRESH_MS ? e : null;
-}
 
 export interface CommunityFeed<T> {
   /** Null while the first page is on its way. */
@@ -93,6 +103,9 @@ export interface CommunityFeed<T> {
   more: 'idle' | 'loading' | 'error';
   loadMore: () => void;
   reload: () => void;
+  ranking?: FeedRanking;
+  /** Hide now, or restore the same card at the previous position on Undo. */
+  setVisibility: (row: T, restoreAt?: number) => void;
   /** Change rows in place (a follow toggled) — the memory follows. */
   patch: (fn: (rows: T[]) => T[]) => void;
   /** Drop this kind's remembered pages for every OTHER term — they now say something stale. */
@@ -103,88 +116,117 @@ export function useCommunityFeed<T extends { id: string }>(
   kind: FeedKind,
   q: string,
   viewer: string,
-  filters: FeedFilters = NO_FILTERS
+  filters: FeedFilters = NO_FILTERS,
+  onFirstPage?: (first: T, elapsedMs: number) => void
 ): CommunityFeed<T> {
   const filterKey = feedFilterKey(filters);
-  const featured = kind === 'creators' && creatorsFeatured(q, filters) ? '|featured' : '';
-  const key = `${viewer}|${kind}|${q}|${filterKey}${featured}`;
+  const key = pageKey(viewer, kind, q, filterKey, kind === 'creators' && creatorsFeatured(q, filters));
   // The filters as the key spells them: a new object with the same values is the same list.
   const stable = useMemo<FeedFilters>(() => Object.fromEntries(new URLSearchParams(filterKey)), [filterKey]);
-  const [slot, setSlot] = useState<{ key: string; entry: Entry | null }>(() => ({ key, entry: fresh(key) }));
+  const [slot, setSlot] = useState<{ key: string; entry: Entry | null }>(() => ({ key, entry: readyPage(key) }));
+  const liveSlot = useRef(slot);
   const [error, setError] = useState<unknown>(null);
   const [more, setMore] = useState<'idle' | 'loading' | 'error'>('idle');
   const [nonce, setNonce] = useState(0);
-  const current = useRef(key);
+  const generation = useRef(0);
+  const paging = useRef(false);
 
   // A new key shows its own remembered pages, or nothing, from the very first
   // render — never one frame of the previous search's rows.
-  const entry = slot.key === key ? slot.entry : fresh(key);
+  const entry = slot.key === key ? slot.entry : readyPage(key);
 
   useEffect(() => {
-    current.current = key;
+    const ticket = ++generation.current;
+    const leave = () => { generation.current += 1; };
+    paging.current = false;
     setError(null);
     setMore('idle');
-    const hit = fresh(key);
-    if (hit) {
-      setSlot({ key, entry: hit });
-      return;
-    }
-    setSlot({ key, entry: null });
-    let alive = true;
-    LOADERS[kind](q, null, stable)
-      .then((p) => {
-        if (!alive) return;
-        const e: Entry = { rows: p.rows, next: p.next, total: p.total, at: Date.now() };
-        cache.set(key, e);
-        setSlot({ key, entry: e });
-      })
-      .catch((err: unknown) => {
-        if (alive) setError(err);
-      });
-    return () => {
-      alive = false;
+    const hit = freshPage(key);
+    liveSlot.current = { key, entry: hit?.ranking ? null : hit };
+    setSlot(liveSlot.current);
+    if (hit && !hit.ranking) return leave;
+    // A cached recommendation can have lost publication consent while the
+    // reader was on a project. Check the whole set once before showing Back.
+    const read = async () => {
+      if (hit?.ranking) {
+        const valid = await feedApi.validate(hit.rows, hit.ranking).catch(() => false);
+        if (ticket !== generation.current) return;
+        if (valid && freshPage(key) === hit) {
+          liveSlot.current = { key, entry: hit };
+          setSlot(liveSlot.current);
+          return;
+        }
+        forgetPage(key);
+      }
+      const started = Date.now();
+      const p = await LOADERS[kind](q, null, stable);
+      if (ticket !== generation.current) return;
+      const e: Entry = { ...p, rows: appendRows([], p.rows), at: Date.now() };
+      rememberPage(key, e);
+      liveSlot.current = { key, entry: e };
+      setSlot(liveSlot.current);
+      if (p.rows[0]) onFirstPage?.(p.rows[0] as T, e.at - started);
     };
-  }, [key, kind, q, stable, nonce]);
-
-  const loadMore = useCallback(() => {
-    const e = entry;
-    if (!e || !e.next || more === 'loading') return;
-    const k = key;
-    setMore('loading');
-    LOADERS[kind](q, e.next, stable)
-      .then((p) => {
-        if (current.current !== k) return;
-        const seen = new Set(e.rows.map((r) => r.id));
-        const merged: Entry = {
-          rows: [...e.rows, ...p.rows.filter((r) => !seen.has(r.id))],
-          next: p.next,
-          total: e.total ?? p.total,
-          at: Date.now(),
-        };
-        cache.set(k, merged);
-        setSlot({ key: k, entry: merged });
-        setMore('idle');
-      })
-      .catch(() => {
-        if (current.current === k) setMore('error');
-      });
-  }, [entry, more, key, kind, q, stable]);
+    void read().catch((err: unknown) => {
+      if (ticket === generation.current) setError(err);
+    });
+    return leave;
+  }, [key, kind, q, stable, nonce, onFirstPage]);
 
   const reload = useCallback(() => {
-    cache.delete(key);
+    generation.current += 1;
+    forgetPage(key);
     setNonce((n) => n + 1);
   }, [key]);
 
-  const patch = useCallback(
-    (fn: (rows: T[]) => T[]) => {
-      setSlot((s) => {
-        if (s.key !== key || !s.entry) return s;
-        const next: Entry = { ...s.entry, rows: fn(s.entry.rows as T[]) };
-        cache.set(key, next);
-        return { key, entry: next };
+  const update = useCallback((fn: (entry: Entry) => Entry) => {
+    const s = liveSlot.current;
+    if (s.key !== key || !s.entry) return;
+    const next = fn(s.entry);
+    // A block, mute or sign-out may already have invalidated this page.
+    if (freshPage(key) === s.entry) rememberPage(key, next);
+    liveSlot.current = { key, entry: next };
+    setSlot(liveSlot.current);
+  }, [key]);
+
+  const loadMore = useCallback(() => {
+    const e = entry;
+    if (!e || !e.next || more === 'loading' || paging.current) return;
+    const ticket = generation.current;
+    paging.current = true;
+    setMore('loading');
+    LOADERS[kind](q, e.next, stable)
+      .then((p) => {
+        if (ticket !== generation.current) return;
+        paging.current = false;
+        // A fallback to the latest feed must not mix a user's old snapshot
+        // with a different order, consent decision, or experiment version.
+        if (rankingKey(e.ranking) !== rankingKey(p.ranking)) return reload();
+        // Merge with the CURRENT rows, including likes and hides made in flight.
+        update((live) => ({
+          ...live,
+          rows: appendRows(live.rows, p.rows, live.dismissed),
+          next: p.next === e.next ? null : p.next,
+          total: live.total ?? p.total,
+          at: Date.now(),
+        }));
+        setMore('idle');
+      })
+      .catch((err: unknown) => {
+        if (ticket !== generation.current) return;
+        paging.current = false;
+        if (kind === 'feed:foryou' && err instanceof ApiError && err.code === 'FEED_CURSOR_EXPIRED') return reload();
+        setMore('error');
       });
-    },
-    [key]
+  }, [entry, more, kind, q, stable, update, reload]);
+
+  const patch = useCallback(
+    (fn: (rows: T[]) => T[]) => update((e) => ({ ...e, rows: fn(e.rows as T[]) })),
+    [update]
+  );
+  const setVisibility = useCallback(
+    (row: T, restoreAt?: number) => update((e) => changeVisibility(e, row, restoreAt)),
+    [update]
   );
 
   const forgetOthers = useCallback(() => forgetCommunityFeed(kind, key), [kind, key]);
@@ -197,6 +239,8 @@ export function useCommunityFeed<T extends { id: string }>(
     more,
     loadMore,
     reload,
+    ranking: entry?.ranking,
+    setVisibility,
     patch,
     forgetOthers,
   };

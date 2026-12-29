@@ -7,6 +7,7 @@
  */
 import { useLanguage } from '../../../LanguageContext';
 import type { PostKind } from '../projects/api';
+import type { FeedRanking } from '../social/api';
 
 const STRINGS = {
   ar: {
@@ -48,6 +49,25 @@ const STRINGS = {
     featuredStores: 'متاجر مميزة',
     communityProducts: 'منتجات المجتمع',
     latestProjects: 'أحدث المشاريع',
+    suggestedProjects: 'مشاريع مقترحة لك',
+    discoveryProjects: 'مشاريع للاكتشاف',
+    personalize: 'تخصيص الاقتراحات',
+    personalizationHint: 'استخدم تفاعلاتي لترتيب المشاريع',
+    why: 'لماذا ظهر لي؟',
+    notInterested: 'غير مهتم',
+    hidden: 'أخفينا المشروع من اقتراحاتك',
+    undo: 'تراجع',
+    feedError: 'تعذّر حفظ اختيارك. حاول مرة أخرى.',
+    reasons: {
+      material: 'تفاعلت مع مشاريع تستخدم خامة مشابهة',
+      printer: 'تفاعلت مع مشاريع تستخدم طابعة مشابهة',
+      tag: 'تفاعلت مع مشاريع تحمل هذا الوسم',
+      maker: 'تفاعلت مع أعمال هذا الصانع',
+      following: 'تتابع هذا الصانع أو متجره',
+      recent: 'نُشر هذا المشروع مؤخرًا',
+      popular: 'هذا المشروع رائج في المجتمع',
+      discover: 'لاكتشاف أعمال صنّاع آخرين',
+    },
     makerTools: 'أدوات الصانع',
     all: 'الكل',
     feedEmpty: 'العدد الأول يُكتب الآن',
@@ -135,6 +155,25 @@ const STRINGS = {
     featuredStores: 'Featured stores',
     communityProducts: 'Community products',
     latestProjects: 'Latest projects',
+    suggestedProjects: 'Suggested for you',
+    discoveryProjects: 'Projects to discover',
+    personalize: 'Personalized suggestions',
+    personalizationHint: 'Use my activity to order projects',
+    why: 'Why am I seeing this?',
+    notInterested: 'Not interested',
+    hidden: 'Project hidden from your suggestions',
+    undo: 'Undo',
+    feedError: 'Could not save your choice. Try again.',
+    reasons: {
+      material: 'You interacted with projects using similar materials',
+      printer: 'You interacted with projects using similar printers',
+      tag: 'You interacted with projects with this tag',
+      maker: 'You interacted with work by this maker',
+      following: 'You follow this maker or their store',
+      recent: 'This project was published recently',
+      popular: 'This project is popular in the community',
+      discover: 'Discover work by other makers',
+    },
     makerTools: 'Maker tools',
     all: 'All',
     feedEmpty: 'The first issue is being written',
@@ -220,6 +259,25 @@ const STRINGS = {
     featuredStores: 'فرۆشگا دیارەکان',
     communityProducts: 'بەرهەمەکانی کۆمەڵگە',
     latestProjects: 'نوێترین پڕۆژەکان',
+    suggestedProjects: 'پڕۆژە پێشنیارکراوەکان بۆ تۆ',
+    discoveryProjects: 'پڕۆژە بۆ دۆزینەوە',
+    personalize: 'پێشنیاری کەسی',
+    personalizationHint: 'بەپێی چالاکییەکانم پڕۆژەکان ڕیز بکە',
+    why: 'بۆچی ئەمە دەبینم؟',
+    notInterested: 'حەزم پێی نییە',
+    hidden: 'پڕۆژەکە لە پێشنیارەکانت شاردراوە',
+    undo: 'گەڕاندنەوە',
+    feedError: 'هەڵبژاردنەکەت پاشەکەوت نەکرا. دووبارە هەوڵ بدەوە.',
+    reasons: {
+      material: 'کارلێکت لەگەڵ پڕۆژەی ماددەی هاوشێوە کردووە',
+      printer: 'کارلێکت لەگەڵ پڕۆژەی چاپکەری هاوشێوە کردووە',
+      tag: 'کارلێکت لەگەڵ پڕۆژەکانی ئەم تاگە کردووە',
+      maker: 'کارلێکت لەگەڵ کارەکانی ئەم دروستکەرە کردووە',
+      following: 'شوێن ئەم دروستکەرە یان فرۆشگاکەی دەکەویت',
+      recent: 'ئەم پڕۆژەیە بەم دواییە بڵاو کراوەتەوە',
+      popular: 'ئەم پڕۆژەیە لە کۆمەڵگەدا باوە',
+      discover: 'بۆ دۆزینەوەی کاری دروستکەرانی تر',
+    },
     makerTools: 'ئامرازەکانی دروستکەر',
     all: 'هەموو',
     feedEmpty: 'یەکەم ژمارە ئێستا دەنووسرێت',
@@ -283,6 +341,13 @@ export function hubLang(lang: string): HubLang {
 export function useHubStrings(): HubStrings {
   const { lang } = useLanguage();
   return STRINGS[hubLang(lang)] as HubStrings;
+}
+
+/** Describe what was actually served, including a control or a fallback page. */
+export function feedHeading(s: HubStrings, mode: FeedRanking['mode'] | undefined) {
+  if (mode === 'personalized') return s.suggestedProjects;
+  if (mode === 'discovery') return s.discoveryProjects;
+  return s.latestProjects;
 }
 
 /** «{q}» and friends filled in. */

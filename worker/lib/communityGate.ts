@@ -212,13 +212,19 @@ export function communityPathOutsideWall(path: string): boolean {
  * in worker/index.ts runs on '*' before any router is mounted, so the session
  * is already resolved by the time this runs.
  */
+// Several community routers share the same prefix. They run on the same
+// Hono context for one request. Share only its setting, never a verdict
+// between people or requests, and check the current actor at every wall.
+const gateForRequest = new WeakMap<object, CommunityGate>();
+
 export function communityGate(): MiddlewareHandler<AppContext> {
   return async (c, next) => {
     if (communityPathOutsideWall(c.req.path)) {
       await next();
       return;
     }
-    const gate = await readCommunityGate(c.env.DB);
+    const gate = gateForRequest.get(c) ?? await readCommunityGate(c.env.DB);
+    gateForRequest.set(c, gate);
     if (!communityMayEnter(gate, c.get('user'))) throw communityClosedRefusal();
     await next();
   };

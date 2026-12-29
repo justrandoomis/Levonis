@@ -72,6 +72,7 @@ import { investRoutes } from './routes/invest';
 import { communityRoutes } from './routes/community';
 import { communityPostRoutes } from './routes/communityPosts';
 import { communitySocialRoutes } from './routes/communitySocial';
+import { pruneFeedData } from './lib/feedPolicy';
 import { communitySearchRoutes } from './routes/communitySearch';
 import { chatRoutes } from './routes/chats';
 import { chatCommerceRoutes } from './routes/chatCommerce';
@@ -1658,6 +1659,9 @@ export default {
         .catch((error) => {
           console.error('scheduled closed-months store rejected:', errorKind(error));
         })
+        // Two indexed, bounded deletes on the counted binding, including when the experiment is off.
+        .then(() => { if (quarterHourSearchBudget(used()) >= 2) return pruneFeedData(tickEnv.DB); })
+        .catch((error) => console.error('scheduled feed retention rejected:', errorKind(error)))
         // Bounded, resumable visual maintenance only after all existing jobs.
         .then(() => { if (env.VISUAL_ENABLED === '1' && quarterHourSearchBudget(used()) >= 200) return runIndexTick(tickEnv); })
     );
