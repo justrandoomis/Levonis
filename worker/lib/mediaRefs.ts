@@ -984,6 +984,9 @@ export const NON_MEDIA_COLUMNS: Readonly<Record<string, string>> = {
   'community_request_part_materials.colors': 'colour choices: modes, hexes, labels, source row ids',
   'community_print_requests.materials_json': 'catalogue material ids of the model summary',
   'community_print_requests.processes_json': 'print process names of the model summary',
+  // 0275 records engagement only. The object key stays in community_post_media.media_key.
+  'community_feed_exposures.photo_at': 'UTC timestamp of the first gallery interaction',
+  'community_feed_exposures.video_id': 'community_post_media.id matched to the served post, never an R2 key',
   'community_offers.coverage_json': 'which request parts an offer covers (part row ids)',
   'community_offers.substitutions_json': 'material substitutions per part (material row ids, catalogue ids)',
   // Print requests v2 (W5-A, 0130). Snapshots carry FILE ROW IDS, names,
