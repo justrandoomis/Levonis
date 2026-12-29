@@ -25,11 +25,20 @@ export const feedApi = {
   hideFromFeed: (id: string) => api.put(hidden(id), {}),
   restoreToFeed: (id: string) => api.delete(hidden(id)),
   setFeedPreference: (personalized: boolean) => api.put(base + '/preference', { personalized }),
-  async validate(rows: ReadonlyArray<{ id: string; suggestion?: { revision?: string } }>, ranking: FeedRanking) {
-    if (!rows.length || rows.length > 120) return false;
-    const { valid } = await api.post<{ valid: boolean }>(base + '/validate', {
-      items: rows.map(r => [r.id, r.suggestion?.revision]), version: ranking.version, privacy: !!ranking.privacy,
+  async validate<T extends Pick<PostCard, 'id' | 'suggestion'>>(rows: readonly T[], ranking: FeedRanking) {
+    if (!rows.length || rows.length > 120) return null;
+    type Update = Pick<PostCard, 'id' | 'counts'> & { viewer: { liked: boolean; saved: boolean } };
+    const { valid, updates } = await api.post<{ valid: boolean; updates?: Update[] }>(base + '/validate', {
+      items: rows.map(r => ranking.personalized
+        ? [r.id, r.suggestion?.revision, r.suggestion?.token]
+        : [r.id, r.suggestion?.revision]),
+      version: ranking.version, privacy: !!ranking.privacy,
+      localOrdering: ranking.localOrdering,
     });
-    return valid;
+    // Older Workers reply with only a verdict. Read a fresh page in that
+    // case and never combine partial or out-of-order updates with old cards.
+    if (!valid || !Array.isArray(updates) || updates.length !== rows.length ||
+        !updates.every((u, i) => u?.id === rows[i].id && u.counts && u.viewer)) return null;
+    return rows.map((row, i) => ({ ...row, counts: updates[i].counts, viewer: updates[i].viewer }));
   },
 };

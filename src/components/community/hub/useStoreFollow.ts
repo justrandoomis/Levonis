@@ -18,7 +18,7 @@ import { ApiError } from '../../../lib/api';
 import { toast } from '../../ui/Toast';
 import { useSocial } from '../social/SocialContext';
 import { communityHubApi, type CommunityStore } from './api';
-import { forgetCommunityFeed } from './feedCache';
+import { forgetAfterFollow, forgetCommunityFeed } from './feedCache';
 import { useHubStrings } from './strings';
 
 export function useStoreFollow() {
@@ -29,11 +29,11 @@ export function useStoreFollow() {
   const [busy, setBusy] = useState<string | null>(null);
   const [local, setLocal] = useState<Record<string, { following: boolean; followers: number }>>({});
 
-  /** The card as the viewer should see it now: a press just made, else the session graph, else the server's flag. */
+  /** A later press on another card can supersede this card's own optimistic update. */
   const view = (m: CommunityStore): CommunityStore => {
     const l = local[m.id];
-    const following = l ? l.following : social.loaded ? social.followingStores.has(m.id) : !!m.following;
-    return { ...m, following, followers: l ? l.followers : m.followers };
+    const following = social.loaded ? social.followingStores.has(m.id) : l?.following ?? !!m.following;
+    return { ...m, following, followers: l?.following === following ? l.followers : m.followers };
   };
 
   const toggle = async (raw: CommunityStore) => {
@@ -51,8 +51,7 @@ export function useStoreFollow() {
     try {
       await (was ? communityHubApi.unfollow(m.id) : communityHubApi.follow(m.id));
       forgetCommunityFeed('merchants');
-      // «أتابعهم» carries the owners of followed stores too (GET /feed?scope=following).
-      forgetCommunityFeed('feed:following');
+      forgetAfterFollow();
     } catch (e) {
       set(was, m.followers ?? 0);
       social.setFollowingStore(m.id, was);

@@ -12,6 +12,7 @@
 import { Link } from 'react-router-dom';
 import { BadgeCheck } from 'lucide-react';
 import { useLanguage } from '../../../LanguageContext';
+import { storeHref } from '../../../lib/merchant';
 import ProMerchantBadge from '../../merchant/ProMerchantBadge';
 import PremiumMemberBadge from '../../merchant/PremiumMemberBadge';
 import FollowUserButton from '../social/FollowUserButton';
@@ -76,7 +77,7 @@ export default function CreatorCard({ creator: c, variant = 'row', follow = true
           {c.stats.projects > 0 && <span>{projectsLabel(c.stats.projects, hubLang(lang))}</span>}
           {c.stats.followers > 0 && <span>{followersLabel(c.stats.followers, socialLang(lang))}</span>}
           {c.store && (
-            <HubLink href={c.store.url} className="relative z-10 truncate rounded text-text-secondary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">
+            <HubLink href={storeHref(c.store.slug, c.store.id)} className="lv-hit relative z-10 truncate rounded text-text-secondary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">
               {s.theirStore}: <bdi>{c.store.name}</bdi>
             </HubLink>
           )}

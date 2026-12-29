@@ -32,18 +32,33 @@ const cardColumns = (db: D1Database, schema: boolean) => `${postColumns(schema)}
 export async function validateFeedPage(c: RequestContext) {
   privateHeaders(c);
   const policy = await feedPolicy(c);
-  const { items, version, privacy } = await jsonObject(c);
+  const { items, version, privacy, localOrdering } = await jsonObject(c);
   if (policy.arm === 'off' || version !== FEED_VERSION + '/' + policy.arm || privacy !== policy.privacy
+    || localOrdering !== policy.localOrdering
     || !Array.isArray(items) || !items.length || items.length > 120
-    || !items.every(pair => Array.isArray(pair) && pair.length === 2
-      && pair.every(value => typeof value === 'string' && value.length > 0 && value.length <= 80))) {
+    || !items.every(item => Array.isArray(item) && item.length === (policy.personalized ? 3 : 2)
+      && item.every(value => typeof value === 'string' && value.length > 0 && value.length <= 80))) {
     return c.json({ success: true, valid: false });
   }
-  const result = await c.env.DB.prepare(`SELECT count(*) AS n FROM json_each(?2) j
+  // A cookie can change in another tab. A private order may only return
+  // to its original reader. Public discovery has no measurement receipts.
+  // Likes, saves and counters change without updating the post revision.
+  const { results } = await c.env.DB.prepare(`SELECT p.id,
+      p.like_count AS likes, p.comment_count AS comments, p.save_count AS saves, p.view_count AS views,
+      (?1<>'' AND EXISTS (SELECT 1 FROM community_likes l WHERE l.user_id=?1 AND l.post_id=p.id)) AS liked,
+      (?1<>'' AND EXISTS (SELECT 1 FROM community_saves s WHERE s.user_id=?1 AND s.post_id=p.id)) AS saved
+    FROM json_each(?2) j
     CROSS JOIN community_posts p ON p.id=json_extract(j.value,'$[0]')
-    WHERE p.updated_at=json_extract(j.value,'$[1]') AND ${visible}`)
-    .bind(c.get('user')?.id ?? '', JSON.stringify(items)).first<{ n: number }>();
-  return c.json({ success: true, valid: result?.n === items.length });
+    WHERE p.updated_at=json_extract(j.value,'$[1]') AND ${visible}
+      AND (?3='public' OR EXISTS (SELECT 1 FROM community_feed_exposures e
+        WHERE e.token=json_extract(j.value,'$[2]') AND e.post_id=p.id
+          AND e.user_id=?1 AND e.arm=?3 AND e.version=?4))
+    ORDER BY j.key`)
+    .bind(c.get('user')?.id ?? '', JSON.stringify(items), policy.arm, FEED_VERSION)
+    .all<{ id: string; likes: number; comments: number; saves: number; views: number; liked: number; saved: number }>();
+  if (results.length !== items.length) return c.json({ success: true, valid: false });
+  const updates = results.map(({ id, liked, saved, ...counts }) => ({ id, counts, viewer: { liked: !!liked, saved: !!saved } }));
+  return c.json({ success: true, valid: true, updates });
 }
 
 export async function changePreference(c: RequestContext) {
@@ -102,7 +117,7 @@ async function deliver(c: RequestContext, policy: FeedPolicy, mode: Mode, rows: 
     viewer: { liked: !!row.viewer_liked, saved: !!row.viewer_saved },
   }));
   if (policy.arm === 'off') return c.json({ success: true, scope: 'foryou', posts: cards, next_cursor: next });
-  const tokens = measure ? await issueTokens(c, rows, policy.arm, session) : [];
+  const tokens = measure && policy.personalized ? await issueTokens(c, rows, policy.arm, session) : [];
   const posts = cards.map((card, index) => {
     const pick = picks[index];
     // The author may have edited a tag or material since this list was ranked.
@@ -115,7 +130,8 @@ async function deliver(c: RequestContext, policy: FeedPolicy, mode: Mode, rows: 
   });
   return c.json({ success: true, scope: 'foryou', posts, next_cursor: next,
     ranking: { mode, version: FEED_VERSION + '/' + policy.arm, enabled: true,
-      personalized: policy.personalized, privacy: policy.privacy } });
+      ...(mode === 'latest' && policy.arm !== 'control' && { degraded: true }),
+      personalized: policy.personalized, privacy: policy.privacy, localOrdering: policy.localOrdering } });
 }
 
 async function latest(db: D1Database, user: string, raw: string, limit: number, skip: string[] = []) {
@@ -178,17 +194,20 @@ async function ranked(c: RequestContext, policy: FeedPolicy, raw: string, limit:
       // Persist the cursor and read the first page in a single D1 transaction.
       return persist ? db.batch<Row>([read, snapshot()]) : [await read.all<Row>()];
     }));
+  // An opt-out in another tab can race the initial policy read.
+  const needsPreference = policy.personalized || policy.localOrdering === true;
   const snapshot = () => db.prepare(`INSERT INTO community_feed_pages(id,subject,version,items,mode)
     SELECT ?1,?2,?3,?4,?5 WHERE ?6=0 OR NOT EXISTS
       (SELECT 1 FROM community_feed_preferences WHERE user_id=?7 AND personalized=0)`)
-    .bind(session,subject,version,JSON.stringify(picks),mode,Number(policy.personalized),user);
-  const publicPage = () => ranked(c, { ...policy, arm: 'public', personalized: false }, '', limit);
+    .bind(session,subject,version,JSON.stringify(picks),mode,Number(needsPreference),user);
+  const publicPage = () => ranked(c, { ...policy, arm: 'public', personalized: false,
+    localOrdering: policy.privacy ? false : undefined }, '', limit);
   const end = offset + limit + 1;
   const needsSnapshot = !raw && ids.length > limit;
   const results: Row[] = [];
   if (offset < ids.length) {
     const [page, saved] = await hydrate(offset, end, limit + 1, needsSnapshot);
-    if (saved && !saved.meta.changes && policy.personalized) return publicPage();
+    if (saved && !saved.meta.changes && needsPreference) return publicPage();
     results.push(...page.results);
     if (results.length <= limit && end < ids.length) {
       const [fill] = await hydrate(end, ids.length, limit + 1 - results.length);
@@ -212,7 +231,7 @@ async function ranked(c: RequestContext, policy: FeedPolicy, raw: string, limit:
   if (!raw && next) {
     if (!needsSnapshot) {
       const saved = await snapshot().run();
-      if (!saved.meta.changes && policy.personalized) return publicPage();
+      if (!saved.meta.changes && needsPreference) return publicPage();
     }
     if (!user) setCookie(c,guestCookie,guestKey,{
       maxAge: 1200, path: '/api/community/feed', httpOnly: true, sameSite: 'Lax', secure: true,

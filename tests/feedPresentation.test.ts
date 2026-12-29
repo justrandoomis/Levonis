@@ -22,6 +22,9 @@ test('For You never reuses someone else’s pages, a different mode/version, or 
   assert.notEqual(pageKey('reader', 'feed:following', '', 'from=stores'), pageKey('reader', 'feed:following', '', 'from=makers'));
   assert.notEqual(rankingKey(ranking), rankingKey({ ...ranking, mode: 'latest' }));
   assert.notEqual(rankingKey(ranking), rankingKey({ ...ranking, privacy: true }));
+  const privatePage = { ...ranking, privacy: true, personalized: false, mode: 'discovery' as const };
+  assert.notEqual(rankingKey({ ...privatePage, localOrdering: true }), rankingKey({ ...privatePage, localOrdering: false }));
+  assert.notEqual(rankingKey(privatePage), rankingKey({ ...privatePage, localOrdering: true }));
   const second = page({ ...ranking, version: 'v2/public', mode: 'discovery', personalized: false });
   rememberPage(key, second);
   assert.equal(freshPage(key), second);
@@ -32,6 +35,19 @@ test('For You never reuses someone else’s pages, a different mode/version, or 
   forgetAfterBlock();
   assert.equal(freshPage(key), null);
   rememberPage(key, { ...first, at: Date.now() - FRESH_MS });
+  assert.equal(freshPage(key), null);
+  assert.equal(feedCache.size, 0);
+});
+
+test('degraded results are usable in the moment but Back retries, while the chronological control is retained', () => {
+  feedCache.clear();
+  const key = pageKey('viewer', 'feed:foryou', '', '');
+  const control = page({ ...ranking, mode: 'latest' });
+  rememberPage(key, control);
+  assert.equal(freshPage(key), control);
+  const failed = page({ ...ranking, mode: 'latest', degraded: true });
+  assert.notEqual(rankingKey(failed.ranking), rankingKey(control.ranking));
+  rememberPage(key, failed);
   assert.equal(freshPage(key), null);
   assert.equal(feedCache.size, 0);
 });
@@ -58,6 +74,10 @@ test('headings describe what arrived in every language and older responses stay 
     assert.equal(feedHeading(s, 'discovery'), s.discoveryProjects);
     assert.notEqual(feedHeading(s, 'personalized'), s.discoveryProjects);
     assert.equal(Object.values(s.reasons).filter(Boolean).length, 8);
+    for (const label of [s.feedUnavailable, s.retryFeed, s.discoveryHint, s.privacyHint, s.privacyLabel, s.localMatch, s.localEmpty, s.privacyOff,
+      s.feedCheck, s.feedFetchTime, s.feedReadyTime, s.feedReused, s.repeatCheck]) {
+      assert.ok(label.trim());
+    }
   }
 });
 

@@ -6,6 +6,8 @@ import { useAuth } from '../AuthContext';
 import { useSignInPrompt } from '../lib/guest';
 import { toast } from '../components/ui/Toast';
 import { IconButton } from '../components/ui/Button';
+import { forgetAfterFollow, forgetCommunityFeed } from '../components/community/hub/feedCache';
+import { useSocial } from '../components/community/social/SocialContext';
 import ProMerchantBadge from '../components/merchant/ProMerchantBadge';
 import PremiumMemberBadge from '../components/merchant/PremiumMemberBadge';
 import {
@@ -42,6 +44,7 @@ export default function MerchantStore() {
   const navigate = useNavigate();
   const { isAuthenticated } = useAuth();
   const { signIn } = useSignInPrompt();
+  const social = useSocial(false);
   const { id } = useParams();
   const { dir, lang, loc } = useLanguage();
   const [activeTab, setActiveTab] = useState('products');
@@ -128,6 +131,9 @@ export default function MerchantStore() {
         setIsFollowing(true);
         setFollowers((n) => n + 1);
       }
+      forgetCommunityFeed('merchants');
+      forgetAfterFollow();
+      social.setFollowingStore(merchant.id, !isFollowing);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         signIn();

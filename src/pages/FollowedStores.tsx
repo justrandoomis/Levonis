@@ -27,7 +27,8 @@ import { IconButton } from '../components/ui/Button';
 import StoreCard from '../components/community/hub/StoreCard';
 import { StoreListSkeleton } from '../components/community/hub/parts';
 import { communityHubApi, type CommunityStore } from '../components/community/hub/api';
-import { forgetCommunityFeed } from '../components/community/hub/feedCache';
+import { forgetAfterFollow, forgetCommunityFeed } from '../components/community/hub/feedCache';
+import { useSocial } from '../components/community/social/SocialContext';
 import { storesLabel } from '../components/community/hub/copy';
 
 type FollowedStore = CommunityStore & { unavailable?: boolean };
@@ -36,6 +37,7 @@ export default function FollowedStores() {
   const { dir, lang, loc } = useLanguage();
   const goBack = useGoBack('/community');
   const { signIn } = useSignInPrompt();
+  const social = useSocial(false);
   const [stores, setStores] = useState<FollowedStore[] | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [attempt, setAttempt] = useState(0);
@@ -69,6 +71,8 @@ export default function FollowedStores() {
     try {
       await (was ? communityHubApi.unfollow(m.id) : communityHubApi.follow(m.id));
       forgetCommunityFeed('merchants');
+      forgetAfterFollow();
+      social.setFollowingStore(m.id, !was);
     } catch (e) {
       set(was, m.followers ?? 0);
       if (e instanceof ApiError && e.status === 401) signIn();
@@ -87,6 +91,8 @@ export default function FollowedStores() {
       await communityHubApi.unfollow(id);
       setStores((rows) => rows?.filter((r) => r.id !== id) ?? rows);
       forgetCommunityFeed('merchants');
+      forgetAfterFollow();
+      social.setFollowingStore(id, false);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) signIn();
       // OWNER: Sorani to be written by hand.

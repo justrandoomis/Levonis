@@ -39,6 +39,13 @@ test('the social folder has every component the contract names', () => {
   }
 });
 
+test('owner menus without an action handler link to the live project management controls', () => {
+  const menu = code(DIR + '/PostMenu.tsx');
+  assert.match(menu, /else if \(!onAuthorAction\)[\s\S]*?id: 'manage'[\s\S]*?href: post\.url/);
+  assert.doesNotMatch(menu, /onAuthorAction\?\.\(/);
+  assert.match(code('src/pages/community/Project.tsx'), /onAuthorAction=\{\(a\) => void act\(a\)\}/);
+});
+
 test('no <button> inside a link, anywhere in the social components', () => {
   for (const f of files.filter((x) => x.endsWith('.tsx'))) {
     const src = code(`${DIR}/${f}`);

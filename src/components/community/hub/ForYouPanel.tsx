@@ -27,7 +27,7 @@
  * picture (plan R2, R3, R10).
  */
 import React, { Suspense, useRef } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useInView } from 'motion/react';
 import { Box, Users } from 'lucide-react';
 import { useLanguage } from '../../../LanguageContext';
@@ -201,9 +201,14 @@ export function HomeBelow({ viewer, composerLink, tools }: { viewer: string; com
 /** Only the Worker knows which order it served. Use a neutral heading until then. */
 function FeedSection({ composerLink }: { composerLink: DoorLink }) {
   const s = useHubStrings();
+  const [params] = useSearchParams();
+  const showTiming = params.get('feedCheck') === '1';
   const ref = useRef<HTMLDivElement | null>(null);
-  const approaching = useInView(ref, { once: true, margin: '1200px 0px' });
-  const near = useInView(ref, { once: true, margin: '400px 0px' });
+  React.useEffect(() => {
+    if (showTiming) ref.current?.scrollIntoView({ block: 'start' });
+  }, [showTiming]);
+  const approaching = useInView(ref, { once: true, margin: '1600px 0px' });
+  const near = useInView(ref, { once: true, margin: '800px 0px' });
   // Warm only the code while scrolling. Mounting starts the private request.
   React.useEffect(() => {
     if (approaching && !near) void loadFeed().catch(() => {});
@@ -215,12 +220,12 @@ function FeedSection({ composerLink }: { composerLink: DoorLink }) {
     </>
   );
   return (
-    <section ref={ref} aria-labelledby="community-s-feed" data-community-section="feed">
-      {near ? (
+    <section ref={ref} className="scroll-mt-20" aria-labelledby="community-s-feed" data-community-section="feed">
+      {near || showTiming ? (
         <Suspense fallback={skeleton}>
           {/* A reading column on a wide screen: a post is not a banner. */}
           <div className="lg:max-w-2xl">
-            <FeedList scope="foryou" dock={composerLink} empty={<FeedEmpty composerLink={composerLink} />} />
+            <FeedList scope="foryou" showTiming={showTiming} dock={composerLink} empty={<FeedEmpty composerLink={composerLink} />} />
           </div>
         </Suspense>
       ) : (

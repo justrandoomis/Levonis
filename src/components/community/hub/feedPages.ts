@@ -10,7 +10,7 @@ export function pageKey(viewer: string, kind: FeedKind, q: string, filters: stri
 
 export function rankingKey(ranking?: FeedRanking) {
   return ranking
-    ? JSON.stringify([ranking.version, ranking.mode, ranking.enabled, ranking.personalized, !!ranking.privacy])
+    ? JSON.stringify([ranking.version, ranking.mode, ranking.enabled, ranking.personalized, !!ranking.privacy, ranking.localOrdering, !!ranking.degraded])
     : 'legacy';
 }
 
@@ -38,6 +38,8 @@ export function forgetPage(key: string) {
 export function rememberPage(key: string, entry: FeedEntry) {
   const ranked = key.split('|')[1] === 'feed:foryou';
   if (ranked) forgetPage(key);
+  // Keep the temporary list usable in place. A return should retry ranking.
+  if (ranked && entry.ranking?.degraded) return;
   feedCache.set(ranked ? key + '|' + rankingKey(entry.ranking) : key, entry);
 }
 

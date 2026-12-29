@@ -33,6 +33,7 @@ import { Box, EyeOff, Info, Play, Printer, ShoppingBag, Store, Tag, X } from 'lu
 import { useLanguage } from '../../../LanguageContext';
 import { useAuth } from '../../../AuthContext';
 import { useMoney } from '../../../CurrencyContext';
+import { storeHref } from '../../../lib/merchant';
 import SafeImage from '../../ui/SafeImage';
 import type { MenuEntry } from '../../ui/Menu';
 import { useKitStrings } from '../kit/strings';
@@ -259,7 +260,7 @@ export function PostCommerce({ post: p }: { post: PostCardData }) {
             </HubLink>
           )}
           {p.store && (
-            <HubLink href={p.store.url} className={CHIP} data-post-store>
+            <HubLink href={storeHref(p.store.slug, p.store.id)} className={CHIP} data-post-store>
               <Store aria-hidden="true" className="h-4 w-4 shrink-0" strokeWidth={1.75} />
               <bdi className="truncate">{p.store.name}</bdi>
             </HubLink>

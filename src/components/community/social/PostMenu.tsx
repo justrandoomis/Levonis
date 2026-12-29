@@ -2,7 +2,8 @@
  * THE «⋯» ON A POST. For everyone: copy the link, report. For a signed-in
  * reader: mute or block the author (a block asks first — it cuts messages
  * and follows both ways). For the author: edit, archive or restore, delete —
- * the caller does those (it owns the post's state); this menu only asks.
+ * the detail page supplies these actions. Cards link to that page so its
+ * current permissions and confirmation dialogs govern every change.
  *
  * It is the shared `Menu` (anchored beside a pointer, a sheet under a thumb),
  * so the keyboard model and the 44 px rows come with it.
@@ -41,7 +42,7 @@ export interface PostMenuProps {
 
 export default function PostMenu({ post, mine, can, onAuthorAction, extraItems, onReported, size = 'md', align = 'end', className = '' }: PostMenuProps) {
   const s = useSocialStrings();
-  const { lang } = useLanguage();
+  const { lang, loc } = useLanguage();
   const { isAuthenticated } = useAuth();
   const { signIn } = useSignInPrompt();
   const social = useSocial();
@@ -91,30 +92,32 @@ export default function PostMenu({ post, mine, can, onAuthorAction, extraItems, 
     }
   };
 
-  const allowed: Partial<Record<AuthorAction, boolean>> = can ?? (mine ? { edit: true, archive: post.state === 'published', restore: post.state === 'archived', delete: true } : {});
   const items: MenuEntry[] = [
     ...(extraItems ?? []),
     { id: 'copy', label: s.copyLink, icon: <Link2 className="h-4 w-4" />, onSelect: () => void copyLink() },
-    ...(mine
-      ? [
-          { id: 'sep-author', separator: true as const },
-          ...(allowed.edit ? [{ id: 'edit', label: s.edit, icon: <Pencil className="h-4 w-4" />, onSelect: () => onAuthorAction?.('edit') }] : []),
-          ...(allowed.archive ? [{ id: 'archive', label: s.archive, icon: <Archive className="h-4 w-4" />, onSelect: () => onAuthorAction?.('archive') }] : []),
-          ...(allowed.restore ? [{ id: 'restore', label: s.restore, icon: <RotateCcw className="h-4 w-4" />, onSelect: () => onAuthorAction?.('restore') }] : []),
-          ...(allowed.delete ? [{ id: 'delete', label: s.delete, icon: <Trash2 className="h-4 w-4" />, destructive: true, onSelect: () => onAuthorAction?.('delete') }] : []),
-        ]
-      : [
-          { id: 'report', label: s.reportPost, icon: <Flag className="h-4 w-4" />, onSelect: () => (isAuthenticated ? setReporting(true) : signIn()) },
-          { id: 'sep-person', separator: true as const },
-          {
-            id: 'mute',
-            label: muted ? s.unmuteAuthor : s.muteAuthor,
-            icon: muted ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />,
-            onSelect: () => void toggleMute(),
-          },
-          { id: 'block', label: blocked ? s.unblock : s.blockAuthor, icon: <Ban className="h-4 w-4" />, destructive: !blocked, onSelect: () => void toggleBlock() },
-        ]),
   ];
+  if (!mine) {
+    items.push(
+      { id: 'report', label: s.reportPost, icon: <Flag className="h-4 w-4" />, onSelect: () => (isAuthenticated ? setReporting(true) : signIn()) },
+      { id: 'sep-person', separator: true },
+      {
+        id: 'mute',
+        label: muted ? s.unmuteAuthor : s.muteAuthor,
+        icon: muted ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />,
+        onSelect: () => void toggleMute(),
+      },
+      { id: 'block', label: blocked ? s.unblock : s.blockAuthor, icon: <Ban className="h-4 w-4" />, destructive: !blocked, onSelect: () => void toggleBlock() }
+    );
+  } else if (!onAuthorAction) {
+    items.push({ id: 'manage', label: loc('إدارة المنشور', 'Manage post', 'بەڕێوەبردنی پۆست'), href: post.url, icon: <Pencil className="h-4 w-4" /> });
+  } else {
+    const allowed = can ?? { edit: true, archive: post.state === 'published', restore: post.state === 'archived', delete: true };
+    if (allowed.edit || allowed.archive || allowed.restore || allowed.delete) items.push({ id: 'sep-author', separator: true });
+    if (allowed.edit) items.push({ id: 'edit', label: s.edit, icon: <Pencil className="h-4 w-4" />, onSelect: () => onAuthorAction('edit') });
+    if (allowed.archive) items.push({ id: 'archive', label: s.archive, icon: <Archive className="h-4 w-4" />, onSelect: () => onAuthorAction('archive') });
+    if (allowed.restore) items.push({ id: 'restore', label: s.restore, icon: <RotateCcw className="h-4 w-4" />, onSelect: () => onAuthorAction('restore') });
+    if (allowed.delete) items.push({ id: 'delete', label: s.delete, icon: <Trash2 className="h-4 w-4" />, destructive: true, onSelect: () => onAuthorAction('delete') });
+  }
 
   return (
     <>

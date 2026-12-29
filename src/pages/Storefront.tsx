@@ -41,7 +41,8 @@ import { StoreHomeSkeleton } from '../components/storefront/skeletons';
 import '../components/storefront/styles';
 import { SavedIdsProvider, StorefrontRuntimeProvider, type StorefrontRuntime } from '../components/storefront/runtime';
 import type { AccentClasses } from '../components/storefront/theme';
-import { forgetCommunityFeed } from '../components/community/hub/feedCache';
+import { forgetAfterFollow, forgetCommunityFeed } from '../components/community/hub/feedCache';
+import { useSocial } from '../components/community/social/SocialContext';
 import type { StorefrontStore } from '../components/storefront/types';
 import type { ReviewsData } from '../../packages/storeLayout/src/data';
 
@@ -587,6 +588,7 @@ function FollowButton({
   closed?: boolean;
 }) {
   const [following, setFollowing] = useState(false);
+  const social = useSocial(false);
   const [busy, setBusy] = useState(signedIn && !closed);
   const [error, setError] = useState('');
 
@@ -623,6 +625,8 @@ function FollowButton({
       }
       // The community page's cached store list says «تتابعه» from this answer on.
       forgetCommunityFeed('merchants');
+      forgetAfterFollow();
+      social.setFollowingStore(merchantId, !following);
     } catch (e) {
       // Said, not swallowed: the pill used to stay as it was with no word.
       const code = e instanceof ApiError ? e.code : '';

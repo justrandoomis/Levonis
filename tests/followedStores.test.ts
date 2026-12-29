@@ -24,10 +24,46 @@ import { approveMerchants, freshDb, asD1, stubApp, get, json, type StubUser } fr
 import { communityRoutes, FOLLOWED_LIMIT } from '../worker/routes/community';
 import { communityReviewRoutes } from '../worker/routes/merchantReviews';
 import { storesLabel } from '../src/components/community/hub/copy';
+import { feedCache, forgetAfterFollow } from '../src/components/community/hub/feedCache';
+import { freshPage, pageKey, rememberPage } from '../src/components/community/hub/feedPages';
 
 const ROOT = join(import.meta.dirname, '..');
 const code = (p: string) => readFileSync(join(ROOT, p), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 const VIEWER: StubUser = { id: 'v', role: 'customer', email: 'v@x.co' };
+
+test('a follow change removes stale ranked reasons and every Following segment on Back', t => {
+  feedCache.clear();
+  t.after(() => feedCache.clear());
+  const ranked = pageKey('v', 'feed:foryou', '', '');
+  const following = ['', 'from=stores', 'from=makers'].map(filter => pageKey('v', 'feed:following', '', filter));
+  const makers = pageKey('v', 'creators', 'maker', '');
+  const products = pageKey('v', 'products', '', '');
+  const entry = { rows: [{ id: 'one' }], next: 'cursor', total: null, at: Date.now() };
+  for (const key of [...following, makers, products]) rememberPage(key, entry);
+  rememberPage(ranked, { ...entry, ranking: { enabled: true, personalized: true, version: 'interest-v1/ranked', mode: 'personalized' } });
+  assert.ok(freshPage(ranked));
+  forgetAfterFollow();
+  for (const key of [ranked, ...following, makers]) assert.equal(freshPage(key), null, key);
+  assert.equal(freshPage(products), entry);
+});
+
+test('successful store writes synchronise the session graph and both feeds', () => {
+  const followed = code('src/pages/FollowedStores.tsx');
+  const storefront = code('src/pages/Storefront.tsx');
+  const merchant = code('src/pages/MerchantStore.tsx');
+  const maker = code('src/pages/community/Creator.tsx');
+  for (const page of [followed, storefront, merchant]) {
+    assert.match(page, /useSocial\(false\)/, 'these pages already load their own follow status');
+  }
+  assert.match(followed, /forgetAfterFollow\(\);\s*social\.setFollowingStore\(m\.id, !was\);/);
+  assert.match(followed, /forgetAfterFollow\(\);\s*social\.setFollowingStore\(id, false\);/);
+  assert.match(storefront, /forgetAfterFollow\(\);\s*social\.setFollowingStore\(merchantId, !following\);/);
+  assert.match(merchant, /forgetAfterFollow\(\);\s*social\.setFollowingStore\(merchant\.id, !isFollowing\);/);
+  assert.match(maker, /forgetAfterFollow\(\);\s*social\.setFollowingStore\(store\.id, !store\.following\);/);
+  const rail = code('src/components/community/hub/useStoreFollow.ts');
+  assert.match(rail, /forgetCommunityFeed\('merchants'\);\s*forgetAfterFollow\(\);/);
+  assert.match(rail, /social\.setFollowingStore\(m\.id, was\);/, 'an optimistic failure still rolls back');
+});
 
 function seed() {
   const raw = freshDb();

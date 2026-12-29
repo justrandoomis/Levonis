@@ -178,12 +178,12 @@ export function SocialProvider({ children }: { children: React.ReactNode }) {
   return <SocialCtx.Provider value={value}>{children}</SocialCtx.Provider>;
 }
 
-/** The viewer's graph. Mounting a consumer is what triggers the one fetch. */
-export function useSocial(): SocialState {
+/** Pages with their own follow status can publish changes without fetching the whole graph. */
+export function useSocial(load = true): SocialState {
   const ctx = useContext(SocialCtx);
   const touch = ctx?.touch;
   useEffect(() => {
-    touch?.();
-  }, [touch]);
+    if (load) touch?.();
+  }, [touch, load]);
   return ctx ?? DEFAULT;
 }

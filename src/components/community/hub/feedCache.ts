@@ -39,8 +39,9 @@ export function forgetHome() {
   homeGen += 1;
 }
 
-/** After a follow or an unfollow: «أتابعهم» and the makers' directory now say something else. */
+/** A maker or store follow changes both feeds, including the reasons shown in «لك». */
 export function forgetAfterFollow() {
+  forgetCommunityFeed('feed:foryou');
   forgetCommunityFeed('feed:following');
   forgetCommunityFeed('creators');
 }
@@ -52,8 +53,6 @@ export function forgetAfterFollow() {
  * by the lists themselves from the session graph (SocialContext).
  */
 export function forgetAfterBlock() {
-  forgetCommunityFeed('feed:foryou');
-  forgetCommunityFeed('feed:following');
-  forgetCommunityFeed('creators');
+  forgetAfterFollow();
   forgetHome();
 }

@@ -34,7 +34,7 @@ import ProjectCard, { ProjectCardSkeleton } from '../../components/community/pro
 import { projectsApi, type Creator, type PostCard, type PostFilters } from '../../components/community/projects/api';
 import { useProjectStrings } from '../../components/community/projects/strings';
 import { socialApi } from '../../components/community/social/api';
-import { forgetAfterBlock } from '../../components/community/hub/feedCache';
+import { forgetAfterBlock, forgetAfterFollow, forgetCommunityFeed } from '../../components/community/hub/feedCache';
 import FollowUserButton from '../../components/community/social/FollowUserButton';
 import ReportSheet from '../../components/community/social/ReportSheet';
 import { useSocial } from '../../components/community/social/SocialContext';
@@ -307,6 +307,9 @@ function CreatorEntry({ username }: { username: string }) {
                       if (!isAuthenticated) return signIn();
                       try {
                         await (store.following ? communityHubApi.unfollow(store.id) : communityHubApi.follow(store.id));
+                        forgetCommunityFeed('merchants');
+                        forgetAfterFollow();
+                        social.setFollowingStore(store.id, !store.following);
                         setNonce((n) => n + 1);
                       } catch {
                         toast.error(loc('تعذّر تحديث المتابعة. حاول مرة أخرى.', 'Could not update the follow. Try again.', 'نەتوانرا شوێنکەوتن نوێ بکرێتەوە. دووبارە هەوڵ بدە.'));

@@ -17,6 +17,8 @@ export interface FeedPolicy {
   arm: FeedArm;
   personalized: boolean;
   privacy: boolean;
+  /** On-device ordering only. A privacy signal always keeps the server on public results. */
+  localOrdering?: boolean;
 }
 
 /** A stable, non-secret bucket per user, independent of refresh, time and device. */
@@ -39,7 +41,8 @@ export async function feedPolicy(c: Context<AppContext>): Promise<FeedPolicy> {
     const config = JSON.parse(row.value);
     const percent = config?.rankedPercent ?? 50;
     if (config?.enabled !== true || !Number.isInteger(percent) || percent < 0 || percent > 100) return off;
-    if (!id || privacy || !row.opted) return { arm: 'public', personalized: false, privacy };
+    if (id && privacy) return { arm: 'public', personalized: false, privacy, localOrdering: row.opted === 1 };
+    if (!id || !row.opted) return { arm: 'public', personalized: false, privacy };
     return { arm: feedBucket(id) < percent ? 'ranked' : 'control', personalized: true, privacy };
   } catch {
     // No valid switch means no personalized results and no measurement.

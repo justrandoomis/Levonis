@@ -17,6 +17,7 @@ import { ArrowLeft, ArrowRight, Archive, ChevronLeft, ChevronRight, EyeOff, Prin
 import { useLanguage } from '../../LanguageContext';
 import { useAuth } from '../../AuthContext';
 import { useGoBack } from '../../lib/useGoBack';
+import { storeHref } from '../../lib/merchant';
 import { useMotion } from '../../lib/motion';
 import { apiRefusal } from '../../lib/refusalStrings';
 import { useMoney } from '../../CurrencyContext';
@@ -120,7 +121,7 @@ export default function ProjectPage() {
       <SpecList post={post} />
       {(post.store || post.product || post.material.product) && (
         <section aria-label={loc('روابط المشروع', 'Where this leads', 'بەستەرەکانی پڕۆژە')} className="lv-surface flex flex-col divide-y divide-border-subtle/60 overflow-hidden">
-          {post.store && <Door href={post.store.url} icon={<StoreMark src={post.store.logoUrl} />} kicker={s.fromWorkshop} title={post.store.name} />}
+          {post.store && <Door href={storeHref(post.store.slug, post.store.id)} icon={<StoreMark src={post.store.logoUrl} />} kicker={s.fromWorkshop} title={post.store.name} />}
           {post.product && (
             <Door
               href={post.product.url}

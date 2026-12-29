@@ -553,7 +553,7 @@ test('feed card commerce: a project with a product, a store and a catalogue mate
   const html = card(
     feedPost({
       product: { id: 'pr_1', slug: 'clip', name: 'Cable clip', name_ar: 'مشبك', price_iqd: 15000, url: '/store/eve/p/clip' },
-      store: { id: 'st_1', slug: 'eve', name: 'Eve Prints', logoUrl: null, url: '/store/eve' },
+      store: { id: 'st_1', slug: 'eve', name: 'Eve Prints', logoUrl: null, url: 'https://eve.example.org' },
       material: { name: 'PLA', product: { id: 'm_1', slug: 'pla', name: 'PLA Matte', url: '/products/pla' } as FeedPost['material']['product'] },
     })
   );
@@ -566,12 +566,21 @@ test('feed card commerce: a project with a product, a store and a catalogue mate
   }
   assert.match(tagOf(html, 'data-post-materials'), /href="\/products\/pla"/);
   assert.match(tagOf(html, 'data-post-product'), /href="\/store\/eve\/p\/clip"/);
-  assert.match(tagOf(html, 'data-post-store'), /href="\/store\/eve"/);
+  assert.match(tagOf(html, 'data-post-store'), /href="\/community\/store\/eve"/);
+  assert.doesNotMatch(tagOf(html, 'data-post-store'), /target=/);
   assert.match(html, /اطلب طباعة مثلها/);
   assert.match(html, /اشترِ الخامات/);
   assert.match(html, /<bdi[^>]*>مشبك<\/bdi>/, 'the product by its Arabic name');
   assert.match(html, /15,000|15٬000|١٥/, 'and its price');
   assert.match(html, /<bdi[^>]*>Eve Prints<\/bdi>/);
+});
+
+test('community store links use the merchant profile with an ID fallback, even when a storefront URL is present', () => {
+  const html = card(feedPost({ store: { id: 'st_1', slug: '', name: 'Eve Prints', logoUrl: null, url: 'https://eve.example.org' } }));
+  assert.match(tagOf(html, 'data-post-store'), /href="\/community\/store\/st_1"/);
+  for (const source of ['src/components/community/hub/FeaturedProject.tsx', 'src/components/community/hub/CreatorCard.tsx', 'src/pages/community/Project.tsx']) {
+    assert.match(code(source), /href=\{storeHref\((\w+!?)\.store\.slug, \1\.store\.id\)\}/, source);
+  }
 });
 
 test('feed card commerce: only what the server sent, by the old card\'s rules', () => {

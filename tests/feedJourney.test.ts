@@ -6,6 +6,8 @@ import { asD1, dbThrough, freshDb, stubApp, get, put, send, post, json, pending,
 import { communitySocialRoutes } from '../worker/routes/communitySocial';
 import { FEED_SWITCH, feedBucket, pruneFeedData } from '../worker/lib/feedPolicy';
 import { communityGate } from '../worker/lib/communityGate';
+import { feedApi } from '../src/components/community/feed/api';
+import type { PostCard } from '../src/components/community/social/api';
 
 const url = '/api/community/feed';
 const user = (id: string): StubUser => ({ id, role: 'customer', username: id, email: id+'@x.co' });
@@ -136,7 +138,7 @@ test('Back revalidates every revision and consent. An outdated label cannot leak
   const db=seed();
   const app=client(db);
   const a=await json(await get(app,url+'?limit=3'));
-  const items=a.posts.map((item:{id:string;suggestion:{revision:string}})=>[item.id,item.suggestion.revision]);
+  const items=a.posts.map((item:PostCard)=>[item.id,item.suggestion?.revision,item.suggestion?.token]);
   const valid=async()=> (await json(await post(app,url+'/validate',{items,version:a.ranking.version,privacy:false}))).valid;
   assert.equal(await valid(),true);
   db.prepare("UPDATE community_posts SET consent_status='declined' WHERE id=?").run(items[0][0]);
@@ -152,6 +154,65 @@ test('Back revalidates every revision and consent. An outdated label cannot leak
   db.close();
 });
 
+test('Back refreshes detail reactions in one query and rejects a different reader or a partial page', async t => {
+  const raw = seed();
+  const db = asD1(raw);
+  const app = client(raw, 'sara', db);
+  const realFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = realFetch; raw.close(); });
+  const page = await json(await get(app, url + '?limit=6'));
+  await Promise.all(pending.splice(0));
+  const cached: PostCard[] = page.posts;
+  const card = cached.find(p => !p.viewer?.saved)!;
+  const path = '/api/community/posts/' + card.id;
+  for (const action of ['/like','/save']) assert.equal((await put(app,path+action)).status,200);
+  raw.prepare('UPDATE community_posts SET comment_count=4,view_count=8 WHERE id=?').run(card.id);
+  const prepare = db.prepare.bind(db);
+  const sql: string[] = [];
+  db.prepare = stmt => { sql.push(stmt); return prepare(stmt); };
+  let body: Record<string, unknown> = {};
+  globalThis.fetch = async (input, init) => {
+    assert.equal(String(input), url + '/validate');
+    body = JSON.parse(String(init?.body));
+    return post(app, String(input), body);
+  };
+  const restored = await feedApi.validate(cached,page.ranking);
+  assert.ok(restored);
+  assert.deepEqual(restored.map(p=>p.id),cached.map(p=>p.id));
+  assert.equal(sql.filter(s=>s.includes('community_posts')).length,1);
+  const updated = restored.find(p=>p.id===card.id)!;
+  assert.deepEqual(updated.viewer,{liked:true,saved:true});
+  assert.deepEqual(updated.counts,{likes:1,saves:card.counts.saves+1,comments:4,views:8});
+  assert.equal(updated.suggestion,card.suggestion);
+  assert.equal(card.viewer?.liked,false);
+  assert.equal(JSON.stringify(body).includes('sara'),false);
+  const switched = await json(await post(client(raw,'omar'),url+'/validate',body));
+  assert.deepEqual(switched,{success:true,valid:false});
+  const tampered = cached.map(p=>[p.id,p.suggestion?.revision,p.suggestion?.token]);
+  tampered[1][2] = tampered[0][2];
+  assert.deepEqual(await json(await post(app,url+'/validate',{...body,items:tampered})),{success:true,valid:false});
+  const oldItems = tampered.map(item=>item.slice(0,2));
+  assert.equal((await json(await post(app,url+'/validate',{...body,items:oldItems}))).valid,false);
+  for (const action of ['/like','/save']) assert.equal((await send(app,'DELETE',path+action)).status,200);
+  const undone = await feedApi.validate(restored,page.ranking);
+  assert.deepEqual(undone?.find(p=>p.id===card.id)?.viewer,{liked:false,saved:false});
+  globalThis.fetch = async () => Response.json({success:true,valid:true});
+  assert.equal(await feedApi.validate(cached,page.ranking),null);
+});
+
+test('Back refreshes unmeasured discovery without requiring receipts', async t => {
+  const raw = seed();
+  t.after(() => raw.close());
+  const app = client(raw);
+  await put(app,url+'/preference',{personalized:false});
+  const a = await json(await get(app,url+'?limit=2'));
+  const items = a.posts.map((p:PostCard)=>[p.id,p.suggestion?.revision]);
+  const back = await json(await post(app,url+'/validate',{items,version:a.ranking.version,privacy:false}));
+  assert.equal(back.valid,true);
+  assert.deepEqual(back.updates.map((u:{id:string})=>u.id),ids(a));
+  assert.equal(raw.prepare('SELECT count(*) n FROM community_feed_exposures').get()?.n,0);
+});
+
 test('opt-out during ranking cannot recreate a personal cursor or issue measurements',async()=>{
   const db=seed();
   const racing=asD1(db);
@@ -165,9 +226,57 @@ test('opt-out during ranking cannot recreate a personal cursor or issue measurem
   const out=await json(await get(client(db,'sara',racing),url));
   assert.equal(out.ranking.mode,'discovery');
   assert.equal(out.ranking.personalized,false);
+  db.exec("DELETE FROM community_feed_preferences WHERE user_id='sara'");
+  const local=await json(await get(client(db,'sara',racing),url,{'Sec-GPC':'1'}));
+  assert.equal(local.ranking.localOrdering,false);
   assert.equal(db.prepare("SELECT count(*) n FROM community_feed_pages WHERE mode='personalized'").get()?.n,0);
   assert.equal(db.prepare("SELECT count(*) n FROM community_feed_exposures").get()?.n,0);
   db.close();
+});
+
+test('privacy signals permit only local ordering and Back checks the current preference', async t => {
+  const db = seed();
+  t.after(() => db.close());
+  const sara = client(db);
+  const omar = client(db, 'omar');
+  const headers = { 'Sec-GPC': '1' };
+  const first = await json(await get(sara, url, headers));
+  const other = await json(await get(omar, url, { DNT: '1' }));
+  // Distinct saves, identical discovery order, no personal reasons or receipts.
+  assert.deepEqual(ids(first), ids(other));
+  for (const result of [first, other]) {
+    assert.equal(result.ranking.privacy, true);
+    assert.equal(result.ranking.localOrdering, true);
+    assert.equal(result.ranking.personalized, false);
+    assert.equal(result.ranking.mode, 'discovery');
+    assert.ok(result.posts.every((p: PostCard) => p.suggestion && !p.suggestion.token
+      && ['popular', 'recent', 'discover'].includes(p.suggestion.reason)));
+  }
+  assert.equal((await get(omar, page(first.next_cursor), headers)).status, 400);
+  const next = await json(await get(sara, page(first.next_cursor), headers));
+  assert.equal(next.ranking.localOrdering, true);
+  assert.equal((await json(await get(client(db, null), url, headers))).ranking.localOrdering, undefined);
+
+  const body = {
+    version: first.ranking.version, privacy: true,
+    items: first.posts.map((p: PostCard) => [p.id, p.suggestion?.revision]),
+  };
+  const valid = async (localOrdering?: boolean) =>
+    (await json(await post(sara, url+'/validate', { ...body, localOrdering }, headers))).valid;
+  assert.equal(await valid(), false);
+  assert.equal(await valid(true), true);
+  await put(sara, url+'/preference', { personalized: false }, headers);
+  assert.equal(await valid(true), false);
+  assert.equal(await valid(false), true);
+  assert.equal((await get(sara, page(first.next_cursor), headers)).status, 400);
+  assert.equal((await json(await get(sara, url, headers))).ranking.localOrdering, false);
+  await put(sara, url+'/preference', { personalized: true }, headers);
+  assert.equal(await valid(false), false);
+  assert.equal((await json(await get(sara, url, headers))).ranking.localOrdering, true);
+  setSwitch(db, 0, false);
+  assert.equal((await json(await get(sara, url, headers))).ranking, undefined);
+  await Promise.all(pending.splice(0));
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM community_feed_exposures').get()?.n, 0);
 });
 
 test('same-age projects reflect distinct saves, stable split, private control, guest and browser opt-out',async()=>{
@@ -177,6 +286,7 @@ test('same-age projects reflect distinct saves, stable split, private control, g
   assert.equal(a.headers.get('cache-control'),'private, no-store');
   const first=await json(a);
   assert.equal(first.ranking.mode,'personalized');
+  assert.equal(first.ranking.localOrdering,undefined);
   const other=await json(await get(client(db,'omar'),url));
   assert.equal(first.posts[0].suggestion.value,'PLA');
   assert.equal(other.posts[0].suggestion.value,'PETG');
@@ -198,6 +308,7 @@ test('same-age projects reflect distinct saves, stable split, private control, g
   setSwitch(db,0);
   const control=await json(await get(sara,url));
   assert.equal(control.ranking.mode,'latest');
+  assert.equal(control.ranking.degraded,undefined);
   assert.equal(control.posts[0].id,'p035');
   assert.ok(control.posts[0].suggestion.token);
   assert.equal((await get(sara,page(first.next_cursor))).status,400);
@@ -271,6 +382,7 @@ test('mute and both block directions win on cached lists. Hidden and reported ar
   };
   const fallback=await json(await get(client(db,'sara',broken),url));
   assert.equal(fallback.ranking.mode,'latest');
+  assert.equal(fallback.ranking.degraded,true);
   assert.ok(!fallback.posts[0].suggestion.token);
   assert.ok(ids(fallback).every(id=>!['p035','p034'].includes(id) && Number(id.slice(1))%6>=3));
   assert.equal((await send(app,'DELETE',url+'/hidden/p035')).status,200);

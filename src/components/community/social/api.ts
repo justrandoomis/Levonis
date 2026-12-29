@@ -115,6 +115,11 @@ export interface FeedRanking {
   /** The viewer's preference, independent of which experiment group they see. */
   personalized: boolean;
   privacy?: boolean;
+  /** Only for signed-in private delivery. The browser may order the public
+   * page using explicit follows. No personal server ranking or analytics. */
+  localOrdering?: boolean;
+  /** Temporary fallback. A chronological control page is healthy. */
+  degraded?: true;
 }
 
 export interface PostPage {

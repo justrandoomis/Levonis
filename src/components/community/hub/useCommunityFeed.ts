@@ -149,23 +149,27 @@ export function useCommunityFeed<T extends { id: string }>(
     // reader was on a project. Check the whole set once before showing Back.
     const read = async () => {
       if (hit?.ranking) {
-        const valid = await feedApi.validate(hit.rows, hit.ranking).catch(() => false);
+        const refreshed = await feedApi.validate(hit.rows, hit.ranking).catch(() => null);
         if (ticket !== generation.current) return;
-        if (valid && freshPage(key) === hit) {
-          liveSlot.current = { key, entry: hit };
+        if (refreshed && freshPage(key) === hit) {
+          // Preserve the original expiry, cursor and order on Back.
+          const entry = { ...hit, rows: refreshed };
+          rememberPage(key, entry);
+          liveSlot.current = { key, entry };
           setSlot(liveSlot.current);
           return;
         }
         forgetPage(key);
       }
-      const started = Date.now();
+      const started = performance.now();
       const p = await LOADERS[kind](q, null, stable);
+      const elapsedMs = performance.now() - started;
       if (ticket !== generation.current) return;
       const e: Entry = { ...p, rows: appendRows([], p.rows), at: Date.now() };
       rememberPage(key, e);
       liveSlot.current = { key, entry: e };
       setSlot(liveSlot.current);
-      if (p.rows[0]) onFirstPage?.(p.rows[0] as T, e.at - started);
+      if (p.rows[0]) onFirstPage?.(p.rows[0] as T, elapsedMs);
     };
     void read().catch((err: unknown) => {
       if (ticket === generation.current) setError(err);

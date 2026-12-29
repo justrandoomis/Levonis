@@ -21,6 +21,7 @@
 import { Link } from 'react-router-dom';
 import SafeImage from '../../ui/SafeImage';
 import { useLanguage } from '../../../LanguageContext';
+import { storeHref } from '../../../lib/merchant';
 import { coverStorySizes, mediaAspect } from '../../../../packages/contracts/src/imageSizes';
 import type { PostCard } from '../projects/api';
 import { ProjectMeta } from '../projects/ProjectFeatureCard';
@@ -99,7 +100,7 @@ export default function FeaturedProject({ featured, wide }: { featured: Featured
             <OnwardChevron className="h-4 w-4" />
           </Link>
         ) : (
-          <HubLink href={work!.store.url} className={CTA} aria-label={`${s.visitStore}: ${work!.store.name}`}>
+          <HubLink href={storeHref(work!.store.slug, work!.store.id)} className={CTA} aria-label={`${s.visitStore}: ${work!.store.name}`}>
             {s.visitStore}
             <OnwardChevron className="h-4 w-4" />
           </HubLink>
