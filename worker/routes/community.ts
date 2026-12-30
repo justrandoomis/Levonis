@@ -489,7 +489,6 @@ communityRoutes.get('/requests', async (c) => {
   // The board's filters (plan B3, worker/lib/requestBoard.ts `requestBoardFilterSql`).
   const process = optionalOneOf(c.req.query('process'), 'process', REQUEST_PROCESSES);
   const offers = optionalOneOf(c.req.query('offers'), 'offers', REQUEST_OFFER_STATES);
-  const visible = requestBoardVisible('?1', '?2', c.req.query('for') === 'me');
   const now = new Date().toISOString();
   /**
    * `?for=me` — THE WORKSHOP'S OWN BOARD (0159, §9.5): the home's «طلبات
@@ -538,6 +537,7 @@ communityRoutes.get('/requests', async (c) => {
      * is on the board today, not by every job this workshop was ever matched
      * to; the count asks the same way.
      */
+    const visible = requestBoardVisible('?1', '?2', true);
     const fits = eligibleVerdictSql('r', '?6');
     // The summary (P1-05) rides the print row; a database before 0208 reads the v1 derivation.
     const mineSql = (schema: boolean) =>
@@ -590,6 +590,7 @@ communityRoutes.get('/requests', async (c) => {
       for: 'me',
     });
   }
+  const visible = requestBoardVisible('?1', '?2', false);
   const allSql = (schema: boolean) =>
     `SELECT r.*,
               (SELECT COUNT(*) FROM community_request_files f WHERE f.request_id = r.id) AS file_count,

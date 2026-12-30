@@ -307,16 +307,11 @@ test('no window panel in src/ sizes itself in the large viewport (vh, lvh, vb, v
     }
   }
   assert.ok(seen > 60, `found only ${seen} panelClassName values — the scan has lost them`);
-  // The desktop search panel is top-placed (`placement="top"`, under `mt-14`):
-  // its top edge is fixed below the bar, so vh limits only its bottom.
-  const TOP_PLACED = ['src/components/community/search/SearchOverlay.tsx: max-h-[min(72vh,42rem)]'];
   assert.deepEqual(
-    offenders.filter((o) => !TOP_PLACED.includes(o)),
+    offenders,
     [],
     `a window panel measured in the large viewport is taller than an iPhone shows (its header goes off the top):\n${offenders.join('\n')}`
   );
-  // The exception is a real one: the scan reads that panel's bracketed value whole.
-  assert.deepEqual(offenders.filter((o) => TOP_PLACED.includes(o)), TOP_PLACED, 'the top-placed search panel is seen, and excused');
   // The scan itself: each large-viewport form is caught, the visible ones are not.
   for (const t of ['h-[92vh]', 'max-h-[90lvh]', 'max-h-lvh', 'h-screen', 'sm:h-[88vh]', 'max-h-[min(72vh,42rem)]', 'max-h-[90vmax]', 'h-[80vb]', 'max-h-[min(90vmin,30rem)]', 'max-h-[calc(100lvmax-2rem)]']) {
     assert.ok(largeViewport(t), t);
@@ -390,8 +385,6 @@ const KEPT: Record<string, string> = {
     'the preview table, inside the add-serials sheet’s scrolling body (a 94dvh dock sheet): it scrolls with the body and cannot lift the header',
   'src/components/community/hub/CommunityMenu.tsx: max-h-[85vh]':
     'the desktop popover (≥1024px, never an iPhone); Anchored clamps its top inside the viewport, so vh limits only its bottom',
-  'src/components/community/search/SearchOverlay.tsx: max-h-[min(72vh,42rem)]':
-    'the desktop search panel, top-placed under mt-14: its top edge is fixed below the bar',
   'src/components/notifications/NotificationBell.tsx: max-h-[70vh]':
     'the phone sheet’s body: 70% of the large viewport is below the visible height of every iPhone, the primitive’s cap holds the sheet’s header regardless, and it is the body’s only height limit where dvh is unknown',
   'src/components/policies/PolicyOutline.tsx: max-h-[60vh]': 'an in-page disclosure, not a window',

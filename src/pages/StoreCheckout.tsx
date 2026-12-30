@@ -34,7 +34,7 @@ import {
   ArrowLeft, Box, Check, ChevronDown, Loader2, MapPin, Plus, Store, Tag, Truck, Wallet as WalletIcon, ShoppingBag,
 } from 'lucide-react';
 import { useLanguage } from '../LanguageContext';
-import { availablePaymentPlans, type CommunityPaymentPlan } from '@levonis/contracts/communityPayment';
+import { availablePaymentPlans, type CommunityPaymentPlan } from '../lib/communityPayment';
 import { BuyerPaymentChoice } from '../components/community/requests/PaymentChoice';
 import { api, ApiError, type ApiAddress } from '../lib/api';
 import {

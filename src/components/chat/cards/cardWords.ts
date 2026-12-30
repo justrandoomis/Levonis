@@ -4,7 +4,7 @@
  * card and in the orders panel. The Sorani is Claude's (2026-12-08, row 390),
  * listed for a native reader in the round's report.
  */
-import { communityPayment, type CommunityPaymentPlan } from '@levonis/contracts/communityPayment';
+import { communityPayment, type CommunityPaymentPlan } from '../../../lib/communityPayment';
 import type { ChatCard } from '../../../lib/chatCards';
 
 type Loc = (ar: string, en: string, ckb?: string) => string;

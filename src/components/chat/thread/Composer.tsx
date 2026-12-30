@@ -253,7 +253,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(p, 
               key={s}
               onMouseDown={keepFocus}
               onClick={() => { change(s); focus(); }}
-              className="whitespace-nowrap min-h-11 bg-surface-raised px-3 py-1.5 rounded-full text-xs text-text-secondary font-semibold hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="lv-button lv-button-secondary lv-button-sm whitespace-nowrap py-1.5 rounded-full text-xs text-text-secondary font-semibold hover:text-text-primary"
             >
               {s}
             </button>
@@ -380,7 +380,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(p, 
         <div className="px-3 sm:px-4 py-3 overflow-y-auto" style={{ maxHeight: '28dvh' }}>
           <div className="flex flex-wrap gap-1.5 justify-between" role="group" aria-label={w.emoji}>
             {EMOJI.map((emoji) => (
-              <button type="button" key={emoji} onMouseDown={keepFocus} onClick={() => insert(emoji)} className="min-w-11 min-h-11 rounded-md text-xl hover:bg-surface-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">
+              <button type="button" key={emoji} onMouseDown={keepFocus} onClick={() => insert(emoji)} className="lv-button lv-button-ghost min-w-11 px-0 text-xl hover:bg-surface-raised">
                 {emoji}
               </button>
             ))}

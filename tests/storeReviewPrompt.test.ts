@@ -105,5 +105,6 @@ test('the prompt is mounted where each kind of purchase is followed', () => {
   );
   // The same list said «(held by Levonis)» under work that was paid out or refunded long ago.
   assert.match(requests, /const HELD_STATES = \['funded', 'in_progress', 'merchant_marked_delivered', 'disputed'\];/);
-  assert.match(requests, /\{HELD_STATES\.includes\(o\.state\) && \(\s*<> \{loc\('\(محجوز لدى Levonis\)'/);
+  assert.match(requests, /\{HELD_STATES\.includes\(o\.state\) && \(!o\.payment_plan \|\| o\.payment_plan === 'full'\) && \(\s*<span[^>]*>\{loc\('محجوز لدى ليفو'/);
+  assert.match(requests, /o\.payment_plan && o\.payment_plan !== 'full' && <PaymentTerms plan=\{o\.payment_plan\} total=\{o\.price_iqd\} paid=\{o\.paid_iqd\}/);
 });

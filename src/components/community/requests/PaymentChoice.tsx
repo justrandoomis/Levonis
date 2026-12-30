@@ -2,7 +2,7 @@ import { useId } from 'react';
 import {
   COMMUNITY_PAYMENT_PLANS, availablePaymentPlans, communityPayment,
   type CommunityPaymentOptions, type CommunityPaymentPlan,
-} from '@levonis/contracts/communityPayment';
+} from '../../../lib/communityPayment';
 import { useLanguage } from '../../../LanguageContext';
 import { Field } from '../../ui/Field';
 import { Money } from '../../ui/Money';

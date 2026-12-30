@@ -8,7 +8,7 @@
  * its reason is written; the card links there.
  */
 import { useState } from 'react';
-import { isCommunityPaymentPlan } from '@levonis/contracts/communityPayment';
+import { isCommunityPaymentPlan } from '../../../lib/communityPayment';
 import { planLabel } from '../../community/requests/PaymentTerms';
 import { useNavigate } from 'react-router-dom';
 import { Receipt, Hammer } from 'lucide-react';

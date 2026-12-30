@@ -22,7 +22,7 @@
  * ever mounted inside the platform admin, on the apex host.
  */
 
-import { communityRefund } from '@levonis/contracts/communityPayment';
+import { communityRefund } from '../../lib/communityPayment';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Loader2, Search, BadgeCheck, Ban, ShieldCheck, Store, AlertTriangle, Wallet,

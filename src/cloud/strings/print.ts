@@ -221,6 +221,11 @@ export const rejection = {
     en: 'The model is more detailed than the server can measure.',
     ckb: 'مۆدێلەکە وردەکاریی زیاترە لەوەی ڕاژەکار بتوانێت بیپێوێت.',
   },
+  INVALID_VERTEX: {
+    ar: 'يحتوي النموذج على إحداثيات غير صالحة. أعد تصدير الملف ثم ارفعه من جديد.',
+    en: 'The model contains invalid coordinates. Export the file again and upload it.',
+    ckb: 'مۆدێلەکە خاڵی نادروستی تێدایە. فایلەکە دووبارە هەناردە بکە و باری بکەوە.',
+  },
   unreadable: {
     ar: 'تعذّرت قراءة النموذج — قد يكون الملف تالفًا.',
     en: 'The model could not be read — the file may be damaged.',

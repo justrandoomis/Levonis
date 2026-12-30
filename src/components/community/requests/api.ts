@@ -10,7 +10,7 @@ import type { RequestOffersFilter, RequestProcessFilter } from '../../../../pack
 import type { Estimate } from '../../../lib/printEstimate';
 import type { RequestColourMode, RequestSourceKind } from '../../../../packages/contracts/src/requestModel';
 
-import type { CommunityPaymentPlan, CommunityPaymentOptions } from '@levonis/contracts/communityPayment';
+import type { CommunityPaymentPlan, CommunityPaymentOptions } from '../../../lib/communityPayment';
 
 export type SourceType = 'model' | 'link' | 'images' | 'description';
 export type ProcessChoice = 'fdm' | 'resin' | 'unsure';

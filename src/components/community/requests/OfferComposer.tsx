@@ -19,7 +19,7 @@
  */
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Box, FileText, Image as ImageIcon, Paperclip, Send, Trash2 } from 'lucide-react';
-import { readPaymentOptions, type CommunityPaymentOptions } from '@levonis/contracts/communityPayment';
+import { readPaymentOptions, type CommunityPaymentOptions } from '../../../lib/communityPayment';
 import { planLabel } from './PaymentTerms';
 import { MerchantPaymentChoices } from './PaymentChoice';
 import { useLanguage } from '../../../LanguageContext';

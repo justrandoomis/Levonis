@@ -6,7 +6,7 @@ import { useAuth } from '../../../AuthContext';
 import { useSignInPrompt } from '../../../lib/guest';
 import { chatApi } from '../../../lib/chatAccount';
 import { Money } from '../../ui/Money';
-import type { CommunityPaymentPlan, CommunityPaymentOptions } from '@levonis/contracts/communityPayment';
+import type { CommunityPaymentPlan, CommunityPaymentOptions } from '../../../lib/communityPayment';
 import { paymentSummary } from './PaymentTerms';
 import { daysLabel, requestLang } from './strings';
 
@@ -74,7 +74,7 @@ export function PublicDecision({ offers, myShop }: { offers: PublicQuote[]; mySh
               </p>
             </div>
             {o.merchant_id !== myShop && (
-              <button type="button" className="ms-1 flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-lg border border-border-subtle bg-surface-raised text-sm font-semibold text-text-primary hover:bg-surface-selected focus-visible:ring-2 focus-visible:ring-focus sm:px-3" disabled={!!pending}
+              <button type="button" className="lv-button lv-button-secondary ms-1 min-w-11 shrink-0 px-0 sm:px-3" disabled={!!pending}
                 aria-label={loc('مراسلة', 'Message', 'نامە بۆ') + ' ' + o.store_name} onClick={() => void contact(o.merchant_id)}>
                 <MessageCircle aria-hidden="true" size={18} />
                 <span className="hidden sm:inline">{loc('مراسلة', 'Message', 'نامە')}</span>

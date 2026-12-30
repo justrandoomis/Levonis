@@ -10,7 +10,7 @@
  * The picture is one the store uploads here (its own media, checked by the
  * server); no link from elsewhere is accepted.
  */
-import { readPaymentOptions, type CommunityPaymentOptions } from '@levonis/contracts/communityPayment';
+import { readPaymentOptions, type CommunityPaymentOptions } from '../../../lib/communityPayment';
 import PaymentPlanField from './PaymentPlanField';
 import { useEffect, useId, useRef, useState } from 'react';
 import { ImagePlus, ShoppingBag, X } from 'lucide-react';

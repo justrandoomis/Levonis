@@ -5,7 +5,7 @@
  * thread screen provides it; a card outside a thread (a preview) gets none and
  * shows no buttons that would need it.
  */
-import type { CommunityPaymentOptions, CommunityPaymentPlan } from '@levonis/contracts/communityPayment';
+import type { CommunityPaymentOptions, CommunityPaymentPlan } from '../../../lib/communityPayment';
 import { createContext, useContext } from 'react';
 import type { ChatThreadInfo } from '../../../lib/chatCards';
 

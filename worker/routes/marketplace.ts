@@ -441,10 +441,13 @@ marketplaceRoutes.get('/requests/:id', requireCommunityOpen, async (c) => {
 
   // A read-only price comparison. No messages, account identifiers, revisions,
   // attachments, contact details, or order ids from the private offer response.
+  const paymentSchema = published ? await offerPaymentSchema(c.env.DB) : 'full';
   const publicOffers = published ? await withApprovalSchema((schema) => c.env.DB.prepare(
     `SELECT o.merchant_id, s.name AS store_name, s.slug AS store_slug,
             o.price_iqd + coalesce(o.delivery_fee_iqd,0) AS total_iqd,
-            o.completion_days, o.delivery_method, o.payment_plan, o.payment_options,
+            o.completion_days, o.delivery_method,
+            ${paymentSchema === 'full' ? "'full'" : 'o.payment_plan'} AS payment_plan,
+            ${paymentSchema === 'options' ? 'o.payment_options' : 'NULL'} AS payment_options,
             o.id = r.accepted_offer_id AS chosen
        FROM community_requests r
        JOIN community_offers w ON w.id = r.accepted_offer_id AND w.request_id = r.id AND w.state = 'accepted'
@@ -1018,6 +1021,42 @@ marketplaceRoutes.post('/requests/:id/cancel', requireAuth, async (c) => {
 
 // ---------------------------------------------------------------- offers
 
+// Before 0279 offers were always fully prepaid. 0279 added a single plan,
+// then 0281 added choices. Cache only a complete schema so a live upgrade
+// is visible immediately. Never retry an offer write with fewer terms.
+type OfferPaymentSchema = 'full' | 'plan' | 'options';
+const offerOptionsReady = new WeakSet<D1Database>();
+
+async function offerPaymentSchema(db: D1Database): Promise<OfferPaymentSchema> {
+  if (offerOptionsReady.has(db)) return 'options';
+  try {
+    await db.prepare('SELECT payment_plan, payment_options FROM community_offers LIMIT 0').all();
+    offerOptionsReady.add(db);
+    return 'options';
+  } catch (error) {
+    if (!isSchemaMissing(error)) throw error;
+  }
+  try {
+    await db.prepare('SELECT payment_plan FROM community_offers LIMIT 0').all();
+    return 'plan';
+  } catch (error) {
+    if (!isSchemaMissing(error)) throw error;
+    return 'full';
+  }
+}
+
+async function offerPaymentFields(db: D1Database, terms: OfferTerms) {
+  const schema = await offerPaymentSchema(db);
+  const plan = terms.payment_plan ?? 'full';
+  const options = terms.payment_options ?? { plans: ['full'] };
+  if (schema === 'options') return { plan, options: JSON.stringify(options) };
+  // Reject unsupported choices rather than silently turning a deposit into full payment.
+  if ((schema === 'full' && plan !== 'full') || options.plans.some((p) => p !== 'full' && p !== plan)) {
+    throw conflict('The requested payment choices are unavailable', 'PAYMENT_PLAN_UNAVAILABLE');
+  }
+  return { plan: schema === 'plan' ? plan : undefined, options: undefined };
+}
+
 /**
  * OFFERS v2 (W5-A, audit 03 G15): an offer is price, completion days, a
  * delivery method from a closed list, materials from the catalogue,
@@ -1523,7 +1562,7 @@ function draftShape(d: DraftRow, request: { revision?: unknown } = {}) {
  * moves the request to receiving_offers, records the first revision (0130)
  * and recomputes the board's count (never increments it).
  */
-function insertOfferStatements(
+async function insertOfferStatements(
   db: D1Database,
   p: {
     id: string; requestId: string; merchantId: string; storeId: string | null; customerId: string; terms: OfferTerms; extras: OfferExtras; ts: string;
@@ -1535,9 +1574,10 @@ function insertOfferStatements(
      */
     coverage?: { terms: OfferCoverageTerms; hash: string };
   }
-): D1PreparedStatement[] {
+): Promise<D1PreparedStatement[]> {
   const { terms: t, extras: x } = p;
   checkOfferPayments(t.payment_options, Number(t.price_iqd), Number(x.delivery_fee_iqd ?? 0));
+  const payment = await offerPaymentFields(db, t);
   const cov = p.coverage && !isDefaultCoverage(p.coverage.terms) ? p.coverage : null;
   const cols = cov ? coverageColumns(cov.terms) : null;
   return [
@@ -1548,8 +1588,8 @@ function insertOfferStatements(
         `INSERT INTO community_offers
            (id, request_id, merchant_id, store_id, price_iqd, completion_days, delivery_method,
             message, materials, included, warranty_terms, state, expires_at, revision, request_revision,
-            created_at, updated_at, material_ids, delivery_fee_iqd, quantity, color, terms, payment_plan, payment_options)
-         SELECT ?1, r.id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11, 1, r.revision, ?12, ?12, ?15, ?16, ?17, ?18, ?19, ?20, ?21
+            created_at, updated_at, material_ids, delivery_fee_iqd, quantity, color, terms${payment.plan ? ', payment_plan' : ''}${payment.options ? ', payment_options' : ''})
+         SELECT ?1, r.id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11, 1, r.revision, ?12, ?12, ?15, ?16, ?17, ?18, ?19${payment.plan ? ', ?20' : ''}${payment.options ? ', ?21' : ''}
            FROM community_requests r
           WHERE r.id = ?13 AND r.state IN ('open','receiving_offers') AND r.visibility = 'public'
             AND r.customer_id <> ?14
@@ -1561,7 +1601,8 @@ function insertOfferStatements(
         t.completion_days ?? 0, t.delivery_method ?? '', t.message ?? '', t.materials ?? '',
         t.included ?? '', t.warranty_terms ?? '',
         t.expires_at ?? null, p.ts, p.requestId, p.customerId, JSON.stringify(t.material_ids ?? []),
-        x.delivery_fee_iqd ?? 0, x.quantity ?? null, x.color ?? '', x.terms ?? '', t.payment_plan ?? 'full', JSON.stringify(t.payment_options ?? { plans: ['full'] })
+        x.delivery_fee_iqd ?? 0, x.quantity ?? null, x.color ?? '', x.terms ?? '',
+        ...(payment.plan ? [payment.plan] : []), ...(payment.options ? [payment.options] : [])
       ),
     db
       .prepare(
@@ -1920,7 +1961,7 @@ marketplaceRoutes.post('/requests/:id/offers', requireCommunityOpen, requireAuth
       // re-checked here, in the write, not just above (audit 03 §10 P). It
       // prices the job's CURRENT revision. Its files land in the same batch,
       // fenced on the offer row.
-      ...insertOfferStatements(c.env.DB, {
+      ...await insertOfferStatements(c.env.DB, {
         id, requestId, merchantId: ctx.merchant.id, storeId: ctx.store.id, customerId: user.id, terms: t, extras: x, ts,
         coverage: fence ? { terms: coverage.terms, hash: fence.hash } : undefined,
       }),
@@ -2077,8 +2118,11 @@ marketplaceRoutes.patch('/offers/:id', requireCommunityOpen, requireAuth, async 
   const vals: unknown[] = [];
   const put = (col: string, v: unknown) => { sets.push(`${col} = ?`); vals.push(v); };
   if (t.price_iqd !== undefined) put('price_iqd', t.price_iqd);
-  if (t.payment_plan !== undefined) put('payment_plan', t.payment_plan);
-  if (t.payment_options !== undefined) put('payment_options', JSON.stringify(t.payment_options));
+  if (t.payment_plan !== undefined || t.payment_options !== undefined) {
+    const payment = await offerPaymentFields(c.env.DB, t);
+    if (payment.plan) put('payment_plan', payment.plan);
+    if (payment.options) put('payment_options', payment.options);
+  }
   if (t.completion_days !== undefined) put('completion_days', t.completion_days);
   if (t.delivery_method !== undefined) put('delivery_method', t.delivery_method);
   if (t.message !== undefined) put('message', t.message);
@@ -2332,7 +2376,7 @@ marketplaceRoutes.post('/offers/:id/send', requireCommunityOpen, requireAuth, as
   let inserted = 0;
   try {
     const res = await c.env.DB.batch([
-      ...insertOfferStatements(c.env.DB, {
+      ...await insertOfferStatements(c.env.DB, {
         id, requestId, merchantId: ctx.merchant.id, storeId: ctx.store.id, customerId: user.id, terms: t, extras: x, ts,
         coverage: fence ? { terms: coverage.terms, hash: fence.hash } : undefined,
       }),

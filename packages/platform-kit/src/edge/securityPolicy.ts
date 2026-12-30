@@ -181,7 +181,8 @@ export const STATIC_SECURITY_HEADERS: Readonly<Record<string, string>> = {
   // microphone=(self): a voice note in the order chat and the support
   // assistant (src/lib/voiceRecorder.ts), recorded only after the visitor
   // presses the microphone; this origin only, never a frame or a third party.
-  'Permissions-Policy': 'geolocation=(), microphone=(self), camera=(self)',
+  // Model previews request immersive tracking only from this origin.
+  'Permissions-Policy': 'geolocation=(), microphone=(self), camera=(self), xr-spatial-tracking=(self)',
 };
 
 /**

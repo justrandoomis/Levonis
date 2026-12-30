@@ -11,7 +11,7 @@
  * Every write names the account the screen was drawn for (src/lib/chatAccount.ts):
  * a card's step from a tab left open under another account is refused, not done.
  */
-import type { CommunityPaymentOptions, CommunityPaymentPlan } from '@levonis/contracts/communityPayment';
+import type { CommunityPaymentOptions, CommunityPaymentPlan } from './communityPayment';
 import { api } from './api';
 import { chatApi } from './chatAccount';
 import { newClientId } from './chatCards';

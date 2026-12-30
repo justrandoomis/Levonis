@@ -20,7 +20,7 @@
  */
 import { profileHref } from '../../../../packages/storeLayout/src/refs';
 import type { MerchantStore, ProfileWidget } from '../../../lib/merchant';
-import { parsePaymentOptions, readPaymentOptions, type CommunityPaymentOptions } from '@levonis/contracts/communityPayment';
+import { parsePaymentOptions, readPaymentOptions, type CommunityPaymentOptions } from '../../../lib/communityPayment';
 
 /** The server's ceilings (worker/routes/merchant.ts) — keep the two in step. */
 export const LIMITS = {

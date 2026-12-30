@@ -931,6 +931,7 @@ export const NON_MEDIA_COLUMNS: Readonly<Record<string, string>> = {
   // 0178 — serial assignments at preparation: a serial, an order unit, a lot id.
   'serial_assignments.idempotency_key': 'a scan de-duplication token (scan:<op_id>)',
   'orders.delivery_method_snapshot': 'a delivery method and its fee',
+  'orders.store_payment_snapshot': 'payment groups identified by store or product ID, offered and selected plans, and IQD amounts (0281)',
   'orders.membership_tier_snapshot': 'a tier name',
   'orders.coupon_snapshot': 'a coupon code and its discount',
   'orders.support_snapshot': 'the support terms in force',

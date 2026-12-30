@@ -135,7 +135,7 @@ test('card: a partial or substituted custom order says so, with the parts left o
   assert.equal(cardWords.customOrderReminder({}, loc('en')), '');
   const cards = code('src/components/chat/cards/OrderCards.tsx');
   assert.match(cards, /const chips = customOrderChips\(s, loc\);/);
-  assert.match(cards, /consequence: \[reminder, loc\(/);
+  assert.match(cards, /consequence: \[reminder, direct\s*\? loc\([^)]*no funds held by Levo[^)]*\)\s*: loc\([^)]*Confirming releases the money[^)]*\)\]\.filter\(Boolean\)\.join\(' '\)/);
   const page = code('src/pages/Requests.tsx');
   assert.match(page, /customOrderChips\(o, loc\)/);
   assert.match(page, /customOrderReminder\(action\.order, loc\)/);

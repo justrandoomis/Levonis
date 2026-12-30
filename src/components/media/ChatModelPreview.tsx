@@ -52,7 +52,7 @@ export function ChatModelPreview({ url, name }: { url: string; name?: string }) 
         setToken('');
         setOpened(true);
       }}
-      className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-surface px-2 text-xs font-bold"
+      className="lv-button lv-button-secondary lv-button-sm px-2 text-xs"
       aria-haspopup="dialog"
     >
       <Box aria-hidden className="h-4 w-4" />{label}
@@ -69,7 +69,7 @@ export function ChatModelPreview({ url, name }: { url: string; name?: string }) 
       >
         <button
           type="button"
-          className="absolute start-3 top-3 z-[60] inline-flex h-11 w-11 items-center justify-center rounded-xl bg-surface-raised"
+          className="lv-button lv-button-secondary absolute start-3 top-3 z-[60] w-11 px-0"
           aria-label={lang === 'ar' ? 'إغلاق' : lang === 'ckb' ? 'داخستن' : 'Close'}
           onClick={() => setOpened(false)}
         ><X aria-hidden className="h-5 w-5" /></button>

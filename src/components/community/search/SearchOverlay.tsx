@@ -677,7 +677,7 @@ export default function SearchOverlay({ open, value, onChange, onSubmit, onClose
         panelClassName={phone ? 'pointer-events-auto flex w-full flex-col pb-[env(safe-area-inset-bottom)]' : 'pointer-events-auto flex w-full max-w-2xl flex-col'}
         panelMotion={{ style: phone
           ? { height: `calc(100% - ${resultsTop}px)` }
-          : { marginTop: Math.max(0, resultsTop - 16), maxHeight: `min(72vh, 42rem, calc(100% - ${resultsTop}px))` }
+          : { marginTop: Math.max(0, resultsTop - 16), maxHeight: `min(72dvh, 42rem, calc(100% - ${resultsTop}px))` }
         }}
       >
         <div

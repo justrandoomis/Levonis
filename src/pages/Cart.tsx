@@ -3408,7 +3408,7 @@ export default function Cart() {
                   onClick={() => setWarrantyPickerId(null)}
                   disabled={saving}
                   aria-label={loc('إغلاق', 'Close', 'داخستن')}
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-white/[0.05] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  className="lv-button lv-button-ghost w-11 shrink-0 px-0 hover:bg-white/[0.05]"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>

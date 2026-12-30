@@ -36,7 +36,7 @@ import { Money } from '../../ui/Money';
 import { StatusChip } from '../../ui/Badge';
 import { KitButton } from '../kit/buttons';
 import { DemoPill, KitAvatar } from '../kit/display';
-import { readPaymentOptions } from '@levonis/contracts/communityPayment';
+import { readPaymentOptions } from '../../../lib/communityPayment';
 import { paymentSummary } from './PaymentTerms';
 import type { CatalogMaterial, OfferV2 } from './api';
 import { localMaterial } from './mirrors';

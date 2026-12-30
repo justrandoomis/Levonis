@@ -11,7 +11,7 @@
 
 import { api } from './api';
 import { chatApi } from './chatAccount';
-import type { CommunityPaymentOptions, CommunityPaymentPlan } from '@levonis/contracts/communityPayment';
+import type { CommunityPaymentOptions, CommunityPaymentPlan } from './communityPayment';
 import type {
   DeliveryIssue,
   Fulfilment,
@@ -251,7 +251,7 @@ export interface CommunityOrderRow {
   refundable_iqd?: number;
   refund_fee_iqd?: number;
   request_id?: string;
-  payment_plan?: import('@levonis/contracts/communityPayment').CommunityPaymentPlan;
+  payment_plan?: import('./communityPayment').CommunityPaymentPlan;
   paid_iqd?: number;
   remaining_iqd?: number;
   id: string;

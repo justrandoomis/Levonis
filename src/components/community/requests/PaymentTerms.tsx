@@ -1,4 +1,4 @@
-import { communityPayment, type CommunityPaymentOptions, type CommunityPaymentPlan } from '@levonis/contracts/communityPayment';
+import { communityPayment, type CommunityPaymentOptions, type CommunityPaymentPlan } from '../../../lib/communityPayment';
 import { useLanguage } from '../../../LanguageContext';
 import { Money } from '../../ui/Money';
 import type { RequestLang } from './strings';

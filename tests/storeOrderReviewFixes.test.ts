@@ -59,15 +59,23 @@ test('F6: Recorded sales (Money) and Total paid (Analytics) — the relationship
 
   // «مبيعات مسجّلة»: goods after the coupon, WITHOUT delivery, INCLUDING the cancelled order…
   assert.equal(money.store_gross, 25_200 + 12_600);
-  // …whose money back is its own line (goods + its delivery).
-  assert.equal(money.refunds, 12_600 + 4_000);
+  // B paid 16,600 through Levo. The cancellation returns the payment less
+  // the frozen 1.7% fee, floored separately for each order.
+  const orderB = row<{ wallet_applied_iqd: number; store_refund_fee_iqd: number }>(
+    raw, 'SELECT wallet_applied_iqd, store_refund_fee_iqd FROM orders WHERE id = ?', b
+  )!;
+  assert.equal(orderB.wallet_applied_iqd, 16_600);
+  assert.equal(orderB.store_refund_fee_iqd, 282);
+  assert.equal(money.refunds, 16_318);
+  assert.equal(money.commission, 496 + 282);
   assert.equal(money.delivery_fees, 4_000 + 4_000);
   // «إجمالي المدفوع»: what customers paid — order totals WITH delivery, WITHOUT the cancelled one.
   assert.equal(totals.gross_iqd, orderA.total_iqd);
   assert.equal(totals.gross_iqd, 29_200);
-  // THE RELATIONSHIP (store orders, every cancelled order refunded in full):
-  //   Total paid = Recorded sales + delivery fees − refunds.
-  assert.equal(totals.gross_iqd, money.store_gross + money.delivery_fees - money.refunds);
+  // These two prepaid orders reconcile by removing both parts of B.
+  // Only A contributes to the merchant's receivable after commission.
+  assert.equal(totals.gross_iqd, money.store_gross + money.delivery_fees - money.refunds - orderB.store_refund_fee_iqd);
+  assert.equal(money.receivable, totals.gross_iqd - 496);
 });
 
 test('F6: the two figures carry distinct names and a one-line definition each', async () => {

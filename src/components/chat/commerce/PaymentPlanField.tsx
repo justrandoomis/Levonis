@@ -1,6 +1,6 @@
 import {
   availablePaymentPlans, communityPayment, type CommunityPaymentOptions,
-} from '@levonis/contracts/communityPayment';
+} from '../../../lib/communityPayment';
 import { useLanguage } from '../../../LanguageContext';
 import { MerchantPaymentChoices } from '../../community/requests/PaymentChoice';
 import { planLabel } from '../../community/requests/PaymentTerms';

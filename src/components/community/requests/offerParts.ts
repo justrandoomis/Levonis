@@ -7,7 +7,7 @@
  * an older Worker has no `coverage` and reads as the whole request with
  * nothing substituted, so every v1 screen and body is exactly as before.
  */
-import { communityPayment } from '@levonis/contracts/communityPayment';
+import { communityPayment } from '../../../lib/communityPayment';
 import type { OfferV2 } from './api';
 import { fill, type RequestLang, type RequestStrings } from './strings';
 import { entryColour, localMaterial, type MaterialLike } from './mirrors';

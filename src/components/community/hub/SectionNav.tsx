@@ -108,7 +108,7 @@ export default function SectionNav({ variant }: { variant: 'grid' | 'track' }) {
                 to={to}
                 aria-current={here ? 'page' : undefined}
                 style={here ? undefined : { borderColor: 'transparent', boxShadow: 'none' }}
-                className={`flex h-full min-h-11 items-center justify-center rounded-lg text-center leading-snug transition-colors motion-reduce:transition-none ${here ? '' : 'bg-transparent hover:bg-surface-selected'} ${chip} ${FOCUS} ${here ? 'cm-sel cm-line font-bold' : 'cm-raised font-semibold'}`}
+                className={`lv-button lv-button-ghost flex h-full text-center leading-snug motion-reduce:transition-none ${here ? '' : 'hover:bg-surface-selected'} ${chip} ${FOCUS} ${here ? 'cm-sel cm-line font-bold' : 'cm-raised font-semibold'}`}
               >
                 <Icon className={`size-4 shrink-0 ${here ? '' : 'text-text-secondary'}`} />
                 <span className="min-w-0 break-words">{s.tabs[id]}</span>

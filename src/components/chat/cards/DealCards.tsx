@@ -12,7 +12,7 @@
 import {
   availablePaymentPlans, communityPayment, isCommunityPaymentPlan, readPaymentOptions,
   type CommunityPaymentOptions, type CommunityPaymentPlan,
-} from '@levonis/contracts/communityPayment';
+} from '../../../lib/communityPayment';
 import { BuyerPaymentChoice } from '../../community/requests/PaymentChoice';
 import PaymentTerms, { planLabel } from '../../community/requests/PaymentTerms';
 import { useState } from 'react';

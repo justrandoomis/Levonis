@@ -317,15 +317,41 @@ test('before 0208: a default offer works, a named substitution is OFFER_COVERAGE
   const named = await offer(raw, id, { substitutions: [{ part_id: `rpt_${id}_1`, material_row_id: `rpm_${id}_1_1`, to: { material_id: 'petg' } }] });
   assert.equal(named.status, 503, JSON.stringify(named.body));
   assert.equal(named.body.code, 'OFFER_COVERAGE_UNAVAILABLE');
+  const unsupported = await offer(raw, id, { payment_plan: 'half' });
+  assert.equal(unsupported.status, 409, JSON.stringify(unsupported.body));
+  assert.equal(unsupported.body.code, 'PAYMENT_PLAN_UNAVAILABLE');
+  assert.equal(count(raw, 'SELECT COUNT(*) AS n FROM community_offers WHERE request_id = ?', id), 0);
   // The defaults written out are no coverage at all.
   const plain = await offer(raw, id, { coverage: null, substitutions: [] });
   assert.equal(plain.status, 201, JSON.stringify(plain.body));
+  assert.equal(plain.body.offer.payment_plan, 'full');
+  assert.deepEqual(plain.body.offer.payment_options, { plans: ['full'] });
   assert.deepEqual(plain.body.offer.coverage, { covers_all: true, parts: null });
   const ok = await accept(raw, plain.body.offer.id, plain.body.offer.total_iqd, plain.body.offer.revision);
   assert.equal(ok.status, 201, JSON.stringify(ok.body));
   const order = row<{ offer_snapshot: string; request_snapshot: string }>(raw, 'SELECT offer_snapshot, request_snapshot FROM community_orders WHERE offer_id = ?', plain.body.offer.id)!;
   assert.equal('coverage' in JSON.parse(order.offer_snapshot), false);
   assert.equal('agreement' in JSON.parse(order.request_snapshot), false);
+});
+
+test('0279 keeps a legacy advance and rejects unsupported choices without changing its terms', async () => {
+  const raw = world('0279');
+  const id = await newDraft(raw);
+  assert.equal((await publish(raw, id, PLA)).status, 200);
+  const created = await offer(raw, id, { payment_plan: 'half' });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const stored = created.body.offer;
+  assert.equal(stored.payment_plan, 'half');
+  assert.deepEqual(stored.payment_options, { plans: ['full', 'half'] });
+  const change = await patch(as(raw, 'owner'), `/api/marketplace/offers/${stored.id}`, {
+    payment_options: { plans: ['full', 'quarter'] },
+  });
+  assert.equal(change.status, 409);
+  assert.equal((await json(change)).code, 'PAYMENT_PLAN_UNAVAILABLE');
+  const offerAfter = row<{ payment_plan: string; revision: number }>(raw,
+    'SELECT payment_plan, revision FROM community_offers WHERE id = ?', stored.id);
+  assert.equal(offerAfter?.payment_plan, 'half');
+  assert.equal(offerAfter?.revision, stored.revision);
 });
 
 test('a v1 request on 0208: its pending offer is accepted at the same hash with today\'s body and today\'s snapshot keys', async () => {

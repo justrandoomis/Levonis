@@ -11,7 +11,7 @@
  * marketplace.ts `readOfferTerms`); the price the customer finally pays is the
  * price on the card they accept — never a number from this form.
  */
-import { readPaymentOptions, type CommunityPaymentOptions } from '@levonis/contracts/communityPayment';
+import { readPaymentOptions, type CommunityPaymentOptions } from '../../../lib/communityPayment';
 import PaymentPlanField from './PaymentPlanField';
 import { useEffect, useId, useRef, useState } from 'react';
 import { Sheet } from '../../ui/Sheet';

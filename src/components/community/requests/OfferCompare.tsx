@@ -42,7 +42,7 @@ import { ActionDock } from '../kit/display';
 import { offersV2Api, type CatalogMaterial, type OfferFileV2, type OfferV2 } from './api';
 import PaymentTerms from './PaymentTerms';
 import { BuyerPaymentChoice } from './PaymentChoice';
-import { availablePaymentPlans, readPaymentOptions, type CommunityPaymentPlan } from '@levonis/contracts/communityPayment';
+import { availablePaymentPlans, readPaymentOptions, type CommunityPaymentPlan } from '../../../lib/communityPayment';
 import { FileGlyph } from './OfferComposer';
 import OfferCard from './OfferCard';
 import { daysLabel, fill, handoverLabel, requestLang, useRequestStrings, type RequestStrings } from './strings';

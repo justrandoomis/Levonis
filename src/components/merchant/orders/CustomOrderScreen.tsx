@@ -23,7 +23,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, Play, User } from 'lucide-react';
-import { isCommunityPaymentPlan, type CommunityPaymentPlan } from '@levonis/contracts/communityPayment';
+import { isCommunityPaymentPlan, type CommunityPaymentPlan } from '../../../lib/communityPayment';
 import PaymentTerms from '../../community/requests/PaymentTerms';
 import { useLanguage } from '../../../LanguageContext';
 import { ApiError } from '../../../lib/api';
