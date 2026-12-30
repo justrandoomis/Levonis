@@ -362,7 +362,7 @@ export function recordOfferRevisionStatement(
   db: D1Database,
   offerId: string,
   reason: 'create' | 'edit' | 'reconfirm',
-  opts: { v3?: boolean } = {}
+  opts: { v3?: boolean; paymentSchema?: 'full' | 'plan' | 'options' } = {}
 ): D1PreparedStatement {
   // P1-05: an offer whose coverage or substitutions are (or were) not the
   // default records them in its version, so «كان جزئيًا» is on the trail. Only
@@ -370,13 +370,17 @@ export function recordOfferRevisionStatement(
   const v3 = opts.v3
     ? `, 'covers_all', o.covers_all, 'coverage', json(o.coverage_json), 'substitutions', json(o.substitutions_json)`
     : '';
+  // Keep legacy revision bytes intact. Only name fields the source row can store.
+  const payment = opts.paymentSchema === 'full' ? '' : opts.paymentSchema === 'plan'
+    ? `'payment_plan', o.payment_plan,`
+    : `'payment_plan', o.payment_plan, 'payment_options', json(o.payment_options),`;
   return db
     .prepare(
       `INSERT OR IGNORE INTO community_offer_revisions
          (id, offer_id, revision, request_revision, price_iqd, terms, reason, created_at)
        SELECT 'cor_' || o.id || '_' || o.revision, o.id, o.revision, o.request_revision, o.price_iqd,
-              json_object('completion_days', o.completion_days, 'delivery_method', o.delivery_method, 'payment_plan', o.payment_plan,
-                          'payment_options', json(o.payment_options), 'delivery_fee_iqd', o.delivery_fee_iqd,
+              json_object('completion_days', o.completion_days, 'delivery_method', o.delivery_method,
+                          ${payment} 'delivery_fee_iqd', o.delivery_fee_iqd,
                           'materials', o.materials, 'material_ids', json(o.material_ids),
                           'included', o.included, 'warranty_terms', o.warranty_terms,
                           'message', o.message, 'expires_at', o.expires_at${v3}),

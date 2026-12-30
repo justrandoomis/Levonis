@@ -1049,12 +1049,12 @@ async function offerPaymentFields(db: D1Database, terms: OfferTerms) {
   const schema = await offerPaymentSchema(db);
   const plan = terms.payment_plan ?? 'full';
   const options = terms.payment_options ?? { plans: ['full'] };
-  if (schema === 'options') return { plan, options: JSON.stringify(options) };
+  if (schema === 'options') return { schema, plan, options: JSON.stringify(options) };
   // Reject unsupported choices rather than silently turning a deposit into full payment.
   if ((schema === 'full' && plan !== 'full') || options.plans.some((p) => p !== 'full' && p !== plan)) {
     throw conflict('The requested payment choices are unavailable', 'PAYMENT_PLAN_UNAVAILABLE');
   }
-  return { plan: schema === 'plan' ? plan : undefined, options: undefined };
+  return { schema, plan: schema === 'plan' ? plan : undefined, options: undefined };
 }
 
 /**
@@ -1620,7 +1620,7 @@ async function insertOfferStatements(
           .bind(cols.coverage_json, cols.substitutions_json, cols.covers_all, p.id)]
       : []),
     // What the customer will see as this offer's first version (0130).
-    recordOfferRevisionStatement(db, p.id, 'create', { v3: !!cols }),
+    recordOfferRevisionStatement(db, p.id, 'create', { v3: !!cols, paymentSchema: payment.schema }),
     // The board shows a live count; it is recomputed, never incremented.
     offerCountStatement(db, p.requestId),
   ];
@@ -2268,7 +2268,10 @@ marketplaceRoutes.patch('/offers/:id', requireCommunityOpen, requireAuth, async 
             AND state = 'pending' AND request_revision = ?
             AND (SELECT r.revision FROM community_requests r WHERE r.id = community_offers.request_id) = ?` : ''}`
       ).bind(...vals, ts, offerId, ctx.merchant.id, ts, ...(current ? [readAt, readAt] : [])),
-      recordOfferRevisionStatement(c.env.DB, offerId, 'edit', { v3: !isDefaultCoverage(coverage.terms) || !isDefaultCoverage(stored) }),
+      recordOfferRevisionStatement(c.env.DB, offerId, 'edit', {
+        v3: !isDefaultCoverage(coverage.terms) || !isDefaultCoverage(stored),
+        paymentSchema: await offerPaymentSchema(c.env.DB),
+      }),
       offerCountStatement(c.env.DB, String(before.request_id)),
       // A new file set rides the same edit, fenced on the edit having landed.
       ...(files ? offerFileStatements(c.env.DB, offerId, files, ts, ts) : []),
@@ -2524,7 +2527,10 @@ marketplaceRoutes.post('/offers/:id/reconfirm', requireCommunityOpen, requireAut
                          WHERE r.id = community_offers.request_id AND r.state IN ('open','receiving_offers')
                            AND (r.expires_at IS NULL OR r.expires_at = '' OR r.expires_at > ?1))`
       ).bind(ts, offerId, ctx.merchant.id, ...(coverageChanged ? [cols.coverage_json, cols.substitutions_json, cols.covers_all] : [])),
-      recordOfferRevisionStatement(c.env.DB, offerId, 'reconfirm', { v3: !isDefaultCoverage(coverage.terms) || !isDefaultCoverage(stored) }),
+      recordOfferRevisionStatement(c.env.DB, offerId, 'reconfirm', {
+        v3: !isDefaultCoverage(coverage.terms) || !isDefaultCoverage(stored),
+        paymentSchema: await offerPaymentSchema(c.env.DB),
+      }),
       c.env.DB.prepare(
         `UPDATE community_requests
             SET offer_count = (SELECT COUNT(*) FROM community_offers o
