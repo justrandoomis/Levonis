@@ -30,6 +30,7 @@ import { PanelRightClose, PanelRightOpen, UserRound } from 'lucide-react';
 import { useMediaQuery } from '../../lib/useMediaQuery';
 import { useLanguage } from '../../LanguageContext';
 import { useKeyboardFit } from '../chat/thread/useKeyboardFit';
+import { DESK_COMPOSER_CSS } from './deskComposerStyles';
 import { openLayerCount } from '../ui/overlayStack';
 import { IconButton } from '../ui/Button';
 import { DetailPane } from '../adminKit';
@@ -223,6 +224,7 @@ export default function DeskSplit({
 
   return (
     <LayoutContext.Provider value={layout}>
+      {openId && <style>{DESK_COMPOSER_CSS}</style>}
       <div ref={rootRef} onKeyDown={onKeyDown} data-desk-split={wide ? 'two' : 'one'} className="adm-sup-split" data-ctx={threeColumns || undefined}>
         <div className="adm-sup-list">{list}</div>
         {wide && !openId ? (
