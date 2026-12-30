@@ -132,6 +132,9 @@ export interface ConsoleStrings {
   draftCkbOff: string;
   draftNothing: string;
   draftLimit: string;
+  draftTimeout: string;
+  draftUnavailable: string;
+  draftOffline: string;
   draftFailed: string;
   /** Under the button: what it does. */
   draftNote: string;
@@ -266,7 +269,10 @@ export const CONSOLE_STRINGS: Record<'ar' | 'en' | 'ckb', ConsoleStrings> = {
     draftCkbOff: 'Claude لا يكتب بالكردية إلا بإذن المالك. اكتب الرد بنفسك.',
     draftNothing: 'لا رسالة من الزبون ليرد عليها.',
     draftLimit: 'وصلت مسودات Claude إلى حدّها. حاول لاحقًا.',
-    draftFailed: 'لم تصل مسودة. حاول مرة أخرى أو اكتب الرد بنفسك.',
+    draftTimeout: 'تأخّر إنشاء المسودة. أعد المحاولة أو اختر ردًا جاهزًا.',
+    draftUnavailable: 'خدمة المسودات غير متاحة. راجع إعدادات مساعد الدعم.',
+    draftOffline: 'تعذّر الاتصال. الردود الجاهزة متاحة.',
+    draftFailed: 'تعذّر إنشاء المسودة. أعد المحاولة أو اختر ردًا جاهزًا.',
     draftNote: 'تملأ المربع فقط، ولا تُرسل شيئًا. راجعها قبل الإرسال.',
     shortcutsTitle: 'اختصارات لوحة المفاتيح',
     keyMove: 'التنقل في القائمة',
@@ -393,7 +399,10 @@ export const CONSOLE_STRINGS: Record<'ar' | 'en' | 'ckb', ConsoleStrings> = {
     draftCkbOff: 'Claude writes Sorani only when the owner allows it. Write this reply yourself.',
     draftNothing: 'There is no customer message to answer.',
     draftLimit: 'Claude drafts reached their limit. Try again later.',
-    draftFailed: 'No draft came back. Try again or write the reply yourself.',
+    draftTimeout: 'The draft timed out. Retry or pick a quick reply.',
+    draftUnavailable: 'Drafts are unavailable. Check the support assistant settings.',
+    draftOffline: 'Could not connect. Quick replies are available.',
+    draftFailed: 'Could not create a draft. Retry or pick a quick reply.',
     draftNote: 'Fills the box only; nothing is sent. Check it before sending.',
     shortcutsTitle: 'Keyboard shortcuts',
     keyMove: 'Move in the list',
@@ -520,7 +529,10 @@ export const CONSOLE_STRINGS: Record<'ar' | 'en' | 'ckb', ConsoleStrings> = {
     draftCkbOff: 'Claude تەنها بە ڕێگەپێدانی خاوەن بە کوردی دەنووسێت. ئەم وەڵامە خۆت بنووسە.',
     draftNothing: 'هیچ نامەیەکی کڕیار نییە بۆ وەڵامدانەوە.',
     draftLimit: 'ڕەشنووسەکانی Claude گەیشتنە سنوور. دواتر هەوڵ بدەرەوە.',
-    draftFailed: 'هیچ ڕەشنووسێک نەگەڕایەوە. دووبارە هەوڵ بدە یان وەڵامەکە خۆت بنووسە.',
+    draftTimeout: 'کاتی ڕەشنووس تەواو بوو. دووبارە هەوڵ بدە یان وەڵامێکی ئامادە هەڵبژێرە.',
+    draftUnavailable: 'ڕەشنووس بەردەست نییە. ڕێکخستنەکانی یاریدەدەری پشتگیری بپشکنە.',
+    draftOffline: 'پەیوەندی نەکرا. وەڵامە ئامادەکان بەردەستن.',
+    draftFailed: 'ڕەشنووس دروست نەکرا. دووبارە هەوڵ بدە یان وەڵامێکی ئامادە هەڵبژێرە.',
     draftNote: 'تەنها خانەکە پڕ دەکاتەوە و هیچ نانێرێت. پێش ناردن بیپشکنە.',
     shortcutsTitle: 'کورتەڕێکانی تەختەکلیل',
     keyMove: 'جووڵان لە لیستەکەدا',

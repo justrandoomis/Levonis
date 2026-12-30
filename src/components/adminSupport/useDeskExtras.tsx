@@ -9,48 +9,41 @@
  * what is already typed, never over it. A person reads it, fixes the `[…]`
  * gaps and presses send. Nothing here sends.
  *
- * The button shows only while the owner's switch is on (one question per page
- * load, `useDraftStatus`); the server still decides on every press.
+ * The button shows only while the owner's switch is on. Recheck for a new
+ * thread or after reconnecting. The server still decides on every press.
  */
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { Sparkles } from 'lucide-react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Sparkles, X } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
-import { toast } from '../../lib/toastStore';
 import { useLanguage } from '../../LanguageContext';
-import { IconButton } from '../ui/Button';
+import { Button, IconButton } from '../ui/Button';
 import type { UseExtras } from '../support/ThreadComposer';
 import { useQuickReplies } from './useQuickReplies';
 import { consoleStrings } from './strings';
 
 type Status = { enabled: boolean; ckb: boolean };
-let status: Status | null = null;
-let asked: Promise<void> | null = null;
-const listeners = new Set<() => void>();
-
-function askStatus(): void {
-  if (asked) return;
-  asked = api
-    .get<Status>('/api/support/admin/draft-status', { mascot: 'silent' })
-    .then((d) => {
-      status = { enabled: d.enabled === true, ckb: d.ckb === true };
-    })
-    .catch(() => {
-      status = { enabled: false, ckb: false };
-    })
-    .finally(() => listeners.forEach((l) => l()));
-}
 
 /** Whether the owner's Claude switch is on, or null while asking. */
 export function useDraftStatus(): Status | null {
-  useEffect(askStatus, []);
-  return useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-    () => status,
-    () => null
-  );
+  const [status, setStatus] = useState<Status | null>(null);
+  useEffect(() => {
+    let live = true;
+    const check = () => {
+      if (document.hidden) return;
+      void api.get<Status>('/api/support/admin/draft-status', { mascot: 'silent' })
+        .then((d) => { if (live) setStatus(d); })
+        .catch(() => { /* A transient failure must not disable drafts for the whole session. */ });
+    };
+    check();
+    window.addEventListener('online', check);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      live = false;
+      window.removeEventListener('online', check);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, []);
+  return status;
 }
 
 export type DraftTarget = { kind: 'ticket' | 'chat'; id: string };
@@ -64,55 +57,151 @@ export function draftRefusal(code: string | undefined, cs: ReturnType<typeof con
   if (code === 'CKB_OFF') return cs.draftCkbOff;
   if (code === 'NOTHING_TO_ANSWER') return cs.draftNothing;
   if (code === 'AI_BUSY' || code === 'RATE_LIMITED') return cs.draftLimit;
+  if (code === 'AI_UNAVAILABLE') return cs.draftUnavailable;
+  if (code === 'TIMEOUT') return cs.draftTimeout;
+  if (code === 'NETWORK') return cs.draftOffline;
   return cs.draftFailed;
 }
 
 /** The composer's extras for one thread: build it once per thread (`useMemo`). */
 export function deskExtras(target: DraftTarget): UseExtras {
   return function useDeskExtras(o) {
-    const quick = useQuickReplies(o);
-    const { lang } = useLanguage();
+    const path = draftPath(target);
+    const { lang, loc } = useLanguage();
     const cs = consoleStrings(lang);
     const on = useDraftStatus()?.enabled === true;
     const [busy, setBusy] = useState(false);
+    const [failure, setFailure] = useState('');
+    const [inserted, setInserted] = useState<{ before: string; after: string; local: boolean } | null>(null);
+    const pending = useRef<AbortController | null>(null);
+    const cancel = () => {
+      pending.current?.abort();
+      pending.current = null;
+      setBusy(false);
+      setFailure('');
+      setInserted(null);
+    };
+    // A late response must never land in another conversation, an edit,
+    // a recording, or the empty box after a staff member already replied.
+    useLayoutEffect(() => {
+      cancel();
+      return () => pending.current?.abort();
+    }, [path, o.disabled, o.customerText]);
+    useEffect(() => {
+      if (inserted && inserted.after !== o.value) setInserted(null);
+    }, [inserted, o.value]);
+    const quick = useQuickReplies({
+      ...o,
+      desk: true,
+      onChange: (value) => {
+        cancel();
+        o.onChange(value);
+      },
+    });
+    const insert = (text: string, local: boolean) => {
+      const el = o.inputRef.current;
+      if (!el) return;
+      // Read the live editor, including anything typed during the request.
+      const before = el.value;
+      const now = before.trimEnd();
+      const after = now ? `${now}\n\n${text}` : text;
+      if (o.maxLength && after.length > o.maxLength) {
+        setFailure(loc('لا تتّسع الرسالة للمسودة. اختصر النص أولًا.', 'Shorten the message to make room for the draft.', 'بۆ ڕەشنووسەکە نامەکە کورت بکەوە.'));
+        return;
+      }
+      setInserted({ before, after, local });
+      o.onChange(after);
+      requestAnimationFrame(() => {
+        if (!el.isConnected || el.value !== after) return;
+        const gap = /\[[^\]]+\]/.exec(text);
+        const start = gap ? after.length - text.length + gap.index : after.length;
+        if (document.activeElement === document.body || document.activeElement === el) el.focus({ preventScroll: true });
+        el.setSelectionRange(start, start + (gap?.[0].length ?? 0));
+      });
+    };
     const draft = async () => {
-      if (busy) return;
+      if (pending.current || o.disabled) return;
+      quick.dismiss();
+      const request = new AbortController();
+      pending.current = request;
+      setFailure('');
+      setInserted(null);
       setBusy(true);
       try {
-        const r = await api.post<{ draft: string }>(draftPath(target), {}, { mascot: 'silent' });
-        const text = String(r.draft ?? '').trim();
+        // Allow for the server's 30-second provider deadline and the mobile round trip.
+        const r = await api.post<{ draft: string }>(path, {}, {
+          mascot: 'silent', timeoutMs: 40_000, signal: request.signal,
+        });
+        if (request.signal.aborted) return;
+        const text = typeof r.draft === 'string' ? r.draft.trim() : '';
         if (!text) throw new ApiError(502, 'empty', 'AI_FAILED');
-        const now = o.value.trim();
-        o.onChange(now ? `${o.value.replace(/\s+$/, '')}\n\n${text}` : text);
-        requestAnimationFrame(() => o.inputRef.current?.focus());
+        insert(text, false);
       } catch (e) {
-        toast.error(draftRefusal(e instanceof ApiError ? e.code : undefined, cs));
+        if (request.signal.aborted || (e instanceof ApiError && e.code === 'ABORTED')) return;
+        const code = e instanceof ApiError ? e.code : undefined;
+        // A reviewed template can rescue a provider outage. Permission,
+        // language and owner refusals always stand. Never change existing copy.
+        if (code && ['AI_FAILED', 'AI_UNAVAILABLE', 'TIMEOUT', 'NETWORK'].includes(code)
+            && quick.fallback && !o.value && !o.inputRef.current?.value) {
+          insert(quick.fallback, true);
+        } else {
+          setFailure(draftRefusal(code, cs));
+        }
       } finally {
-        setBusy(false);
+        if (pending.current === request) {
+          pending.current = null;
+          setBusy(false);
+        }
       }
     };
-    const button = (
+    const tools = (
       <>
-        {quick.button}
-        {on && (
-          <span className="shrink-0">
-            <IconButton
-              type="button"
+        <div className="adm-sup-tools">
+          {quick.button}
+          {on && (
+            <Button
               variant="ghost"
+              size="sm"
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => void draft()}
               loading={busy}
-              aria-busy={busy || undefined}
-              label={busy ? cs.draftBusy : cs.draftButton}
+              aria-label={busy ? cs.draftBusy : cs.draftButton}
               title={`${cs.draftButton} — ${cs.draftNote}`}
               data-claude-draft
               icon={<Sparkles className="h-4 w-4" aria-hidden />}
+            >
+              {busy ? loc('جاري التحضير', 'Drafting…', 'دەنووسرێت…') : loc('مسودة', 'Draft', 'ڕەشنووس')}
+            </Button>
+          )}
+          {busy ? (
+            <IconButton
+              variant="ghost"
+              onClick={cancel}
+              label={loc('إلغاء المسودة', 'Cancel draft', 'هەڵوەشاندنەوەی ڕەشنووس')}
+              icon={<X className="h-4 w-4" aria-hidden />}
             />
-          </span>
+          ) : quick.suggestion}
+        </div>
+        {!quick.open && (failure || inserted) && (
+          <div className="adm-sup-draft-note" data-draft-status={failure ? 'error' : 'ready'}>
+            <span role="status">
+              {failure || (inserted?.local
+                ? loc('تعذّر التوليد. راجع الرد الجاهز قبل الإرسال.', 'Drafting failed. Review this quick reply before sending.', 'ڕەشنووس دروست نەکرا. پێش ناردن ئەم وەڵامە ئامادەیە بپشکنە.')
+                : loc('راجع المسودة قبل الإرسال', 'Review before sending', 'پێش ناردن ڕەشنووسەکە بپشکنە'))}
+            </span>
+            {inserted && (
+              <Button variant="ghost" size="sm" onClick={() => {
+                if (o.value === inserted.after) o.onChange(inserted.before);
+                cancel();
+                o.inputRef.current?.focus({ preventScroll: true });
+              }}>{cs.undo}</Button>
+            )}
+            <IconButton variant="ghost" label={loc('إغلاق', 'Dismiss', 'داخستن')} onClick={cancel} icon={<X className="h-4 w-4" aria-hidden />} />
+          </div>
         )}
       </>
     );
-    return { ...quick, button };
+    return { ...quick, button: null, tools, dismiss: () => { cancel(); quick.dismiss(); } };
   };
 }
 

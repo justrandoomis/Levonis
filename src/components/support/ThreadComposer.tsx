@@ -34,6 +34,9 @@ const MIN_VOICE_S = 1;
 /** What a composer lends the quick-reply picker, which only the desk loads. */
 export interface ComposerExtras {
   button: React.ReactNode;
+  /** Desk tools occupy their own row, leaving the full reply width on a phone. */
+  tools?: React.ReactNode;
+  dismiss?: () => void;
   panel: React.ReactNode;
   onKeyDown: (e: React.KeyboardEvent) => boolean;
   readSlash: (el: HTMLTextAreaElement) => void;
@@ -44,6 +47,8 @@ export type UseExtras = (o: {
   onChange: (next: string) => void;
   inputRef: React.RefObject<HTMLTextAreaElement | null>;
   customerText?: string | null;
+  disabled?: boolean;
+  maxLength?: number;
 }) => ComposerExtras;
 const noExtras: UseExtras = () => ({ button: null, panel: null, onKeyDown: () => false, readSlash: () => undefined, inputProps: {} });
 
@@ -113,7 +118,14 @@ const ThreadComposer = forwardRef<ComposerHandle, ThreadComposerProps>(function 
       p.onEdit?.(next);
     }
   };
-  const extras = useExtras({ value: text, onChange: change, inputRef, customerText: p.customerText });
+  const extras = useExtras({
+    value: text,
+    onChange: change,
+    inputRef,
+    customerText: p.customerText,
+    disabled: !!editing || voice.recording,
+    maxLength: MAX_BODY,
+  });
 
   // ---------------------------------------------------------------- what is kept
 
@@ -182,7 +194,8 @@ const ThreadComposer = forwardRef<ComposerHandle, ThreadComposerProps>(function 
     if (!el) return;
     el.style.height = 'auto';
     el.style.height = `${Math.min(BOX_MAX_PX, el.scrollHeight + 2)}px`;
-    el.style.overflowY = el.scrollHeight > BOX_MAX_PX ? 'auto' : 'hidden';
+    // A short visual viewport may impose a smaller CSS max-height.
+    el.style.overflowY = 'auto';
   }, [text, voice.recording]);
   useEffect(() => {
     // Never under a thumb: opening a thread must not raise the keyboard.
@@ -204,6 +217,7 @@ const ThreadComposer = forwardRef<ComposerHandle, ThreadComposerProps>(function 
   const ready = editing ? !!body || editing.mayBeEmpty : !!body || files.length > 0;
   const submit = () => {
     if (!ready) return;
+    extras.dismiss?.();
     p.onStop?.();
     if (editing) {
       p.onSaveEdit?.(editing.id, body);
@@ -246,9 +260,10 @@ const ThreadComposer = forwardRef<ComposerHandle, ThreadComposerProps>(function 
   const mic = !!p.onVoice && voice.supported && !ready && !editing;
 
   return (
-    <div className={p.className} {...hooks.root}>
+    <div className={p.className} data-desk-composer={extras.tools ? '' : undefined} {...hooks.root}>
       <div className="relative mx-auto max-w-3xl">
         {extras.panel}
+        {!editing && !voice.recording && extras.tools}
         {p.bar}
         {files.length > 0 && !editing && (
           <ul className="mb-2 flex flex-wrap gap-2" data-composer-tray aria-label={loc('المرفقات', 'Attachments', 'هاوپێچەکان')}>

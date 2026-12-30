@@ -122,7 +122,11 @@ export const supportAiTransport: Transport = {};
  * folder's transport, so tests and a stubbed transport reach every call.
  */
 export const callSupportModel = (env: Parameters<typeof createRawMessage>[0], body: Record<string, unknown>, timeoutMs: number) =>
-  createRawMessage(env, body, timeoutMs, supportAiTransport);
+  createRawMessage(env, body, timeoutMs, {
+    ...supportAiTransport,
+    // The desk waits for one draft, including any provider backoff and retry.
+    deadline: Date.now() + (supportAiTransport.timeoutMs ?? timeoutMs),
+  });
 
 
 export const MAX_TOKENS = 3_000;

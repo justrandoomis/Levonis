@@ -121,6 +121,8 @@ export interface Transport {
   sleep?: (ms: number) => Promise<void>;
   /** Tests shorten the deadline; production uses TIMEOUTS_MS. */
   timeoutMs?: number;
+  /** Optional absolute limit across both attempts and any backoff. */
+  deadline?: number;
 }
 
 type KeyEnv = Pick<Env, 'DB' | 'ANTHROPIC_API_KEY' | 'CREATIVE_STUDIO_ENC_KEY'>;
@@ -277,8 +279,11 @@ async function send(
 ): Promise<{ ok: true; text: string } | { ok: false; code: ProviderErrorCode; billing: Billing }> {
   const fetchImpl = transport.fetchImpl ?? fetch;
   const sleep = transport.sleep ?? defaultSleep;
+  const deadline = transport.deadline ?? Infinity;
   for (let i = 0; i < 2; i++) {
-    const out = await attempt(url, init, timeoutMs, fetchImpl);
+    const remaining = Math.min(timeoutMs, deadline - Date.now());
+    if (remaining <= 0) return { ok: false, code: 'PROVIDER_TIMEOUT', billing: 'none' };
+    const out = await attempt(url, init, remaining, fetchImpl);
     if (out.kind === 'failed') {
       logFailure(op, out.code, null);
       return { ok: false, code: out.code, billing: out.billing };
@@ -286,16 +291,12 @@ async function send(
     const { status, text, headers: h } = out.res;
     if (status === 200 && text !== null) return { ok: true, text };
     const code = codeOfStatus(status);
-    if (i === 0 && status === 429) {
-      const wait = retryAfterMs(h);
-      if (wait !== null && wait <= MAX_RETRY_AFTER_MS) {
+    if (i === 0) {
+      const wait = status === 429 ? retryAfterMs(h) : status === 503 || status === 529 ? OVERLOAD_BACKOFF_MS : null;
+      if (wait !== null && wait <= MAX_RETRY_AFTER_MS && Date.now() + wait < deadline) {
         await sleep(wait);
         continue;
       }
-    }
-    if (i === 0 && (status === 503 || status === 529)) {
-      await sleep(OVERLOAD_BACKOFF_MS);
-      continue;
     }
     logFailure(op, code, status);
     return { ok: false, code, billing: 'none' };

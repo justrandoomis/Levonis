@@ -23,6 +23,7 @@
 import type { Context } from 'hono';
 import type { AppContext, Env } from '../../types';
 import { HttpError } from '../../http';
+import { readProviderSettings } from '../../creative/settings';
 import type { Locale } from '../types';
 import { SHOP_FACTS } from './shopFacts';
 import { GREETING_RULE, SORANI_ONLY, callSupportModel, dropUnaskedGreeting, plainText } from './claude';
@@ -36,7 +37,7 @@ export interface DraftLine {
 
 export type DraftOutcome =
   | { ok: true; text: string; lang: Locale }
-  | { ok: false; code: 'AI_OFF' | 'CKB_OFF' | 'NOTHING_TO_ANSWER' | 'AI_BUSY' | 'AI_FAILED' };
+  | { ok: false; code: 'AI_OFF' | 'CKB_OFF' | 'NOTHING_TO_ANSWER' | 'AI_BUSY' | 'AI_UNAVAILABLE' | 'TIMEOUT' | 'AI_FAILED' };
 
 /** Lines of the conversation the model sees, newest last. */
 export const DRAFT_LINES_MAX = 16;
@@ -116,11 +117,16 @@ export async function draftStaffReply(
   if (!(await takeSlot(env.DB, DAY_KEY_ALL, settings.daily_turns, 86_400))) return { ok: false, code: 'AI_BUSY' };
   const started = Date.now();
   try {
+    // Keep the short reply's token budget for the answer when the selected
+    // model explicitly supports low effort. The studio may use a different model.
+    const caps = (await readProviderSettings(env.DB).catch(() => null))?.capabilities;
+    const lowEffort = caps?.model === settings.model && caps.effort === true && caps.effort_levels.includes('low');
     const res = await callSupportModel(
       env,
       {
         model: settings.model,
         max_tokens: DRAFT_MAX_TOKENS,
+        ...(lowEffort ? { output_config: { effort: 'low' } } : {}),
         system: [{ type: 'text', text: draftSystemPrompt(lang), cache_control: { type: 'ephemeral' } }],
         messages: [{ role: 'user', content: draftTranscript(lines) }],
       },
@@ -128,7 +134,12 @@ export async function draftStaffReply(
     );
     if (!res.ok) {
       console.log('support_staff_draft', JSON.stringify({ outcome: res.code, ms: Date.now() - started }));
-      return { ok: false, code: res.code === 'KEY_NOT_CONFIGURED' ? 'AI_OFF' : 'AI_FAILED' };
+      if (res.code === 'KEY_NOT_CONFIGURED' || res.code === 'KEY_REJECTED' || res.code === 'MODEL_GONE') {
+        return { ok: false, code: 'AI_UNAVAILABLE' };
+      }
+      if (res.code === 'PROVIDER_TIMEOUT') return { ok: false, code: 'TIMEOUT' };
+      if (res.code === 'PROVIDER_RATE_LIMITED') return { ok: false, code: 'AI_BUSY' };
+      return { ok: false, code: 'AI_FAILED' };
     }
     const u = res.body.usage as Record<string, unknown> | undefined;
     const blocks = Array.isArray(res.body.content) ? (res.body.content as Array<Record<string, unknown>>) : [];
@@ -136,12 +147,14 @@ export async function draftStaffReply(
       .filter((b) => b.type === 'text' && typeof b.text === 'string')
       .map((b) => b.text as string)
       .join('');
-    const clean = dropUnaskedGreeting(plainText(text), lastCustomer.text).trim().slice(0, BOX_MAX);
+    const clean = dropUnaskedGreeting(plainText(text), lastCustomer.text).trim();
+    // A refusal or a truncated response can still contain plausible text.
+    const complete = res.body.stop_reason === 'end_turn' && clean.length > 0 && clean.length <= BOX_MAX;
     console.log(
       'support_staff_draft',
-      JSON.stringify({ outcome: clean ? 'draft' : 'EMPTY', input_tokens: n(u?.input_tokens), output_tokens: n(u?.output_tokens), ms: Date.now() - started })
+      JSON.stringify({ outcome: complete ? 'draft' : 'INVALID_OUTPUT', input_tokens: n(u?.input_tokens), output_tokens: n(u?.output_tokens), ms: Date.now() - started })
     );
-    if (res.body.stop_reason === 'refusal' || !clean) return { ok: false, code: 'AI_FAILED' };
+    if (!complete) return { ok: false, code: 'AI_FAILED' };
     return { ok: true, text: clean, lang };
   } catch {
     console.log('support_staff_draft', JSON.stringify({ outcome: 'PROVIDER_ERROR', ms: Date.now() - started }));
@@ -160,6 +173,8 @@ const STATUS: Record<Exclude<DraftOutcome, { ok: true }>['code'], number> = {
   CKB_OFF: 409,
   NOTHING_TO_ANSWER: 400,
   AI_BUSY: 429,
+  AI_UNAVAILABLE: 503,
+  TIMEOUT: 504,
   AI_FAILED: 502,
 };
 

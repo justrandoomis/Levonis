@@ -129,6 +129,8 @@ test('the keyboard is told from a toolbar and from a zoom', () => {
   assert.deepEqual(keyboardFit(844, { height: 508, offsetTop: 120, scale: 1 }), { height: 508, top: 120 });
   assert.equal(keyboardFit(844, { height: 790, offsetTop: 0, scale: 1 }), null, 'a browser bar');
   assert.equal(keyboardFit(844, { height: 420, offsetTop: 0, scale: 2 }), null, 'pinched in');
+  assert.equal(keyboardFit(844, { height: 0, offsetTop: 0, scale: 1 }), null, 'transient zero size');
+  assert.deepEqual(keyboardFit(812, { height: 409.8, offsetTop: -3, scale: 1 }), { height: 410, top: 0 }, 'elastic overscroll');
 });
 
 test('the inbox keeps the pages below a fresh first page, with nothing twice', () => {

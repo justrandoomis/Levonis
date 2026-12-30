@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT } from './fixtures/d1';
-import { findReplies, insertReply, QUICK_REPLIES, replyLangOf, slashQuery } from '../src/components/adminSupport/quickReplies';
+import { findReplies, insertReply, localDraft, QUICK_REPLIES, replyLangOf, slashQuery, suggestedReplies } from '../src/components/adminSupport/quickReplies';
 
 const guide = readFileSync(join(ROOT, 'docs/CUSTOMER_REPLY_GUIDE.md'), 'utf8');
 const every = QUICK_REPLIES.flatMap((r) => Object.values(r.text));
@@ -67,6 +67,55 @@ test('SEARCH — by title, by other words, in any of the three languages', () =>
   assert.ok(findReplies('warranty').some((r) => r.id === 'warranty'));
   assert.ok(findReplies('ضمان').some((r) => r.id === 'warranty'));
   assert.deepEqual(findReplies('zzzz'), []);
+});
+
+test('SUGGESTIONS — whole customer questions work in the picker and the local suggestions', () => {
+  for (const [question, id] of [
+    ['وين عنوانكم', 'address'],
+    ['السلام عليكم، ويـن عُنوانكم؟', 'address'],
+    ['ممكن تدزلي اللوكيشن؟', 'address'],
+    ['What’s your address?', 'address'],
+    ['شوێنتان لە کوێیە؟', 'address'],
+    ['شگد التوصيل؟', 'delivery-fee'],
+    ['شكد سعر التوصيل؟', 'delivery-fee'],
+    ['Delivery price?', 'delivery-fee'],
+    ['کرێی گەیاندن چەندە؟', 'delivery-fee'],
+    ['شلون أطلب؟', 'order-on-site'],
+    ['شكد سعرها؟', 'price'],
+    ['Hello!', 'hello'],
+    ['شكراً 🌹', 'thanks'],
+  ]) {
+    assert.deepEqual(suggestedReplies(question).map((reply) => reply.id), [id], question);
+    assert.equal(findReplies(question)[0]?.id, id, question);
+  }
+});
+
+test('SUGGESTIONS — use the first three different intents in the order asked', () => {
+  const question = 'السلام عليكم، شكد التوصيل؟ وين عنوانكم؟ دزلي لوكيشن، ودوامكم؟ شلون أطلب؟';
+  const replies = suggestedReplies(question);
+  assert.deepEqual(replies.map((reply) => reply.id), ['delivery-fee', 'address', 'hours']);
+  assert.deepEqual(findReplies(question).slice(0, 3), replies);
+  for (const reply of replies) assert.ok(QUICK_REPLIES.includes(reply));
+});
+
+test('SUGGESTIONS — no substring hits, links, conditional promises or guesses on unrelated messages', () => {
+  for (const line of [
+    null, undefined, '', '🌹', 'Shipping update', 'This is my address', 'https://shop.example/price',
+    'تغيير عنوان التوصيل', 'وين طلبي؟', 'شوكت يوصل؟', 'الطابعة متوفرة؟', 'شنو ضمان المستعمل؟',
+  ]) {
+    assert.deepEqual(suggestedReplies(line), [], line ?? '');
+  }
+});
+
+test('LOCAL DRAFT — one reviewed answer only, no unknown facts or staff-only conditions', () => {
+  const address = suggestedReplies('وين عنوانكم');
+  assert.match(localDraft(address, 'ar')!, /بابل - الحلة/);
+  assert.match(localDraft(address, 'en')!, /Babil, Hilla/);
+  assert.match(localDraft(address, 'ckb')!, /بابل - حیلە/);
+  assert.equal(localDraft([], 'ar'), null);
+  assert.equal(localDraft(suggestedReplies('وين عنوانكم ودوامكم؟'), 'ar'), null);
+  assert.equal(localDraft(suggestedReplies('السعر'), 'ar'), null, 'requires a product link');
+  assert.equal(localDraft(QUICK_REPLIES.filter((r) => r.id === 'warranty'), 'ar'), null, 'conditional');
 });
 
 test('INSERT — the slash word is replaced, what was written stays, and the first gap is selected', () => {

@@ -12,10 +12,10 @@
  */
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type React from 'react';
-import { MessageSquareText, Search } from 'lucide-react';
+import { MessageSquareText, Search, X } from 'lucide-react';
 import { useLanguage } from '../../LanguageContext';
-import { IconButton } from '../ui/Button';
-import { findReplies, insertReply, replyLangOf, slashQuery, type QuickReply, type ReplyLang } from './quickReplies';
+import { Button, IconButton } from '../ui/Button';
+import { findReplies, insertReply, localDraft, replyLangOf, slashQuery, suggestedReplies, type QuickReply, type ReplyLang } from './quickReplies';
 
 const LANGS: ReadonlyArray<{ id: ReplyLang; label: string }> = [
   { id: 'ar', label: 'عربي' },
@@ -30,9 +30,11 @@ export interface QuickRepliesOptions {
   /** The customer's latest written line: its language is the reply's. */
   customerText?: string | null;
   disabled?: boolean;
+  maxLength?: number;
+  desk?: boolean;
 }
 
-export function useQuickReplies({ value, onChange, inputRef, customerText, disabled = false }: QuickRepliesOptions) {
+export function useQuickReplies({ value, onChange, inputRef, customerText, disabled = false, maxLength, desk }: QuickRepliesOptions) {
   const { lang, loc } = useLanguage();
   const staffLang: ReplyLang = lang === 'en' || lang === 'ckb' ? lang : 'ar';
   const [byButton, setByButton] = useState(false);
@@ -42,6 +44,7 @@ export function useQuickReplies({ value, onChange, inputRef, customerText, disab
   const dismissed = useRef<number | null>(null);
   const [active, setActive] = useState(0);
   const [picked, setPicked] = useState<ReplyLang | null>(null);
+  const [tooLong, setTooLong] = useState(false);
   const select = useRef<{ start: number; end: number } | null>(null);
   /** Where the caret was when the button took the focus away. */
   const caret = useRef<number | null>(null);
@@ -54,16 +57,36 @@ export function useQuickReplies({ value, onChange, inputRef, customerText, disab
   const replyLang = picked ?? guessed ?? 'ar';
   const open = !disabled && (byButton || slash !== null);
   const query = byButton ? search : (slash?.query ?? '');
-  const items = useMemo(() => (open ? findReplies(query) : []), [open, query]);
+  const suggestions = useMemo(() => suggestedReplies(customerText), [customerText]);
+  const items = useMemo(() => {
+    if (!open) return [];
+    const found = findReplies(query);
+    if (query.trim() || !suggestions.length) return found;
+    return [...suggestions, ...found.filter((r) => !suggestions.some((s) => s.id === r.id))];
+  }, [open, query, suggestions]);
 
-  useEffect(() => setActive(0), [query, open]);
+  useEffect(() => {
+    setActive(0);
+    setTooLong(false);
+  }, [query, open, customerText]);
   useEffect(() => setPicked(null), [customerText]);
   useEffect(() => {
-    if (byButton) searchRef.current?.focus();
-  }, [byButton]);
+    if (disabled) {
+      setByButton(false);
+      setSlash(null);
+      setSearch('');
+    }
+  }, [disabled]);
+  useLayoutEffect(() => {
+    // Browsing the list should not summon the mobile keyboard.
+    if (byButton && (document.activeElement === inputRef.current || window.matchMedia('(pointer: fine)').matches)) {
+      searchRef.current?.focus({ preventScroll: true });
+    }
+  }, [byButton, inputRef]);
 
   /** Read on every edit and caret move: is the caret at the end of a «/word»? */
   const readSlash = (el: HTMLTextAreaElement) => {
+    if (disabled || byButton) return;
     const at = el.selectionStart === el.selectionEnd ? slashQuery(el.value, el.selectionStart) : null;
     if (!at) dismissed.current = null;
     const next = at && at.from !== dismissed.current ? at : null;
@@ -75,16 +98,19 @@ export function useQuickReplies({ value, onChange, inputRef, customerText, disab
     setSlash(null);
     setByButton(false);
     setSearch('');
-    if (refocus) inputRef.current?.focus();
+    if (refocus) inputRef.current?.focus({ preventScroll: true });
   };
 
   const choose = (r: QuickReply) => {
-    const at = slash && !byButton ? slash.from + 1 + slash.query.length : (caret.current ?? value.length);
+    const at = slash && !byButton ? slash.from + 1 + slash.query.length : (byButton ? caret.current ?? value.length : value.length);
     const next = insertReply(value, Math.min(at, value.length), r.text[replyLang], slash && !byButton ? slash.from : null);
+    if (maxLength && next.value.length > maxLength) {
+      setTooLong(true);
+      return;
+    }
     select.current = { start: next.selectionStart, end: next.selectionEnd };
-    setSlash(null);
-    setByButton(false);
-    setSearch('');
+    close(false);
+    inputRef.current?.focus({ preventScroll: true });
     onChange(next.value);
   };
 
@@ -94,7 +120,7 @@ export function useQuickReplies({ value, onChange, inputRef, customerText, disab
     const el = inputRef.current;
     if (!s || !el) return;
     select.current = null;
-    el.focus();
+    el.focus({ preventScroll: true });
     el.setSelectionRange(s.start, s.end);
   }, [value, inputRef]);
 
@@ -119,7 +145,7 @@ export function useQuickReplies({ value, onChange, inputRef, customerText, disab
     if (!list || !row) return;
     if (row.offsetTop < list.scrollTop) list.scrollTop = row.offsetTop;
     else if (row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight;
-  }, [active, open, listId]);
+  }, [active, open, listId, query]);
 
   /** True when the picker took the key: the composer then does nothing with it (Enter does not send). */
   const onKeyDown = (e: React.KeyboardEvent): boolean => {
@@ -130,7 +156,12 @@ export function useQuickReplies({ value, onChange, inputRef, customerText, disab
       close(true);
       return true;
     }
-    if (!items.length) return false;
+    if (!items.length) {
+      // Never let an unmatched slash command fall through to Enter-to-send.
+      if (e.key !== 'Enter' || e.shiftKey) return false;
+      e.preventDefault();
+      return true;
+    }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       setActive((i) => (e.key === 'ArrowDown' ? i + 1 : Math.max(i, 0) + items.length - 1) % items.length);
@@ -145,37 +176,61 @@ export function useQuickReplies({ value, onChange, inputRef, customerText, disab
   };
 
   const label = loc('الردود الجاهزة', 'Quick replies', 'وەڵامە ئامادەکان');
+  const suggested = loc('مقترح', 'Suggested', 'پێشنیار');
   const combo = {
     'aria-autocomplete': 'list' as const,
-    'aria-controls': open ? listId : undefined,
+    'aria-controls': open && items.length ? listId : undefined,
     'aria-activedescendant': open && items.length ? `${listId}-${Math.min(active, items.length - 1)}` : undefined,
   };
 
+  const trigger = {
+    disabled,
+    onMouseDown: (e: React.MouseEvent) => e.preventDefault(),
+    onClick: () => {
+      if (open) return close(true);
+      caret.current = inputRef.current?.selectionStart ?? null;
+      setSlash(null);
+      setByButton(true);
+    },
+    'aria-expanded': open,
+    'aria-controls': open && items.length ? listId : undefined,
+    'aria-label': label,
+    title: `${label} ( / )`,
+    icon: <MessageSquareText className="h-4 w-4" aria-hidden />,
+  };
   const button = (
     <span ref={buttonRef} className="shrink-0">
-      <IconButton
-        type="button"
-        variant="ghost"
-        disabled={disabled}
-        onPointerDown={() => {
-          caret.current = inputRef.current?.selectionStart ?? null;
-        }}
-        onClick={() => (byButton ? close(true) : (setSlash(null), setByButton(true)))}
-        aria-expanded={open}
-        label={label}
-        title={`${label} ( / )`}
-        data-quick-replies-button
-        icon={<MessageSquareText className="h-4 w-4" aria-hidden />}
-      />
+      {desk ? (
+        <Button {...trigger} variant="ghost" size="sm" data-quick-replies-button>
+          {loc('ردود جاهزة', 'Replies', 'وەڵامەکان')}
+        </Button>
+      ) : (
+        <IconButton {...trigger} variant="ghost" label={label} data-quick-replies-button />
+      )}
     </span>
   );
+
+  const top = suggestions[0];
+  const suggestion = desk && top && !open && !value && !disabled ? (
+    <button
+      type="button"
+      className="adm-sup-suggest"
+      data-suggested-reply={top.id}
+      title={top.text[replyLang]}
+      aria-label={`${suggested} · ${top.title[staffLang]} — ${top.text[replyLang]}`}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => choose(top)}
+    >
+      <span>{suggested}</span> {top.title[staffLang]}
+    </button>
+  ) : null;
 
   const panel = open ? (
     <div
       ref={panelRef}
       data-quick-replies
       className="lv-surface-raised absolute inset-x-0 z-30 mx-2 flex flex-col overflow-hidden"
-      style={{ bottom: 'calc(100% + 6px)', maxHeight: 'min(320px, 46dvh)' }}
+      style={desk ? undefined : { bottom: 'calc(100% + 6px)', maxHeight: 'min(320px, 46dvh)' }}
     >
       <div className="flex shrink-0 items-center gap-2 border-b border-border-subtle p-2">
         {byButton ? (
@@ -185,6 +240,8 @@ export function useQuickReplies({ value, onChange, inputRef, customerText, disab
             <input
               ref={searchRef}
               className="lv-input ps-9 text-sm"
+              autoComplete="off"
+              dir={search ? 'auto' : undefined}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               onKeyDown={onKeyDown}
@@ -214,7 +271,13 @@ export function useQuickReplies({ value, onChange, inputRef, customerText, disab
             </button>
           ))}
         </div>
+        <IconButton type="button" variant="ghost" onClick={() => close(true)} label={loc('إغلاق الردود', 'Close replies', 'داخستنی وەڵامەکان')} icon={<X className="h-4 w-4" aria-hidden />} />
       </div>
+      {tooLong && (
+        <p role="alert" className="p-2 text-xs text-danger">
+          {loc('الرد أطول من المساحة المتبقية. اختصر النص أولًا.', 'This reply will not fit. Shorten the message first.', 'وەڵامەکە لە بۆشایی ماوە درێژترە. سەرەتا نامەکە کورت بکەوە.')}
+        </p>
+      )}
       {items.length === 0 ? (
         <p role="status" className="p-4 text-center text-xs text-text-muted">
           {loc('لا رد جاهز بهذه الكلمة. اكتب ردك في المربع.', 'No quick reply for that word. Write your own in the box.', 'هیچ وەڵامێکی ئامادە بەم وشەیە نییە. وەڵامی خۆت لە خانەکەدا بنووسە.')}
@@ -229,11 +292,14 @@ export function useQuickReplies({ value, onChange, inputRef, customerText, disab
               aria-selected={i === active}
               data-quick-reply={r.id}
               onMouseDown={(e) => e.preventDefault()}
-              onPointerMove={() => i !== active && setActive(i)}
+              onPointerMove={(e) => e.pointerType === 'mouse' && i !== active && setActive(i)}
               onClick={() => choose(r)}
               className={`cursor-pointer rounded-lg px-3 py-2 ${i === active ? 'bg-surface-selected' : ''}`}
             >
-              <span className="block text-xs font-bold text-text-primary">{r.title[staffLang]}</span>
+              <span className="block text-xs font-bold text-text-primary">
+                {r.title[staffLang]}
+                {!query.trim() && i < suggestions.length && <span className="adm-sup-match"> · {suggested}</span>}
+              </span>
               <span dir="auto" lang={replyLang} className="mt-0.5 line-clamp-2 text-xs text-text-secondary">
                 {r.text[replyLang].replace(/\s*\n+\s*/g, ' · ')}
               </span>
@@ -245,5 +311,8 @@ export function useQuickReplies({ value, onChange, inputRef, customerText, disab
     </div>
   ) : null;
 
-  return { open, button, panel, onKeyDown, readSlash, inputProps: combo };
+  return {
+    open, button, panel, suggestion, fallback: localDraft(suggestions, replyLang),
+    dismiss: () => close(false), onKeyDown, readSlash, inputProps: byButton ? {} : combo,
+  };
 }

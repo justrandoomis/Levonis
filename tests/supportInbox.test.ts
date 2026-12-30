@@ -352,6 +352,8 @@ function provider(reply: string | null) {
 }
 const done = () => {
   supportAiTransport.fetchImpl = undefined;
+  supportAiTransport.sleep = undefined;
+  supportAiTransport.timeoutMs = undefined;
 };
 const switchOn = (raw: ReturnType<typeof world>['raw'], extra: Record<string, unknown> = {}) =>
   raw.prepare('INSERT OR REPLACE INTO admin_settings (key, value) VALUES (?, ?)').run(ASSIST_AI_SETTING_KEY, JSON.stringify({ enabled: true, model: 'test-model-1', ...extra }));
@@ -387,6 +389,70 @@ test('DRAFT — on: the thread goes in as a transcript, the draft comes back, no
     assert.match(user, /Customer: The nozzle is clogged[\s\S]*Team: Try a cold pull[\s\S]*Customer: Still clogged, serial QX77/);
     assert.equal(sent[0].tools, undefined, 'no tool: the model reads nothing of the shop');
     assert.equal((await post(w.app(SARA), '/api/support/admin/tickets/t_old/draft')).status, 403);
+  } finally {
+    done();
+  }
+});
+
+test('DRAFT — one Arabic customer line, only that model’s advertised effort, and no new message', async () => {
+  const sent = provider('المخزن في بابل، الحلة، حي الأمير.');
+  try {
+    const w = world();
+    switchOn(w.raw);
+    w.raw.exec("UPDATE support_ticket_messages SET body = 'وين عنوانكم' WHERE id = 'm4'");
+    const capabilities = { model: 'test-model-1', effort: true, effort_levels: ['low', 'high'] };
+    w.raw.prepare("INSERT OR REPLACE INTO creative_provider_settings (id,model,capabilities_json) VALUES ('anthropic',?,?)")
+      .run(capabilities.model, JSON.stringify(capabilities));
+    const path = '/api/support/admin/tickets/t_new/draft';
+    const res = await post(w.app(BOSS), path);
+    assert.equal(res.status, 200);
+    assert.equal((await json(res)).lang, 'ar');
+    assert.deepEqual(sent[0].output_config, { effort: 'low' });
+    assert.match(JSON.stringify(sent[0].messages), /Customer: وين عنوانكم/);
+    switchOn(w.raw, { model: 'test-model-2' });
+    assert.equal((await post(w.app(BOSS), path)).status, 200);
+    assert.equal(sent[1].model, 'test-model-2');
+    assert.equal(sent[1].output_config, undefined);
+    assert.equal(count(w.raw, "SELECT COUNT(*) AS n FROM support_ticket_messages WHERE ticket_id = 't_new'"), 1);
+  } finally {
+    done();
+  }
+});
+
+test('DRAFT — provider errors and incomplete replies never fill the box or retry past the deadline', async () => {
+  const w = world();
+  switchOn(w.raw);
+  const draft = () => post(w.app(BOSS), '/api/support/admin/tickets/t_new/draft');
+  try {
+    for (const status of [401, 404]) {
+      supportAiTransport.fetchImpl = async () => new Response('secret provider detail', { status });
+      const res = await draft();
+      assert.equal(res.status, 503);
+      assert.equal((await json(res)).code, 'AI_UNAVAILABLE');
+    }
+    for (const stop_reason of ['max_tokens', 'refusal']) {
+      supportAiTransport.fetchImpl = async () => Response.json({ stop_reason, content: [{ type: 'text', text: 'partial' }] });
+      const res = await draft();
+      assert.equal(res.status, 502);
+      assert.equal((await json(res)).code, 'AI_FAILED');
+    }
+    let calls = 0;
+    supportAiTransport.timeoutMs = 1_000;
+    supportAiTransport.sleep = async () => {};
+    supportAiTransport.fetchImpl = async () => {
+      calls++;
+      return new Response('{}', { status: 429, headers: { 'retry-after': '4' } });
+    };
+    assert.equal((await json(await draft())).code, 'AI_BUSY');
+    assert.equal(calls, 1);
+    supportAiTransport.fetchImpl = async () => {
+      calls++;
+      throw new DOMException('timeout', 'TimeoutError');
+    };
+    const timeout = await draft();
+    assert.equal(timeout.status, 504);
+    assert.equal((await json(timeout)).code, 'TIMEOUT');
+    assert.equal(calls, 2);
   } finally {
     done();
   }
@@ -486,7 +552,7 @@ test('SCREEN — one gold resolve with undo, the customer beside the thread, ord
   assert.match(messages, /after=\{<StaffNotes subjectType="chat" subjectId=\{open\.id\} compact \/>\}/);
   assert.match(messages, /useExtras=\{useExtras\}/);
   const extras = src('src/components/adminSupport/useDeskExtras.tsx');
-  assert.match(extras, /o\.onChange\(now \?/);
+  assert.match(extras, /const before = el\.value;[\s\S]*?const after = now \?[\s\S]*?o\.onChange\(after\)/, 'append to the live input, including changes during the request');
   assert.doesNotMatch(extras, /onSend|\.send\(|messages`/, 'the draft fills the box; a person sends it');
   const ctx = src('src/components/adminSupport/CustomerContext.tsx');
   for (const route of ['/api/admin/users/${id}/detail', '/api/support/admin/members/${id}', '/api/support/admin/customers/${id}/recent']) assert.ok(ctx.includes(route), route);

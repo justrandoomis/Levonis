@@ -31,6 +31,8 @@ export interface QuickReply {
   text: L3;
   /** Other words it is found by. */
   words?: string;
+  /** Whole phrases strong enough to suggest this answer without a manual search. */
+  suggest?: readonly string[];
   /** Staff only: when not to use it. Never inserted. */
   note?: L3;
 }
@@ -41,6 +43,7 @@ const PHONE = '07838455220';
 export const QUICK_REPLIES: readonly QuickReply[] = [
   {
     id: 'hello',
+    suggest: ['السلام عليكم', 'سلام عليكم', 'هلو', 'مرحبا', 'هلا', 'hello', 'hi', 'سڵاو'],
     title: { ar: 'ترحيب', en: 'Greeting', ckb: 'بەخێرهێنان' },
     words: 'السلام هلو مرحبا hello hi سڵاو',
     text: {
@@ -61,6 +64,7 @@ export const QUICK_REPLIES: readonly QuickReply[] = [
   },
   {
     id: 'price',
+    suggest: ['السعر', 'سعرها', 'سعره', 'سعر', 'بكم الطابعة', 'بيش الطابعة', 'price', 'نرخی', 'نرخەکەی'],
     title: { ar: 'السعر', en: 'Price', ckb: 'نرخ' },
     words: 'شكد سعرها بيش price cost چەند',
     text: {
@@ -86,7 +90,12 @@ export const QUICK_REPLIES: readonly QuickReply[] = [
   },
   {
     id: 'address',
-    title: { ar: 'وين مكانكم؟', en: 'Where are you?', ckb: 'شوێنتان لە کوێیە؟' },
+    suggest: [
+      'عنوانكم', 'وين العنوان', 'العنوان وين', 'عنوان المخزن', 'عنوان المحل', 'مكانكم', 'وين موقعكم', 'وين محلكم', 'وين المخزن',
+      'اللوكيشن', 'لوكيشن', 'لوكيشنكم', 'your address', 'store address', 'your location',
+      'where are you located', 'ناونیشانتان', 'شوێنتان', 'ناونیشانی کۆگا',
+    ],
+    title: { ar: 'عنوان المخزن', en: 'Warehouse address', ckb: 'ناونیشانی کۆگا' },
     words: 'عنوان لوكيشن موقع location address ناونیشان',
     text: {
       ar: `بابل - الحلة - حي الامير\nللوكيشن راسل الإدارة على واتساب ${PHONE}`,
@@ -96,6 +105,10 @@ export const QUICK_REPLIES: readonly QuickReply[] = [
   },
   {
     id: 'hours',
+    suggest: [
+      'دوامكم', 'ودوامكم', 'وقت الدوام', 'اوقات الدوام', 'دوام المخزن', 'مفتوحين', 'لشوكت موجودين',
+      'opening hours', 'business hours', 'when are you open', 'کاتی کارتان', 'کەی لەوێن',
+    ],
     title: { ar: 'لشوكت موجودين؟', en: 'When are you there?', ckb: 'کەی لەوێن؟' },
     words: 'دوام مفتوحين وقت hours open کات',
     text: {
@@ -106,6 +119,10 @@ export const QUICK_REPLIES: readonly QuickReply[] = [
   },
   {
     id: 'order-on-site',
+    suggest: [
+      'شلون اطلب', 'شلون اطلبها', 'كيف اطلب', 'سويلي طلب', 'تسويلي طلب',
+      'how to order', 'how do i order', 'place an order', 'چۆن داوا بکەم',
+    ],
     title: { ar: 'سويلي طلب', en: 'Place an order for me', ckb: 'داواکارییەکم بۆ بکە' },
     words: 'اطلب شلون order داواکاری',
     text: {
@@ -116,6 +133,11 @@ export const QUICK_REPLIES: readonly QuickReply[] = [
   },
   {
     id: 'delivery-fee',
+    suggest: [
+      'شكد التوصيل', 'وشكد التوصيل', 'شگد التوصيل', 'بكم التوصيل', 'التوصيل شكد', 'اجور التوصيل',
+      'سعر التوصيل', 'سعر الشحن', 'تكلفة التوصيل', 'delivery fee', 'delivery cost', 'delivery price',
+      'shipping cost', 'shipping price', 'how much is delivery', 'کرێی گەیاندن', 'گەیاندن بە چەندە',
+    ],
     title: { ar: 'شكد التوصيل؟', en: 'How much is delivery?', ckb: 'گەیاندن بە چەندە؟' },
     words: 'اجور fee delivery کرێ',
     text: {
@@ -176,6 +198,7 @@ export const QUICK_REPLIES: readonly QuickReply[] = [
   },
   {
     id: 'wallet',
+    suggest: ['اعبي المحفظة', 'شحن المحفظة', 'تعبئة المحفظة', 'اشحن رصيدي', 'top up my wallet', 'wallet top up', 'زیادکردنی باڵانس'],
     title: { ar: 'شلون أعبّي المحفظة؟', en: 'How do I top up the wallet?', ckb: 'چۆن جزدانەکەم پڕ بکەمەوە؟' },
     words: 'زين كاش ماستركارد رصيد تحويل دفع zain wallet باڵانس',
     text: {
@@ -261,6 +284,7 @@ export const QUICK_REPLIES: readonly QuickReply[] = [
   },
   {
     id: 'telegram',
+    suggest: ['قناة التلي', 'قناة التليغرام', 'قناة التليجرام', 'telegram channel', 'کەناڵی تێلێگرام'],
     title: { ar: 'خبر وصول الوجبة', en: 'News of the next shipment', ckb: 'هەواڵی گەیشتنی بار' },
     words: 'تلي قناة وجبة telegram channel کەناڵ',
     text: {
@@ -281,6 +305,7 @@ export const QUICK_REPLIES: readonly QuickReply[] = [
   },
   {
     id: 'thanks',
+    suggest: ['شكرا', 'شكرا جزيلا', 'مشكور', 'تسلم', 'thanks', 'thank you', 'سوپاس', 'زۆر سوپاس'],
     title: { ar: 'بعد الشكر', en: 'After a thank-you', ckb: 'دوای سوپاس' },
     words: 'شكرا العفو thanks سوپاس',
     text: {
@@ -305,15 +330,51 @@ export function replyLangOf(text: string | null | undefined): ReplyLang | null {
   return arabic * 2 >= latin ? 'ar' : 'en';
 }
 
-/** The replies a typed word finds, best first: the title, then the other words, then the text. */
+// Match words, never substrings (e.g. "hi" in "shipping"). Put specific
+// phrases first so "سعر التوصيل" takes precedence over the generic "سعر".
+const prompts = QUICK_REPLIES.flatMap((reply) =>
+  (reply.suggest ?? []).map((phrase) => ({ reply, phrase: ` ${normalizeSearchText(phrase)} ` }))
+).sort((a, b) => b.phrase.length - a.phrase.length);
+
+/** Reviewed suggestions in question order. Conditional promises stay in the manual picker. */
+export function suggestedReplies(customerText: string | null | undefined): QuickReply[] {
+  const words = normalizeSearchText((customerText ?? '').replace(/https?:\/\/\S+/gi, ' ')).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  if (!words) return [];
+  let text = ` ${words} `;
+  const hits = new Map<QuickReply, number>();
+  for (const { reply, phrase } of prompts) {
+    if ((reply.id === 'hello' || reply.id === 'thanks') && text !== phrase) continue;
+    const at = text.indexOf(phrase);
+    if (at === -1) continue;
+    hits.set(reply, Math.min(at, hits.get(reply) ?? at));
+    // Keep the original offsets and word boundaries for the remaining questions.
+    text = text.replaceAll(phrase, ' '.repeat(phrase.length));
+  }
+  return [...hits]
+    .sort(([, a], [, b]) => a - b)
+    .slice(0, 3)
+    .map(([reply]) => reply);
+}
+
+/** A local draft is only appropriate for a single, unconditional match.
+ * Never fill a gap or guess how to answer a compound question. */
+export function localDraft(matches: readonly QuickReply[], lang: ReplyLang): string | null {
+  const reply = matches[0];
+  return matches.length === 1 && !reply.note && !reply.text[lang].includes('[') ? reply.text[lang] : null;
+}
+
+/** A whole question can find a reply too, even when its wording differs from the title. */
 export function findReplies(query: string, all: readonly QuickReply[] = QUICK_REPLIES): QuickReply[] {
   const q = normalizeSearchText(query);
   if (!q) return [...all];
+  const suggested = suggestedReplies(query);
   const has = (s: string) => normalizeSearchText(s).includes(q);
   const rank = (r: QuickReply): number => {
+    const index = suggested.indexOf(r);
+    if (index !== -1) return index - suggested.length;
     if (Object.values(r.title).some((t) => normalizeSearchText(t).startsWith(q))) return 0;
     if (r.id.startsWith(q) || Object.values(r.title).some(has)) return 1;
-    if (has(r.words ?? '')) return 2;
+    if (has(r.words ?? '') || r.suggest?.some(has)) return 2;
     if (Object.values(r.text).some(has)) return 3;
     return 9;
   };

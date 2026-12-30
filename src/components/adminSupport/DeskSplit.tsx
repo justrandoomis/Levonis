@@ -306,7 +306,7 @@ export function ThreadPane({
   const pane = useMemo(
     () => ({
       get current() {
-        return inner.current?.closest<HTMLElement>('.adm-full .adm-pane') ?? null;
+        return inner.current?.closest<HTMLElement>('.adm-full > .adm-sup-pane, .adm-drawer > .adm-sup-pane') ?? null;
       },
     }),
     []

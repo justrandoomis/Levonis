@@ -134,6 +134,9 @@ test('THREAD — one conversation view for the customer and the desk, its compos
   assert.match(sheet, /\.adm-main:has\(\.adm-sup\[data-fill\]\) \{ display: flex; flex-direction: column; \}/);
   assert.match(sheet, /\.adm-sup\[data-fill\] \.adm-sup-rows \{ flex: 1; min-block-size: 0; overflow-y: auto;/);
   assert.match(sheet, /\.adm-sup-thread \{ flex: 1; min-block-size: 0; display: flex; flex-direction: column;/);
+  // The kit imports the support sheet before the generic flex: 1 pane rule.
+  // An equal-specificity override here would silently lose the viewport height.
+  assert.match(sheet, /\.adm-full > \.adm-sup-pane\[data-keys\],\s*\.adm-drawer > \.adm-sup-pane\[data-keys\] \{ flex: none;/);
 });
 
 test('SCROLL — the list is pinned with scrollTop, and re-pinned when a photo in it finishes loading', () => {
