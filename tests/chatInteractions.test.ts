@@ -15,6 +15,7 @@ import { adminChatRoutes } from '../worker/routes/adminChats';
 import { REWRITE_RINGS_PER_HOUR } from '../worker/lib/chatTurn';
 import { merchantInboxRoutes } from '../worker/routes/merchantInbox';
 import { fileRoutes } from '../worker/routes/uploads';
+import { editOpen, unsendOpen } from '../worker/lib/chatMessages';
 import { CHAT_EDIT_WINDOW_MS, CHAT_REACTIONS, CHAT_UNSEND_WINDOW_MS } from '../packages/contracts/src/chatLive';
 
 const SARA: StubUser = { id: 'sara', role: 'customer', email: 'sara@x.co' };
@@ -167,6 +168,17 @@ test('a retried send with the same client id is one line, reply included', async
   assert.equal(count(raw, "SELECT COUNT(*) n FROM chat_messages WHERE sender_id = 'sara'"), 1);
 });
 
+test('both changes close exactly one minute after creation, including earlier edits', () => {
+  const sent = Date.now();
+  const m = { created_at: new Date(sent).toISOString(), edited_at: new Date(sent + 45_000).toISOString() };
+  for (const check of [editOpen, unsendOpen]) {
+    assert.equal(check(m, sent - 1), false);
+    assert.equal(check(m, sent + 59_999), true);
+    assert.equal(check(m, sent + 60_000), false);
+    assert.equal(check(m, sent + 61_000), false);
+  }
+});
+
 // ------------------------------------------------------------ edits
 
 test('a writer edits their own line inside the window; nobody else, nothing else, not later', async () => {
@@ -264,7 +276,7 @@ test("unsending: own line, inside the window, once or twice; never a card, never
   await refused(await del(as(raw, SARA), `/api/chats/dm/messages/${m.id}`), 409, 'UNSEND_WINDOW_CLOSED');
   assert.equal(count(raw, 'SELECT COUNT(*) n FROM chat_messages WHERE deleted_at IS NOT NULL'), 0);
 
-  age(raw, m.id, CHAT_EDIT_WINDOW_MS + 60_000);
+  age(raw, m.id, CHAT_EDIT_WINDOW_MS - 10_000);
   assert.equal((await json(await del(as(raw, SARA), `/api/chats/dm/messages/${m.id}`))).message.deleted, true);
   const stamp = () => row<{ deleted_at: string }>(raw, 'SELECT deleted_at FROM chat_messages WHERE id = ?', m.id)!.deleted_at;
   const first = stamp();
@@ -491,7 +503,7 @@ test('/sync answers new and changed lines, the read mark and «typing», and mar
   const raw = seed();
   const old = await say(raw, SARA, 'dm', { body: 'old' });
   const quiet = await say(raw, SARA, 'dm', { body: 'quiet' });
-  for (const id of [old.id, quiet.id]) age(raw, id, 10 * 60_000);
+  for (const id of [old.id, quiet.id]) age(raw, id, 30_000);
   const { cursor } = await thread(raw, OMAR, 'dm', '?peek=1');
   const sync = async (u: StubUser, after: string) => json(await get(as(raw, u), `/api/chats/dm/sync?after=${encodeURIComponent(after)}`));
   assert.deepEqual((await sync(OMAR, cursor)).messages, []);
@@ -520,7 +532,7 @@ test('/sync brings the replies whose quote was edited or unsent, from this threa
   const other = await say(raw, OMAR, 'dm', { body: 'fine', reply_to: plain.id });
   // Elsewhere, a line that names the same id: never looked at.
   raw.prepare("INSERT INTO chat_messages (id,chat_id,sender_id,body,reply_to_id) VALUES ('else','other','eve','x',?)").run(q.id);
-  const past = () => raw.prepare('UPDATE chat_messages SET created_at = ?').run(new Date(Date.now() - 60_000).toISOString());
+  const past = () => raw.prepare('UPDATE chat_messages SET created_at = ?').run(new Date(Date.now() - 30_000).toISOString());
   past();
   const sync = async () => (await json(await get(as(raw, OMAR), `/api/chats/dm/sync?after=${new Date().toISOString()}`))).messages as Array<Record<string, any>>;
   const ids = (l: Array<Record<string, any>>) => l.map((m) => m.id).sort();

@@ -37,9 +37,11 @@ import {
   type ReactionRow,
 } from '../lib/chatMessages';
 import { afterResponse, openLiveSocket, publishLine, publishRead, publishTyping } from '../lib/chatPublish';
+import { requestFileKind } from '../../packages/contracts/src/requestFiles';
 import { CHAT_EDIT_WINDOW_MS, CHAT_REACTIONS, CHAT_UNSEND_WINDOW_MS } from '../../packages/contracts/src/chatLive';
 import {
   SENDABLE_CARDS,
+  boardQuoteSnapshotSql,
   cardInsertStatement,
   clientIdFrom,
   isCardType,
@@ -48,7 +50,9 @@ import {
   stampThreadActivity,
   type ResolvedCard,
 } from '../lib/chatCards';
-import { storeById } from '../lib/merchantAuth';
+import { requireOfferPrivileges, storeById } from '../lib/merchantAuth';
+import { getTierStatus, benefits } from '../lib/entitlements';
+import { assertMayOffer } from '../lib/printMatchingStore';
 import { approvedAtSql, merchantApproved, merchantIsPublic, publicStoreUnavailable, storeIsPublic, withApprovalSchema } from '../lib/merchantApproval';
 import { storeTakesOrders } from '../lib/storeOrderOps';
 import { merchantTakesNewWork } from '../lib/communityRequests';
@@ -592,20 +596,19 @@ chatRoutes.post('/open', async (c) => {
   }
 
   /*
-   * A CUSTOM REQUEST'S THREAD — the requester and ONE merchant who made an
-   * offer on it (pending, or accepted and now the job). The customer names the
-   * merchant; a merchant opens the thread of their own offer. Nobody else,
-   * and no merchant who never bid: the board is not a way to DM a customer.
+   * A request thread belongs to the customer and ONE merchant. Only an
+   * eligible workshop may start a pre-offer inquiry on an open public post.
+   * Other shoppers contact the merchant through its own storefront.
    */
   if (body.requestId !== undefined) {
     const requestId = str(body.requestId, 'requestId', { min: 1, max: 60 });
-    const request = await c.env.DB.prepare('SELECT id, customer_id FROM community_requests WHERE id = ?')
+    const request = await c.env.DB.prepare('SELECT id, customer_id, state, visibility, expires_at FROM community_requests WHERE id = ?')
       .bind(requestId)
-      .first<{ id: string; customer_id: string }>();
+      .first<{ id: string; customer_id: string; state: string; visibility: string; expires_at: string | null }>();
     if (!request) throw notFound('Request not found');
     const isCustomer = request.customer_id === user.id;
     const merchantId = isCustomer ? str(body.merchantId, 'merchantId', { min: 1, max: 60 }) : '';
-    const offer = await c.env.DB.prepare(
+    let offer = await c.env.DB.prepare(
       `SELECT m.id AS merchant_id, m.user_id AS merchant_user_id, s.id AS store_id
          FROM community_offers o
          JOIN community_merchants m ON m.id = o.merchant_id
@@ -616,6 +619,16 @@ chatRoutes.post('/open', async (c) => {
     )
       .bind(requestId, isCustomer ? merchantId : user.id)
       .first<{ merchant_id: string; merchant_user_id: string; store_id: string }>();
+    if (!offer && !isCustomer && body.inquire === true && request.visibility === 'public' &&
+        ['open', 'receiving_offers'].includes(request.state) && (!request.expires_at || request.expires_at > new Date().toISOString())) {
+      await rateLimit(c, 'chat-request-inquiry', 15, 3600);
+      if (!communityMayEnter(await readCommunityGate(c.env.DB), user)) throw forbidden('Community unavailable');
+      const ctx = await requireOfferPrivileges(c);
+      if (!benefits.communityOffers(await getTierStatus(c.env.DB, user.id)) ||
+          await blockedEither(c.env.DB, user.id, request.customer_id)) throw forbidden('Request inquiry unavailable');
+      await assertMayOffer(c.env, requestId, ctx.merchant.id);
+      offer = { merchant_id: ctx.merchant.id, merchant_user_id: user.id, store_id: ctx.store.id };
+    }
     if (!offer || offer.merchant_user_id === request.customer_id) {
       throw new HttpError(403, 'Only the requester and a merchant with an offer on it can talk about this request', 'REQUEST_THREAD_NOT_ALLOWED');
     }
@@ -661,6 +674,11 @@ chatRoutes.post('/open', async (c) => {
     const isPublic = merchantIsPublic(m) && (!m.store_id || storeIsPublic({ status: m.store_status }));
     if (!isPublic && !(await customerKnowsMerchant(c.env.DB, user.id, merchantId, m.user_id))) throw publicStoreUnavailable();
     if (m.store_id) {
+      // A customer following the shortcut from a public request may have
+      // blocked the store after the thread loaded. Check again at click time.
+      if (body.fromRequest === true && await blockedEither(c.env.DB, user.id, m.user_id)) {
+        throw new HttpError(403, 'You cannot message this account', 'BLOCKED');
+      }
       const chatId = await openStoreThread(c.env.DB, {
         contextType: 'store',
         contextId: user.id,
@@ -724,6 +742,45 @@ chatRoutes.post('/open', async (c) => {
  * Staff reading a merchant↔customer order thread get the same answer, read-only.
  * Nothing private crosses: no phone, no e-mail, no address.
  */
+/** One request, one counterparty. Opening a conversation from a posted offer
+ * exposes only that merchant's current terms to the two parties, without
+ * inserting a message in the merchant's name.
+ */
+async function requestSummary(db: D1Database, thread: StoreThread) {
+  const now = new Date().toISOString();
+  const row = await db.prepare(
+    `SELECT r.id, r.title, r.state, r.expires_at,
+            (SELECT ch.id FROM chats ch
+               JOIN chat_participants buyer ON buyer.chat_id = ch.id AND buyer.user_id = ?4
+               JOIN chat_participants seller ON seller.chat_id = ch.id AND seller.user_id = ?6
+              WHERE ch.context_type = 'store' AND ch.context_id = ?4 AND ch.store_id = ?5 AND ch.merchant_id = ?2
+              LIMIT 1) AS store_chat_id,
+            EXISTS (SELECT 1 FROM user_blocks b WHERE (b.user_id = ?4 AND b.blocked_id = ?6)
+                                                    OR (b.user_id = ?6 AND b.blocked_id = ?4)) AS blocked,
+            (SELECT v.hash FROM community_request_revisions v WHERE v.request_id = r.id AND v.revision = r.revision) AS hash,
+            o.id AS offer_id,
+            CASE WHEN o.state = 'pending' AND o.request_revision = r.revision
+              AND (o.expires_at IS NULL OR o.expires_at = '' OR o.expires_at > ?1)
+              THEN ${boardQuoteSnapshotSql} END AS snapshot
+       FROM community_requests r LEFT JOIN community_offers o ON o.request_id = r.id
+        AND o.merchant_id = ?2 AND o.state IN ('pending','superseded','accepted')
+      WHERE r.id = ?3 AND r.customer_id = ?4 AND r.visibility = 'public' AND r.state <> 'draft' LIMIT 1`
+  ).bind(now, thread.merchant_id, thread.context_id, thread.customer_id, thread.store_id, thread.seller_id)
+    .first<{ id: string; title: string; state: string; hash: string | null; expires_at: string | null; offer_id: string | null; snapshot: string | null; store_chat_id: string | null; blocked: number }>()
+    .catch((err: unknown) => {
+      if (!isSchemaMissing(err)) throw err;
+      return null;
+    });
+  if (!row) return null;
+  const open = ['open', 'receiving_offers'].includes(row.state) && (!row.expires_at || row.expires_at > now);
+  const offer = open && row.snapshot ? safeParse<Record<string, unknown> | null>(row.snapshot, null) : null;
+  return {
+    id: row.id, title: row.title, hash: row.hash, quote: open && !row.offer_id, offer,
+    store_chat_id: row.blocked ? null : row.store_chat_id,
+    store_merchant_id: row.blocked ? null : thread.merchant_id,
+  };
+}
+
 chatRoutes.get('/:id', async (c) => {
   const user = c.get('user')!;
   const chatId = str(c.req.param('id'), 'chatId', { min: 1, max: 60 });
@@ -797,6 +854,7 @@ chatRoutes.get('/:id', async (c) => {
   // Starting custom work follows Levo Community's switch (D9).
   const communityOpen = party && communityMayEnter(await readCommunityGate(c.env.DB), user);
   const commerceThread = !!thread && thread.context_type === 'store' && !writeBlocked;
+  const request = thread?.context_type === 'request' && party && !writeBlocked ? await requestSummary(c.env.DB, thread) : null;
   c.header('Cache-Control', 'private, no-store');
   return c.json({
     success: true,
@@ -804,6 +862,9 @@ chatRoutes.get('/:id', async (c) => {
       id: chatId,
       context: { type: thread ? thread.context_type : door.orderId ? 'order' : 'direct', id: thread ? thread.context_id : (door.orderId ?? '') },
       order_id: door.orderId,
+      ...(request ? { request: {
+        ...request, actions: !request.offer ? [] : role === 'customer' ? ['accept', 'decline'] : ['withdraw'],
+      } } : {}),
       role,
       read_only: writeBlocked,
       store,
@@ -813,7 +874,7 @@ chatRoutes.get('/:id', async (c) => {
         product_card: !!thread && party && !writeBlocked,
         store_card: !!thread && party && !writeBlocked,
         print_request: commerceThread && role === 'customer' && communityOpen && customWork,
-        quote: commerceThread && role === 'merchant' && communityOpen,
+        quote: (commerceThread || request?.quote === true) && role === 'merchant' && communityOpen,
         // A private product is store commerce, sold through the store cart:
         // not gated by the community switch, gated by the store selling (D9).
         custom_product: commerceThread && role === 'merchant' && !!store?.open,
@@ -1221,6 +1282,12 @@ async function openSend(
     clientMessageStatement(db, chatId, user.id, ask.clientId),
     quotedStatement(db, chatId, replyId ? [replyId] : []),
     unsentFileStatement(db, chatId, ask.fileKey ?? ''),
+    // R2 already contains the object during validation. The private ledger
+    // row only becomes visible once the validated session is committed.
+    ...(ask.fileKey && requestFileKind(ask.fileKey) === 'model' ? [db.prepare(
+      `SELECT 1 FROM file_objects WHERE object_key = ?1 AND owner_id = ?2 AND entity_id = ?3
+       AND domain = 'chat' AND purpose = 'chat' AND visibility = 'private' AND deleted_at IS NULL`
+    ).bind(ask.fileKey, user.id, chatId)] : []),
   ]);
   const refusal = writeRefusal(door, user.id);
   if (refusal) throw refusal;
@@ -1239,6 +1306,7 @@ async function openSend(
       return target;
     },
     fileUnsent: Number(extras[2]?.results?.length ?? 0) > 0,
+    modelReady: !!extras[3]?.results?.length,
   };
 }
 
@@ -1423,7 +1491,7 @@ chatRoutes.post('/:id/messages', async (c) => {
   opening.catch(() => {});
   heading.catch(() => {});
   await rateLimit(c, 'chat-send', 200, 3600);
-  const { door, replay, reply, fileUnsent } = await opening;
+  const { door, replay, reply, fileUnsent, modelReady } = await opening;
   if (replay) return c.json({ success: true, id: replay.id, message: replay, replayed: true });
 
   let written: Awaited<ReturnType<typeof writeLine>>;
@@ -1449,7 +1517,7 @@ chatRoutes.post('/:id/messages', async (c) => {
       fileKey = str(body.fileKey, 'fileKey', { min: 5, max: 300 });
       if (fileKey !== ownKey) throw badRequest('Invalid attachment reference');
       // A file its sender took back stays taken back: naming its key in a new line must not open it again.
-      if (fileUnsent || !(await heading)) throw badRequest('Attachment upload not found');
+      if (fileUnsent || (requestFileKind(fileKey) === 'model' && !modelReady) || !(await heading)) throw badRequest('Attachment upload not found');
       attachmentKind = chatAttachmentKind(fileKey);
     }
     if (!attaching && !text) throw badRequest('Message cannot be empty');
@@ -1521,7 +1589,10 @@ async function settleLine(
   return { row, message, moved };
 }
 
-const cutoff = (windowMs: number) => new Date(Date.now() - windowMs).toISOString();
+// The clock at the write also matters if the request was queued.
+const withinWindow = (seconds: string) =>
+  `created_at > strftime('%Y-%m-%dT%H:%M:%fZ','now',${seconds}) AND created_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
+const cutoff = (windowMs: number) => `-${windowMs / 1000} seconds`;
 
 /**
  * EDIT — PATCH /:id/messages/:mid {body}. The writer's own plain line or a
@@ -1542,7 +1613,7 @@ chatRoutes.patch('/:id/messages/:mid', async (c) => {
   const text = str(body.body, 'message', { max: 4000, required: !o.line.file_key });
   if (!text && !o.line.file_key) throw badRequest('Message cannot be empty');
   const now = new Date().toISOString();
-  const still = 'id = ?3 AND chat_id = ?4 AND sender_id = ?5 AND deleted_at IS NULL AND created_at >= ?6 AND body <> ?1';
+  const still = `id = ?3 AND chat_id = ?4 AND sender_id = ?5 AND deleted_at IS NULL AND ${withinWindow('?6')} AND body <> ?1`;
   const binds = [text, now, o.id, o.chatId, o.user.id, cutoff(CHAT_EDIT_WINDOW_MS)];
   const { row, message } = await settleLine(c, o, [
     c.env.DB.prepare(keepEarlierTextSql(still)).bind(...binds),
@@ -1567,7 +1638,7 @@ chatRoutes.delete('/:id/messages/:mid', async (c) => {
   const { row, message } = await settleLine(c, o, isUnsent(o.line) ? [] : [
     c.env.DB.prepare(
       `UPDATE chat_messages SET deleted_at = ?1, changed_at = ?1
-        WHERE id = ?2 AND chat_id = ?3 AND sender_id = ?4 AND deleted_at IS NULL AND created_at >= ?5`
+        WHERE id = ?2 AND chat_id = ?3 AND sender_id = ?4 AND deleted_at IS NULL AND ${withinWindow('?5')}`
     ).bind(now, o.id, o.chatId, o.user.id, cutoff(CHAT_UNSEND_WINDOW_MS)),
   ], true);
   if (!isUnsent(row)) throw closed();

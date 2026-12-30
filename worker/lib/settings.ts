@@ -579,8 +579,8 @@ export const SETTING_DEFAULTS = {
   // values are conservative starting points, not a business decision; the
   // owner sets the real rates in the community admin, and whatever they are
   // at the moment of sale is snapshot onto that order forever.
-  communityFeeRequestPercentX100: 500,
-  communityFeeStorePercentX100: 500,
+  communityFeeRequestPercentX100: 170,
+  communityFeeStorePercentX100: 170,
   communityFeeMinIqd: 0,
   // Days a customer has to confirm or dispute before work auto-completes.
   // 0 disables automatic release entirely — the safe default for a policy
@@ -812,7 +812,7 @@ export const SETTING_DEFAULTS = {
    * `file_objects.byte_size` over the owner's LIVE rows with that purpose. A
    * purpose absent here has no quota beyond the per-file ceiling.
    */
-  uploadQuotas: { post_gb: 2, product_file_gb: 5, request_gb: 1 } as UploadQuotas,
+  uploadQuotas: { post_gb: 2, product_file_gb: 5, request_gb: 6 } as UploadQuotas,
 };
 
 export interface UploadLimits {

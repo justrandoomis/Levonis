@@ -91,7 +91,7 @@ export interface OwnerRequestCard extends PublicRequestCard {
   estimate_high_iqd?: number | null;
   accepted_merchant?: string | null;
   /**
-   * The chosen offer's total (price + delivery fee, what the escrow holds;
+   * The chosen offer's agreed total (price + delivery fee;
    * offers V2 §4e) and its two parts for the breakdown; absent before a
    * choice or on an older Worker.
    */
@@ -101,6 +101,8 @@ export interface OwnerRequestCard extends PublicRequestCard {
 }
 
 interface CommonProps {
+  /** The print board keeps the footer and deadline below the thumbnail. */
+  board?: boolean;
   /** The heading level of the title in the page outline. */
   level?: 2 | 3;
   className?: string;
@@ -192,7 +194,7 @@ function Media({ r, width, height, L, cover }: { r: PublicRequestCard; width: nu
 }
 
 export default function RequestListCard(props: RequestListCardProps) {
-  const { request: r, variant, level = 3, className = '' } = props;
+  const { request: r, variant, level = 3, className = '', board = false } = props;
   const { lang } = useLanguage();
   const L = asCardLang(lang);
   const w = CARD_WORDS[L];
@@ -325,7 +327,7 @@ export default function RequestListCard(props: RequestListCardProps) {
     ),
   ].filter(Boolean);
   const facts = (
-    <span data-request-facts className="flex w-full flex-wrap items-center gap-x-3 gap-y-0.5 overflow-hidden text-[13px] leading-snug text-text-secondary">
+    <span data-request-facts className={`flex w-full flex-wrap items-center gap-x-3 ${board ? 'gap-y-1.5' : 'gap-y-0.5'} overflow-hidden text-[13px] leading-snug text-text-secondary`}>
       {factParts.map((part, i) => (
         <span key={i} className="relative inline-flex items-center gap-1">
           {i > 0 && <span aria-hidden="true" data-fact-bar className="absolute end-full me-1.5 h-3.5 w-px bg-border-subtle" />}
@@ -337,30 +339,38 @@ export default function RequestListCard(props: RequestListCardProps) {
   // The plan anatomy without the budget cell: «الموعد المطلوب» is the one cell of its row, its label
   // over its value as IMG_8483 stacks them, so a long date («5 تشرين الثاني 2026») fits the column.
   const needed = (
-    <div data-request-needed className="flex items-start gap-1.5 border-t border-border-subtle pt-1.5">
+    <div data-request-needed className={board ? 'flex items-center gap-1.5' : 'flex items-start gap-1.5 border-t border-border-subtle pt-1.5'}>
       <CalendarClock aria-hidden="true" className={`${icon} mt-px`} strokeWidth={1.75} />
-      <span className="flex min-w-0 flex-col">
+      <span className={board ? 'flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5' : 'flex min-w-0 flex-col'}>
         <span className="text-[13px] leading-4 text-text-secondary">{w.neededBy}</span>
-        <span className="text-[15px] font-semibold leading-5 text-text-primary tabular-nums">{deadline || w.flexibleTiming}</span>
+        <span className={`${board ? 'text-sm' : 'text-[15px]'} font-semibold leading-5 text-text-primary tabular-nums`}>{deadline || w.flexibleTiming}</span>
       </span>
     </div>
   );
   // «عرض الطلب ‹» at the start and the counts at the end; a column too narrow for both wraps the counts whole.
   const footer = (end: React.ReactNode) => (
-    <div data-request-footer className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-border-subtle pt-1.5">
+    <div data-request-footer className={`flex flex-wrap items-center justify-between ${board ? 'min-h-[52px] gap-x-2' : 'gap-x-3'} gap-y-1 border-t border-border-subtle pt-1.5`}>
       {end}
     </div>
   );
 
+  const boardFrame = 'cm-card relative flex items-center rounded-xl px-4 pt-4 pb-2';
+  const column = `flex min-w-0 flex-1 flex-col ${board ? 'gap-2.5' : 'gap-1.5'}`;
+  const heading = board ? 'flex min-h-20 flex-col items-start justify-center gap-1.5 pe-24' : 'flex flex-col items-start gap-0.5';
+  const title = board ? 'w-full line-clamp-2 break-words text-start text-base font-bold leading-snug text-text-primary' : 'w-full truncate text-start text-[17px] font-bold leading-snug text-text-primary';
+  const cover = variant === 'owner' ? (r as OwnerRequestCard).cover_url : undefined;
+  const media = board
+    ? <span className="pointer-events-none absolute end-4 top-4"><Media r={r} width={80} height={80} L={L} cover={cover} /></span>
+    : <Media r={r} width={112} height={112} L={L} cover={cover} />;
+
   if (variant === 'list') {
     return (
-      <Link to={to} data-request-card="list" data-community-request={r.id} className={`cm-card flex items-center gap-3 rounded-xl p-2.5 shadow-sm active:shadow-press sm:p-3 ${LINK_FOCUS} ${className}`}>
-        <div className="flex min-w-0 flex-1 flex-col gap-1.5" data-request-main>
-          <div className="flex flex-col items-start gap-0.5">
+      <Link to={to} data-request-card="list" data-community-request={r.id} className={`${board ? boardFrame : 'cm-card flex items-center gap-3 rounded-xl p-2.5 shadow-sm active:shadow-press sm:p-3'} ${LINK_FOCUS} ${className}`}>
+        <div className={column} data-request-main>
+          <div className={heading}>
             <DemoPill id={r.id} />
           <StatePill tone={state.tone}>{state.word}</StatePill>
-            {/* One line, as the reference holds it: the whole title is still read aloud. */}
-            <H dir="auto" className="w-full truncate text-start text-[17px] font-bold leading-snug text-text-primary">
+            <H dir="auto" className={title}>
               {r.title}
             </H>
             {facts}
@@ -376,7 +386,7 @@ export default function RequestListCard(props: RequestListCardProps) {
             </>
           )}
         </div>
-        <Media r={r} width={112} height={112} L={L} />
+        {media}
       </Link>
     );
   }
@@ -388,12 +398,12 @@ export default function RequestListCard(props: RequestListCardProps) {
   const low = own.estimate_low_iqd ?? null;
   const high = own.estimate_high_iqd ?? null;
   return (
-    <article data-request-card="owner" data-community-request={r.id} className={`cm-card relative flex items-center gap-3 rounded-xl p-2.5 shadow-sm sm:p-3 ${className}`}>
-      <div className="flex min-w-0 flex-1 flex-col gap-1.5" data-request-main>
-        <div className="flex flex-col items-start gap-0.5">
+    <article data-request-card="owner" data-community-request={r.id} className={`${board ? boardFrame : 'cm-card relative flex items-center gap-3 rounded-xl p-2.5 shadow-sm sm:p-3'} ${className}`}>
+      <div className={column} data-request-main>
+        <div className={heading}>
           <DemoPill id={r.id} />
           <StatePill tone={state.tone}>{state.word}</StatePill>
-          <H dir="auto" className="w-full truncate text-start text-[17px] font-bold leading-snug text-text-primary">
+          <H dir="auto" className={title}>
             <Link to={to} className={`rounded-sm after:absolute after:inset-0 after:rounded-xl after:content-[''] ${LINK_FOCUS}`}>
               {r.title}
             </Link>
@@ -440,16 +450,16 @@ export default function RequestListCard(props: RequestListCardProps) {
           </span>
         )}
         {own.accepted_merchant && (
-          <span className="flex items-center gap-2 text-[13px]">
+          <span className="flex flex-wrap items-center justify-between gap-x-2 text-sm">
             <span className="text-text-secondary">{w.acceptedBy}</span>
-            <bdi className="ms-auto truncate font-semibold text-text-primary">{own.accepted_merchant}</bdi>
+            <bdi className="min-w-0 break-words font-semibold text-text-primary">{own.accepted_merchant}</bdi>
           </span>
         )}
         {own.accepted_total_iqd !== null && own.accepted_total_iqd !== undefined && (
           <span className="flex flex-col gap-0.5 text-[13px]" data-request-accepted-total>
-            <span className="flex items-center gap-2">
+            <span className="flex flex-wrap items-center gap-2">
               <span className="text-text-secondary">{w.acceptedTotal}</span>
-              <span className="ms-auto font-bold text-text-primary">
+              <span className="ms-auto text-xl font-bold text-text-primary">
                 <Iqd value={own.accepted_total_iqd} lang={lang} />
               </span>
             </span>
@@ -465,7 +475,7 @@ export default function RequestListCard(props: RequestListCardProps) {
           <>
             {counts}
             {onRepeat && (
-              <button type="button" onClick={onRepeat} className={`${kitButtonClass('secondary', 'compact')} relative z-10`}>
+              <button type="button" onClick={onRepeat} className={`${kitButtonClass('secondary', 'compact')} relative z-10 min-h-11 shadow-none`}>
                 <Repeat aria-hidden="true" className="h-4 w-4" />
                 {w.repeat}
               </button>
@@ -473,7 +483,7 @@ export default function RequestListCard(props: RequestListCardProps) {
           </>
         )}
       </div>
-      <Media r={r} width={112} height={112} L={L} cover={own.cover_url} />
+      {media}
     </article>
   );
 }

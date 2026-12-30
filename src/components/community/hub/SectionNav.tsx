@@ -70,7 +70,7 @@ export default function SectionNav({ variant }: { variant: 'grid' | 'track' }) {
   if (variant === 'track') {
     return (
       <nav aria-label={s.sections} data-community-sections="track">
-        <ul className="cm-card grid gap-1 lg:grid-cols-6 rounded-xl p-1.5 shadow-sm">
+        <ul className="grid gap-1 rounded-xl border border-border-subtle bg-surface p-1.5 lg:grid-cols-6">
           {SECTION_LINKS.map(({ id, to }) => {
             const here = id === 'foryou';
             return (
@@ -95,10 +95,10 @@ export default function SectionNav({ variant }: { variant: 'grid' | 'track' }) {
   // The longest Sorani label («شوێنکەوتووەکانم», 96px at 12.5px) is wider than a third of a phone:
   // Sorani lays the six out two by three. Under 375px every language stacks the icon over the words.
   const sorani = lang === 'ckb';
-  const chip = narrow ? 'flex-col justify-center gap-1 px-1.5 py-1.5 text-center text-[12.5px]' : 'gap-2 px-2.5 py-1 text-start text-[14px]';
+  const chip = narrow ? 'flex-col gap-1 px-1 py-1.5 text-[12.5px]' : 'gap-1.5 px-1 py-1 text-[13px] sm:text-sm';
   return (
     <nav aria-label={s.sections} data-community-sections="grid">
-      <ul className={`grid gap-2 ${sorani ? 'grid-cols-2' : 'grid-cols-3'}`}>
+      <ul className={`grid gap-1 rounded-xl border border-border-subtle bg-surface p-1.5 ${sorani ? 'grid-cols-2' : 'grid-cols-3'}`}>
         {SECTION_LINKS.map(({ id, to }) => {
           const here = id === 'foryou';
           const Icon = ICONS[id];
@@ -107,9 +107,10 @@ export default function SectionNav({ variant }: { variant: 'grid' | 'track' }) {
               <Link
                 to={to}
                 aria-current={here ? 'page' : undefined}
-                className={`flex h-full min-h-12 items-center rounded-md leading-tight ${chip} ${FOCUS} ${here ? 'cm-sel cm-line font-bold' : 'cm-raised font-semibold'}`}
+                style={here ? undefined : { borderColor: 'transparent', boxShadow: 'none' }}
+                className={`flex h-full min-h-11 items-center justify-center rounded-lg text-center leading-snug transition-colors motion-reduce:transition-none ${here ? '' : 'bg-transparent hover:bg-surface-selected'} ${chip} ${FOCUS} ${here ? 'cm-sel cm-line font-bold' : 'cm-raised font-semibold'}`}
               >
-                <Icon className={`h-5 w-5 shrink-0 ${here ? '' : 'text-text-muted'}`} />
+                <Icon className={`size-4 shrink-0 ${here ? '' : 'text-text-secondary'}`} />
                 <span className="min-w-0 break-words">{s.tabs[id]}</span>
               </Link>
             </li>

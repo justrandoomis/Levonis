@@ -489,7 +489,7 @@ communityRoutes.get('/requests', async (c) => {
   // The board's filters (plan B3, worker/lib/requestBoard.ts `requestBoardFilterSql`).
   const process = optionalOneOf(c.req.query('process'), 'process', REQUEST_PROCESSES);
   const offers = optionalOneOf(c.req.query('offers'), 'offers', REQUEST_OFFER_STATES);
-  const visible = requestBoardVisible('?1', '?2');
+  const visible = requestBoardVisible('?1', '?2', c.req.query('for') === 'me');
   const now = new Date().toISOString();
   /**
    * `?for=me` — THE WORKSHOP'S OWN BOARD (0159, §9.5): the home's «طلبات

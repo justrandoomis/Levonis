@@ -100,8 +100,8 @@ test('B9: two «تأكيد الاستلام» racing each other count the comple
   assert.equal(repEvents(raw, orderId, 'order_completed'), 1);
   assert.equal(row<{ state: string }>(raw, 'SELECT state FROM community_orders WHERE id = ?', orderId)?.state, 'completed');
   assert.equal(row<{ state: string }>(raw, "SELECT state FROM community_requests WHERE id = 'r1'")?.state, 'completed');
-  // Paid once: 47,500 receivable on a 50,000 order at the default 5%.
-  assert.equal(credited(raw), 47_500);
+  // Paid once: 49,150 receivable on a 50,000 order at the default 1.7%.
+  assert.equal(credited(raw), 49_150);
 });
 
 test('B9: a confirmation replayed after it succeeded changes nothing', async () => {
@@ -136,7 +136,7 @@ test('14: the auto-confirm date is real — the sweep releases a delivered order
   });
   assert.equal(row<{ state: string }>(raw, 'SELECT state FROM community_escrows WHERE id = ?', escrowId)?.state, 'released');
   assert.equal(row<{ state: string }>(raw, "SELECT state FROM community_requests WHERE id = 'r1'")?.state, 'completed');
-  assert.equal(credited(raw), 47_500);
+  assert.equal(credited(raw), 49_150);
   assert.equal(
     row<{ actor_role: string; idempotency_key: string }>(raw, "SELECT actor_role, idempotency_key FROM community_escrow_events WHERE kind = 'release'")?.actor_role,
     'system'
@@ -146,7 +146,7 @@ test('14: the auto-confirm date is real — the sweep releases a delivered order
   const again = await runCommunitySweeps({ DB: asD1(raw) } as never, after);
   assert.equal(again.auto_completed, 0);
   assert.equal((await post(as(raw, 'buyer'), `/api/marketplace/orders/${orderId}/confirm`)).status, 409);
-  assert.equal(credited(raw), 47_500);
+  assert.equal(credited(raw), 49_150);
   assert.equal(row<{ completed_orders: number }>(raw, "SELECT completed_orders FROM community_merchants WHERE id = 'm1'")?.completed_orders, 1);
   assert.equal(count(raw, "SELECT COUNT(*) AS n FROM community_escrow_events WHERE kind = 'release'"), 1);
 });
@@ -171,7 +171,7 @@ test('14: the customer confirming at the same moment as the sweep settles the es
   ]);
   assert.ok([200, 409].includes(res.status));
   assert.equal(count(raw, "SELECT COUNT(*) AS n FROM community_escrow_events WHERE kind = 'release'"), 1);
-  assert.equal(credited(raw), 47_500);
+  assert.equal(credited(raw), 49_150);
   assert.equal(repEvents(raw, orderId, 'order_completed'), 1);
 });
 
@@ -203,6 +203,8 @@ test('B3: a replayed admin refund never applies the −20 twice, and the request
   assert.equal(r1.replayed, false);
   assert.equal(r2.success, true);
   assert.equal(r2.replayed, true);
+  assert.equal(row<{ refunded_iqd: number }>(raw, 'SELECT refunded_iqd FROM community_escrows WHERE id = ?', escrowId)?.refunded_iqd, 49_150);
+  assert.equal(count(raw, "SELECT COUNT(*) n FROM wallet_transactions WHERE id LIKE 'wtx_escrow_refund_%'"), 1);
   assert.equal(repEvents(raw, orderId, 'dispute_lost'), 1);
   assert.equal(
     row<{ p: number }>(raw, "SELECT SUM(points) AS p FROM merchant_reputation_events WHERE merchant_id = 'm1'")?.p,

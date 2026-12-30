@@ -125,9 +125,9 @@ function amfFile(size: number, unit = 'millimeter'): Uint8Array {
   return new TextEncoder().encode(xml);
 }
 
-function glbFile(size: number): Uint8Array {
+function glbFile(size: number, nodes?: unknown[]): Uint8Array {
   const { vertices, faces } = boxIndexed(size);
-  const posBytes = new Float32Array(vertices.flat());
+  const posBytes = new Float32Array(vertices.flat().map(mm => mm / 1000));
   const idxBytes = new Uint16Array(faces.flat());
   const pad4 = (n: number) => (4 - (n % 4)) % 4;
   const idxOffset = posBytes.byteLength;
@@ -138,6 +138,7 @@ function glbFile(size: number): Uint8Array {
 
   const json = {
     asset: { version: '2.0', generator: 'levonis-test' },
+    ...(nodes ? { nodes, scene: 0, scenes: [{ nodes: [0] }] } : {}),
     buffers: [{ byteLength: binLen }],
     bufferViews: [
       { buffer: 0, byteOffset: 0, byteLength: posBytes.byteLength },
@@ -226,6 +227,21 @@ test('a 10mm cube measures 1000mm3, 600mm2 and 10x10x10', () => {
     near(a.dimensions_mm.y, 10, 0.001, `${label} y`);
     near(a.dimensions_mm.z, 10, 0.001, `${label} z`);
   }
+});
+
+test('a glTF hierarchy applies transforms in metres before physical display and estimation', () => {
+  const model = glbFile(10, [
+    { scale: [2, 3, 4], children: [1] },
+    { translation: [0.1, 0, 0], mesh: 0 },
+  ]);
+  const a = analyseModel(model, 'scaled.glb');
+  assert.equal(a.unit_source, 'declared');
+  assert.deepEqual(a.dimensions_mm, { x: 20, y: 40, z: 30 });
+  near(a.bbox_min_mm.x, 200, 0.001, 'translated origin');
+  const bounds = new DataView(viewerMesh(model, 'scaled.glb')!.buffer);
+  near(bounds.getFloat32(16, true), -15, 0.001, 'half-height below centre');
+  const loop = glbFile(10, [{ children: [0], mesh: 0 }]);
+  assert.equal(viewerMesh(loop, 'invalid.glb'), null);
 });
 
 test('a non-cubic box keeps its three dimensions apart', () => {

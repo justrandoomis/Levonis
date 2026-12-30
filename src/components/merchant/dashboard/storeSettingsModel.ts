@@ -20,6 +20,7 @@
  */
 import { profileHref } from '../../../../packages/storeLayout/src/refs';
 import type { MerchantStore, ProfileWidget } from '../../../lib/merchant';
+import { parsePaymentOptions, readPaymentOptions, type CommunityPaymentOptions } from '@levonis/contracts/communityPayment';
 
 /** The server's ceilings (worker/routes/merchant.ts) — keep the two in step. */
 export const LIMITS = {
@@ -64,6 +65,7 @@ export interface SettingsForm {
   contact_phone_public: boolean;
   accepts_custom_requests: boolean;
   sells_direct_products: boolean;
+  payment_options: CommunityPaymentOptions;
   categories: string[];
   service_areas: string[];
   business_hours: HoursRow[];
@@ -102,6 +104,7 @@ export function formFromStore(store: MerchantStore): SettingsForm {
     contact_phone_public: !!store.contact_phone_public,
     accepts_custom_requests: !!store.accepts_custom_requests,
     sells_direct_products: !!store.sells_direct_products,
+    payment_options: readPaymentOptions(store.payment_options),
     categories: [...(store.categories ?? [])],
     service_areas: [...(store.service_areas ?? [])],
     business_hours: hours.map((h) =>
@@ -196,6 +199,11 @@ export function validateForm(f: SettingsForm): FieldError[] {
   f.business_hours.forEach((h, index) => {
     if (trimmed(h.day).length > LIMITS.day) errors.push({ field: 'business_hours', kind: 'long', index, max: LIMITS.day });
   });
+  try {
+    parsePaymentOptions(f.payment_options);
+  } catch {
+    errors.push({ field: 'payment_options', kind: 'invalid' });
+  }
   return errors;
 }
 
@@ -204,8 +212,11 @@ export function validateForm(f: SettingsForm): FieldError[] {
  * `https://instagram.com/x`), empty rows are not sent, a closed day travels
  * with no times, and `open` only when it changed (audit 01 B4).
  */
-export function patchFromForm(f: SettingsForm, store: Pick<MerchantStore, 'status'>): Record<string, unknown> {
+export function patchFromForm(f: SettingsForm, store: Pick<MerchantStore, 'status' | 'payment_options'>): Record<string, unknown> {
   const suspended = store.status === 'suspended';
+  const choices = parsePaymentOptions(f.payment_options);
+  // Saving the profile must not overwrite payment settings changed in another tab.
+  const paymentChanged = JSON.stringify(choices) !== JSON.stringify(readPaymentOptions(store.payment_options));
   return {
     name: trimmed(f.name),
     tagline: trimmed(f.tagline),
@@ -218,6 +229,7 @@ export function patchFromForm(f: SettingsForm, store: Pick<MerchantStore, 'statu
     contact_phone_public: f.contact_phone_public,
     accepts_custom_requests: f.accepts_custom_requests,
     sells_direct_products: f.sells_direct_products,
+    ...(paymentChanged ? { payment_options: choices } : {}),
     categories: f.categories,
     service_areas: f.service_areas,
     business_hours: f.business_hours

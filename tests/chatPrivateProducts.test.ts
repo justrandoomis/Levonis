@@ -106,6 +106,32 @@ async function checkout(raw: DatabaseSync, who: StubUser, key: string) {
   return { res, body: await json(res), quote: q };
 }
 
+test('private products only accept defined plans and retain them in both the card and cart source', async () => {
+  const raw = seed();
+  const chatId = await storeThread(raw);
+  assert.equal((await makePrivate(raw, chatId, { payment_plan: 'invalid' })).status, 400);
+  for (const invalid of [{ plans: ['other'] }, { plans: ['fixed'] }, { plans: ['fixed'], fixed_iqd: 60000 }]) {
+    assert.equal((await makePrivate(raw, chatId, { payment_options: invalid })).status, 400);
+  }
+  const opts = { plans: ['quarter', 'fixed', 'direct', 'delivery'], fixed_iqd: 10000 };
+  const multi = await makePrivate(raw, chatId, { payment_options: opts });
+  assert.equal(multi.status, 201, JSON.stringify(await json(multi.clone())));
+  const msg = await json(multi);
+  const canonical = { ...opts, plans: ['full', ...opts.plans] };
+  assert.deepEqual(msg.message.card.original.payment_options, canonical);
+  const stored = row<{ payment_plan: string; payment_options: string }>(raw, 'SELECT payment_plan,payment_options FROM community_products WHERE id = ?', msg.product.id)!;
+  assert.equal(stored.payment_plan, 'full');
+  assert.deepEqual(JSON.parse(stored.payment_options), canonical);
+  assert.throws(() => raw.prepare('UPDATE community_products SET payment_options = NULL WHERE id = ?').run(msg.product.id));
+  for (const plan of ['full', 'half', 'direct']) {
+    const res = await makePrivate(raw, chatId, { payment_plan: plan });
+    assert.equal(res.status, 201, JSON.stringify(await json(res.clone())));
+    const { product, message } = await json(res);
+    assert.equal(message.card.original.payment_plan, plan);
+    assert.equal(row<{ payment_plan: string }>(raw, 'SELECT payment_plan FROM community_products WHERE id = ?', product.id)?.payment_plan, plan);
+  }
+});
+
 // ================================================================ making it
 
 test('the store makes a private product in the thread: one unit, published, and hidden from the public by the database', async () => {

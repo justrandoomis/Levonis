@@ -19,20 +19,18 @@
  *
  * MONEY. A store sale is not escrowed the way custom work is: the goods
  * exist, and the customer is buying rather than commissioning. The merchant's
- * share — the goods after the coupon, less the platform's commission, PLUS
- * the merchant's own delivery fee — is written to the payout ledger as
+ * share of the onsite payment, including paid delivery and less the
+ * commission, is written to the payout ledger as
  * `pending` when the order is placed. It becomes `available` when the
  * CUSTOMER confirms receipt, or three days after delivery with no open
  * complaint (the owner's rule, worker/lib/storeOrderOps.ts) — never on the
  * merchant's own «تم التسليم».
  *
- * AND IT IS PREPAID. Every order on this path is paid from the customer's
- * wallet before the merchant ships — there is no cash on delivery and no
- * Levonis-warehouse pickup, because Levonis holds neither the merchant's stock
- * nor their cash and has nobody at either end to collect. `payment_method_id`
- * is fixed to `'wallet'` with nothing due on delivery. `delivery_method_id` is
- * the MERCHANT's: `'merchant'` (their own delivery) or `'merchant_pickup'`
- * (collected from the store, when the merchant offers it — W2-A).
+ * Community stores share one price confirmation, one saved address and
+ * one atomic commit. Each store receives its own order, fulfilment, debit
+ * and ledger entries, allowing a single seller's cancellation to reverse
+ * exactly that order. Public products are prepaid. Only buyer-bound chat
+ * products can specify a deposit or payment directly to the seller.
  *
  * THE DELIVERY IS PRICED FROM THE CUSTOMER'S SAVED ADDRESS (W2-A,
  * docs/MERCHANT_PLATFORM.md §4.2): address → governorate → the merchant's
@@ -56,7 +54,7 @@ import { requireAuth, badRequest, str, HttpError } from '../lib/http';
 import { newId, sha256Hex } from '../lib/crypto';
 import { rateLimit } from '../lib/ratelimit';
 import { audit } from '../lib/audit';
-import { feeFor } from '../lib/merchantOps';
+import { feeSettings, splitFee, type FeeSettings } from '../lib/merchantOps';
 import { exchangeRate } from '../lib/escrowOps';
 // «this buyer may download this file» — written in the batch that captures the payment (§9.4).
 import { productFileGrantStatement, productFilesReady } from '../lib/fileOwnership';
@@ -69,10 +67,14 @@ import { announceAfterResponse, orderAnnouncement, orderTopic } from '../lib/adm
 import { notifyOrderPlaced } from '../lib/orderNotify';
 import { storeById } from '../lib/merchantAuth';
 import { isSchemaMissing } from '../lib/membershipBenefits';
-import { PRIVATE_BUYABLE_SQL, buyablePrivateIds } from '../lib/privateProducts';
+import { PRIVATE_BUYABLE_SQL, buyablePrivateIds, productPaymentPlansReady } from '../lib/privateProducts';
 import { postSystemCard, storeOrderCard } from '../lib/chatCards';
 import { storeSaleLedgerStatements, storeSaleReceivable } from '../lib/merchantLedger';
-import { CART_SELLER_CONFLICT } from '../lib/cartSeller';
+import type { CommunityPaymentPlan } from '../../packages/contracts/src/communityPayment';
+import {
+  priceStorePayments, readStoreSelections, storePaymentOptionsReady, unavailableStorePlan,
+  type StorePaymentGroup, type StorePaymentLine,
+} from '../lib/storeCheckoutPayment';
 import { LINE_VARIANT_COLUMNS, LINE_VARIANT_JOIN, resolveCatalogLine } from '../lib/catalog/lines';
 import { alertLowStock, type StockMove } from '../lib/catalog/lowStock';
 import {
@@ -96,14 +98,25 @@ storeOrderRoutes.use('*', requireAuth);
 
 const nowIso = () => new Date().toISOString();
 
-interface PricedLine {
+const refundSchema = new WeakSet<D1Database>();
+async function storeRefundsReady(db: D1Database) {
+  if (refundSchema.has(db)) return true;
+  try {
+    await db.prepare('SELECT store_refund_fee_iqd FROM orders LIMIT 0').all();
+    refundSchema.add(db);
+    return true;
+  } catch (error) {
+    if (isSchemaMissing(error)) return false;
+    throw error;
+  }
+}
+
+interface PricedLine extends StorePaymentLine {
   cart_item_id: string;
-  product_id: string;
   name: string;
   image: string;
   qty: number;
   unit_price_iqd: number;
-  line_total_iqd: number;
   option_id: string;
   color_id: string;
   /**
@@ -171,6 +184,8 @@ interface PricedCart {
   store_name: string;
   store_slug: string;
   lines: PricedLine[];
+  payment_groups: StorePaymentGroup[];
+  payment_snapshot: string | null;
   /** Units per product, summed across option/colour lines — what stock is judged against. */
   products: Array<{ product_id: string; qty: number }>;
   /** Units per VARIANT (W2-F): each variant's own stock is fenced like the product's. */
@@ -184,13 +199,13 @@ interface PricedCart {
   discount_iqd: number;
   /** What the customer pays for the GOODS: the subtotal after the coupon. */
   merchandise_iqd: number;
+  paid_goods_iqd: number;
+  paid_delivery_iqd: number;
+  paid_iqd: number;
   delivery_iqd: number;
   total_iqd: number;
-  /**
-   * The order's commission snapshot. The platform's fee is taken on the goods
-   * only; the merchant receives the rest of the goods AND their whole delivery
-   * fee, so fee + receivable = total, to the dinar (B4).
-   */
+  /** NULL while the database still uses the pre-0280 refund agreement. */
+  refund_fee_iqd: number | null;
   commission: { commission_percent_x100: number; platform_fee_iqd: number; merchant_receivable_iqd: number };
   quote_fingerprint: string;
   /** How it reaches the customer, priced from their saved address (W2-A, worker/lib/merchantDelivery.ts). */
@@ -253,9 +268,7 @@ const refuse = (msg: string, code: string, details?: Record<string, unknown>) =>
  * totals or a delivery fee is ignored entirely — those fields are not read.
  *
  * WHAT IT REFUSES, IN ORDER, AND WHY EACH ONE IS HERE:
- *   · a cart spanning two stores (B8): the order is written with ONE seller,
- *     and the first line's seller used to be billed for — and credited with —
- *     the second store's goods;
+ *   · lines naming another shop or merchant inside a single store's order;
  *   · the merchant's own store (B17);
  *   · a store that may not sell (B11): paused, suspended, restricted, not
  *     selling products, or an owner without the store entitlement;
@@ -264,13 +277,25 @@ const refuse = (msg: string, code: string, details?: Record<string, unknown>) =>
  *   · stock judged on the units per PRODUCT, not per line (B5): two colours
  *     of a product with one unit left used to both pass.
  */
-async function priceMerchantCart(c: Context<AppContext>, couponCode: string, where: CheckoutWhere): Promise<PricedCart> {
+interface Checkout {
+  orders: PricedCart[];
+  paid_iqd: number;
+  total_iqd: number;
+  quote_fingerprint: string;
+}
+
+async function priceMerchantCart(c: Context<AppContext>, body: Record<string, unknown>, where: CheckoutWhere): Promise<Checkout> {
   const user = c.get('user')!;
   const db = c.env.DB;
+  const selections = readStoreSelections(body.paymentSelections);
+  const [plans, netRefunds, optionsReady] = await Promise.all([
+    productPaymentPlansReady(db), storeRefundsReady(db), storePaymentOptionsReady(db),
+  ]);
   const { results } = await db.prepare(
     `SELECT ci.id AS cart_item_id, ci.qty, ci.option_id, ci.color_id,
             ci.merchant_id AS line_merchant_id, ci.store_id AS line_store_id,
-            p.id, p.name, p.images, p.price_iqd, p.stock, p.track_stock, p.lifecycle, p.status,
+            p.id, p.merchant_id AS product_merchant_id, ${plans ? 'p.payment_plan' : "'full' AS payment_plan"}, p.name, p.images, p.price_iqd, p.stock, p.track_stock, p.lifecycle, p.status,
+            ${optionsReady ? 'p.payment_options,' : ''}
             p.options, p.colors, p.store_id AS product_store_id, p.prep_days, p.sku, ${LINE_VARIANT_COLUMNS}
        FROM cart_items ci
        JOIN community_products p ON p.id = ci.community_product_id
@@ -280,21 +305,54 @@ async function priceMerchantCart(c: Context<AppContext>, couponCode: string, whe
   ).bind(user.id).all<Record<string, unknown>>();
 
   if (!results.length) throw badRequest('Your cart is empty', 'CART_EMPTY');
-  // A private product (0152) is hidden from everyone and buyable by its one
-  // customer: the same answer the cart gave, asked again here.
-  const privateOk = await buyablePrivateIds(db, results.map((r) => String(r.id)), user.id);
-
-  const merchants = new Set(results.map((r) => String(r.line_merchant_id ?? '')));
-  const stores = new Set(results.map((r) => String(r.line_store_id ?? '')));
-  if (merchants.size !== 1 || stores.size !== 1) {
-    throw refuse('Your cart holds items from more than one store. Keep one store’s items to check out.', CART_SELLER_CONFLICT, {
-      stores: stores.size,
-    });
+  // A store selector narrows this user's own lines. A stale selection must
+  // never turn into a purchase of every remaining store.
+  const selected = body.storeIds;
+  if (selected !== undefined && (!Array.isArray(selected) || !selected.length ||
+      selected.some((id) => typeof id !== 'string' || !id))) {
+    throw badRequest('Select the stores to check out', 'CART_CHANGED');
   }
-  const storeId = [...stores][0];
+  const wanted = Array.isArray(selected) ? new Set<string>(selected) : null;
+  const groups = new Map<string, typeof results>();
+  for (const row of results) {
+    const id = String(row.line_store_id);
+    if (wanted && !wanted.has(id)) continue;
+    const lines = groups.get(id) ?? [];
+    lines.push(row);
+    groups.set(id, lines);
+  }
+  if (!groups.size || (wanted && groups.size !== wanted.size)) throw refuse('A store left this cart', 'CART_CHANGED');
+  // All shops in a single checkout use the same commission settings snapshot.
+  const [privateOk, fees] = await Promise.all([
+    buyablePrivateIds(db, [...groups.values()].flatMap((rows) => rows.map((r) => String(r.id))), user.id),
+    feeSettings(db),
+  ]);
+  const coupon = typeof body.couponCode === 'string' ? body.couponCode.trim() : '';
+  const couponStore = typeof body.couponStoreId === 'string' ? body.couponStoreId : groups.size === 1 ? [...groups.keys()][0] : '';
+  if (coupon && !groups.has(couponStore)) throw badRequest('Choose the store that issued this coupon', 'COUPON_INVALID');
+  const orders = await Promise.all([...groups].map(([id, rows]) =>
+    priceStore(c, id, rows, privateOk, id === couponStore ? coupon : '', where, netRefunds, fees, optionsReady, selections)
+  ));
+  const allowedKeys = new Set(orders.flatMap((o) => o.payment_groups.map((p) => p.key)));
+  for (const key of selections.keys()) if (!allowedKeys.has(key)) throw unavailableStorePlan();
+  return {
+    orders,
+    paid_iqd: orders.reduce((n, o) => n + o.paid_iqd, 0),
+    total_iqd: orders.reduce((n, o) => n + o.total_iqd, 0),
+    quote_fingerprint: orders.length === 1 ? orders[0].quote_fingerprint :
+      (await sha256Hex(JSON.stringify(orders.map((o) => o.quote_fingerprint)))).slice(0, 40),
+  };
+}
 
+async function priceStore(
+  c: Context<AppContext>, storeId: string, results: Record<string, unknown>[], privateOk: Set<string>,
+  couponCode: string, where: CheckoutWhere, netRefunds: boolean, fees: FeeSettings,
+  optionsReady: boolean, selections: ReadonlyMap<string, CommunityPaymentPlan>
+): Promise<PricedCart> {
+  const user = c.get('user')!;
+  const db = c.env.DB;
   const ctx = await storeById(db, storeId);
-  if (!ctx || ctx.merchant.id !== [...merchants][0]) {
+  if (!ctx || results.some((r) => r.line_merchant_id !== ctx.merchant.id || r.product_merchant_id !== ctx.merchant.id)) {
     throw refuse('This store is not taking orders right now', 'STORE_CLOSED');
   }
   if (isOwnStore(ctx, user.id)) {
@@ -364,6 +422,11 @@ async function priceMerchantCart(c: Context<AppContext>, couponCode: string, whe
     perProduct.set(productId, agg);
     lines.push({
       cart_item_id: String(r.cart_item_id),
+      payment_plan: 'full',
+      legacy_plan: String(r.payment_plan),
+      payment_options_json: optionsReady
+        ? (privateOk.has(productId) ? (typeof r.payment_options === 'string' ? r.payment_options : null) : ctx.store.payment_options ?? null)
+        : null,
       product_id: productId,
       name: String(r.name),
       image: (safeParse<string[]>(r.images, [])[0] ?? ''),
@@ -426,13 +489,15 @@ async function priceMerchantCart(c: Context<AppContext>, couponCode: string, whe
   const delivery = resolved.resolution.fee_iqd;
 
   const total = merchandise + delivery;
-  // Commission on the goods only — never on delivery, which is the merchant's
-  // own cost of shipping and is credited to them whole (B4).
-  const split = await feeFor(db, 'store', merchandise);
+  const { payments, goodsPaid, deliveryPaid } = priceStorePayments(
+    storeId, lines, privateOk, selections, subtotal, merchandise, delivery,
+  );
+  const paid = goodsPaid + deliveryPaid;
+  const split = splitFee(paid, fees.storePercentX100, fees.minIqd);
   const commission = {
     commission_percent_x100: split.commission_percent_x100,
     platform_fee_iqd: split.platform_fee_iqd,
-    merchant_receivable_iqd: split.merchant_receivable_iqd + delivery,
+    merchant_receivable_iqd: split.merchant_receivable_iqd,
   };
 
   const fingerprint = (
@@ -441,9 +506,13 @@ async function priceMerchantCart(c: Context<AppContext>, couponCode: string, whe
         // v2 (W2-A): the delivery half names the fulfilment, the address, its
         // governorate, the rule that priced it, the fee and the merchant's
         // profile version — an edit to any of them is a new agreement.
-        v: 2,
+        v: 5,
+        payments,
+        refundFee: netRefunds ? split.platform_fee_iqd : null,
+        paid,
+        address: where.address,
         store: storeId,
-        lines: lines.map((l) => [l.cart_item_id, l.product_id, l.qty, l.unit_price_iqd, l.option_id, l.color_id]),
+        lines: lines.map((l) => [l.cart_item_id, l.product_id, l.qty, l.unit_price_iqd, l.option_id, l.color_id, l.variant_id, l.payment_plan]),
         subtotal,
         coupon: coupon?.code ?? '',
         discount,
@@ -474,6 +543,12 @@ async function priceMerchantCart(c: Context<AppContext>, couponCode: string, whe
     coupon_id: coupon?.id ?? null,
     discount_iqd: discount,
     merchandise_iqd: merchandise,
+    payment_groups: payments,
+    payment_snapshot: optionsReady ? JSON.stringify({ version: 1, groups: payments }) : null,
+    refund_fee_iqd: netRefunds ? split.platform_fee_iqd : null,
+    paid_goods_iqd: goodsPaid,
+    paid_delivery_iqd: deliveryPaid,
+    paid_iqd: paid,
     delivery_iqd: delivery,
     total_iqd: total,
     commission,
@@ -488,15 +563,15 @@ async function priceMerchantCart(c: Context<AppContext>, couponCode: string, whe
  * private product's thread, or the thread a product card was added from. Null
  * when none — and on a database behind 0152.
  */
-async function cartOriginChat(db: D1Database, userId: string): Promise<string | null> {
+async function cartOriginChat(db: D1Database, userId: string, storeId: string): Promise<string | null> {
   try {
     const row = await db
       .prepare(
         `SELECT origin_chat_id FROM cart_items
-          WHERE user_id = ? AND seller_type = 'merchant' AND origin_chat_id IS NOT NULL
+          WHERE user_id = ? AND store_id = ? AND seller_type = 'merchant' AND origin_chat_id IS NOT NULL
           ORDER BY created_at DESC, id DESC LIMIT 1`
       )
-      .bind(userId)
+      .bind(userId, storeId)
       .first<{ origin_chat_id: string }>();
     return row?.origin_chat_id ?? null;
   } catch (e) {
@@ -509,6 +584,7 @@ async function cartOriginChat(db: D1Database, userId: string): Promise<string | 
 function publicLine(l: PricedLine) {
   return {
     cart_item_id: l.cart_item_id,
+    payment_plan: l.payment_plan,
     product_id: l.product_id,
     name: l.name,
     image: l.image,
@@ -521,28 +597,34 @@ function publicLine(l: PricedLine) {
 
 /**
  * The quote as the CUSTOMER sees it (B18): prices, delivery, the coupon, the
- * wallet's answer and the fingerprint to confirm — and nothing of the
- * commission, which is the merchant's and the platform's business.
+ * wallet, cancellation terms and fingerprint. The seller ledger stays private.
  */
-async function publicQuote(c: Context<AppContext>, cart: PricedCart, checkoutKey = '') {
+function publicStore(cart: PricedCart) {
+  return {
+    store_id: cart.store_id,
+    store_name: cart.store_name,
+    store_slug: cart.store_slug,
+    lines: cart.lines.map(publicLine),
+    payment_groups: cart.payment_groups,
+    subtotal_iqd: cart.subtotal_iqd,
+    coupon_code: cart.coupon_code,
+    discount_iqd: cart.discount_iqd,
+    delivery_iqd: cart.delivery_iqd,
+    delivery: cart.delivery.public,
+    refund_fee_iqd: cart.refund_fee_iqd ?? 0,
+    refundable_iqd: cart.paid_iqd - (cart.refund_fee_iqd ?? 0),
+    total_iqd: cart.total_iqd,
+    paid_iqd: cart.paid_iqd,
+    due_on_delivery_iqd: cart.total_iqd - cart.paid_iqd,
+  };
+}
+
+async function publicQuote(c: Context<AppContext>, cart: Checkout, checkoutKey = '') {
   const user = c.get('user')!;
-  // PREPAID ONLY. On this path the wallet is not one payment method among
-  // several — it is the only one — so whether it covers this total decides
-  // whether the order can be placed at all. That has to be on the screen
-  // BEFORE the button: a customer who finds out at the last tap has already
-  // chosen an address and typed a coupon for an order they cannot place.
-  //
-  // THE COMPARISON IS DONE IN DINARS, which is the unit both sides are quoted
-  // in — «يضاف كما هو ولكن يحول الى الدولار وليس العكس», migration 0108.
-  //
-  // It used to be done in CENTS through `iqdToUsdCents`, which CEILS, and that
-  // is the platform checkout's refusal wearing a different coat: a wallet the
-  // wallet page prints as exactly 50,000 د.ع holds 3,571 cents, a 50,000 د.ع
-  // cart asked for ceil(5,000,000 / 1,400) = 3,572, and `wallet_covers` came
-  // back false one cent short — beside a `wallet_available_iqd` of 49,994 that
-  // contradicted the wallet page by six dinars. Both figures now come from
-  // `walletIqdAvailable`, the one function that turns a balance into dinars,
-  // so this screen and the wallet screen cannot disagree at all.
+  const stores = cart.orders.map(publicStore);
+  const first = stores[0];
+  const coupon = stores.find((s) => s.coupon_code);
+  const delivery = stores.reduce((n, s) => n + s.delivery_iqd, 0);
   const [rate, balances, dust, ownHoldCents] = await Promise.all([
     exchangeRate(c.env.DB),
     getAvailableBalances(c.env, user.id),
@@ -550,30 +632,36 @@ async function publicQuote(c: Context<AppContext>, cart: PricedCart, checkoutKey
     // The checkout's own attempt key, when the page sends it: a reservation
     // that attempt left behind is money this very order can still use
     // (review F6), so it must not read as "your wallet does not cover this".
-    activeCheckoutHoldCents(c.env.DB, user.id, checkoutKey),
+    activeCheckoutHoldCents(c.env.DB, user.id, checkoutKey, stores.length),
   ]);
   const walletAvailableIqd = walletIqdAvailable(balances.usd_cents_available + ownHoldCents, dust.dust_iqd, rate);
   return {
-    store_id: cart.store_id,
-    store_name: cart.store_name,
-    store_slug: cart.store_slug,
-    lines: cart.lines.map(publicLine),
-    subtotal_iqd: cart.subtotal_iqd,
-    coupon_code: cart.coupon_code,
-    discount_iqd: cart.discount_iqd,
-    delivery_iqd: cart.delivery_iqd,
-    /** The delivery breakdown (W2-A): how, where, which rule, the fee, preparation — never a figure the client sent. */
-    delivery: cart.delivery.public,
+    ...first,
+    stores,
+    refund_fee_iqd: stores.reduce((n, s) => n + s.refund_fee_iqd, 0),
+    refundable_iqd: stores.reduce((n, s) => n + s.refundable_iqd, 0),
+    lines: stores.flatMap((s) => s.lines),
+    payment_groups: stores.flatMap((s) => s.payment_groups),
+    subtotal_iqd: stores.reduce((n, s) => n + s.subtotal_iqd, 0),
+    coupon_code: coupon?.coupon_code ?? '',
+    coupon_store_id: coupon?.store_id,
+    discount_iqd: coupon?.discount_iqd ?? 0,
+    delivery_iqd: delivery,
+    delivery: {
+      ...first.delivery,
+      fee_iqd: delivery,
+      served: first.delivery.served.filter((gov) => stores.every((s) => s.delivery.served.includes(gov))),
+      pickup: stores.every((s) => s.delivery.pickup) ? first.delivery.pickup : null,
+    },
     total_iqd: cart.total_iqd,
-    /** What place-order charges if nothing moves — the figure the button shows. */
+    paid_iqd: cart.paid_iqd,
+    due_on_delivery_iqd: cart.total_iqd - cart.paid_iqd,
     expected_total_iqd: cart.total_iqd,
-    /** Send this back to place the order; it names every figure above. */
     quote_fingerprint: cart.quote_fingerprint,
-    payment_method: 'wallet' as const,
-    /** Spendable only — money already held for another order is not it. */
+    payment_method: cart.paid_iqd === cart.total_iqd ? 'wallet' : 'cash',
     wallet_available_iqd: walletAvailableIqd,
-    wallet_covers: cart.total_iqd <= walletAvailableIqd,
-    wallet_shortfall_iqd: Math.max(0, cart.total_iqd - walletAvailableIqd),
+    wallet_covers: cart.paid_iqd <= walletAvailableIqd,
+    wallet_shortfall_iqd: Math.max(0, cart.paid_iqd - walletAvailableIqd),
     /**
      * Where to top up, as an ABSOLUTE url.
      *
@@ -601,7 +689,7 @@ storeOrderRoutes.post('/quote', async (c) => {
   // read as the customer's own; without one the quote prices their default
   // address (worker/lib/merchantDelivery.ts `checkoutWhere`).
   const where = await checkoutWhere(c.env.DB, c.get('user')!.id, body, 'quote');
-  const cart = await priceMerchantCart(c, typeof body.couponCode === 'string' ? body.couponCode : '', where);
+  const cart = await priceMerchantCart(c, body, where);
   // Optional: the attempt key the checkout will place with (review F6). Only
   // a well-formed key is read — anything else is simply no key.
   const key = typeof body.idempotencyKey === 'string' && /^[\w:.-]{8,80}$/.test(body.idempotencyKey)
@@ -611,20 +699,23 @@ storeOrderRoutes.post('/quote', async (c) => {
 });
 
 /** The event key of the wallet hold one checkout attempt places — server-minted from the user and their key. */
-const checkoutHoldKey = (userId: string, idempotencyKey: string) => `store-order:${userId}:${idempotencyKey}`;
+const checkoutHoldKey = (userId: string, idempotencyKey: string, index: number) =>
+  index === 0 ? `store-order:${userId}:${idempotencyKey}` : `store-order-part:${index}:${userId}:${idempotencyKey}`;
 
 /**
  * The cents this checkout key's OWN hold still reserves: an active purchase
  * hold not yet settled into an order (review F6). Zero when there is none.
  */
-async function activeCheckoutHoldCents(db: D1Database, userId: string, idempotencyKey: string): Promise<number> {
+async function activeCheckoutHoldCents(db: D1Database, userId: string, idempotencyKey: string, count: number): Promise<number> {
   if (!idempotencyKey) return 0;
+  const keys = Array.from({ length: count }, (_, i) => checkoutHoldKey(userId, idempotencyKey, i));
   const row = await db
     .prepare(
-      `SELECT amount_cents FROM wallet_holds
-        WHERE user_id = ? AND kind = 'purchase' AND event_key = ? AND state = 'active' AND tx_id IS NULL`
+      `SELECT SUM(amount_cents) AS amount_cents FROM wallet_holds
+        WHERE user_id = ? AND kind = 'purchase' AND event_key IN (SELECT value FROM json_each(?))
+          AND state = 'active' AND tx_id IS NULL`
     )
-    .bind(userId, checkoutHoldKey(userId, idempotencyKey))
+    .bind(userId, JSON.stringify(keys))
     .first<{ amount_cents: number }>();
   return Math.max(0, Number(row?.amount_cents) || 0);
 }
@@ -684,12 +775,18 @@ async function stockRefusal(db: D1Database, cart: PricedCart): Promise<HttpError
  * fingerprints), a spent key when it names ANOTHER agreement (W2-A — the key
  * is bound to what was agreed). Only the customer's own order is ever read.
  */
-function replayOrKeyReused(c: Context<AppContext>, order: Record<string, unknown>, confirmed: string) {
+async function replayOrKeyReused(c: Context<AppContext>, order: Record<string, unknown>, confirmed: string) {
   const bound = typeof order.quote_fingerprint === 'string' && order.quote_fingerprint ? order.quote_fingerprint : '';
   if (bound && confirmed && bound !== confirmed) {
     throw refuse('This checkout key was already used for another order. Start the checkout again.', 'IDEMPOTENCY_KEY_REUSED');
   }
-  return c.json({ success: true, order: storeOrderPublic(order), replay: true });
+  const orders = order.store_checkout_id
+    ? (await c.env.DB.prepare(`SELECT * FROM orders WHERE user_id = ? AND store_checkout_id = ?
+          AND seller_type = 'merchant' AND origin = 'store_product'
+        ORDER BY client_idempotency_key IS NULL, rowid`).bind(c.get('user')!.id, order.store_checkout_id)
+        .all<Record<string, unknown>>()).results
+    : [order];
+  return c.json({ success: true, order: storeOrderPublic(order), orders: orders.map(storeOrderPublic), replay: true });
 }
 
 /**
@@ -698,9 +795,9 @@ function replayOrKeyReused(c: Context<AppContext>, order: Record<string, unknown
  * fresh quote to confirm — or the delivery refusal when the governorate is no
  * longer served at all.
  */
-async function deliveryMovedRefusal(c: Context<AppContext>, couponCode: string, where: CheckoutWhere): Promise<HttpError> {
+async function deliveryMovedRefusal(c: Context<AppContext>, body: Record<string, unknown>, where: CheckoutWhere): Promise<HttpError> {
   try {
-    const fresh = await priceMerchantCart(c, couponCode, where);
+    const fresh = await priceMerchantCart(c, body, where);
     return refuse('The delivery changed since you saw it. Review the new total and confirm again.', 'QUOTE_CHANGED', {
       quote: await publicQuote(c, fresh),
     });
@@ -742,137 +839,162 @@ storeOrderRoutes.post('/', async (c) => {
   // The customer's OWN saved address, and how they want the goods: never a
   // governorate or a fee from the body (worker/lib/merchantDelivery.ts).
   const where = await checkoutWhere(db, user.id, body, 'place');
-  const address = where.address!;
-
-  // PREPAID ONLY — the rule for every merchant sale in Levo community.
-  //
-  // A merchant's goods are shipped by the merchant, and Levonis holds neither
-  // the stock nor the cash: there is no driver of ours to collect at the door
-  // and no counter of ours to collect from, so cash on delivery and pickup
-  // from a Levonis warehouse are not options that happen to be turned off —
-  // they do not exist on this path. Delivery is the merchant's own (their
-  // delivery, or collection from their store — `delivery_method_id`, below),
-  // and payment is the wallet, even for a pickup.
-  //
-  // This route USED TO accept `payWithWallet: false` and write the order as
-  // `cod` with the full total due on delivery, which is the order nobody
-  // could collect. A client that still offers the choice is now refused IN
-  // WORDS rather than having its customer's wallet silently debited for a
-  // method they did not pick.
   if (body.payWithWallet === false) {
-    throw badRequest(
-      'Orders from a community store are paid from your wallet before the store ships them',
-      'STORE_PREPAID_ONLY'
-    );
+    throw badRequest('The store chooses the payment terms for these items', 'STORE_PREPAID_ONLY');
   }
-  const cart = await priceMerchantCart(c, typeof body.couponCode === 'string' ? body.couponCode : '', where);
-
-  // THE CUSTOMER AGREED TO A QUOTE, NOT TO WHATEVER THE DATABASE SAYS NOW.
-  // No fingerprint is no agreement: an old client that never asked for one
-  // is answered exactly like a stale one — here is the quote, confirm it.
-  // The fingerprint names the address, its governorate, the delivery rule, the
-  // fee and the merchant's profile version (W2-A): a changed address, or a
-  // merchant editing their delivery mid-checkout, is a new agreement.
-  if (confirmed !== cart.quote_fingerprint) {
+  const checkout = await priceMerchantCart(c, body, where);
+  if (confirmed !== checkout.quote_fingerprint) {
     throw refuse('The price changed since you saw it. Review the new total and confirm again.', 'QUOTE_CHANGED', {
-      quote: await publicQuote(c, cart),
+      quote: await publicQuote(c, checkout),
     });
   }
 
-  const rate = await exchangeRate(db);
-
-  /**
-   * Wallet payment is reserved and committed in the same request. A hold
-   * rather than a bare debit, so an insufficient balance writes nothing at
-   * all instead of a half-paid order.
-   *
-   * THE AMOUNT IS THE CART'S DINARS, CONVERTED DOWN — the same
-   * `walletSpendCents` the platform checkout and the membership purchase use,
-   * and for the same reason: `iqdToUsdCents` ceils, and the extra cent it asks
-   * for is one the wallet that funded the cart does not hold. The refusal that
-   * produced was «Your wallet balance does not cover this order» for a wallet
-   * the quote above had just said covered it.
-   *
-   * THE GUARD IS STILL THE HOLD'S OWN. `walletSpendCents` caps at the cents
-   * read a moment ago, so the affordability question is answered HERE, in
-   * dinars, against the figure the customer was shown. That makes the cap a
-   * read-then-write, which is why the hold's `WHERE available >= amount` stays
-   * exactly as it was: a balance that moved in between still refuses the hold
-   * and still writes nothing.
-   */
-  const walletDust = await readWalletDust(db, user.id);
-  const walletBalances = await getAvailableBalances(c.env, user.id);
-  /**
-   * A RETRY WITH THE SAME KEY PAYS WITH ITS OWN RESERVATION (review F6).
-   *
-   * The hold this key placed survives a transient batch failure on purpose, so
-   * the retry reuses it rather than reserving twice. But the balance read
-   * above has that very hold SUBTRACTED — and on a wallet that holds exactly
-   * the order, the retry was refused INSUFFICIENT_FUNDS by the reservation it
-   * came to use, the money locked until the orphan sweep. The key's own
-   * active, unsettled hold is added back before the question is asked, as
-   * `reserveEscrowFunds` does for an acceptance; `createPurchaseHold` then
-   * replays it (same key, same cents) and the debit's guard adds it back too.
-   */
-  const ownHoldCents = await activeCheckoutHoldCents(db, user.id, idempotencyKey);
+  // One confirmation and one commit. We retain one wallet debit per shop
+  // because cancellation and reconciliation reverse debits by their order ID.
+  const [rate, walletDust, walletBalances, ownHoldCents, filesReady, ledgerDinars] = await Promise.all([
+    exchangeRate(db), readWalletDust(db, user.id), getAvailableBalances(c.env, user.id),
+    activeCheckoutHoldCents(db, user.id, idempotencyKey, checkout.orders.length),
+    productFilesReady(db), walletLedgerDinarsReady(db),
+  ]);
   const spendableCents = walletBalances.usd_cents_available + ownHoldCents;
   const walletBalanceIqd = walletIqdAvailable(spendableCents, walletDust.dust_iqd, rate);
-  if (cart.total_iqd > walletBalanceIqd) {
+  const payers = checkout.orders.filter((cart) => cart.paid_iqd > 0).length;
+  if (checkout.paid_iqd > walletBalanceIqd || spendableCents < payers) {
     throw badRequest('Your wallet balance does not cover this order', 'INSUFFICIENT_FUNDS', {
-      required_iqd: cart.total_iqd,
-      wallet_available_iqd: walletBalanceIqd,
+      required_iqd: checkout.paid_iqd, wallet_available_iqd: walletBalanceIqd,
     });
   }
-  /**
-   * A PRICE BELOW ONE CENT'S WORTH STILL HAS TO MOVE MONEY.
-   *
-   * `walletSpendCents` floors, so a charge under 14 د.ع (at 1,400) converts to
-   * zero cents — and `CHECK (amount > 0)` on `wallet_transactions` means a
-   * zero-cent debit cannot be written at all. On the platform checkout that is
-   * answered by the wallet paying nothing and the customer owing the few
-   * dinars at the door. HERE THERE IS NO DOOR: a community store order is
-   * prepaid from the wallet and by nothing else, so "no ledger row" would
-   * mean "shipped free". The charge is therefore raised to one cent, which the balance
-   * check above guarantees is there (a positive dinar balance needs at least
-   * one cent behind it). The customer pays at most one cent — 13 د.ع — more
-   * than the quoted dinars, once, on a price smaller than that.
-   */
-  const walletCents = Math.max(1, walletSpendCents(cart.total_iqd, spendableCents, rate));
-  const hold = await createPurchaseHold(db, {
-    userId: user.id,
-    amountCents: walletCents,
-    // SERVER-MINTED, never the client's key. `wallet_holds.event_key` is
-    // global, so a key another account had already spent would refuse this
-    // buyer's hold — the same cross-user denial 0064 closes on `orders`.
-    // The hold is created before the order id exists, so the key is the
-    // user plus their key, which is exactly the pair 0064 makes unique.
-    eventKey: checkoutHoldKey(user.id, idempotencyKey),
-    refType: 'store_order',
-    refId: `${user.id}:${idempotencyKey}`,
-    note: `Order from ${cart.store_name}`,
-  });
-  if (!hold.ok) {
-    if (hold.reason === 'INSUFFICIENT_AVAILABLE') {
-      throw badRequest('Your wallet balance does not cover this order', 'INSUFFICIENT_FUNDS', {
-        required_iqd: cart.total_iqd,
-      });
+  const ts = nowIso();
+  const pending: OrderToPlace[] = await Promise.all(checkout.orders.map(async (cart) => ({
+    cart,
+    orderId: `ORD-${newId().slice(0, 10).toUpperCase()}`,
+    originChatId: await cartOriginChat(db, user.id, cart.store_id),
+    holdId: null,
+    walletCents: 0,
+  })));
+  async function releaseReservations(reason: string) {
+    await Promise.all(pending.map(async ({ holdId }) => {
+      if (holdId) await releaseHold(db, { holdId, reason }).catch((err: unknown) =>
+        console.error('store checkout: could not release the refused hold', holdId, err)
+      );
+    }));
+  }
+  // A non-zero debit needs at least one cent. Apply the same wallet cap as a
+  // single order while keeping enough for the remaining sellers' ledger rows.
+  let available = spendableCents;
+  let remaining = payers;
+  for (const [index, part] of pending.entries()) {
+    if (!part.cart.paid_iqd) continue;
+    remaining -= 1;
+    const amount = Math.max(1, walletSpendCents(part.cart.paid_iqd, available - remaining, rate));
+    const hold = await createPurchaseHold(db, {
+      userId: user.id,
+      amountCents: amount,
+      eventKey: checkoutHoldKey(user.id, idempotencyKey, index),
+      refType: 'store_order',
+      refId: `${user.id}:${idempotencyKey}`,
+      note: `Order from ${part.cart.store_name}`,
+    });
+    if (!hold.ok) {
+      const again = await placedOrder(c, idempotencyKey);
+      if (again) return replayOrKeyReused(c, again, confirmed);
+      await releaseReservations('Store checkout declined');
+      if (hold.reason === 'INSUFFICIENT_AVAILABLE') {
+        throw badRequest('Your wallet balance does not cover this order', 'INSUFFICIENT_FUNDS', { required_iqd: checkout.paid_iqd });
+      }
+      if (hold.reason === 'EVENT_KEY_REUSED' || hold.reason === 'DUPLICATE_EVENT') {
+        throw refuse('This checkout key was already used. Start the checkout again.', 'IDEMPOTENCY_KEY_REUSED');
+      }
+      throw badRequest('Could not reserve the payment', 'WALLET_ERROR', { reason: hold.reason });
     }
-    // THE SAME CHECKOUT KEY, A DIFFERENT AMOUNT — or a key whose hold was
-    // already settled or handed back by the orphan sweep. Either way this key
-    // is spent: say so in the code the checkout already knows how to recover
-    // from (it mints a new key and asks again), never as a bare wallet error.
-    if (hold.reason === 'EVENT_KEY_REUSED' || hold.reason === 'DUPLICATE_EVENT') {
+    part.walletCents = amount;
+    part.holdId = hold.holdId;
+    available -= amount;
+  }
+
+  const checkoutId = pending.length > 1 ? newId('checkout') : null;
+  const stmts = (await Promise.all(pending.map(async (part, i) => orderStatements(db, part, {
+    userId: user.id,
+    address: where.address!,
+    rate, ts, filesReady, ledgerDinars, confirmed, plans: await productPaymentPlansReady(db),
+    idempotencyKey: i === 0 ? idempotencyKey : null,
+    checkoutId,
+  })))).flat();
+
+  // The hold taken above deliberately SURVIVES a TRANSIENT failed batch: the
+  // key is deterministic per user and checkout key, so the buyer's retry reuses
+  // that same reservation instead of taking a second one out of their balance
+  // (tests/walletHoldSettlement.test.ts pins it). This catch therefore does not
+  // release it — the orphan sweep does, if no retry ever comes
+  // (worker/lib/storeOrderOps.ts `releaseOrphanStoreHolds`). A stock, coupon
+  // or cart REFUSAL is not transient, and is handed back below.
+  try {
+    await db.batch(stmts);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    // The same-user retry: their own order already exists, so replay it
+    // rather than reporting a failure for work that succeeded.
+    if (msg.includes('UNIQUE') && (msg.includes('orders.idempotency_key') || msg.includes('orders.client_idempotency_key'))) {
+      const again = await placedOrder(c, idempotencyKey);
+      if (again) return replayOrKeyReused(c, again, confirmed);
       throw refuse('This checkout key was already used. Start the checkout again.', 'IDEMPOTENCY_KEY_REUSED');
     }
-    throw badRequest('Could not reserve the payment', 'WALLET_ERROR', { reason: hold.reason });
+    // A REFUSAL THE DATABASE DECIDED is final for this attempt: the last units
+    // went to another buyer, or the coupon ran out. The customer's remedy
+    // changes the cart, which changes the quote and with it the checkout key
+    // (B12) — so no retry will ever come back for THIS hold, and keeping it
+    // would leave the money unspendable until the orphan sweep, refusing the
+    // corrected order with INSUFFICIENT_FUNDS on a tight wallet. It is handed
+    // back now. Anything else is transient and keeps the hold for the
+    // same-key retry, exactly as above.
+    const refusal = /NOT NULL constraint failed: orders\.status/i.test(msg)
+      ? await checkoutStockRefusal(db, checkout.orders)
+      : /NOT NULL constraint failed: orders\.coupon_code/i.test(msg)
+        ? refuse('This coupon has just been used up', 'COUPON_EXHAUSTED', { code: checkout.orders.find((o) => o.coupon_code)?.coupon_code })
+        : /NOT NULL constraint failed: orders\.address_snapshot/i.test(msg)
+          ? refuse(
+              'Your cart changed while you were checking out — it may have been ordered from another tab. Check your orders.',
+              'CART_CHANGED'
+            )
+          : isDeliveryFenceAbort(msg)
+            ? await deliveryMovedRefusal(c, body, where)
+            : null;
+    if (!refusal) throw e;
+    // A failed release is not the customer's problem and does not change the
+    // answer: the orphan sweep returns the reservation after its TTL.
+    await releaseReservations(`store order refused: ${refusal.code}`);
+    throw refusal;
   }
-  const holdId = hold.holdId;
 
-  const orderId = `ORD-${newId().slice(0, 10).toUpperCase()}`;
-  const ts = nowIso();
-  // Where this purchase started (0152): the order carries it, and is announced there.
-  const originChatId = await cartOriginChat(db, user.id);
+  const orders = await Promise.all(pending.map((part) => finishStoreOrder(c, part, where.address!)));
+  return c.json({ success: true, order: orders[0], orders }, 201);
+});
 
+interface OrderToPlace {
+  cart: PricedCart;
+  orderId: string;
+  originChatId: string | null;
+  holdId: string | null;
+  walletCents: number;
+}
+
+async function checkoutStockRefusal(db: D1Database, orders: PricedCart[]) {
+  for (const cart of orders) {
+    const why = await stockRefusal(db, cart);
+    if (why.details) return why;
+  }
+  return refuse('The stock changed while you were checking out', 'OUT_OF_STOCK');
+}
+
+async function orderStatements(
+  db: D1Database,
+  { cart, orderId, originChatId, walletCents, holdId }: OrderToPlace,
+  data: {
+    userId: string; address: Record<string, unknown>; rate: number; ts: string; filesReady: boolean; ledgerDinars: boolean;
+    plans: boolean; confirmed: string; idempotencyKey: string | null; checkoutId: string | null;
+  },
+) {
+  const { userId, address, rate, ts, idempotencyKey } = data;
   const stmts: D1PreparedStatement[] = [
     db.prepare(
       `INSERT INTO orders
@@ -883,30 +1005,33 @@ storeOrderRoutes.post('/', async (c) => {
           seller_type, merchant_id, store_id, origin,
           commission_percent_x100, platform_fee_iqd, merchant_receivable_iqd,
           stage, stage_changed_at, coupon_code, coupon_discount_iqd,
-          delivery_governorate, delivery_rule, delivery_prep_days, quote_fingerprint)
+          delivery_governorate, delivery_rule, delivery_prep_days, quote_fingerprint${cart.refund_fee_iqd === null ? '' : ', store_refund_fee_iqd'}${cart.payment_snapshot === null ? '' : ', store_payment_snapshot'})
        VALUES (?,?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-               'merchant', ?, ?, 'store_product', ?, ?, ?, 'received', ?, ?, ?, ?, ?, ?, ?)`
+               'merchant', ?, ?, 'store_product', ?, ?, ?, 'received', ?, ?, ?, ?, ?, ?, ?${cart.refund_fee_iqd === null ? '' : ', ?'}${cart.payment_snapshot === null ? '' : ', ?'})`
     ).bind(
-      orderId, user.id, JSON.stringify(address),
+      orderId, userId, JSON.stringify(address),
       // The merchant's own delivery, or collection from the store — and the
       // WHOLE applied rule with the profile version it came from, so a later
       // edit never rewrites what this order was charged under (W2-A).
       cart.delivery.method_id,
       JSON.stringify({ by: 'merchant', store: cart.store_name, ...cart.delivery.snapshot }),
-      // Always 'wallet', and nothing is ever due at the door: see the
-      // prepaid-only rule above.
-      'wallet',
+      cart.paid_iqd < cart.total_iqd ? 'cash' : 'wallet',
       cart.subtotal_iqd, cart.delivery_iqd, rate, cart.total_iqd,
-      0,
-      cart.total_iqd, walletCents,
+      cart.total_iqd - cart.paid_iqd,
+      cart.paid_iqd, walletCents,
       idempotencyKey, ts, ts,
       cart.merchant_id, cart.store_id,
       cart.commission.commission_percent_x100, cart.commission.platform_fee_iqd,
       cart.commission.merchant_receivable_iqd,
       ts, cart.coupon_code, cart.discount_iqd,
-      cart.delivery.resolution.governorate, cart.delivery.resolution.rule, cart.delivery.prep_days, cart.quote_fingerprint
+      cart.delivery.resolution.governorate, cart.delivery.resolution.rule, cart.delivery.prep_days, data.confirmed,
+      ...(cart.refund_fee_iqd === null ? [] : [cart.refund_fee_iqd]),
+      ...(cart.payment_snapshot === null ? [] : [cart.payment_snapshot])
     ),
   ];
+  if (data.checkoutId) {
+    stmts.push(db.prepare('UPDATE orders SET store_checkout_id = ? WHERE id = ?').bind(data.checkoutId, orderId));
+  }
   if (originChatId) {
     stmts.push(db.prepare('UPDATE orders SET origin_chat_id = ? WHERE id = ?').bind(originChatId, orderId));
   }
@@ -941,12 +1066,32 @@ storeOrderRoutes.post('/', async (c) => {
     db.prepare(
       `UPDATE orders
           SET address_snapshot = CASE WHEN (
-                SELECT COUNT(*) FROM cart_items ci
+                SELECT COUNT(*) FROM json_each(?3) j
+                  JOIN cart_items ci ON ci.id = json_extract(j.value, '$.cart_item_id')
+                  JOIN community_products p ON p.id = ci.community_product_id
+                  LEFT JOIN community_product_variants v ON v.id = ci.variant_id AND v.product_id = p.id
+                  JOIN merchant_stores s ON s.id = ci.store_id AND s.merchant_id = ci.merchant_id
+                  JOIN community_merchants m ON m.id = s.merchant_id
                  WHERE ci.user_id = ?2 AND ci.seller_type = 'merchant'
-                   AND ci.id IN (SELECT value FROM json_each(?3))
+                   AND ci.store_id = ?5 AND ci.merchant_id = ?6
+                   AND s.status = 'active' AND s.sells_direct_products = 1 AND m.status = 'active'
+                   AND p.store_id = s.id AND p.merchant_id = m.id
+                   AND p.id = json_extract(j.value, '$.product_id')
+                   AND ci.qty = json_extract(j.value, '$.qty')
+                   AND COALESCE(ci.option_id, '') = json_extract(j.value, '$.option_id')
+                   AND COALESCE(ci.color_id, '') = json_extract(j.value, '$.color_id')
+                   AND ci.variant_id IS json_extract(j.value, '$.variant_id')
+                   ${data.plans ? `AND p.payment_plan = json_extract(j.value, '$.legacy_plan')` : ''}
+                   ${cart.payment_snapshot ? `AND (CASE WHEN p.audience_user_id IS NULL THEN s.payment_options ELSE p.payment_options END)
+                     IS json_extract(j.value, '$.payment_options_json')` : ''}
+                   AND COALESCE(v.price_iqd, p.price_iqd) = json_extract(j.value, '$.unit_price_iqd')
               ) = ?4 THEN address_snapshot ELSE NULL END
         WHERE id = ?1`
-    ).bind(orderId, user.id, JSON.stringify(cart.lines.map((l) => l.cart_item_id)), cart.lines.length)
+    ).bind(orderId, userId, JSON.stringify(cart.lines.map((l) => ({
+      cart_item_id: l.cart_item_id, product_id: l.product_id, qty: l.qty, variant_id: l.variant_id,
+      option_id: l.option_id, color_id: l.color_id, legacy_plan: l.legacy_plan, unit_price_iqd: l.unit_price_iqd,
+      payment_options_json: l.payment_options_json,
+    }))), cart.lines.length, cart.store_id, cart.merchant_id)
   );
   for (const need of cart.products) {
     // A PRIVATE product (0152) is fenced on its own rule — still published,
@@ -962,7 +1107,7 @@ storeOrderRoutes.post('/', async (c) => {
                      AND (p.track_stock = 0 OR p.stock >= ?4)
                 ) THEN status ELSE NULL END
           WHERE id = ?1`
-      ).bind(orderId, need.product_id, cart.store_id, need.qty, ...(privateLine ? [user.id, ts] : []))
+      ).bind(orderId, need.product_id, cart.store_id, need.qty, ...(privateLine ? [userId, ts] : []))
     );
   }
   // THE VARIANT'S OWN STOCK IS FENCED THE SAME WAY (W2-F): the chosen variant
@@ -1018,9 +1163,10 @@ storeOrderRoutes.post('/', async (c) => {
   // batch re-run, adds nothing.
   // Only on a database that carries 0157 — a Worker ahead of its migration
   // still sells; there are no product files to grant on a database without them.
-  if (await productFilesReady(db)) {
+  const paidProducts = cart.lines.filter((l) => l.payment_plan === 'full').map((l) => l.product_id);
+  if (data.filesReady && paidProducts.length) {
     stmts.push(
-      productFileGrantStatement(db, { productIds: cart.products.map((p) => p.product_id), userId: user.id, orderId, ts })
+      productFileGrantStatement(db, { productIds: [...new Set(paidProducts)], userId: userId, orderId, ts })
     );
   }
   // Per PRODUCT, after the fences: the units the fences just proved are there.
@@ -1052,9 +1198,9 @@ storeOrderRoutes.post('/', async (c) => {
   // order, or this is a programming error and nothing is written.
   {
     const sale = {
-      goodsIqd: cart.merchandise_iqd,
+      goodsIqd: cart.paid_goods_iqd,
       commissionIqd: cart.commission.platform_fee_iqd,
-      deliveryIqd: cart.delivery_iqd,
+      deliveryIqd: cart.paid_delivery_iqd,
     };
     if (storeSaleReceivable(sale) !== cart.commission.merchant_receivable_iqd) {
       throw new Error(`store order ${orderId}: the ledger lines do not add up to the receivable`);
@@ -1074,7 +1220,7 @@ storeOrderRoutes.post('/', async (c) => {
           AND EXISTS (SELECT 1 FROM json_each(?2) j
                        WHERE json_extract(j.value, '$.id') = cart_items.id
                          AND json_extract(j.value, '$.qty') = cart_items.qty)`
-    ).bind(user.id, JSON.stringify(cart.lines.map((l) => ({ id: l.cart_item_id, qty: l.qty }))))
+    ).bind(userId, JSON.stringify(cart.lines.map((l) => ({ id: l.cart_item_id, qty: l.qty }))))
   );
 
   // §11.1 settlement rule: the hold commits AND its ledger debit posts inside
@@ -1088,9 +1234,10 @@ storeOrderRoutes.post('/', async (c) => {
   // AND IT RECORDS THE DINARS IT SPENT (0108, B24), exactly as the platform
   // checkout's debit does: the pair is what cancels the deposit remainders
   // that funded it, so a wallet spent down on a store order reads what it
-  // should, and a cancellation's refund copies the same dinars back.
-  const dinars = Number.isInteger(rate) && (await walletLedgerDinarsReady(db))
-    ? { amountIqd: cart.total_iqd, exchangeRateSnapshot: rate }
+  // should. Cancellation deducts the agreed fee from that payment.
+  if (!holdId) return stmts;
+  const dinars = Number.isInteger(rate) && data.ledgerDinars
+    ? { amountIqd: cart.paid_iqd, exchangeRateSnapshot: rate }
     : {};
   stmts.push(
     ...commitHoldStatements(db, {
@@ -1106,53 +1253,15 @@ storeOrderRoutes.post('/', async (c) => {
     ...(await holdSettledEventStatements(db, holdId))
   );
 
-  // The hold taken above deliberately SURVIVES a TRANSIENT failed batch: the
-  // key is deterministic per user and checkout key, so the buyer's retry reuses
-  // that same reservation instead of taking a second one out of their balance
-  // (tests/walletHoldSettlement.test.ts pins it). This catch therefore does not
-  // release it — the orphan sweep does, if no retry ever comes
-  // (worker/lib/storeOrderOps.ts `releaseOrphanStoreHolds`). A stock, coupon
-  // or cart REFUSAL is not transient, and is handed back below.
-  try {
-    await db.batch(stmts);
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    // The same-user retry: their own order already exists, so replay it
-    // rather than reporting a failure for work that succeeded.
-    if (msg.includes('UNIQUE') && (msg.includes('orders.idempotency_key') || msg.includes('orders.client_idempotency_key'))) {
-      const again = await placedOrder(c, idempotencyKey);
-      if (again) return replayOrKeyReused(c, again, confirmed);
-      throw refuse('This checkout key was already used. Start the checkout again.', 'IDEMPOTENCY_KEY_REUSED');
-    }
-    // A REFUSAL THE DATABASE DECIDED is final for this attempt: the last units
-    // went to another buyer, or the coupon ran out. The customer's remedy
-    // changes the cart, which changes the quote and with it the checkout key
-    // (B12) — so no retry will ever come back for THIS hold, and keeping it
-    // would leave the money unspendable until the orphan sweep, refusing the
-    // corrected order with INSUFFICIENT_FUNDS on a tight wallet. It is handed
-    // back now. Anything else is transient and keeps the hold for the
-    // same-key retry, exactly as above.
-    const refusal = /NOT NULL constraint failed: orders\.status/i.test(msg)
-      ? await stockRefusal(db, cart)
-      : /NOT NULL constraint failed: orders\.coupon_code/i.test(msg)
-        ? refuse('This coupon has just been used up', 'COUPON_EXHAUSTED', { code: cart.coupon_code })
-        : /NOT NULL constraint failed: orders\.address_snapshot/i.test(msg)
-          ? refuse(
-              'Your cart changed while you were checking out — it may have been ordered from another tab. Check your orders.',
-              'CART_CHANGED'
-            )
-          : isDeliveryFenceAbort(msg)
-            ? await deliveryMovedRefusal(c, typeof body.couponCode === 'string' ? body.couponCode : '', where)
-            : null;
-    if (!refusal) throw e;
-    // A failed release is not the customer's problem and does not change the
-    // answer: the orphan sweep returns the reservation after its TTL.
-    await releaseHold(db, { holdId, reason: `store order refused: ${refusal.code}` }).catch((err: unknown) =>
-      console.error('store checkout: could not release the refused hold', holdId, err)
-    );
-    throw refusal;
-  }
 
+  return stmts;
+}
+
+async function finishStoreOrder(
+  c: Context<AppContext>, { cart, orderId, originChatId }: OrderToPlace, address: Record<string, unknown>,
+) {
+  const user = c.get('user')!;
+  const db = c.env.DB;
   await audit(db, user.id, 'community.store_order_created', orderId, {
     store: cart.store_id,
     total: cart.total_iqd,
@@ -1200,12 +1309,9 @@ storeOrderRoutes.post('/', async (c) => {
       address: address?.address,
       landmark: address?.landmark,
       shippingType: 'direct',
-      paymentMethodId: 'wallet',
+      paymentMethodId: cart.paid_iqd < cart.total_iqd ? 'cash' : 'wallet',
       totalIqd: cart.total_iqd,
-      // Nothing is ever due at the door on this path (the prepaid-only rule
-      // above), so the message says so with a zero rather than omitting the
-      // line — an absent figure reads as "unknown", which is worse here.
-      dueOnDeliveryIqd: 0,
+      dueOnDeliveryIqd: cart.total_iqd - cart.paid_iqd,
       // `PricedLine.variant` is the option and colour by the MERCHANT'S names
       // (`merchantVariant`), never the ids this path stores — an id in a group
       // message is noise, and a missing name prints no variant at all. No
@@ -1263,5 +1369,5 @@ storeOrderRoutes.post('/', async (c) => {
       expect: { storeId: cart.store_id, customerId: user.id },
     });
   }
-  return c.json({ success: true, order: storeOrderPublic(order!) }, 201);
-});
+  return storeOrderPublic(order!);
+}

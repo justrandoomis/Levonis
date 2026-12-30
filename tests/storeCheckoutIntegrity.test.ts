@@ -28,11 +28,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DatabaseSync } from 'node:sqlite';
 import {
-  freshDb, asD1, failingD1, stubApp, post, get, patch, json, count, row, all, holds, spendable, pending, approveMerchants,
+  freshDb, dbThrough, asD1, failingD1, stubApp, post, get, patch, json, count, row, all, holds, spendable, pending, approveMerchants,
 } from './fixtures/app';
 import { cartRoutes } from '../worker/routes/cart';
+import { orderRoutes } from '../worker/routes/orders';
 import { storeOrderRoutes } from '../worker/routes/storeOrders';
-import { releaseOrphanStoreHolds, STORE_HOLD_TTL_MINUTES } from '../worker/lib/storeOrderOps';
+import { cancelStoreOrder, releaseOrphanStoreHolds, STORE_HOLD_TTL_MINUTES } from '../worker/lib/storeOrderOps';
 import type { Env } from '../worker/lib/types';
 
 /** 100,000 cents at 1,400 IQD/USD — 1,400,000 IQD of spendable balance. */
@@ -84,6 +85,7 @@ const buyerApp = (db: D1Database, id = 'buyer') =>
   stubApp(db, { id, role: id === 'buyer' ? 'customer' : 'merchant', email: `${id}@x.co` }, (a) => {
     a.route('/api/cart', cartRoutes);
     a.route('/api/store-orders', storeOrderRoutes);
+    a.route('/api/orders', orderRoutes);
   });
 type App = ReturnType<typeof buyerApp>;
 
@@ -248,20 +250,280 @@ test('B6 the coupon counter moves with the order when the cap has room', async (
 
 // ====================================================================== B8, B21
 
-test('B8 a cart spanning two stores is refused at checkout — nothing is billed to the first store', async () => {
+test('shared checkout creates isolated orders with one address and replays the entire group', async (t) => {
+  const raw = freshDb();
+  seed(raw, { aliDelivery: '{"fee_iqd":5000}' });
+  const app = buyerApp(asD1(raw));
+  const start = performance.now();
+  await addM(app, 'cp_ali');
+  await addM(app, 'cp_zain', { qty: 2 });
+  const added = performance.now();
+  const page = await json(await get(app, '/api/cart?view=cart'));
+  const read = performance.now();
+  assert.equal(page.item_count, 3);
+  assert.equal(page.merchant.stores.length, 2);
+  assert.equal(page.merchant.subtotal_iqd, 32000);
+  raw.exec(`INSERT INTO merchant_coupons (id,store_id,merchant_id,code,kind,value,min_total_iqd)
+    VALUES ('mshared','s_ali','m_ali','MYSHOP','fixed_iqd',1000,12000)`);
+  assert.equal((await quote(app, { couponCode: 'MYSHOP', couponStoreId: 's_zain' })).code, 'COUPON_INVALID');
+  const discounted = await quote(app, { couponCode: 'MYSHOP', couponStoreId: 's_ali' });
+  assert.equal(discounted.quote.total_iqd, 36000);
+  assert.equal(discounted.quote.coupon_store_id, 's_ali');
+  const priceStart = performance.now();
+  const q = await quote(app);
+  const priced = performance.now();
+  assert.equal(q.quote.stores.length, 2);
+  assert.equal(q.quote.total_iqd, 37000);
+  assert.equal(q.quote.delivery_iqd, 5000);
+  assert.equal(q.quote.paid_iqd, 37000);
+  assert.equal(q.quote.refund_fee_iqd, 629);
+  assert.equal(q.quote.refundable_iqd, 36371);
+  const payload = { idempotencyKey: 'shared-0001', addressId: 'a1', quoteFingerprint: q.quote.quote_fingerprint };
+  const placeStart = performance.now();
+  const placed = await json(await post(app, '/api/store-orders', payload));
+  const committed = performance.now();
+  assert.equal(placed.success, true, JSON.stringify(placed));
+  assert.equal(placed.orders.length, 2);
+  t.diagnostic(`Local SQLite, two stores, one run (ms). Add both ${(added - start).toFixed(2)}, read cart ${(read - added).toFixed(2)}, price ${(priced - priceStart).toFixed(2)}, place both ${(committed - placeStart).toFixed(2)}`);
+  assert.equal(count(raw, 'SELECT COUNT(*) n FROM cart_items'), 0);
+  assert.equal(count(raw, "SELECT COUNT(*) n FROM wallet_transactions WHERE type='withdrawal'"), 2);
+  assert.equal(count(raw, 'SELECT COUNT(DISTINCT store_checkout_id) n FROM orders'), 1);
+  assert.equal(count(raw, 'SELECT COUNT(DISTINCT address_snapshot) n FROM orders'), 1);
+  for (const o of placed.orders) {
+    const ali = o.store_id === 's_ali';
+    assert.equal(o.total_iqd, ali ? 19000 : 18000);
+    assert.equal(o.merchant_id, ali ? 'm_ali' : 'm_zain');
+    assert.equal(o.address.id, 'a1');
+    assert.equal(count(raw, 'SELECT COUNT(*) n FROM order_items WHERE order_id=? AND community_product_id=?',
+      o.id, ali ? 'cp_ali' : 'cp_zain'), 1);
+    assert.equal(count(raw, 'SELECT COUNT(*) n FROM merchant_ledger_entries WHERE order_id=? AND merchant_id<>?', o.id, o.merchant_id), 0);
+    assert.equal(count(raw, "SELECT COUNT(*) n FROM wallet_transactions WHERE ref=? AND amount_iqd=? AND type='withdrawal'", o.id, o.total_iqd), 1);
+  }
+  const replay = await json(await post(app, '/api/store-orders', payload));
+  assert.equal(replay.replay, true);
+  assert.deepEqual(replay.orders, placed.orders);
+  const [first, second] = placed.orders;
+  const detail = await json(await get(app, `/api/orders/${first.id}`));
+  assert.equal(detail.success, true, JSON.stringify(detail));
+  assert.deepEqual(detail.order.sibling_deliveries, [{ id: second.id, store_name: second.store_name }]);
+  assert.equal('store_checkout_id' in detail.order, false);
+  assert.equal(detail.order.refundable_iqd, first.refundable_iqd);
+  assert.equal((await get(buyerApp(asD1(raw), 'ali'), `/api/orders/${first.id}`)).status, 404);
+  const admin = stubApp(asD1(raw), { id: 'boss', role: 'admin', email: 'boss@x.co' }, (a) => a.route('/api/orders', orderRoutes));
+  const other = await json(await get(admin, `/api/orders/${first.id}`));
+  assert.equal(other.success, true, JSON.stringify(other));
+  assert.equal('sibling_deliveries' in other.order, false);
+  // A group token alone cannot confer access to an order owned by someone else.
+  raw.prepare('UPDATE orders SET user_id = ? WHERE id = ?').run('ali', second.id);
+  const scoped = await json(await get(app, `/api/orders/${first.id}`));
+  assert.equal('sibling_deliveries' in scoped.order, false);
+  assert.equal(orders(raw), 2);
+  await Promise.allSettled(pending);
+});
+
+test('shared checkout rolls back all stores and releases reservations on a late stock race', async () => {
   const raw = freshDb();
   seed(raw);
-  withoutSellerGuard(raw);
-  rawLine(raw, 'ci1', 'm_ali', 's_ali', 'cp_ali');
-  rawLine(raw, 'ci22', 'm_zain', 's_zain', 'cp_zain');
-  const app = buyerApp(asD1(raw));
-  const q = await quote(app);
-  assert.equal(q.code, 'CART_SELLER_CONFLICT', JSON.stringify(q));
-  const res = await post(app, '/api/store-orders', { idempotencyKey: 'b8-key-0001', addressId: 'a1', quoteFingerprint: 'x' });
-  assert.equal(res.status, 409);
-  assert.equal((await json(res)).code, 'CART_SELLER_CONFLICT');
+  const { failing, db } = failingD1(raw);
+  const app = buyerApp(db);
+  await addM(app, 'cp_ali');
+  await addM(app, 'cp_zain');
+  failing.beforeBatch = (stmts) => {
+    if (stmts.some((s) => /INSERT INTO orders/.test(s.sql))) {
+      raw.exec("UPDATE community_products SET track_stock=1, stock=0 WHERE id='cp_zain'");
+    }
+  };
+  const { body } = await place(app, 'shared-stock');
+  assert.equal(body.code, 'OUT_OF_STOCK', JSON.stringify(body));
   assert.equal(orders(raw), 0);
-  assert.equal(stockOf(raw, 'cp_zain').sold_count, 0, 'the second store’s product is untouched');
+  assert.equal(count(raw, 'SELECT COUNT(*) n FROM cart_items'), 2);
+  assert.equal(stockOf(raw, 'cp_ali').sold_count, 0);
+  assert.equal(count(raw, 'SELECT COUNT(*) n FROM merchant_ledger_entries'), 0);
+  assert.equal(count(raw, "SELECT COUNT(*) n FROM wallet_transactions WHERE type='withdrawal'"), 0);
+  assert.equal(count(raw, "SELECT COUNT(*) n FROM wallet_holds WHERE state='active'"), 0);
+});
+
+test('shared checkout can select only one shop without losing lines from another', async () => {
+  const raw = freshDb();
+  seed(raw);
+  const app = buyerApp(asD1(raw));
+  await addM(app, 'cp_ali');
+  await addM(app, 'cp_zain');
+  const selection = { storeIds: ['s_zain'] };
+  const q = await quote(app, selection);
+  assert.equal(q.quote.total_iqd, 9000);
+  const payload = { addressId: 'a1', idempotencyKey: 'subset-0001', quoteFingerprint: q.quote.quote_fingerprint };
+  assert.equal((await json(await post(app, '/api/store-orders', payload))).code, 'QUOTE_CHANGED');
+  assert.equal((await post(app, '/api/store-orders', { ...payload, ...selection })).status, 201);
+  assert.equal(count(raw, "SELECT COUNT(*) n FROM cart_items WHERE store_id='s_ali'"), 1);
+  assert.equal(orders(raw), 1);
+  await Promise.allSettled(pending);
+});
+
+test('store payment choices are per shop, keep full available, and bind the selected method at purchase', async () => {
+  const raw = freshDb();
+  seed(raw, { aliDelivery: '{"fee_iqd":5000}' });
+  raw.prepare('UPDATE merchant_stores SET payment_options = ? WHERE id = ?').run(
+    JSON.stringify({ plans: ['quarter', 'half', 'fixed', 'delivery', 'direct'], fixed_iqd: 4750 }), 's_ali'
+  );
+  const app = buyerApp(asD1(raw));
+  await addM(app, 'cp_ali');
+  await addM(app, 'cp_zain');
+  const request = (plan: string) => ({ paymentSelections: { 'store:s_ali': plan } });
+  const first = await quote(app);
+  assert.equal(first.quote.paid_iqd, 28000);
+  const choice = first.quote.payment_groups.find((g: { key: string }) => g.key === 'store:s_ali');
+  assert.equal(choice.plan, 'full');
+  assert.deepEqual(choice.options.plans, ['full','half','quarter','fixed','direct','delivery']);
+  for (const [plan, deposit] of [['full',19000],['half',9500],['quarter',4750],['fixed',4750],['delivery',5000],['direct',0]] as const) {
+    const q = await quote(app, request(plan));
+    assert.equal(q.quote.paid_iqd, 9000 + deposit);
+    assert.equal(q.quote.due_on_delivery_iqd, 19000 - deposit);
+    assert.equal(q.quote.refund_fee_iqd, 153 + Math.floor(deposit * 170 / 10000));
+  }
+  assert.equal((await quote(app, request('bogus'))).code, 'INVALID_PAYMENT_PLAN');
+  assert.equal((await quote(app, { paymentSelections: { 'store:s_zain': 'half' } })).code, 'PAYMENT_PLAN_UNAVAILABLE');
+  assert.equal((await quote(app, { paymentSelections: { 'store:s_fake': 'direct' } })).code, 'PAYMENT_PLAN_UNAVAILABLE');
+  const priced = await quote(app, request('quarter'));
+  const payload = { addressId: 'a1', idempotencyKey: 'charge-quarter', quoteFingerprint: priced.quote.quote_fingerprint };
+  const refused = await json(await post(app, '/api/store-orders', { ...payload, ...request('fixed') }));
+  assert.equal(refused.code, 'QUOTE_CHANGED', 'a different plan for the same amount needs fresh confirmation');
+  assert.equal(orders(raw), 0);
+  const paid = await json(await post(app, '/api/store-orders', { ...payload, ...request('quarter') }));
+  assert.equal(paid.success, true, JSON.stringify(paid));
+  assert.equal(count(raw, `SELECT COUNT(*) n FROM orders WHERE merchant_id='m_ali' AND wallet_applied_iqd=4750 AND due_on_delivery_iqd=14250
+    AND json_extract(store_payment_snapshot,'$.groups[0].plan')='quarter'`), 1);
+  assert.equal(count(raw, "SELECT COUNT(*) n FROM orders WHERE merchant_id='m_zain' AND wallet_applied_iqd=9000"), 1);
+  await Promise.allSettled(pending);
+});
+
+test('chat and store terms remain separate, use one delivery fee, and never accept a client-supplied deposit', async () => {
+  const raw = freshDb();
+  seed(raw, { aliDelivery: '{"fee_iqd":5000}' });
+  raw.exec(`UPDATE merchant_stores SET payment_options='{"plans":["delivery","direct"]}' WHERE id='s_ali';
+    INSERT INTO community_products
+      (id,merchant_id,store_id,slug,name,status,lifecycle,price_iqd,stock,track_stock,audience_user_id,publish_state,payment_options)
+    VALUES ('special','m_ali','s_ali','special','Model C','hidden','active',14000,1,1,'buyer','published',
+            '{"plans":["delivery","fixed"],"fixed_iqd":3100}')`);
+  const app = buyerApp(asD1(raw));
+  await addM(app, 'cp_ali');
+  await addM(app, 'special');
+  const choices = (plan: string) => ({ paymentSelections: { 'store:s_ali': 'delivery', 'product:special': plan } });
+  assert.equal((await quote(app)).quote.paid_iqd, 33000);
+  assert.equal((await quote(app, choices('direct'))).code, 'PAYMENT_PLAN_UNAVAILABLE');
+  const fixed = await quote(app, { ...choices('fixed'), fixed_iqd: 1 });
+  assert.equal(fixed.quote.paid_iqd, 2500 + 3100);
+  const q = await quote(app, choices('delivery'));
+  assert.equal(q.quote.paid_iqd, 5000);
+  assert.equal(q.quote.refundable_iqd, 4915);
+  assert.equal(q.quote.due_on_delivery_iqd, 28000);
+  const paid = await json(await post(app, '/api/store-orders', {
+    ...choices('delivery'), addressId: 'a1', idempotencyKey: 'only-delivery', quoteFingerprint: q.quote.quote_fingerprint,
+  }));
+  assert.equal(paid.success, true, JSON.stringify(paid));
+  assert.equal(count(raw, "SELECT COUNT(*) n FROM orders WHERE wallet_applied_iqd=5000 AND platform_fee_iqd=85 AND due_on_delivery_iqd=28000"), 1);
+  await Promise.allSettled(pending);
+  assert.equal(count(raw, "SELECT COUNT(*) n FROM merchant_ledger_entries WHERE kind='delivery_fee' AND amount_iqd=5000"), 1);
+  assert.equal(count(raw, "SELECT COALESCE(SUM(amount_iqd),0) n FROM merchant_ledger_entries"), 4915);
+  const cancelled = await cancelStoreOrder({ DB: asD1(raw) } as unknown as Env, {
+    actor: 'customer', actorUserId: 'buyer', order: row<Record<string, unknown>>(raw, 'SELECT * FROM orders')!,
+  });
+  assert.equal(cancelled.ok, true);
+  assert.equal(count(raw, "SELECT COUNT(*) n FROM wallet_transactions WHERE id LIKE 'wtx_refund_%' AND amount_iqd=4915"), 1);
+  assert.equal(count(raw, "SELECT COALESCE(SUM(amount_iqd),0) n FROM merchant_ledger_entries"), 0);
+});
+
+test('a store changing payment terms inside checkout aborts the entire transaction', async () => {
+  const raw = freshDb();
+  seed(raw);
+  raw.exec(`UPDATE merchant_stores SET payment_options='{"plans":["quarter","delivery","fixed"],"fixed_iqd":14000}' WHERE id='s_ali'`);
+  const { failing, db } = failingD1(raw);
+  const app = buyerApp(db);
+  await addM(app, 'cp_ali');
+  const choices = (plan: string) => ({ paymentSelections: { 'store:s_ali': plan } });
+  assert.equal((await quote(app, choices('fixed'))).code, 'PAYMENT_PLAN_UNAVAILABLE');
+  assert.equal((await quote(app, choices('delivery'))).code, 'PAYMENT_PLAN_UNAVAILABLE');
+  const q = await quote(app, choices('quarter'));
+  failing.beforeBatch = (stmts) => {
+    if (stmts.some((s) => /INSERT INTO orders/.test(s.sql))) raw.exec("UPDATE merchant_stores SET payment_options=NULL WHERE id='s_ali'");
+  };
+  const failed = await json(await post(app, '/api/store-orders', {
+    ...choices('quarter'), addressId: 'a1', idempotencyKey: 'terms-removal', quoteFingerprint: q.quote.quote_fingerprint,
+  }));
+  assert.equal(failed.code, 'CART_CHANGED');
+  assert.equal(orders(raw), 0);
+  assert.equal(spendable(raw, 'buyer'), DEP);
+  await Promise.allSettled(pending);
+});
+
+test('private products settle only the selected advance and leave direct payment out of the wallet', async () => {
+  const raw = freshDb();
+  seed(raw);
+  raw.exec(`INSERT INTO community_products
+    (id,merchant_id,store_id,slug,name,status,lifecycle,price_iqd,stock,track_stock,audience_user_id,publish_state,payment_plan)
+    VALUES ('half_ali','m_ali','s_ali','private-a','Model A','hidden','active',14000,1,1,'buyer','published','half'),
+           ('direct_zain','m_zain','s_zain','private-b','Model B','hidden','active',9000,1,1,'buyer','published','direct')`);
+  assert.throws(() => raw.exec("UPDATE community_products SET payment_plan='full' WHERE id='half_ali'"), /CUSTOM_PRODUCT_LOCKED/);
+  const app = buyerApp(asD1(raw));
+  assert.equal((await addM(app, 'half_ali')).status, 201);
+  assert.equal((await addM(app, 'direct_zain')).status, 201);
+  const full = await quote(app, { paymentSelections: { 'product:half_ali': 'full', 'product:direct_zain': 'full' } });
+  assert.equal(full.quote.paid_iqd, 23000, 'even legacy private products allow full payment');
+  const { quote: q, body } = await place(app, 'partial-0001');
+  assert.equal(q.quote.paid_iqd, 7000);
+  assert.equal(q.quote.refund_fee_iqd, 119);
+  assert.equal(q.quote.refundable_iqd, 6881);
+  assert.equal(q.quote.due_on_delivery_iqd, 16000);
+  assert.equal(body.success, true, JSON.stringify(body));
+  assert.equal(count(raw, "SELECT COUNT(*) n FROM orders WHERE merchant_id='m_ali' AND wallet_applied_iqd=7000 AND due_on_delivery_iqd=7000 AND platform_fee_iqd=119"), 1);
+  assert.equal(count(raw, "SELECT COUNT(*) n FROM orders WHERE merchant_id='m_zain' AND wallet_applied_iqd=0 AND due_on_delivery_iqd=9000 AND platform_fee_iqd=0"), 1);
+  assert.equal(count(raw, "SELECT COUNT(*) n FROM merchant_ledger_entries WHERE merchant_id='m_zain'"), 0);
+  assert.equal(count(raw, "SELECT COUNT(*) n FROM wallet_transactions WHERE type='withdrawal'"), 1);
+  await Promise.allSettled(pending);
+  const env = { DB: asD1(raw) } as unknown as Env;
+  const cancel = async (merchant: string) => cancelStoreOrder(env, {
+    actor: 'customer', actorUserId: 'buyer',
+    order: row<Record<string, unknown>>(raw, 'SELECT * FROM orders WHERE merchant_id=?', merchant)!,
+  });
+  assert.equal((await cancel('m_zain')).ok, true);
+  assert.equal(count(raw, "SELECT COUNT(*) n FROM wallet_transactions WHERE id LIKE 'wtx_refund_%'"), 0);
+  assert.equal(count(raw, "SELECT COUNT(*) n FROM orders WHERE merchant_id='m_ali' AND status='pending'"), 1);
+  assert.equal((await cancel('m_ali')).ok, true);
+  assert.equal(count(raw, "SELECT COUNT(*) n FROM wallet_transactions WHERE id LIKE 'wtx_refund_%' AND amount_iqd=6881"), 1);
+  assert.equal(spendable(raw, 'buyer'), DEP - 8);
+  assert.equal(count(raw, "SELECT COALESCE(SUM(amount_iqd),0) n FROM merchant_ledger_entries"), 0);
+});
+
+test('legacy orders retain full refunds, new quotes bind the fee and retain it once including delivery', async () => {
+  for (const legacy of [true, false]) {
+    const raw = legacy ? dbThrough('0279') : freshDb();
+    seed(raw, { aliDelivery: '{"fee_iqd":5000}' });
+    const app = buyerApp(asD1(raw));
+    await addM(app, 'cp_ali');
+    const { body, quote: q } = await place(app, 'net-refund-1');
+    assert.equal(body.success, true, JSON.stringify(body));
+    const id = body.order.id;
+    const fee = legacy ? 0 : 323;
+    assert.equal(q.quote.refund_fee_iqd, fee);
+    assert.equal(q.quote.refundable_iqd, 19000 - fee);
+    raw.exec("INSERT OR REPLACE INTO admin_settings (key,value) VALUES ('communityFeeStorePercentX100','500')");
+    if (!legacy) {
+      assert.throws(() => raw.exec('UPDATE orders SET store_refund_fee_iqd = NULL'), /STORE_REFUND_TERMS_LOCKED/);
+      await addM(app, 'cp_ali');
+      const q2 = await quote(app);
+      raw.exec("UPDATE admin_settings SET value='170' WHERE key='communityFeeStorePercentX100'");
+      const stale = await json(await post(app, '/api/store-orders', {
+        idempotencyKey: 'net-refund-2', addressId: 'a1', quoteFingerprint: q2.quote.quote_fingerprint,
+      }));
+      assert.equal(stale.code, 'QUOTE_CHANGED');
+      raw.exec("UPDATE admin_settings SET value='500' WHERE key='communityFeeStorePercentX100'");
+    }
+    assert.equal((await post(app, `/api/orders/${id}/cancel`, {})).status, 200);
+    assert.equal((await post(app, `/api/orders/${id}/cancel`, {})).status, 400);
+    assert.equal(count(raw, "SELECT COUNT(*) n FROM wallet_transactions WHERE id=? AND amount_iqd=?", `wtx_refund_${id}_usd`, 19000 - fee), 1);
+    assert.equal(count(raw, "SELECT COALESCE(SUM(amount_iqd),0) n FROM merchant_ledger_entries"), 0);
+    await Promise.allSettled(pending);
+  }
 });
 
 test('B21 checkout removes only the lines it priced — a Levonis line in a legacy cart survives it', async () => {
@@ -477,7 +739,7 @@ test('B22 free delivery is judged on what the customer pays for the goods — af
   assert.equal((await quote(app)).quote.delivery_iqd, 0);
 });
 
-test('B4 the merchant is credited their delivery fee; commission is on the goods only; fee + receivable = total', async () => {
+test('B4 commission includes onsite delivery and fee plus receivable equals the paid amount', async () => {
   const raw = freshDb();
   seed(raw, { aliDelivery: '{"fee_iqd":5000}' });
   const app = buyerApp(asD1(raw));
@@ -489,18 +751,18 @@ test('B4 the merchant is credited their delivery fee; commission is on the goods
   )!;
   assert.equal(o.total_iqd, 19000);
   assert.equal(o.shipping_iqd, 5000);
-  assert.equal(o.platform_fee_iqd, 700, '5% of the 14,000 goods — never of the delivery');
-  assert.equal(o.merchant_receivable_iqd, 18300, '13,300 for the goods + the 5,000 delivery');
+  assert.equal(o.platform_fee_iqd, 323, '1.7% of 19,000');
+  assert.equal(o.merchant_receivable_iqd, 18677, 'net of the fee on goods and delivery');
   assert.equal(o.platform_fee_iqd + o.merchant_receivable_iqd, o.total_iqd, 'no dinar in nobody’s books');
   // Three lines of their own in the merchant ledger (migration 0121), pending, summing to the receivable.
   const lines = all<{ kind: string; bucket: string; amount_iqd: number }>(raw,
     'SELECT kind, bucket, amount_iqd FROM merchant_ledger_entries WHERE order_id = ? ORDER BY kind', body.order.id);
   assert.deepEqual(lines, [
-    { kind: 'commission', bucket: 'pending', amount_iqd: -700 },
+    { kind: 'commission', bucket: 'pending', amount_iqd: -323 },
     { kind: 'delivery_fee', bucket: 'pending', amount_iqd: 5000 },
     { kind: 'sale_gross', bucket: 'pending', amount_iqd: 14000 },
   ]);
-  assert.equal(lines.reduce((a, l) => a + l.amount_iqd, 0), 18300);
+  assert.equal(lines.reduce((a, l) => a + l.amount_iqd, 0), 18677);
   await Promise.allSettled(pending);
 });
 

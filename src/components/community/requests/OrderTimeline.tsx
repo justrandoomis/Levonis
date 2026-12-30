@@ -55,6 +55,8 @@ type Role = 'customer' | 'merchant';
 export interface OrderPolicy {
   cancel: boolean;
   dispute: boolean;
+  refundIqd?: number;
+  refundFee?: number;
 }
 
 /** The most an update's text carries (worker/routes/communityOrderTimeline.ts ORDER_UPDATE_MAX). */
@@ -424,7 +426,7 @@ export function OrderActions({
   can: OrderPolicy;
   onDone: () => void;
 }) {
-  const { lang } = useLanguage();
+  const { lang, loc } = useLanguage();
   const s = useTimelineStrings();
   const toast = useToast();
   const [confirm, confirmDialog] = useConfirm();
@@ -436,9 +438,18 @@ export function OrderActions({
   if (!can.cancel && !can.dispute) return null;
 
   const cancel = async () => {
+    const net = can.refundIqd?.toLocaleString('en-US');
+    const fee = (can.refundFee ?? 0).toLocaleString('en-US');
+    const refund = net === undefined ? '' : can.refundIqd === 0 && !can.refundFee
+      ? loc('لم يُدفع شيء داخل ليفو.', 'Nothing was paid on Levo.', 'هیچ بڕێک لە لیڤۆ نەدراوە.')
+      : loc(
+          `يسترد الزبون ${net} د.ع بعد خصم عمولة قدرها ${fee} د.ع.`,
+          `The customer receives ${net} IQD after a fee of ${fee} IQD.`,
+          `دوای کەمکردنەوەی ${fee} دینار، ${net} دینار بۆ کڕیار دەگەڕێتەوە.`
+        );
     const ok = await confirm({
       title: s.actions.cancelTitle,
-      consequence: role === 'merchant' ? s.actions.cancelMerchant : s.actions.cancelCustomer,
+      consequence: [role === 'merchant' ? s.actions.cancelMerchant : s.actions.cancelCustomer, refund].join(' '),
       confirmLabel: s.actions.cancel,
       cancelLabel: s.actions.keep,
       destructive: true,
@@ -598,7 +609,11 @@ export default function OrderTimeline({
       if (!alive.current) return;
       setData(t);
       setError(null);
-      if (o) setFetched({ cancel: !!o.can.cancel, dispute: !!o.can.dispute });
+      if (o) setFetched({
+        cancel: !!o.can.cancel, dispute: !!o.can.dispute,
+        refundIqd: typeof o.order.refundable_iqd === 'number' ? o.order.refundable_iqd : undefined,
+        refundFee: typeof o.order.refund_fee_iqd === 'number' ? o.order.refund_fee_iqd : undefined,
+      });
     } catch (e) {
       if (alive.current) setError(e);
     }

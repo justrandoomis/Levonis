@@ -4,9 +4,29 @@
  * card and in the orders panel. The Sorani is Claude's (2026-12-08, row 390),
  * listed for a native reader in the round's report.
  */
+import { communityPayment, type CommunityPaymentPlan } from '@levonis/contracts/communityPayment';
 import type { ChatCard } from '../../../lib/chatCards';
 
 type Loc = (ar: string, en: string, ckb?: string) => string;
+
+/** Quote totals include delivery. Products need a fresh calculation at checkout. */
+export function refundText(total: number, plan: CommunityPaymentPlan, money: (iqd: number) => string, loc: Loc, product = false,
+  terms?: { fixedIqd?: number; deliveryIqd?: number }) {
+  if (plan === 'direct') {
+    return loc('الدفع المباشر خارج ضمان ليفو، بلا عمولة أو استرداد عبر الموقع.', 'Direct payments are outside Levo protection. No fee or refund through Levo.', 'پارەدانی ڕاستەوخۆ لە دەرەوەی گەرەنتی لیڤۆیە. لیڤۆ کۆمسیۆن وەرناگرێت و پارە ناگەڕێنێتەوە.');
+  }
+  if (!Number.isSafeInteger(total) || total < 1) return '';
+  const { netIqd, feeIqd } = communityPayment(total, plan, undefined, terms);
+  const net = money(netIqd);
+  const fee = money(feeIqd);
+  const details = loc(
+    `أقصى استرداد للزبون ${net} بعد خصم عمولة ${fee} (1.7٪ من المدفوع داخل ليفو فقط).`,
+    `Maximum customer refund is ${net} after a ${fee} fee (1.7% of the amount paid on Levo only).`,
+    `زۆرترین بڕی گەڕاندنەوە بۆ کڕیار ${net} دوای کەمکردنەوەی ${fee} کۆمسیۆن (١.٧٪ تەنها لە بڕی دراو لە لیڤۆ).`,
+  );
+  if (!product) return details;
+  return loc('تقدير دون أجور التوصيل. تُحسب المبالغ النهائية في السلة. ', 'Estimate excluding delivery charges. Final amounts are calculated at checkout. ', 'خەمڵاندن پێش کرێی گەیاندن. بڕی کۆتایی لە سەبەتەدا هەژمار دەکرێت. ') + details;
+}
 
 /** «بانتظار ردّك» / «بانتظار الزبون»: a status is said from the reader's side. */
 export function statusText(type: ChatCard['type'], status: string, loc: Loc, side: 'customer' | 'merchant' | 'other'): string {
@@ -16,7 +36,7 @@ export function statusText(type: ChatCard['type'], status: string, loc: Loc, sid
       return (
         {
           pending: mine ? loc('بانتظار ردّك', 'Waiting for your answer', 'چاوەڕوانی وەڵامی تۆیە') : loc('بانتظار ردّ الزبون', 'Waiting for the customer', 'چاوەڕوانی وەڵامی کڕیارە'),
-          accepted: loc('مقبول — المبلغ في الضمان', 'Accepted — the money is held', 'قبوڵ کرا، پارەکە ڕاگیراوە'),
+          accepted: loc('قُبل العرض', 'Quote accepted', 'پێشنیارەکە قبوڵ کرا'),
           declined: loc('مرفوض', 'Declined', 'ڕەت کرایەوە'),
           withdrawn: loc('سُحب', 'Withdrawn', 'کشێنرایەوە'),
           expired: loc('انتهت صلاحيته', 'Expired', 'ماوەکەی بەسەرچوو'),
@@ -56,20 +76,21 @@ export function statusText(type: ChatCard['type'], status: string, loc: Loc, sid
           processing: loc('قيد التجهيز', 'Being prepared', 'ئامادە دەکرێت'),
           shipped: loc('شُحن', 'Shipped', 'نێردرا'),
           delivered: loc('وصل', 'Delivered', 'گەیشت'),
-          cancelled: loc('أُلغي وأُعيد المبلغ', 'Cancelled and refunded', 'هەڵوەشێنرایەوە و پارەکە گەڕێنرایەوە'),
+          cancelled: loc('أُلغي الطلب', 'Order cancelled', 'داواکاری هەڵوەشێنرایەوە'),
         } as Record<string, string>
       )[status] ?? '';
     case 'custom_order':
       return (
         {
+          accepted: loc('مقبول بالدفع المباشر', 'Accepted for direct payment', 'قبوڵ کرا بە پارەدانی ڕاستەوخۆ'),
           funded: loc('المبلغ في الضمان — لم يبدأ التنفيذ', 'Money held — work not started', 'پارەکە ڕاگیراوە، کار دەستی پێ نەکردووە'),
           in_progress: loc('قيد التنفيذ', 'In progress', 'لە جێبەجێکردندایە'),
           merchant_marked_delivered: mine ? loc('سُلِّم — أكّد الاستلام', 'Delivered — confirm receipt', 'ڕادەست کرا، وەرگرتن پشتڕاست بکەوە') : loc('سُلِّم — بانتظار تأكيد الزبون', 'Delivered — waiting for the customer', 'ڕادەست کرا، چاوەڕوانی پشتڕاستکردنەوەی کڕیارە'),
           customer_confirmed: loc('أكّد الزبون الاستلام', 'Confirmed by the customer', 'کڕیار وەرگرتنی پشتڕاست کردەوە'),
-          completed: loc('مكتمل — أُفرج عن المبلغ', 'Completed — money released', 'تەواو بوو، پارەکە ئازاد کرا'),
+          completed: loc('اكتمل الطلب', 'Order completed', 'داواکاری تەواو بوو'),
           disputed: loc('نزاع — المبلغ مجمّد', 'Disputed — money frozen', 'ناکۆکی هەیە، پارەکە بەستراوە'),
-          refunded: loc('أُعيد المبلغ للزبون', 'Refunded to the customer', 'پارەکە بۆ کڕیار گەڕێنرایەوە'),
-          cancelled: loc('أُلغي وأُعيد المبلغ', 'Cancelled and refunded', 'هەڵوەشێنرایەوە و پارەکە گەڕێنرایەوە'),
+          refunded: loc('رُدّ صافي المبلغ للزبون', 'Net amount refunded to the customer', 'بڕی پوخت بۆ کڕیار گەڕێنرایەوە'),
+          cancelled: loc('أُلغي الطلب', 'Order cancelled', 'داواکاری هەڵوەشێنرایەوە'),
         } as Record<string, string>
       )[status] ?? '';
     default:
@@ -81,6 +102,14 @@ export function statusText(type: ChatCard['type'], status: string, loc: Loc, sid
 export function eventText(card: ChatCard | null, loc: Loc): string | null {
   if (!card) return null;
   const e = String(card.original.event ?? '');
+  if (card.original.paid_iqd === 0 || card.original.payment_plan === 'direct') {
+    if (e === 'placed' || e === 'accepted') return loc('تأكد الطلب بالدفع المباشر', 'Order confirmed for direct payment', 'داواکاری بە پارەدانی ڕاستەوخۆ پشتڕاست کرایەوە');
+    if (e === 'completed') return loc('اكتمل الطلب', 'Order completed', 'داواکاری تەواو بوو');
+    if (e === 'cancelled') return loc('أُلغي الطلب', 'Order cancelled', 'داواکاری هەڵوەشێنرایەوە');
+  }
+  if (Number(card.original.remaining_iqd) > 0 && (e === 'placed' || e === 'funded')) {
+    return loc('تأكد الطلب بدفعة جزئية', 'Order confirmed with a partial payment', 'داواکاری بە بەشێک لە پارە پشتڕاست کرایەوە');
+  }
   if (card.type === 'custom_order') {
     return (
       {
@@ -90,8 +119,8 @@ export function eventText(card: ChatCard | null, loc: Loc): string | null {
         confirmed: loc('أكّد الزبون الاستلام', 'The customer confirmed receipt', 'کڕیار وەرگرتنی پشتڕاست کردەوە'),
         completed: loc('اكتمل الطلب وأُفرج عن المبلغ للمتجر', 'Order completed — the money was released to the store', 'داواکارییەکە تەواو بوو و پارەکە بۆ فرۆشگا ئازاد کرا'),
         disputed: loc('فُتح نزاع — المبلغ مجمّد حتى يقرّر فريق Levonis', 'A dispute was opened — the money is frozen until Levonis decides', 'ناکۆکییەک کرایەوە؛ پارەکە بەستراوە تا تیمی Levonis بڕیار دەدات'),
-        refunded: loc('قرّر فريق Levonis إعادة المبلغ للزبون', 'Levonis decided to refund the customer', 'تیمی Levonis بڕیاری دا پارەکە بۆ کڕیار بگەڕێنێتەوە'),
-        cancelled: loc('أُلغي الطلب وأُعيد المبلغ', 'The order was cancelled and refunded', 'داواکارییەکە هەڵوەشێنرایەوە و پارەکە گەڕێنرایەوە'),
+        refunded: loc('ردّ ليفو صافي المبلغ للزبون', 'Levo refunded the net amount to the customer', 'لیڤۆ بڕی پوختی بۆ کڕیار گەڕاندەوە'),
+        cancelled: loc('أُلغي الطلب ورُدّ صافي المبلغ', 'Order cancelled and net amount refunded', 'داواکاری هەڵوەشێنرایەوە و بڕی پوخت گەڕێنرایەوە'),
         // The order timeline's updates (0160, POST /orders/:id/updates) — one card each, in
         // all three languages (D6; review 2026-09-30), in the notices' own Sorani words.
         progress: loc('أضاف المتجر تحديثًا على التنفيذ', 'The store posted a progress update', 'فرۆشگاکە نوێکردنەوەیەکی لەسەر جێبەجێکردنەکە دانا'),
@@ -111,7 +140,7 @@ export function eventText(card: ChatCard | null, loc: Loc): string | null {
         shipped: loc('شُحن الطلب', 'The order was shipped', 'داواکارییەکە نێردرا'),
         delivered: loc('وصل الطلب — أكّد الاستلام', 'The order arrived — confirm receipt', 'داواکارییەکە گەیشت، وەرگرتن پشتڕاست بکەوە'),
         received: loc('أكّد الزبون استلام الطلب', 'The customer confirmed receipt', 'کڕیار وەرگرتنی پشتڕاست کردەوە'),
-        cancelled: loc('أُلغي الطلب وأُعيد المبلغ للمحفظة', 'The order was cancelled and refunded to the wallet', 'داواکارییەکە هەڵوەشێنرایەوە و پارەکە بۆ جزدان گەڕێنرایەوە'),
+        cancelled: loc('أُلغي الطلب ورُدّ صافي المبلغ للمحفظة', 'Order cancelled and net amount refunded to the wallet', 'داواکاری هەڵوەشێنرایەوە و بڕی پوخت بۆ جزدان گەڕێنرایەوە'),
       } as Record<string, string>
     )[e] ?? null;
   }

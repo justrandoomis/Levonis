@@ -45,6 +45,7 @@ import { merchantHref } from '../../../lib/merchantRoutes';
 import { approvalGateText } from '../../../lib/approvalGate';
 import { WorkspaceContext } from '../shell/context';
 import { offersV2Api, type RequestPrefsV2 } from '../../community/requests/api';
+import { MerchantPaymentChoices } from '../../community/requests/PaymentChoice';
 import { fillWorkshop, useWorkshopStrings, workshopLang, type WorkshopStrings } from './strings';
 import {
   LIMITS,
@@ -107,6 +108,11 @@ const FIELD_NAMES: Record<string, [string, string]> = {
 
 /** One sentence per problem, in the merchant's language. */
 export function fieldErrorText(e: FieldError, loc: Loc): string {
+  if (e.field === 'payment_options') return loc(
+    'راجع خيارات الدفع والمبلغ المحدد ثم احفظ من جديد.',
+    'Check the payment options and advance amount, then save again.',
+    'هەڵبژاردنەکانی پارەدان و بڕی پێشەکی بپشکنە و دووبارە پاشەکەوت بکە.'
+  );
   const [ar, en] = FIELD_NAMES[e.field] ?? ['', ''];
   switch (e.kind) {
     case 'short':
@@ -176,6 +182,30 @@ const rowError = (errors: FieldError[], field: string, index: number) => errors.
 const listError = (errors: FieldError[], field: string) => errors.find((e) => e.field === field && e.index === undefined);
 const fieldError = (errors: FieldError[], field: string) => errors.find((e) => e.field === field && e.index === undefined);
 
+export function StorePaymentSettings({ options, onChange, disabled, error }: {
+  options: SettingsForm['payment_options'];
+  onChange: (next: SettingsForm['payment_options']) => void;
+  disabled: boolean;
+  error?: string;
+}) {
+  const { loc } = useLanguage();
+  return (
+    <Card title={loc('طرق الدفع لمنتجات المتجر', 'Store product payment options', 'شێوازەکانی پارەدانی بەرهەمەکانی فرۆشگا')}>
+      <div className="space-y-3" data-store-payment-options>
+        <p className="text-[13px] leading-relaxed text-text-secondary">
+          {loc(
+            'يختار الزبون عند الدفع. تنطبق هذه الخيارات على منتجات المتجر العامة، ولكل عرض سعر أو منتج خاص في المحادثة خياراته المستقلة.',
+            'Buyers choose at checkout. These choices apply to public products. Quotes and private chat products have their own terms.',
+            'کڕیار لە کاتی پارەداندا هەڵدەبژێرێت. ئەم هەڵبژاردنانە بۆ بەرهەمە گشتییەکانن. ئۆفەر و بەرهەمی تایبەتی گفتوگۆ مەرجی خۆیان هەیە.'
+          )}
+        </p>
+        <MerchantPaymentChoices options={options} onChange={onChange} disabled={disabled} />
+        {error && <p tabIndex={-1} aria-invalid role="alert" className="lv-field-error">{error}</p>}
+      </div>
+    </Card>
+  );
+}
+
 export function StoreSettingsTab({
   me,
   onSaved,
@@ -195,6 +225,7 @@ export function StoreSettingsTab({
 
   const [f, setF] = useState<SettingsForm>(() => formFromStore(store));
   const [baseline, setBaseline] = useState(() => formSignature(formFromStore(store)));
+  const paymentBaseline = useRef(store.payment_options);
   const [saving, setSaving] = useState(false);
   const [savedOnce, setSavedOnce] = useState(false);
   const [error, setError] = useState('');
@@ -243,9 +274,12 @@ export function StoreSettingsTab({
     }
     setSaving(true);
     try {
-      const res = await merchantApi.updateStore(patchFromForm(f, store));
+      const res = await merchantApi.updateStore(patchFromForm(f, {
+        status: store.status, payment_options: paymentBaseline.current,
+      }));
       // What the SERVER kept, not what was typed.
       const next = formFromStore(res.store);
+      paymentBaseline.current = res.store.payment_options;
       setF(next);
       setBaseline(formSignature(next));
       setSavedOnce(true);
@@ -703,6 +737,18 @@ export function StoreSettingsTab({
           />
         </div>
       </Card>
+
+      {store.payment_options && (
+        <StorePaymentSettings
+          options={f.payment_options}
+          onChange={(payment_options) => {
+            edit({ payment_options });
+            setErrors((prev) => prev.filter((x) => x.field !== 'payment_options'));
+          }}
+          disabled={saving}
+          error={fieldError(errors, 'payment_options') ? err('payment_options') : undefined}
+        />
+      )}
 
       <Card title={loc('حالة المتجر', 'Store status', 'دۆخی فرۆشگا')}>
         {suspended ? (

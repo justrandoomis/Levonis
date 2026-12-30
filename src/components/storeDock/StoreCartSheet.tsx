@@ -9,9 +9,8 @@
  * large title, the store's name under it, the lines as cards, and the subtotal
  * with «إتمام الطلب» pinned at the bottom.
  *
- * ONLY THIS STORE'S LINES (route.tsx `storeLines`). A cart holds one seller at
- * a time; when it is locked to another shop, the sheet says so and offers the
- * full cart instead of listing someone else's goods here.
+ * Only this store's lines appear here. The full cart shows all shops
+ * and lets the buyer choose a subset for a shared checkout.
  *
  * The lines are edited through the merchant cart's own doors (the same as
  * /cart's MerchantCartView): quantity, remove, and the server's verdict on a
@@ -25,10 +24,8 @@ import { useLanguage } from '../../LanguageContext';
 import { ApiError } from '../../lib/api';
 import { storeCheckoutApi, iqd, type MerchantCartData, type MerchantCartLine } from '../../lib/merchant';
 import { apiRefusal } from '../../lib/refusalStrings';
-import { LINE_QTY_MAX } from '../../../packages/pricing/src/quantity';
+import { MerchantCartItem } from '../merchant/MerchantCartView';
 import { Sheet } from '../ui/Sheet';
-import { QuantityInput } from '../ui/QuantityInput';
-import VariantImg from '../ui/VariantImg';
 import { announceStoreCartChanged, storeLines, storeUnits } from './route';
 
 export default function StoreCartSheet({
@@ -115,11 +112,12 @@ export default function StoreCartSheet({
   }
 
   const lines: MerchantCartLine[] = storeLines(cart, storeId);
+  const here = cart?.stores?.find((s) => s.id === storeId) ?? (cart?.store?.id === storeId ? cart.store : null);
+  const hasOtherStores = !!cart && cart.items.length > lines.length;
   const otherStore = !!cart?.store && cart.store.id !== storeId && cart.items.length > 0 ? cart.store.name : null;
   const subtotal = lines.reduce((n, l) => n + l.line_total_iqd, 0);
   const allAvailable = lines.every((l) => l.available);
   const unitsOf = (productId: string) => lines.filter((i) => i.product_id === productId).reduce((n, i) => n + i.qty, 0);
-  const nameOf = (l: MerchantCartLine) => (lang === 'ar' ? l.name_ar || l.name : l.name || l.name_ar);
   const go = (to: string) => {
     onClose();
     navigate(to);
@@ -130,7 +128,7 @@ export default function StoreCartSheet({
       return (
         <div className="py-10 text-center">
           <ShoppingBag className="w-10 h-10 text-text-muted mx-auto mb-4" strokeWidth={1.5} aria-hidden="true" />
-          <p className="text-text-secondary text-[13px] mb-4">
+          <p className="text-text-secondary text-sm mb-4">
             {loc('سجّل الدخول لترى سلتك', 'Sign in to see your cart') /* OWNER: Sorani to be written by hand. */}
           </p>
           <button
@@ -147,7 +145,7 @@ export default function StoreCartSheet({
       return (
         <div className="py-10 flex justify-center" role={failed ? 'alert' : 'status'}>
           {failed ? (
-            <p className="text-text-secondary text-[13px]">{loc('تعذّر تحميل السلة', 'Could not load the cart', 'نەتوانرا')}</p>
+            <p className="text-text-secondary text-sm">{loc('تعذّر تحميل السلة', 'Could not load the cart', 'نەتوانرا')}</p>
           ) : (
             <Loader2 className="w-6 h-6 text-gold animate-spin" aria-label={loc('جارٍ التحميل…', 'Loading…', 'باردەکرێت…')} />
           )}
@@ -158,12 +156,12 @@ export default function StoreCartSheet({
       return (
         <div className="py-10 text-center">
           <ShoppingBag className="w-10 h-10 text-text-muted mx-auto mb-4" strokeWidth={1.5} aria-hidden="true" />
-          <p className="text-text-secondary text-[13px]">
+          <p className="text-text-secondary text-sm">
             {loc('لا توجد منتجات من هذا المتجر في سلتك', 'Nothing from this store in your cart yet') /* OWNER: Sorani to be written by hand. */}
           </p>
           {otherStore && (
             <>
-              <p className="text-text-muted text-[11.5px] mt-2" dir="auto">
+              <p className="text-text-muted text-xs mt-2" dir="auto">
                 {loc(`سلتك الآن فيها منتجات من «${otherStore}»`, `Your cart now holds items from «${otherStore}»`) /* OWNER: Sorani to be written by hand. */}
               </p>
               <button type="button" onClick={() => go('/cart')} className="lv-button lv-button-secondary min-h-11 text-[12.5px] mt-4">
@@ -175,49 +173,10 @@ export default function StoreCartSheet({
       );
     }
     return (
-      <div className="space-y-2.5">
+      <div className="divide-y divide-border-subtle text-text-secondary">
         {lines.map((l) => (
-          <div key={l.cart_item_id} className="lv-surface p-2.5 flex gap-3" data-store-cart-line>
-            <div className="w-[72px] h-[72px] rounded-lg bg-surface-raised overflow-hidden shrink-0">
-              {l.images[0] && <VariantImg sizes="72px" src={l.images[0]} alt="" className="w-full h-full object-cover" />}
-            </div>
-            <div className="min-w-0 flex-1 flex flex-col">
-              <p className="text-text-primary text-[12.5px] font-semibold line-clamp-2 leading-snug" dir="auto">
-                {nameOf(l)}
-              </p>
-              {l.variant && <p className="text-text-muted text-[11px] truncate">{l.variant}</p>}
-              <div className="flex items-baseline gap-1.5 mt-0.5" dir="ltr">
-                <span className="text-gold font-bold text-[13px]">{iqd(l.unit_price_iqd)}</span>
-                {l.original_price_iqd && l.original_price_iqd > l.unit_price_iqd && (
-                  <span className="text-text-muted text-[10.5px] line-through">{iqd(l.original_price_iqd)}</span>
-                )}
-              </div>
-              {!l.available && (
-                <span className="text-amber-400 text-[10.5px] font-bold mt-0.5">
-                  {loc('غير متوفر حاليًا — احذفه لإتمام الطلب', 'Unavailable — remove it to check out', 'بەردەست نییە')}
-                </span>
-              )}
-              <div className="flex items-center justify-between mt-auto pt-1.5">
-                <QuantityInput
-                  size="sm"
-                  hintPlacement="above"
-                  value={l.qty}
-                  max={l.stock === null ? LINE_QTY_MAX : Math.min(LINE_QTY_MAX, Math.max(1, l.stock - (unitsOf(l.product_id) - l.qty)))}
-                  limitKind={l.stock === null ? 'per_order' : 'stock'}
-                  disabled={busy === l.cart_item_id}
-                  onChange={(next) => setQty(l.cart_item_id, next)}
-                />
-                <button
-                  type="button"
-                  onClick={() => remove(l.cart_item_id)}
-                  disabled={busy === l.cart_item_id}
-                  className="min-h-10 px-2 text-text-muted hover:text-text-primary text-[11.5px] font-bold disabled:opacity-40"
-                >
-                  {loc('حذف', 'Remove', 'سڕینەوە')}
-                </button>
-              </div>
-            </div>
-          </div>
+          <MerchantCartItem key={l.cart_item_id} line={l} productUnits={unitsOf(l.product_id)}
+            busy={busy} setQty={setQty} remove={remove} />
         ))}
       </div>
     );
@@ -237,9 +196,9 @@ export default function StoreCartSheet({
             <h2 id={titleId} className="min-w-0 break-words text-[16px] font-extrabold text-text-primary">
               {loc('السلة', 'Cart', 'سەبەتە')}
             </h2>
-            {cart?.store && cart.store.id === storeId && (
-              <p className="text-text-muted text-[11px] truncate" dir="auto">
-                {cart.store.name}
+            {here && (
+              <p className="text-text-secondary text-xs truncate" dir="auto">
+                {here.name}
               </p>
             )}
           </div>
@@ -255,35 +214,33 @@ export default function StoreCartSheet({
       }
       footer={
         lines.length > 0 ? (
-          <div className="px-4 pb-3 pt-2" dir={dir}>
-            <div className="flex items-center gap-3">
+          <div className="px-4 pb-3 pt-3 border-t border-border-subtle" dir={dir}>
+            <div className="flex flex-wrap items-center gap-3">
               <div className="min-w-0">
-                <p className="text-text-muted text-[10.5px]">{loc('المجموع', 'Subtotal', 'کۆ')}</p>
-                <p className="text-text-primary font-bold text-[15px]" dir="ltr">
+                <p className="text-text-secondary text-xs">{loc('المجموع', 'Subtotal', 'کۆ')}</p>
+                <p className="text-text-primary font-bold text-xl tabular-nums" dir="ltr">
                   {iqd(subtotal)}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => go('/store-checkout')}
-                disabled={!allAvailable}
-                className="lv-button lv-button-primary flex-1 h-12 rounded-full text-[14px]"
+                onClick={() => go(`/store-checkout?store=${encodeURIComponent(storeId)}`)}
+                disabled={!allAvailable || !!busy}
+                className="lv-button lv-button-primary flex-1 min-h-12 rounded-full text-[14px]"
               >
                 {loc('إتمام الطلب', 'Checkout', 'تەواوکردن')}
               </button>
             </div>
-            <p className="text-text-muted text-[10.5px] mt-1.5">
-              {loc(
-                'أجرة التوصيل وكوبونات المتجر تُحسب في صفحة إتمام الطلب.',
-                'Delivery and store coupons are applied at checkout.',
-                'گەیاندن و کۆبۆن لە پەڕەی داواکاری دەژمێردرێن.'
-              )}
-            </p>
+            {hasOtherStores && (
+              <button type="button" className="lv-button lv-button-secondary w-full mt-2 min-h-11 text-sm" onClick={() => go('/cart')}>
+                {loc('عرض السلة والدفع لجميع المتاجر', 'View cart and pay all stores')}
+              </button>
+            )}
           </div>
         ) : null
       }
     >
-      <div className="px-4 pb-4 pt-3" dir={dir}>
+      <div className="px-4 pb-1" dir={dir}>
         {error && (
           <div role="alert" className="lv-alert lv-alert-danger mb-3">
             <p className="text-red-300 text-[12px]">{error}</p>

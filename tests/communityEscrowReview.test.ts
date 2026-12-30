@@ -146,7 +146,7 @@ test('F1: a DISPUTED escrow settles only by an admin — the system, the custome
   const rel = await releaseEscrow(asD1(raw), { escrowId, actorId: 'boss', actorRole: 'admin', idempotencyKey: 'admin:release:x' });
   assert.equal(rel.ok, true);
   assert.equal(escrowState(raw, escrowId), 'released');
-  assert.equal(credited(raw), 47_500);
+  assert.equal(credited(raw), 49_150);
 });
 
 test('F1: an escrow a dispute froze BETWEEN the read and the batch is not released — the escrow fence aborts the whole settlement', async () => {
@@ -213,7 +213,7 @@ test('F2 (probe C2 inverted): the customer’s cancel racing the merchant’s st
       (esc === 'refunded' && ord === 'cancelled' && req === 'cancelled' && cancel.status === 200 && start.status === 409) ||
       (esc === 'held' && ord === 'in_progress' && req !== 'cancelled' && start.status === 200 && cancel.status === 409);
     assert.ok(coherent, `escrow ${esc}, order ${ord}, request ${req}, cancel ${cancel.status}, start ${start.status}`);
-    if (esc === 'refunded') assert.equal(spendable(raw, 'buyer') - before, holds(raw, 'buyer')[0].amount_cents);
+    if (esc === 'refunded') assert.equal(spendable(raw, 'buyer') - before, Math.floor(49_150 * 100 / RATE));
     else assert.equal(spendable(raw, 'buyer'), before, 'no refund leaked out');
   }
 });
@@ -329,7 +329,7 @@ test('F3 (probe C7 inverted): a hundred un-settleable due orders no longer starv
   assert.equal(r.auto_complete_skipped, 100, 'the stuck rows are counted, not selected');
   assert.equal(orderState(raw, orderId), 'completed');
   assert.equal(escrowState(raw, escrowId), 'released');
-  assert.equal(credited(raw), 47_500);
+  assert.equal(credited(raw), 49_150);
 });
 
 // ===================================================================== F8
@@ -356,8 +356,8 @@ test('F8 (probe C6 inverted): an acceptance whose batch committed but whose resp
   assert.equal((await post(as(raw, 'owner'), `/api/marketplace/orders/${orderId}/start`)).status, 200);
   assert.equal((await post(as(raw, 'owner'), `/api/marketplace/orders/${orderId}/delivered`)).status, 200);
   assert.equal((await post(as(raw, 'buyer'), `/api/marketplace/orders/${orderId}/confirm`)).status, 200);
-  assert.equal(credited(raw), 47_500);
-  assert.equal((await merchantBalance(asD1(raw), 'm1')).available_iqd, 47_500);
+  assert.equal(credited(raw), 49_150);
+  assert.equal((await merchantBalance(asD1(raw), 'm1')).available_iqd, 49_150);
 });
 
 test('F8: the reservation release asks, INSIDE its own UPDATE, whether an escrow stands on the hold — the sweep’s release included', async () => {

@@ -181,6 +181,7 @@ test('every code the table translates is one the server can actually emit', () =
     // The community-store checkout and the merchant's order door (wave 1):
     // QUOTE_CHANGED, COUPON_EXHAUSTED, ORDER_CHANGED and their siblings.
     'worker/routes/storeOrders.ts',
+    'worker/lib/storeCheckoutPayment.ts',
     'worker/routes/merchant.ts',
     // The merchant selling gate every offer and store write passes through:
     // one code per sanction, MERCHANT_RESTRICTED among them (wave 1).

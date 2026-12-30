@@ -345,6 +345,26 @@ export default function SearchOverlay({ open, value, onChange, onSubmit, onClose
     };
   }, [open, onClose, barRef]);
 
+  // The search field can be inside the top bar or in its own row below it.
+  // Keep both the text and the clear action reachable while results are open.
+  const [resultsTop, setResultsTop] = useState(72);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const bar = barRef.current;
+    if (!bar) return;
+    const align = () => setResultsTop(Math.max(8, Math.ceil(bar.getBoundingClientRect().bottom) + 8));
+    align();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(align);
+    observer?.observe(bar);
+    window.addEventListener('resize', align);
+    window.addEventListener('scroll', align);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', align);
+      window.removeEventListener('scroll', align);
+    };
+  }, [open, barRef, phone]);
+
   // On a phone the panel is the screen: the page behind it holds still and
   // the bottom nav steps aside (the same lock every sheet takes).
   useEffect(() => {
@@ -654,7 +674,11 @@ export default function SearchOverlay({ open, value, onChange, onSubmit, onClose
         label={s.panel}
         testId="community-search"
         className="pointer-events-none"
-        panelClassName={phone ? 'pointer-events-auto flex h-[calc(100%-4rem)] w-full flex-col pb-[env(safe-area-inset-bottom)]' : 'pointer-events-auto mt-14 flex max-h-[min(72vh,42rem)] w-full max-w-2xl flex-col'}
+        panelClassName={phone ? 'pointer-events-auto flex w-full flex-col pb-[env(safe-area-inset-bottom)]' : 'pointer-events-auto flex w-full max-w-2xl flex-col'}
+        panelMotion={{ style: phone
+          ? { height: `calc(100% - ${resultsTop}px)` }
+          : { marginTop: Math.max(0, resultsTop - 16), maxHeight: `min(72vh, 42rem, calc(100% - ${resultsTop}px))` }
+        }}
       >
         <div
           ref={panelRef}

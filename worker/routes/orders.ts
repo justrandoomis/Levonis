@@ -172,7 +172,7 @@ import { CheckoutStartedV1 } from '@levonis/contracts/events/v1/CheckoutStarted'
 import { OrderCreatedV1 } from '@levonis/contracts/events/v1/OrderCreated';
 import { planOrderReturn } from '../lib/orderInventory';
 import { planOrderFinanceSnapshot } from '../lib/orderFinance';
-import { cancelledOrderRefundStatements, orderReturnMoved, returnedOrderCancelRefusal } from '../lib/orderCancelOps';
+import { cancelledOrderRefundStatements, orderReturnMoved, returnedOrderCancelRefusal, storeCancellationTerms } from '../lib/orderCancelOps';
 import { voidPendingPriceAdjustmentStatement } from '../lib/orderPriceAdjust';
 import {
   cancelStoreOrder,
@@ -799,6 +799,7 @@ export function orderPublic(
   audience: 'customer' | 'admin' = 'customer'
 ) {
   const coupon = safeParse<Record<string, unknown> | null>(o.coupon_snapshot, null);
+  const terms = storeCancellationTerms(o);
   const careOfferByItem = new Map(careOffersOfSnapshot(coupon).map((x) => [x.order_item_id, { grant_id: x.grant_id, discount_iqd: x.discount_iqd }]));
   const shippingType = typeForTransport(
     String(o.shipping_type ?? '').startsWith('preorder_')
@@ -890,6 +891,7 @@ export function orderPublic(
     coupon_discount_iqd: coupon ? Number(coupon.discount_iqd) || 0 : 0,
     points_discount_iqd: o.points_discount_iqd,
     wallet_applied_iqd: o.wallet_applied_iqd,
+    ...(terms && { refund_fee_iqd: terms.refundFeeIqd, refundable_iqd: terms.refundableIqd }),
     total_iqd: o.total_iqd,
     due_on_delivery_iqd: o.due_on_delivery_iqd,
     /**
@@ -6828,14 +6830,32 @@ orderRoutes.get('/:id', async (c) => {
         );
   const maintenanceModels = [...new Map([...maintenance.values()].map((m) => [m.id, m])).values()];
   const maintenanceIdx = maintenanceModels.length ? await catalogIndexFor(c.env.DB).catch(() => null) : null;
-  // The store this order came from (A6), for the strip that leads back to it.
-  const stores = await storesForOrders(c.env.DB, c.env, [data.order]);
+  // Sibling deliveries belong only to the buyer's detail view. The base
+  // order lookup also serves staff, and older schemas have no checkout ID.
+  const checkoutId = data.order.store_checkout_id;
+  const ownCheckout = user.role === 'customer' && data.order.user_id === user.id &&
+    data.order.seller_type === 'merchant' && typeof checkoutId === 'string' && checkoutId.length > 0;
+  const [stores, siblings] = await Promise.all([
+    storesForOrders(c.env.DB, c.env, [data.order]),
+    ownCheckout ? c.env.DB.prepare(
+      `SELECT id, CASE WHEN json_valid(delivery_method_snapshot)
+           THEN json_extract(delivery_method_snapshot, '$.store') END AS store_name
+         FROM orders
+        WHERE user_id = ?1 AND store_checkout_id = ?2 AND seller_type = 'merchant'
+          AND origin = 'store_product' AND id <> ?3
+        ORDER BY created_at, id`
+    ).bind(user.id, checkoutId, id).all<{ id: string; store_name: unknown }>() : null,
+  ]);
   return c.json({
     success: true,
     order: {
       ...orderPublic(data.order, data.items, snaps.get(id), await mysteryViewFor(c.env.DB, [id], 'customer', langOf(c))),
       item_count: itemCount(data.items),
       store: orderStore(data.order, stores),
+      ...(siblings?.results.length ? { sibling_deliveries: siblings.results.map((sibling) => ({
+        id: sibling.id,
+        store_name: typeof sibling.store_name === 'string' ? sibling.store_name : '',
+      })) } : {}),
       invoice: invoice ?? null,
       // 0235: the membership bought with this order — pending until it is delivered AND fully paid, then active (final).
       membership_purchases: (await orderMembershipPurchases(c.env.DB, id)).map(orderMembershipPublic),

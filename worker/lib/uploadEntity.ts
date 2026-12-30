@@ -115,7 +115,7 @@ export const KEY_PURPOSES: ReadonlySet<string> = new Set([
 const SESSION_KINDS: Record<SessionPurpose, readonly UploadKind[]> = {
   post: ['image', 'video', 'model', 'document'],
   community: ['image', 'video'],
-  chat: ['image', 'video', 'document'],
+  chat: ['image', 'video', 'document', 'model'],
   request: ['image', 'model', 'document'],
   product_file: ['image', 'model', 'document'],
   // A picture of the work in progress — what «photo» on the timeline means.
@@ -432,7 +432,7 @@ export function placementFor(
     case 'community':
       return { visibility: 'public', domain: 'merchants', entityId: ctx.userId, kind: 'public' };
     case 'chat':
-      return { visibility: 'private', domain: 'chat', entityId: ctx.entityId, kind: chatKeyKind(ctx.mime) };
+      return { visibility: 'private', domain: 'chat', entityId: ctx.entityId, kind: kind === 'model' ? 'files' : chatKeyKind(ctx.mime) };
     case 'request':
       return { visibility: 'private', domain: 'requests', entityId: ctx.userId, kind: 'files' };
     case 'product_file':
@@ -511,7 +511,7 @@ export function quotaBytesFor(quotas: UploadQuotas, purpose: string): number | n
   const gb =
     purpose === 'post' ? quotas.post_gb :
     purpose === 'product_file' ? quotas.product_file_gb :
-    purpose === 'request' ? quotas.request_gb :
+    purpose === 'request' || purpose === 'chat' ? quotas.request_gb :
     // An offer's files share the request files' ceiling: both are job attachments, bounded per owner.
     purpose === 'offer' ? quotas.request_gb :
     // An order update's photos too (review 2026-09-30): a job's pictures, bounded per owner like the rest.

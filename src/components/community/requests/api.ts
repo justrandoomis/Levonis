@@ -10,6 +10,8 @@ import type { RequestOffersFilter, RequestProcessFilter } from '../../../../pack
 import type { Estimate } from '../../../lib/printEstimate';
 import type { RequestColourMode, RequestSourceKind } from '../../../../packages/contracts/src/requestModel';
 
+import type { CommunityPaymentPlan, CommunityPaymentOptions } from '@levonis/contracts/communityPayment';
+
 export type SourceType = 'model' | 'link' | 'images' | 'description';
 export type ProcessChoice = 'fdm' | 'resin' | 'unsure';
 export type Quality = 'draft' | 'standard' | 'fine' | 'ultra';
@@ -630,6 +632,8 @@ export interface OfferHistoryEntryV2 {
 
 /** One offer — sent (`draft: false`) or the merchant's own saved draft (`draft: true`, `state: 'draft'`). */
 export interface OfferV2 {
+  payment_plan?: CommunityPaymentPlan;
+  payment_options?: CommunityPaymentOptions;
   id: string;
   request_id: string;
   merchant_id: string;
@@ -693,6 +697,8 @@ export interface OfferV2 {
 
 /** What the composer sends — for a new offer, a draft (`draft: true`), an edit (any subset) and a draft's save. */
 export interface OfferInputV2 {
+  payment_plan?: CommunityPaymentPlan;
+  payment_options?: CommunityPaymentOptions;
   price_iqd?: number;
   delivery_fee_iqd?: number;
   quantity?: number | null;
@@ -730,7 +736,10 @@ export interface MyOfferRowV2 extends OfferV2 {
 
 /** What `acceptOffer` sends: the TOTAL and the revision the confirmation showed. */
 export interface AcceptOfferBody {
+  payment_plan?: CommunityPaymentPlan;
+  expected_paid_iqd?: number;
   expected_total_iqd: number;
+  expected_refund_iqd?: number;
   offer_revision: number;
   address_id?: string;
   /** P1-05: sent only when the offer substitutes a material or a colour. */

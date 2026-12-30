@@ -16,7 +16,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { approveMerchants, freshDb, asD1, stubApp, patch, post, json, row, type StubUser } from './fixtures/app';
+import { approveMerchants, freshDb, asD1, stubApp, patch, post, get, json, row, type StubUser } from './fixtures/app';
 import { merchantRoutes } from '../worker/routes/merchant';
 
 const OWNER: StubUser = { id: 'owner', role: 'merchant', email: 'owner@x.co' };
@@ -53,6 +53,39 @@ async function refused(res: Response, status = 400) {
   assert.equal(res.status, status, JSON.stringify(body));
   return body as { code: string; details: Record<string, unknown> };
 }
+
+test('store payment options belong to the owner, always include full, and reject an invalid deposit atomically', async () => {
+  const raw = seed();
+  const owner = app(raw);
+  const settings = async () => (await json(await get(owner, '/api/merchant/me'))).store.payment_options;
+  const choices = { plans: ['delivery', 'quarter', 'half', 'fixed', 'direct'], fixed_iqd: 23_000 };
+  const normalized = { plans: ['full', 'half', 'quarter', 'fixed', 'direct', 'delivery'], fixed_iqd: 23_000 };
+  assert.deepEqual(await settings(), { plans: ['full'] });
+  const rival = app(raw, { id: 'rival', role: 'merchant', email: 'z@x.co' });
+  const attempt = await patch(rival, '/api/merchant/store', { store_id: 's1', payment_options: choices });
+  assert.equal(attempt.status, 404);
+  assert.deepEqual(await settings(), { plans: ['full'] });
+
+  const saved = await patch(owner, '/api/merchant/store', { payment_options: choices });
+  assert.equal(saved.status, 200);
+  assert.deepEqual((await json(saved)).store.payment_options, normalized);
+  assert.deepEqual(await settings(), normalized);
+  const plain = await patch(owner, '/api/merchant/store', { tagline: 'Changed' });
+  assert.equal(plain.status, 200);
+  assert.deepEqual((await json(plain)).store.payment_options, normalized);
+  for (const bad of [
+    null, ['half'], { plans: ['other'] },
+    ...[0, -5, 1.1, '10000', 1_000_000_001, undefined].map((fixed_iqd) => ({ plans: ['fixed'], fixed_iqd })),
+  ]) {
+    const denial = await refused(await patch(owner, '/api/merchant/store', { payment_options: bad, tagline: 'Rejected' }));
+    assert.equal(denial.code, 'STORE_FIELD_INVALID');
+    assert.equal(denial.details.field, 'payment_options');
+    assert.equal(stored(raw).tagline, 'Changed');
+  }
+  assert.deepEqual(await settings(), normalized);
+  const off = await patch(owner, '/api/merchant/store', { payment_options: { plans: [], fixed_iqd: 23_000 } });
+  assert.deepEqual((await json(off)).store.payment_options, { plans: ['full'] });
+});
 
 // ------------------------------------------------------------ named fields
 

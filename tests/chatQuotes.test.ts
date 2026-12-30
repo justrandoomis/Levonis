@@ -230,6 +230,128 @@ test('the store may quote with no request — the request it makes is the CUSTOM
   assert.equal(declined.card.current.status, 'declined');
 });
 
+test('a quote locks the selected payment plan and a direct order has no wallet hold', async () => {
+  const raw = seed();
+  const chatId = await storeThread(raw);
+  const title = 'Printer bracket';
+  const invalid = await quote(raw, chatId, { title, payment_plan: 'credit' });
+  assert.equal(invalid.status, 400);
+  const q = await quote(raw, chatId, { title, payment_plan: 'half' });
+  assert.equal(q.status, 201, JSON.stringify(await json(q.clone())));
+  const { message } = await json(q);
+  assert.equal(message.card.original.payment_plan, 'half');
+  assert.equal((await acceptCard(raw, message)).status, 409, 'client must confirm the same plan');
+  const next = await patch(as(raw, ALI), `/api/chats/${chatId}/quotes/${message.card.ref}`, { payment_plan: 'direct' });
+  assert.equal(next.status, 200, JSON.stringify(await json(next.clone())));
+  const direct = (await json(next)).message;
+  assert.equal(direct.card.original.payment_plan, 'direct');
+  assert.equal(direct.card.original.revision, 2);
+  const accepted = await acceptCard(raw, direct, BUYER, { payment_plan: 'direct' });
+  assert.equal(accepted.status, 201, JSON.stringify(await json(accepted.clone())));
+  assert.equal(count(raw, 'SELECT COUNT(*) n FROM wallet_holds'), 0);
+  const [receipt] = await cardsOf(raw, ALI, chatId, 'custom_order');
+  assert.equal(receipt.card.original.paid_iqd, 0);
+  assert.equal(receipt.card.original.remaining_iqd, TERMS.price_iqd);
+  assert.ok(receipt.card.current.actions.includes('start'));
+});
+
+test('chat quotes freeze allowed choices, seller deposit and delivery, including edits and full payment', async () => {
+  const raw = seed();
+  const chatId = await storeThread(raw);
+  const title = 'Adjustable bracket';
+  const options = { plans: ['quarter', 'fixed', 'delivery'], fixed_iqd: 12000 };
+  const input = { title, delivery_fee_iqd: 5000, payment_options: options };
+  assert.equal((await quote(raw, chatId, { ...input, delivery_method: 'pickup' })).status, 400);
+  assert.equal((await quote(raw, chatId, { ...input, delivery_fee_iqd: 0 })).status, 400);
+  assert.equal((await quote(raw, chatId, { ...input, payment_options: { ...options, fixed_iqd: 50000 } })).status, 400);
+  fund(raw, 'buyer', 250_000);
+  for (const [plan, paid] of [['quarter', 12500], ['fixed', 12000], ['delivery', 5000], ['full', 50000]] as const) {
+    const q = await quote(raw, chatId, input);
+    assert.equal(q.status, 201, JSON.stringify(await json(q.clone())));
+    const { message } = await json(q);
+    const { original } = message.card;
+    assert.deepEqual(original.payment_options, { plans: ['full', ...options.plans], fixed_iqd: 12000 });
+    assert.equal(original.delivery_fee_iqd, 5000);
+    const seen = { expected_total_iqd: 50000, expected_paid_iqd: paid, payment_plan: plan };
+    if (plan === 'fixed') {
+      const change = (body: object) => patch(as(raw, ALI), `/api/chats/${chatId}/quotes/${message.card.ref}`, body);
+      assert.equal((await change({ price_iqd: 6000 })).status, 400);
+      assert.equal((await change({ delivery_method: 'pickup' })).status, 400);
+      assert.equal((await acceptCard(raw, message, BUYER, { ...seen, payment_plan: 'direct' })).status, 409);
+      assert.equal((await acceptCard(raw, message, BUYER, { ...seen, expected_paid_iqd: 1 })).status, 409);
+      const edit = await change({ message: 'Keep the terms' });
+      assert.equal(edit.status, 200);
+      const next = (await json(edit)).message;
+      assert.deepEqual(next.card.original.payment_options, original.payment_options);
+      assert.equal(next.card.original.delivery_fee_iqd, 5000);
+      assert.equal((await acceptCard(raw, message, BUYER, seen)).status, 409);
+      message.card = next.card;
+    }
+    const accepted = await acceptCard(raw, message, BUYER, seen);
+    assert.equal(accepted.status, 201, JSON.stringify(await json(accepted.clone())));
+    const { order } = await json(accepted);
+    const snapshot = JSON.parse(order.offer_snapshot);
+    assert.equal(snapshot.payment_plan, plan);
+    assert.equal(snapshot.paid_iqd, paid);
+    assert.equal(snapshot.remaining_iqd, 50000 - paid);
+    assert.equal(snapshot.refund_fee_iqd, Math.floor(paid * 170 / 10000));
+    if (plan === 'quarter') {
+      assert.equal((await acceptCard(raw, message, BUYER, { ...seen, payment_plan: 'full', expected_paid_iqd: 50000 })).status, 409);
+    }
+  }
+  assert.equal(count(raw, "SELECT COUNT(*) n FROM wallet_holds WHERE state='active'"), 4);
+});
+
+test('eligible workshop asks first, then sends a public offer into that request thread', async () => {
+  const raw = seed();
+  raw.exec(`
+    INSERT INTO community_requests (id,customer_id,title,description,state,status,visibility,offer_count,expires_at)
+      VALUES ('board','buyer','Print a bracket','I need a bracket printed','open','open','public',0,'${FUTURE}');
+    INSERT INTO merchant_printers (id,merchant_id,store_id,name,technology,build_x_mm,build_y_mm,build_z_mm)
+      VALUES ('p1','m_ali','s_ali','P1S','fdm',256,256,250);
+  `);
+  const open = await post(as(raw, ALI), '/api/chats/open', { requestId: 'board', inquire: true });
+  assert.equal(open.status, 200, JSON.stringify(await json(open.clone())));
+  const { chatId } = await json(open);
+  const info = async (who: StubUser) => json(await get(as(raw, who), `/api/chats/${chatId}`));
+  assert.equal((await info(ALI)).chat.can.quote, true);
+  const offer = (id: string) => post(as(raw, ALI), '/api/marketplace/requests/board/offers', {
+    ...TERMS, payment_plan: 'half', chat_id: id, client_id: 'msg_board_001',
+  });
+  assert.equal((await info(ALI)).chat.request.store_chat_id, null, 'never starts a new store conversation');
+  const merchantId = (await info(BUYER)).chat.request.store_merchant_id;
+  assert.equal(merchantId, 'm_ali');
+  const shop = () => post(as(raw, BUYER), '/api/chats/open', { merchantId, fromRequest: true });
+  const { chatId: storeChatId } = await json(await shop());
+  assert.ok(storeChatId);
+  assert.notEqual(storeChatId, chatId);
+  assert.equal(storeChatId, await storeThread(raw));
+  assert.equal((await info(ALI)).chat.request.store_chat_id, storeChatId);
+  assert.equal((await info(BUYER)).chat.request.store_chat_id, storeChatId);
+  assert.equal((await info(ALI)).chat.can.custom_product, false, 'a request quote cannot turn into a private product here');
+  raw.exec("INSERT INTO user_blocks (user_id, blocked_id) VALUES ('buyer', 'ali')");
+  assert.equal((await info(ALI)).chat.request.store_chat_id, null, 'a block disables the shortcut');
+  assert.equal((await info(BUYER)).chat.request.store_merchant_id, null);
+  assert.equal((await shop()).status, 403, 'a stale customer shortcut is also refused');
+  raw.exec("DELETE FROM user_blocks WHERE user_id = 'buyer' AND blocked_id = 'ali'");
+  const wrong = await offer(storeChatId);
+  assert.ok(wrong.status >= 400 && wrong.status < 500);
+  assert.equal(count(raw, 'SELECT COUNT(*) n FROM community_offers'), 0);
+  const created = await offer(chatId);
+  assert.equal(created.status, 201, JSON.stringify(await json(created.clone())));
+  const [message] = await cardsOf(raw, BUYER, chatId, 'quote');
+  assert.equal(message.card.original.payment_plan, 'half');
+  assert.equal(message.card.original.request_id, 'board');
+  assert.deepEqual(message.card.current.actions, ['accept', 'decline']);
+  assert.equal((await info(ALI)).chat.can.quote, false);
+  assert.equal((await info(BUYER)).chat.request.offer.offer_id, message.card.ref);
+  fund(raw, 'buyer', 100_000);
+  const accepted = await acceptCard(raw, message, BUYER, { payment_plan: 'half' });
+  assert.equal(accepted.status, 201, JSON.stringify(await json(accepted.clone())));
+  assert.equal((await info(BUYER)).chat.request.offer, null);
+  assert.equal((await info(ALI)).chat.can.quote, false);
+});
+
 // ================================================================ attacks
 
 test('ATTACK: only the customer sends print requests, only the store quotes, outsiders do neither', async () => {

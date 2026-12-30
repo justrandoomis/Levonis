@@ -36,6 +36,8 @@ import { Money } from '../../ui/Money';
 import { StatusChip } from '../../ui/Badge';
 import { KitButton } from '../kit/buttons';
 import { DemoPill, KitAvatar } from '../kit/display';
+import { readPaymentOptions } from '@levonis/contracts/communityPayment';
+import { paymentSummary } from './PaymentTerms';
 import type { CatalogMaterial, OfferV2 } from './api';
 import { localMaterial } from './mirrors';
 import { listSep, partialLabel, substitutesSomething, type PartRef } from './offerParts';
@@ -71,6 +73,7 @@ export default function OfferCard({ o, s, lang, parts, materials, selectable, se
   const gov = m?.governorate ? GOVERNORATE_LABELS[m.governorate]?.[lang] ?? '' : '';
   const partial = partialLabel(o, parts.length, s);
   const st = offerStateWords(o, s);
+  const plans = readPaymentOptions(o.payment_options, o.payment_plan).plans;
   const history = o.history ?? [];
   const prev = history.length > 1 ? history[history.length - 2] : null;
   const live = o.state === 'pending' || o.state === 'superseded';
@@ -91,30 +94,30 @@ export default function OfferCard({ o, s, lang, parts, materials, selectable, se
     .map(markId)
     .join(' ');
   const sr = fill(s.offerSr, { name, total: offerTotalWords(o.total_iqd, lang), state: selected ? s.offerChosen : s.offerNotChosen });
-  const icon = 'h-5 w-5 shrink-0 text-text-secondary';
+  const icon = 'mt-0.5 size-4 shrink-0 text-text-secondary';
 
   const body = (
     <>
-      <div className="flex items-start gap-3">
+      <div className="flex items-start gap-2.5 sm:gap-3">
         {selectable && (
           // The radio drawn at the start corner: an empty ring on every card that can be chosen, filled on the
           // chosen one. Drawn only; the state is said by the radio (`aria-checked`, «محدد» in its name).
           <span
             aria-hidden="true"
-            className={`mt-3 flex size-6 shrink-0 items-center justify-center rounded-full border-2 ${selected ? 'border-gold' : 'border-text-muted'}`}
+            className={`mt-2.5 flex size-5 shrink-0 items-center justify-center rounded-full border-2 ${selected ? 'border-gold' : 'border-text-muted'}`}
             data-offer-ring={selected ? 'on' : 'off'}
           >
             {selected && <span className="size-3 rounded-full bg-gold" />}
           </span>
         )}
-        <KitAvatar src={m?.logo_url ?? null} name={name} size={48} />
+        <KitAvatar src={m?.logo_url ?? null} name={name} size={40} />
         <div className="min-w-0 flex-1">
-          <p className="flex items-center gap-1.5 text-[17px] font-bold leading-snug text-text-primary">
+          <p className="flex items-center gap-1.5 text-base font-bold leading-snug text-text-primary">
             <bdi className="truncate">{name}</bdi>
             {m?.verified && <BadgeCheck aria-label={s.verified} className="h-4 w-4 shrink-0 text-gold" />}
             <DemoPill id={o.id} />
           </p>
-          <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[13px] text-text-secondary">
+          <p className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-text-secondary">
             {gov && (
               <span className="inline-flex items-center gap-1" data-offer-gov>
                 <MapPin aria-hidden="true" className="h-3.5 w-3.5" />
@@ -130,17 +133,18 @@ export default function OfferCard({ o, s, lang, parts, materials, selectable, se
             {!!m?.completed_orders && <span>{jobsLabel(m.completed_orders, lang)}</span>}
           </p>
         </div>
-        <div className="shrink-0 text-end">
-          <p className="text-[20px] font-bold leading-tight text-text-primary" data-offer-total={o.total_iqd ?? ''}>
+        <div className="shrink-0 text-end" style={{ maxWidth: '48%' }}>
+          <p className="text-lg font-bold leading-tight tabular-nums text-text-primary sm:text-xl" data-offer-total={o.total_iqd ?? ''}>
             <Money iqd={o.total_iqd} />
           </p>
-          <p className="text-[12px] text-text-muted">{s.totalPrice}</p>
+          <p className="mt-1 text-xs text-text-secondary">{s.totalPrice}</p>
         </div>
       </div>
 
       {/* The honesty marks of P1-05: never dropped for the look. */}
       <p className="mt-2 flex flex-wrap items-center gap-1.5 text-[12px]" data-offer-chips>
         <StatusChip tone={st.tone}>{st.text}</StatusChip>
+        <span className="text-text-secondary" data-offer-payment>{paymentSummary(plans, lang)}</span>
         {partial && (
           <span id={markId('partial')} data-offer-partial-chip>
             <StatusChip tone="warning">{partial}</StatusChip>
@@ -176,7 +180,7 @@ export default function OfferCard({ o, s, lang, parts, materials, selectable, se
       )}
 
       {/* The three cells (IMG_8472): the time, the materials, the handover. */}
-      <div className="mt-3 grid grid-cols-3 gap-2 border-t border-border-subtle pt-3" data-offer-stats>
+      <div className="mt-3 grid gap-1.5 border-t border-border-subtle pt-3" style={{ gridTemplateColumns: '1fr .9fr 1.2fr' }} data-offer-stats>
         <div className="flex min-w-0 items-start gap-1.5">
           <Clock aria-hidden="true" className={icon} />
           <span className="min-w-0">

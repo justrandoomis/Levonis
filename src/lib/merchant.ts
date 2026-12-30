@@ -11,6 +11,7 @@
 
 import { api } from './api';
 import { chatApi } from './chatAccount';
+import type { CommunityPaymentOptions, CommunityPaymentPlan } from '@levonis/contracts/communityPayment';
 import type {
   DeliveryIssue,
   Fulfilment,
@@ -72,6 +73,7 @@ export interface MerchantStore {
   social_links: Record<string, string>;
   accepts_custom_requests: boolean;
   sells_direct_products: boolean;
+  payment_options?: CommunityPaymentOptions;
   /** A community DEMO shop (worker/lib/communityDemo.ts): shown to testers, never sold from. */
   is_demo?: boolean;
   status: string;
@@ -246,6 +248,12 @@ export interface MerchantCoupon {
 }
 
 export interface CommunityOrderRow {
+  refundable_iqd?: number;
+  refund_fee_iqd?: number;
+  request_id?: string;
+  payment_plan?: import('@levonis/contracts/communityPayment').CommunityPaymentPlan;
+  paid_iqd?: number;
+  remaining_iqd?: number;
   id: string;
   state: string;
   price_iqd: number;
@@ -439,7 +447,10 @@ export const merchantApi = {
 
 /** The community-order lifecycle (request → offer → escrow), either side. */
 export const communityOrdersApi = {
-  list: () => api.get<{ orders: CommunityOrderRow[] }>('/api/marketplace/orders'),
+  list: (options?: { cursor?: string; q?: string; state?: string; role?: 'customer' }) => {
+    const qs = new URLSearchParams(options).toString();
+    return api.get<{ orders: CommunityOrderRow[]; next_cursor?: string | null }>(`/api/marketplace/orders${qs ? '?' + qs : ''}`);
+  },
   get: (id: string) =>
     api.get<{
       order: Record<string, unknown>;
@@ -544,6 +555,11 @@ export interface SavedProduct {
 
 /** The merchant cart + store checkout, priced entirely server-side. */
 export interface MerchantCartLine {
+  store_id?: string;
+  store_name?: string;
+  payment_plan?: CommunityPaymentPlan;
+  payment_options?: CommunityPaymentOptions;
+  variant_id?: string | null;
   cart_item_id: string;
   product_id: string;
   name: string;
@@ -578,18 +594,37 @@ export type MerchantLineUnavailable =
   | 'other_store';
 
 export interface MerchantCartData {
+  stores?: Array<{ id: string; slug: string; name: string; merchant_id: string }>;
   scope: { seller_type: string; merchant_id?: string; store_id?: string } | null;
   store: { id: string; slug: string; name: string; merchant_id: string } | null;
   items: MerchantCartLine[];
   subtotal_iqd: number;
 }
 
+export interface StorePaymentGroup {
+  key: string;
+  product_id: string | null;
+  options: CommunityPaymentOptions;
+  plan: CommunityPaymentPlan;
+  total_iqd: number;
+  delivery_iqd: number;
+  paid_iqd: number;
+}
+
 export interface StoreQuote {
+  stores?: StoreCheckoutGroup[];
+  payment_groups?: StorePaymentGroup[];
+  refund_fee_iqd?: number;
+  refundable_iqd?: number;
+  coupon_store_id?: string;
+  paid_iqd?: number;
+  due_on_delivery_iqd?: number;
   store_id?: string;
   store_name: string;
   store_slug: string;
   lines: Array<{
     cart_item_id: string;
+    payment_plan?: CommunityPaymentPlan;
     product_id?: string;
     name: string;
     image: string;
@@ -615,14 +650,7 @@ export interface StoreQuote {
    * total silently.
    */
   quote_fingerprint: string;
-  /**
-   * PREPAID ONLY (§74). A community-store order is paid from the wallet
-   * before the merchant ships it — there is no cash on delivery and no
-   * warehouse pickup on this path — so the quote answers whether the wallet
-   * can actually pay, rather than leaving the customer to find out at the
-   * last tap. Every number is the server's.
-   */
-  payment_method: 'wallet';
+  payment_method: 'wallet' | 'cash';
   /** Spendable only — money already held for another order is not it. */
   wallet_available_iqd: number;
   wallet_covers: boolean;
@@ -657,6 +685,24 @@ export interface StoreQuoteDelivery extends StoreDeliveryOffer {
 export type StorePreview = Pick<StoreQuote, 'store_name' | 'store_slug' | 'lines' | 'subtotal_iqd' | 'coupon_code' | 'discount_iqd'> & {
   store_id?: string;
 };
+
+export type StoreCheckoutGroup = StorePreview & {
+  store_id: string;
+  payment_groups?: StorePaymentGroup[];
+  delivery: StoreQuoteDelivery;
+  delivery_iqd: number;
+  total_iqd: number;
+  paid_iqd: number;
+  due_on_delivery_iqd: number;
+  refund_fee_iqd?: number;
+  refundable_iqd?: number;
+};
+
+interface StoreSelection {
+  paymentSelections?: Record<string, CommunityPaymentPlan>;
+  storeIds?: string[];
+  couponStoreId?: string;
+}
 
 /** The three refusals that ask for a different address or fulfilment, and what they carry. */
 export const DELIVERY_REFUSALS = ['ADDRESS_REQUIRED', 'ADDRESS_GOVERNORATE_REQUIRED', 'DELIVERY_UNAVAILABLE'] as const;
@@ -693,19 +739,21 @@ export const storeCheckoutApi = {
    * money for THIS order, so a retry after a dropped connection is not shown
    * «رصيدك لا يغطي» by its own hold.
    */
-  quote: (couponCode = '', idempotencyKey = '', where: { addressId?: string; fulfilment?: Fulfilment } = {}) =>
+  quote: (couponCode = '', idempotencyKey = '', where: StoreSelection & { addressId?: string; fulfilment?: Fulfilment } = {}) =>
     api.post<{ quote: StoreQuote }>('/api/store-orders/quote', {
       ...(couponCode ? { couponCode } : {}),
+      ...(where.storeIds ? { storeIds: where.storeIds } : {}),
+      ...(where.paymentSelections ? { paymentSelections: where.paymentSelections } : {}),
+      ...(couponCode && where.couponStoreId ? { couponStoreId: where.couponStoreId } : {}),
       ...(idempotencyKey ? { idempotencyKey } : {}),
       // No address: the server prices the customer's default one and says which.
       ...(where.addressId ? { addressId: where.addressId } : {}),
       fulfilment: where.fulfilment ?? 'delivery',
     }),
-  // No `payWithWallet`: there is nothing to choose. The server refuses an
-  // explicit `false` with STORE_PREPAID_ONLY rather than silently charging a
-  // wallet for a method the customer did not pick.
-  place: (body: { addressId: string; fulfilment: Fulfilment; idempotencyKey: string; quoteFingerprint: string; couponCode?: string }) =>
-    api.post<{ order: StoreOrderPublic; replay?: boolean }>('/api/store-orders', body),
+  // Send only the selected plan ids. The server re-prices each deposit and
+  // binds the exact terms to the confirmed quote.
+  place: (body: StoreSelection & { addressId: string; fulfilment: Fulfilment; idempotencyKey: string; quoteFingerprint: string; couponCode?: string }) =>
+    api.post<{ order: StoreOrderPublic; orders?: StoreOrderPublic[]; replay?: boolean }>('/api/store-orders', body),
 };
 
 /**
@@ -833,6 +881,7 @@ export interface AdminComplaintRow {
 }
 
 export interface AdminEscrow {
+  refund_fee_iqd?: number | null;
   id: string;
   community_order_id: string;
   customer_id: string;

@@ -117,11 +117,7 @@ export type FeeKind = 'store' | 'request';
 /**
  * Reads the owner-configured commission. Never hardcoded at a call site.
  *
- * The seeded default is 5% on both kinds of sale. That is a STARTING VALUE
- * chosen to be conservative, not a business decision — the mandate requires
- * the rate to be configurable and gives 10% only as an arithmetic example.
- * The owner sets the real rate in community settings, and whatever it is at
- * the moment of sale is snapshot onto that order forever.
+ * New sales default to 1.7%. An order snapshots its rate at acceptance.
  */
 export async function feeSettings(db: D1Database): Promise<FeeSettings> {
   const { results } = await db
@@ -136,8 +132,8 @@ export async function feeSettings(db: D1Database): Promise<FeeSettings> {
     return Number.isFinite(n) && n >= 0 ? Math.floor(n) : d;
   };
   return {
-    requestPercentX100: num('communityFeeRequestPercentX100', 500),
-    storePercentX100: num('communityFeeStorePercentX100', 500),
+    requestPercentX100: num('communityFeeRequestPercentX100', 170),
+    storePercentX100: num('communityFeeStorePercentX100', 170),
     minIqd: num('communityFeeMinIqd', 0),
   };
 }

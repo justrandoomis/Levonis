@@ -22,6 +22,7 @@
  * ever mounted inside the platform admin, on the apex host.
  */
 
+import { communityRefund } from '@levonis/contracts/communityPayment';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Loader2, Search, BadgeCheck, Ban, ShieldCheck, Store, AlertTriangle, Wallet,
@@ -1686,16 +1687,16 @@ function DisputeDetail({ id, t, onBack }: { id: string; t: T; onBack: () => void
     let amount: number | undefined;
     if (decision === 'partial_refund') {
       const raw = await prompt({
-        title: t('المبلغ المُعاد للعميل', 'Amount to refund to the customer', 'ئەو بڕەی بۆ کڕیار دەگەڕێندرێتەوە'),
+        title: t('الاسترداد قبل خصم العمولة', 'Refund before commission', 'بڕی گەڕانەوە پێش کەمکردنەوەی کرێ'),
         description: t(`الإجمالي ${gross} د.ع.`, `The total is ${gross} IQD.`, `کۆی گشتی ${gross} دینارە.`),
         label: t('المبلغ بالدينار', 'Amount in IQD', 'بڕەکە بە دینار'),
         inputMode: 'numeric',
         required: true,
         validate: (v) => {
           const n = Number(v.replace(/[,\s]/g, ''));
-          return /^\d[\d,\s]*$/.test(v) && n > 0 && n <= gross
+          return /^\d[\d,\s]*$/.test(v) && n > 0 && n < gross
             ? null
-            : t(`أدخل مبلغًا بين 1 و${gross} د.ع.`, `Enter an amount between 1 and ${gross} IQD.`, `بڕێک لە نێوان 1 و ${gross} دینار بنووسە.`);
+            : t(`أدخل مبلغًا بين 1 و${gross - 1} د.ع.`, `Enter an amount between 1 and ${gross - 1} IQD.`, `بڕێک لە نێوان 1 و ${gross - 1} دینار بنووسە.`);
         },
         confirmLabel: t('التالي', 'Next', 'دواتر'),
       });
@@ -1703,6 +1704,7 @@ function DisputeDetail({ id, t, onBack }: { id: string; t: T; onBack: () => void
       amount = Number(raw.replace(/[,\s]/g, ''));
     }
 
+    const { customerIqd, refundFee } = communityRefund(gross, d.escrow.refund_fee_iqd ?? 0, amount ?? gross);
     const confirmText =
       decision === 'release'
         ? t(
@@ -1710,13 +1712,11 @@ function DisputeDetail({ id, t, onBack }: { id: string; t: T; onBack: () => void
             `${d.escrow.merchant_receivable_iqd} IQD will be paid to the merchant permanently. Continue?`,
             `${d.escrow.merchant_receivable_iqd} دینار بە یەکجاری دەدرێت بە بازرگان. بەردەوام دەبیت؟`
           )
-        : decision === 'refund'
-          ? t(
-              `سيُعاد ${d.escrow.gross_iqd} د.ع للعميل بالكامل. متابعة؟`,
-              `${d.escrow.gross_iqd} IQD will be returned to the customer in full. Continue?`,
-              `${d.escrow.gross_iqd} دینار بە تەواوی بۆ کڕیار دەگەڕێندرێتەوە. بەردەوام دەبیت؟`
-            )
-          : t(`سيُعاد ${amount} د.ع للعميل. متابعة؟`, `${amount} IQD will be returned to the customer. Continue?`, `${amount} دینار بۆ کڕیار دەگەڕێندرێتەوە. بەردەوام دەبیت؟`);
+        : t(
+            `يسترد العميل ${customerIqd} د.ع بعد خصم عمولة قدرها ${refundFee} د.ع. متابعة؟`,
+            `The customer receives ${customerIqd} IQD after a fee of ${refundFee} IQD. Continue?`,
+            `دوای کەمکردنەوەی ${refundFee} دینار، ${customerIqd} دینار بۆ کڕیار دەگەڕێتەوە. بەردەوام دەبیت؟`
+          );
     const ok = await confirm({
       title: decision === 'release' ? t('تحرير المبلغ للتاجر؟', 'Release the money to the merchant?', 'پارەکە بۆ بازرگان ئازاد بکرێت؟') : t('إعادة المبلغ للعميل؟', 'Refund the customer?', 'گەڕاندنەوەی پارە بۆ کڕیار؟'),
       consequence: confirmText,

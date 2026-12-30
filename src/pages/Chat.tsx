@@ -17,9 +17,11 @@ import {
   ShoppingBag, Sparkles, Store as StoreIcon, UserCircle,
 } from 'lucide-react';
 import { useAuth } from '../AuthContext';
+import { useMoney } from '../CurrencyContext';
 import { useLanguage } from '../LanguageContext';
 import { MotionCharacterHome, useCharacterBusy } from '../components/bloub/MotionCharacterAnchor';
 import { attachmentKindOfFile } from '../components/chat/ChatAttachment';
+import { QuoteCardView } from '../components/chat/cards/DealCards';
 import { ChatCardActionsContext, type ChatCardActions, type CustomProductPrefill, type QuotePrefill } from '../components/chat/cards/cardContext';
 import Composer, { type ComposerHandle, type Picked, type PlusOption } from '../components/chat/thread/Composer';
 import { copyable } from '../components/chat/thread/MessageMenu';
@@ -42,7 +44,8 @@ import { readDraft, readList, writeList, writeThread } from '../lib/chatCache';
 import { newClientId } from '../lib/chatCards';
 import { useLiveEvents, useLiveSync } from '../lib/chatLive';
 import { retryPolicy } from '../lib/chatOutbox';
-import { cardNames, localPreview, outbox, threadOf } from '../lib/chatRuntime';
+import { cardNames, localPreview, outbox, refreshChatCopies, threadOf } from '../lib/chatRuntime';
+import { CHAT_EDIT_WINDOW_MS } from '../../packages/contracts/src/chatLive';
 import { lineKey, quoteNow, quoteOf, unseenCount, type ChatLine, type ReplyPreview } from '../lib/chatThread';
 import { copyText } from '../lib/copyText';
 import { mascot } from '../lib/mascot';
@@ -80,6 +83,8 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
   const { dir, lang, loc } = useLanguage();
   const { user } = useAuth();
   const w = useChatWords();
+  const { money } = useMoney();
+  const [showOffer, setShowOffer] = useState(false);
   const linkStrings = useLinkStrings();
 
   const [store] = useState(() => threadOf(uid, id));
@@ -92,6 +97,7 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
 
   const layout = useRef<HTMLDivElement>(null);
   const composer = useRef<ComposerHandle>(null);
+  const [jumpSlot, setJumpSlot] = useState<HTMLDivElement | null>(null);
   const [answering, setReply] = useState<ReplyPreview | null>(() => readDraft(uid, id)?.replyTo ?? null);
   const reply = useMemo(() => answering && quoteNow(answering, state.lines), [answering, state.lines]);
   const [editing, setEditing] = useState<ChatLine | null>(null);
@@ -99,7 +105,7 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
   const [large, setLarge] = useState<LargeUpload[]>([]);
   const [sheet, setSheet] = useState<SheetName | null>(null);
   const [quoteFor, setQuoteFor] = useState<QuotePrefill | null>(null);
-  const [customFor, setCustomFor] = useState<CustomProductPrefill | null>(null);
+  const [customFor, setCustomFor] = useState<CustomProductPrefill | null>(() => search.get('privateProduct') === '1' ? {} : null);
   const [photo, setPhoto] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; bad?: boolean } | null>(null);
   const [heard, setHeard] = useState<{ id: string; text: string } | null>(null);
@@ -143,7 +149,10 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
     (e: unknown) => setTrouble(e instanceof ApiError && (e.status === 0 || e.status >= 500))
   ), []);
   useEffect(() => { void track(store.open()); }, [store, track]);
-  useLiveEvents((e) => store.onEvent(e, uid), listening);
+  useLiveEvents((e) => {
+    refreshChatCopies(uid, e);
+    store.onEvent(e, uid);
+  }, listening);
   useLiveSync(() => track(store.sync()), { enabled: listening, ...(state.readOnly ? { heard: false, pollMs: 5_000 } : {}) });
   useEffect(() => {
     const off = () => setTrouble(true);
@@ -371,7 +380,7 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
   const editLast = () => {
     for (let i = state.lines.length - 1; i >= 0; i--) {
       if (!state.lines[i].mine) continue;
-      if (state.lines[i].can?.edit) setEditing(state.lines[i]);
+      if (state.lines[i].can?.edit && Date.now() - Date.parse(state.lines[i].created_at) < CHAT_EDIT_WINDOW_MS) setEditing(state.lines[i]);
       return;
     }
   };
@@ -395,16 +404,48 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
    * owner has set their rules; a button that only says «soon» helps nobody.
    */
   const inStore = !!thread?.store && (thread.role === 'customer' || thread.role === 'merchant');
-  const plus: PlusOption[] = [
-    ...(thread?.can?.quote ? [{ icon: Calculator, label: w.quote, onClick: () => setQuoteFor({}) }] : []),
+  const board = thread?.request;
+  const posted = board?.offer;
+  const openingShop = useRef(false);
+  const openSeparateOrder = async () => {
+    if (!board || openingShop.current || !thread?.store?.open || state.readOnly) return;
+    openingShop.current = true;
+    try {
+      let chatId = board.store_chat_id;
+      if (!chatId && thread.role === 'customer' && board.store_merchant_id) {
+        const result = await chatApi.post<{ chatId: string }>('/api/chats/open', {
+          merchantId: board.store_merchant_id, fromRequest: true,
+        });
+        chatId = result.chatId;
+      }
+      if (chatId) navigate(`/chat/${encodeURIComponent(chatId)}${thread.role === 'merchant' ? '?privateProduct=1' : ''}`);
+    } catch (err) {
+      await refuse(err, loc('تعذّر فتح محادثة المتجر.', 'Could not open the store chat.', 'گفتوگۆی فرۆشگا نەکرایەوە.'));
+    } finally {
+      openingShop.current = false;
+    }
+  };
+  const openQuote = () => setQuoteFor(board ? { requestId: board.id, board: { title: board.title, hash: board.hash } } : {});
+  const commerce: PlusOption[] = [
+    ...(thread?.can?.quote ? [{ icon: Calculator, label: w.quote, onClick: openQuote }] : []),
+    ...(thread?.store?.open && (board?.store_chat_id || (thread.role === 'customer' && board?.store_merchant_id)) ? [{
+      icon: Sparkles,
+      label: thread.role === 'merchant'
+        ? loc('إنشاء منتج مستقل في محادثة المتجر', 'Create a separate product in store chat', 'بەرهەمێکی جیاواز لە گفتوگۆی فرۆشگا دروست بکە')
+        : loc('فتح محادثة المتجر لطلب مستقل', 'Open store chat for a separate order', 'گفتوگۆی فرۆشگا بۆ داواکارییەکی جیاواز بکەرەوە'),
+      onClick: () => void openSeparateOrder(),
+    }] : []),
     ...(thread?.can?.custom_product ? [{ icon: Sparkles, label: w.customProduct, onClick: () => setCustomFor({}) }] : []),
     ...(thread?.can?.print_request ? [{ icon: Printer, label: w.printRequest, onClick: () => setSheet('print') }] : []),
     ...(thread?.can?.product_card ? [{ icon: ShoppingBag, label: w.product, onClick: () => setSheet('product') }] : []),
     ...(inStore ? [{ icon: Receipt, label: w.orders, onClick: () => setSheet('orders') }] : []),
     ...(thread?.can?.store_card && thread.store ? [{ icon: StoreIcon, label: w.storeCard, onClick: () => void sendCard('store', thread.store!.id).catch(() => {}) }] : []),
+  ];
+  const plus: PlusOption[] = [
+    ...commerce.map((option) => ({ ...option, commerce: true })),
+    { icon: FileText, label: loc('ملف أو مجسم 3D', 'File or 3D model', 'فایل یان مۆدێلی 3D'), pick: 'file' },
     { icon: ImageIcon, label: w.album, pick: 'album' },
     { icon: Camera, label: w.camera, pick: 'camera' },
-    { icon: FileText, label: w.file, pick: 'file' },
     // «رابط» (§9.4): an address the server turns into a card instead of a bare line of text.
     { icon: Link2, label: linkStrings.link, onClick: () => setSheet('link') },
     // Outside a store's conversation, a link to the catalogue as ordinary text; inside one the store card replaces it.
@@ -419,7 +460,14 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
 
   // What a card may ask of this conversation (src/components/chat/cards/cardContext.ts).
   const role = thread?.role;
-  const refresh = useCallback(() => store.sync().catch(() => {}), [store]);
+  const refresh = useCallback(async () => {
+    await Promise.all([store.sync().catch(() => {}), store.get().info?.context.type === 'request' && store.loadInfo()]);
+  }, [store]);
+  const lastDeal = board && state.lines.filter((l) => l.card?.type === 'quote' || l.card?.type === 'custom_order').at(-1);
+  const dealState = lastDeal ? `${lastDeal.id}-${lastDeal.card?.current.status}` : '';
+  useEffect(() => {
+    if (dealState) void store.loadInfo();
+  }, [store, dealState]);
   const cardActions = useMemo<ChatCardActions | null>(
     () => (role ? { chatId: id, role, refresh, openQuote: setQuoteFor, openCustomProduct: setCustomFor } : null),
     [id, role, refresh]
@@ -498,7 +546,7 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
           <div className="flex flex-col min-w-0">
             <h1 dir="auto" className="font-bold text-base sm:text-lg leading-tight text-text-primary truncate">{otherName || w.chat}</h1>
             {/* One line under the name: what the thread is, or that they are writing. */}
-            <p role="status" className="text-[11px] text-text-muted leading-tight truncate" data-chat-context>
+            <p role="status" className="text-xs text-text-secondary leading-tight truncate" data-chat-context>
               {presence.typing
                 ? <span className="text-gold" data-chat-typing>{w.typing}</span>
                 : thread?.store
@@ -511,12 +559,46 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
         </div>
         <MotionCharacterHome busy={state.status === 'loading'} />
         <div className="flex items-center gap-1 justify-end">
+          <div ref={setJumpSlot} className="lvc-jump-slot" />
           {inStore && (
-            <IconButton onClick={() => setSheet('orders')} label={w.orders} title={w.orders} data-chat-orders icon={<Receipt className="w-5 h-5" strokeWidth={1.75} />} />
+            <button type="button" onClick={() => setSheet('orders')} aria-label={w.orders} data-chat-orders
+              className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-xl px-2 text-sm font-semibold text-text-primary hover:bg-surface-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">
+              <Receipt className="size-5" strokeWidth={1.75} aria-hidden />
+              <span className="hidden min-[380px]:inline">{w.orders}</span>
+            </button>
           )}
         </div>
       </header>
 
+      {board && (
+        <aside className="border-b border-border-subtle bg-surface px-3" data-chat-request>
+          <div className="mx-auto flex max-w-2xl items-center gap-2">
+            <Printer className="h-4 w-4 shrink-0" aria-hidden />
+            <button type="button" className="min-h-11 min-w-0 flex-1 truncate text-start text-sm font-semibold"
+              onClick={() => navigate(`/requests/${encodeURIComponent(board.id)}`)}><bdi>{board.title}</bdi></button>
+            {thread.can.quote && (
+              <button type="button" className="lv-button lv-button-primary min-h-11 text-sm" onClick={openQuote}>{w.quote}</button>
+            )}
+            {posted && (
+              <button type="button" className="lv-button lv-button-secondary min-h-11 text-sm" aria-expanded={showOffer}
+                onClick={() => {
+                  if (!showOffer) void store.loadInfo();
+                  setShowOffer((shown) => !shown);
+                }}>
+                {w.quote} · {money(Number(posted.price_iqd) + Number(posted.delivery_fee_iqd ?? 0))}
+              </button>
+            )}
+          </div>
+          {showOffer && posted && (
+            <div style={{ maxHeight: '42dvh' }} className="flex justify-center overflow-y-auto pb-3">
+              <QuoteCardView key={`${posted.offer_id}/${posted.revision}`} mine={thread.role === 'merchant'} card={{
+                type: 'quote', kind: 'quote_card', ref: String(posted.offer_id), original: posted,
+                current: { status: 'pending', actions: board.actions },
+              }} />
+            </div>
+          )}
+        </aside>
+      )}
       <div className="lvc-stage min-h-0 flex-1">
         {state.status === 'loading' ? (
           <SkeletonGroup label={w.loading} className="lvc-list min-h-0 flex-1 overflow-hidden">
@@ -551,6 +633,7 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
             actions={listActions}
             onMissing={missing}
             onEscape={toComposer}
+            jumpSlot={jumpSlot}
           />
         )}
         {cut && state.status !== 'failed' && <p role="status" className="lvc-net" data-chat-net>{out.some((e) => e.state !== 'failed') ? w.waiting : w.reconnecting}</p>}
@@ -604,7 +687,10 @@ function Conversation({ id, uid }: { id: string; uid: string }) {
       <React.Suspense fallback={null}>
         {sheet === 'product' && <ProductPickerSheet open onClose={() => setSheet(null)} chatId={id} onPick={(ref) => sendCard('product', ref)} />}
         {quoteFor && <QuoteSheet open onClose={() => setQuoteFor(null)} chatId={id} prefill={quoteFor} onSent={refresh} />}
-        {customFor && <CustomProductSheet open onClose={() => setCustomFor(null)} chatId={id} prefill={customFor} onSent={refresh} />}
+        {thread?.can?.custom_product && customFor && <CustomProductSheet open onClose={() => {
+          setCustomFor(null);
+          if (search.has('privateProduct')) setSearch((q) => { q.delete('privateProduct'); return q; }, { replace: true });
+        }} chatId={id} prefill={customFor} onSent={refresh} />}
         {sheet === 'print' && <PrintRequestSheet open onClose={() => setSheet(null)} chatId={id} storeName={thread?.store?.name ?? ''} onSent={refresh} />}
         {sheet === 'orders' && <OrdersSheet open onClose={() => setSheet(null)} chatId={id} />}
         {sheet === 'link' && <LinkSheet open onClose={() => setSheet(null)} onSend={sendLink} />}

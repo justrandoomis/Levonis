@@ -146,6 +146,22 @@ async function viaSessionDoor(raw: DatabaseSync, bucket: MemoryBucket, id: strin
 
 const fileRows = (raw: DatabaseSync, id: string) => count(raw, 'SELECT COUNT(*) AS n FROM community_request_files WHERE request_id = ?', id);
 
+test('a model download resumes without skipping file authorization', async () => {
+  const raw = seed();
+  const bucket = memoryBucket();
+  const id = await newDraft(raw, bucket);
+  const bytes = stl();
+  const { done } = await viaSessionDoor(raw, bucket, id, 'part.stl', bytes);
+  const { file } = await json(done);
+  const range = (user: string, value: string) => as(raw, user, bucket).request(file.url, { headers: { Range: value } }, undefined, ctx);
+  assert.equal((await range('stranger', 'bytes=80-83')).status, 404);
+  const response = await range('buyer', 'bytes=80-83');
+  assert.equal(response.status, 206);
+  assert.equal(response.headers.get('Content-Range'), `bytes 80-83/${bytes.length}`);
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes.subarray(80, 84));
+  assert.equal((await range('buyer', 'bytes=9999-')).status, 416);
+});
+
 // ------------------------------------------------------------ R5: one table
 
 test('R5: the session door reads the request table, not the admin ceilings — and only for a request', () => {

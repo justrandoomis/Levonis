@@ -56,7 +56,7 @@ export const hasInteractions = (m: ChatRow): boolean => 'changed_at' in m;
 
 const within = (m: ChatRow, windowMs: number, now: number): boolean => {
   const at = Date.parse(String(m.created_at ?? ''));
-  return Number.isFinite(at) && now - at <= windowMs;
+  return Number.isFinite(at) && now >= at && now - at < windowMs;
 };
 
 /** A plain line or an attachment's caption: not a card, not a link, not the server's own. The window is asked apart. */

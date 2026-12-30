@@ -60,11 +60,9 @@ test('a platform cart is the platform scope', () => {
 
 // --------------------------------------------------------------- conflicts
 
-test('two different merchants conflict', () => {
-  const clash = sellerConflict([aliLine], cartSellerScope([zainLine])!);
-  assert.ok(clash, 'adding a second merchant was allowed');
-  assert.equal(clash.current.merchant_id, 'm_ali');
-  assert.equal(clash.incoming.merchant_id, 'm_zain');
+test('two community merchants share checkout but remain distinct sellers', () => {
+  assert.equal(sellerConflict([aliLine], cartSellerScope([zainLine])!), null);
+  assert.equal(sellerConflict([zainLine, aliLine], PLATFORM_SCOPE)?.incoming, PLATFORM_SCOPE);
 });
 
 test('the same merchant does not conflict with itself', () => {
@@ -90,12 +88,12 @@ test('a merchant with two stores is still one seller', () => {
 });
 
 test('the conflict names both shops so the dialogue can be specific', () => {
-  const clash = sellerConflict([aliLine], merchantScope('m_zain', 's_zain'))!;
-  const d = conflictDetails(clash, { current: 'Ali 3D', incoming: 'Zain Prints' });
+  const clash = sellerConflict([aliLine], PLATFORM_SCOPE)!;
+  const d = conflictDetails(clash, { current: 'Ali 3D', incoming: 'LEVONIS' });
   assert.equal(d.cart_seller_name, 'Ali 3D');
-  assert.equal(d.incoming_seller_name, 'Zain Prints');
+  assert.equal(d.incoming_seller_name, 'LEVONIS');
   assert.equal(d.cart_merchant_id, 'm_ali');
-  assert.equal(d.incoming_merchant_id, 'm_zain');
+  assert.equal(d.incoming_merchant_id, null);
 });
 
 // ------------------------------------------------------- the database floor

@@ -46,9 +46,9 @@ export const CHAT_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏']
 export type ChatReaction = (typeof CHAT_REACTIONS)[number];
 
 /** How long after sending a line its writer may still change it. */
-export const CHAT_EDIT_WINDOW_MS = 15 * 60_000;
+export const CHAT_EDIT_WINDOW_MS = 60_000;
 /** How long after sending a line its writer may still unsend it for both sides. */
-export const CHAT_UNSEND_WINDOW_MS = 60 * 60_000;
+export const CHAT_UNSEND_WINDOW_MS = CHAT_EDIT_WINDOW_MS;
 
 /** Request header: the id of the user the SCREEN was drawn for. A writing door answers 409 `CHAT_ACCOUNT_CHANGED` when the
  *  session is another account's (a sign-in in another tab). It only refuses; it is never an identity. */

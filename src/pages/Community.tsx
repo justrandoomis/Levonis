@@ -332,12 +332,12 @@ function CommunityHome() {
         </Suspense>
       )}
 
-      <div className={`mx-auto flex max-w-6xl flex-col px-4 ${wide ? 'gap-6 pt-6' : 'gap-3 pt-3'}`}>
+      <div className={`mx-auto flex max-w-6xl flex-col px-4 ${wide ? 'gap-6 pt-6' : 'gap-3.5 pt-3.5'}`}>
         {wide ? (
           <div className="flex items-center justify-between gap-6">
             <header className="min-w-0">
-              <h1 className="text-4xl font-black leading-tight text-text-primary">{s.title}</h1>
-              <p className="mt-1 text-lg text-text-secondary">{s.dek}</p>
+              <h1 className="text-[32px] font-bold leading-tight text-text-primary">{s.title}</h1>
+              <p className="mt-1.5 text-base text-text-secondary">{s.dek}</p>
             </header>
             {/* While a search is running, the page is its results: the verbs step aside. */}
             {!q && <HubActions wide newRequestLink={newRequestLink} composerLink={composerLink} />}

@@ -26,6 +26,8 @@
  * that fooled every check above cannot be interpreted as script by a browser.
  */
 
+import { REQUEST_FILE_LIMITS } from '../../packages/contracts/src/requestFiles';
+
 export type AttachmentKind = 'reference' | 'model' | 'document';
 
 export interface Attachment {
@@ -53,9 +55,7 @@ function isBinaryStl(b: Uint8Array): boolean {
   if (b.length < 84) return false;
   const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
   const triangles = view.getUint32(80, true);
-  // Guard the multiplication before doing it: a hostile header can claim
-  // four billion triangles purely to overflow the arithmetic.
-  if (triangles > 20_000_000) return false;
+  if (b.length > REQUEST_FILE_LIMITS.maxBytes.model) return false;
   return 84 + triangles * 50 === b.length;
 }
 
@@ -354,7 +354,7 @@ export function classifyAttachmentHead(head: Uint8Array, fileName: string, total
   if ((ext === 'stl' || ext === '') && head.length >= 84 && head.length < totalBytes) {
     const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
     const triangles = view.getUint32(80, true);
-    if (triangles <= 20_000_000 && 84 + triangles * 50 === totalBytes) {
+    if (totalBytes <= REQUEST_FILE_LIMITS.maxBytes.model && 84 + triangles * 50 === totalBytes) {
       return { ext: 'stl', mime: 'model/stl', kind: 'model', inline: false };
     }
   }

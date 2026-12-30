@@ -33,7 +33,7 @@ export const CHAT_CSS = `
 .lvc-av img{width:100%;height:100%;object-fit:cover}
 .lvc-col{display:flex;flex-direction:column;align-items:flex-start;min-width:0;max-width:min(82%,34rem)}
 .lvc-row[data-mine] .lvc-col{align-items:flex-end}
-.lvc-row[data-wide] .lvc-col{width:min(82%,24rem)}
+.lvc-row[data-wide] .lvc-col{width:min(90%,27rem);max-width:calc(100% - 34px)}
 .lvc-row[data-wide] .lvc-bub{width:100%}
 .lvc-row[data-wide] .lvc-bub>article,.lvc-row[data-wide] .lvc-bub>div{max-width:none;margin-top:0}
 .lvc-bub{position:relative;max-width:100%;min-width:0;border-radius:var(--lvc-r);outline:none;color:var(--color-text-primary);font-size:15px;line-height:1.5;touch-action:pan-y;transition:transform .25s cubic-bezier(.2,.8,.2,1)}
@@ -50,11 +50,11 @@ export const CHAT_CSS = `
 .lvc-bub:focus-visible{box-shadow:0 0 0 2px var(--color-canvas),0 0 0 4px var(--color-focus)}
 .lvc-bub[data-open]:not(:focus-visible){box-shadow:0 0 0 2px color-mix(in oklab,var(--color-gold) 60%,transparent)}
 .lvc-row[data-flash]:before{content:"";position:absolute;inset:0 -10px;background:color-mix(in oklab,var(--color-gold) 18%,transparent);animation:lvc-flash 1.5s ease-out forwards}
-.lvc-t{display:flow-root;padding:7px 12px 6px;white-space:pre-wrap;overflow-wrap:anywhere}
+.lvc-t{display:flow-root;padding:9px 13px 8px;white-space:pre-wrap;overflow-wrap:anywhere}
 .lvc-t[data-cap]{padding-top:5px}
 .lvc-t a{color:inherit;text-decoration:underline;text-underline-offset:3px;text-decoration-color:color-mix(in oklab,currentColor 45%,transparent);border-radius:4px}
 .lvc-ltr{direction:ltr;unicode-bidi:isolate}
-.lvc-meta{display:inline-flex;align-items:center;gap:4px;font-size:11px;line-height:16px;color:var(--color-text-muted);white-space:nowrap;font-variant-numeric:tabular-nums;user-select:none;-webkit-user-select:none}
+.lvc-meta{display:inline-flex;align-items:center;gap:4px;font-size:12px;line-height:16px;color:var(--color-text-secondary);white-space:nowrap;font-variant-numeric:tabular-nums;user-select:none;-webkit-user-select:none}
 [data-mine] .lvc-meta{color:var(--color-text-secondary)}
 [dir=ltr] .lvc-t .lvc-meta{float:right;margin:7px 0 -2px 12px}
 [dir=rtl] .lvc-t .lvc-meta{float:left;margin:7px 12px -2px 0}
@@ -106,14 +106,17 @@ export const CHAT_CSS = `
 .lvc-fail small{flex-basis:100%;font-size:12px;color:var(--color-text-secondary)}
 .lvc-fail button{min-height:44px;padding:0 4px;font-weight:700;text-decoration:underline;text-underline-offset:3px}
 .lvc-more{position:relative;flex:none;align-self:center;width:32px;height:32px;display:none;place-items:center;border-radius:50%;color:var(--color-text-muted);opacity:0;transition:opacity .12s}
-.lvc-more:after{content:"";position:absolute;inset:-4px}
+.lvc-more:after{content:"";position:absolute;inset:-6px}
 .lvc-row[data-mine] .lvc-more{order:-1}
 .lvc-more:hover{background:var(--color-surface-raised);color:var(--color-text-primary)}
 .lvc-swipe{position:absolute;top:50%;width:34px;height:34px;margin-top:-17px;display:grid;place-items:center;border-radius:50%;background:var(--color-surface-raised);color:var(--color-text-primary);opacity:0;pointer-events:none}
 [dir=rtl] .lvc-swipe{left:0}
 [dir=ltr] .lvc-swipe{right:0}
-.lvc-jump{position:absolute;bottom:12px;inset-inline-end:12px;z-index:3;width:44px;height:44px;display:grid;place-items:center;border-radius:50%;background:var(--color-surface-raised);color:var(--color-text-primary);box-shadow:0 0 0 1px var(--color-border-subtle),0 4px 14px var(--clay-ambient);opacity:0;visibility:hidden;transform:translateY(8px);transition:opacity .18s,transform .18s,visibility 0s .18s}
-.lvc-jump[data-on]{opacity:1;visibility:visible;transform:none;transition:opacity .18s,transform .18s}
+.lvc-jump-slot:empty,.lvc-jump-slot:has(.lvc-jump:not([data-on])){display:none}
+.lvc-jump{position:relative;display:none;width:44px;height:44px;place-items:center;border-radius:50%;background:var(--color-surface-raised);color:var(--color-text-primary)}
+.lvc-jump[data-on]{display:grid}
+.lvc-stage>.lvc-jump{position:absolute;bottom:12px;inset-inline-end:12px;z-index:3;box-shadow:0 0 0 1px var(--color-border-subtle),0 4px 14px var(--clay-ambient)}
+@media(max-width:479px){.lvc-jump-slot:has([data-on]) + [data-chat-orders] span{display:none}}
 .lvc-jump[data-on]:active{transform:scale(.95)}
 .lvc-jump b{position:absolute;top:-6px;inset-inline-end:-4px;min-width:20px;height:20px;padding:0 6px;border-radius:99px;font-size:11px;line-height:20px;text-align:center;font-variant-numeric:tabular-nums;background:var(--color-gold);color:var(--color-canvas)}
 .lvc-net{position:absolute;top:8px;left:50%;z-index:4;transform:translateX(-50%);max-width:calc(100% - 24px);width:max-content;padding:6px 14px;border-radius:99px;font-size:12px;line-height:18px;font-weight:600;text-align:center;color:var(--color-text-primary);background:var(--color-surface-raised);box-shadow:0 0 0 1px var(--color-border-subtle),0 4px 14px var(--clay-ambient);animation:lvc-fade .2s}
@@ -141,7 +144,7 @@ export const CHAT_CSS = `
 .lvc-tray{display:flex;gap:10px;overflow-x:auto;padding:10px 16px 2px;scrollbar-width:none}
 .lvc-tray li{position:relative;flex:none;width:72px;height:72px;border-radius:14px;background:var(--color-surface-selected)}
 .lvc-tray img,.lvc-tray video{width:100%;height:100%;object-fit:cover;border-radius:inherit}
-.lvc-tray p{display:grid;place-items:center;align-content:center;gap:4px;height:100%;padding:6px;font-size:11px;line-height:14px;color:var(--color-text-secondary);overflow-wrap:anywhere;text-align:center;overflow:hidden}
+.lvc-tray p{display:grid;place-items:center;align-content:center;gap:4px;height:100%;padding:6px;font-size:12px;line-height:15px;color:var(--color-text-secondary);overflow-wrap:anywhere;text-align:center;overflow:hidden}
 .lvc-tray button{position:absolute;top:-6px;inset-inline-end:-6px;width:24px;height:24px;display:grid;place-items:center;border-radius:50%;color:var(--color-canvas);background:var(--color-text-primary);box-shadow:0 0 0 2px var(--color-surface)}
 .lvc-tray button:after{content:"";position:absolute;inset:-10px}
 .lvc-grow{display:grid;flex:1;min-width:0;max-height:160px;overflow:hidden}
@@ -154,7 +157,7 @@ export const CHAT_CSS = `
 @keyframes lvc-in{from{opacity:0;transform:translateY(8px)}}
 @keyframes lvc-fade{from{opacity:0}}
 @keyframes lvc-flash{from{opacity:1}60%{opacity:1}to{opacity:0}}
-@media(hover:hover) and (pointer:fine){.lvc-more{display:grid}.lvc-row:hover .lvc-more,.lvc-more:focus-visible,.lvc-more[aria-expanded=true]{opacity:1}}
+@media(hover:hover) and (pointer:fine){.lvc-row[data-wide] .lvc-col{max-width:calc(100% - 72px)}.lvc-more{display:grid}.lvc-row:hover .lvc-more,.lvc-more:focus-visible,.lvc-more[aria-expanded=true]{opacity:1}}
 @media(pointer:coarse){.lvc-bub{user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}}
 @media(min-width:640px){.lvc-list{padding-inline:20px}.lvc-in{width:100%;max-width:860px;margin-inline:auto}}
 @media(min-width:960px){.lvc [data-chat-composer]{padding-inline:max(0px,calc((100% - 892px)/2))}}

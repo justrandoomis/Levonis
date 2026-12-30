@@ -8,6 +8,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../lib/api';
 import type { ApiOrder } from '../../lib/api';
+import { useMoney } from '../../CurrencyContext';
 import { useLanguage } from '../../LanguageContext';
 import { Sheet } from '../ui/Overlay';
 import { Button } from '../ui/Button';
@@ -43,16 +44,19 @@ const STRINGS = {
 
 export default function CancelOrderSheet({
   open,
+  terms,
   orderId,
   onClose,
   onCancelled,
 }: {
   open: boolean;
   orderId: string | null;
+  terms?: Pick<ApiOrder, 'refund_fee_iqd' | 'refundable_iqd' | 'wallet_applied_iqd'> | null;
   onClose: () => void;
   onCancelled: (order: ApiOrder) => void;
 }) {
-  const { lang } = useLanguage();
+  const { lang, loc } = useLanguage();
+  const { money } = useMoney();
   const s = STRINGS[asLang(lang)];
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -96,7 +100,20 @@ export default function CancelOrderSheet({
     >
       <div className="px-5 pb-6 pt-2">
         <h2 className="text-text-primary font-bold text-[16px]">{s.title}</h2>
-        {orderId && <p className="text-text-secondary text-[13px] mt-2 leading-relaxed">{s.body(orderId)}</p>}
+        {orderId && (
+          <p className="text-text-secondary text-[13px] mt-2 leading-relaxed">
+            {terms?.refundable_iqd == null ? s.body(orderId) : (
+              <>
+                <bdi>{orderId}</bdi>{' · '}
+                {terms.wallet_applied_iqd > 0
+                  ? loc(`تسترد محفظتك ${money(terms.refundable_iqd)} بعد خصم عمولة ${money(terms.refund_fee_iqd ?? 0)}.`,
+                      `Your wallet receives ${money(terms.refundable_iqd)} after a fee of ${money(terms.refund_fee_iqd ?? 0)}.`)
+                  : loc('لم تدفع عبر ليفو، لذا لا يوجد مبلغ لاسترداده.', 'No wallet payment was made, so there is no refund.')}
+                {' '}{loc('الدفع المباشر للتاجر خارج ضمان ليفو.', 'Levo cannot refund direct payments to the merchant.')}
+              </>
+            )}
+          </p>
+        )}
         <p role="alert" aria-live="assertive" className="text-red-400 text-[12.5px] mt-3 min-h-[1.25em]">
           {error}
         </p>

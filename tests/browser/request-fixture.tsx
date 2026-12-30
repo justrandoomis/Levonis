@@ -56,10 +56,11 @@ function picture(tone: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
+const awarded = params.get('awarded') === '1';
 const accepted = viewer === 'customer-accepted' || viewer === 'merchant-accepted' || viewer === 'customer-completed';
 const customerSide = viewer.startsWith('customer') || viewer === 'owner-draft';
 const merchantSide = viewer.startsWith('merchant');
-const requestState = viewer === 'owner-draft' ? 'draft' : viewer === 'customer-completed' ? 'completed' : accepted ? 'in_progress' : 'receiving_offers';
+const requestState = awarded ? 'awarded' : viewer === 'owner-draft' ? 'draft' : viewer === 'customer-completed' ? 'completed' : accepted ? 'in_progress' : 'receiving_offers';
 
 const USERS: Record<string, Record<string, unknown>> = {
   sara: { id: 'u_sara', username: 'sara', name: en ? 'Sara Karim' : 'سارة كريم' },
@@ -104,7 +105,8 @@ const base = { request_id: 'req_1', store_id: 's1', materials: '', created_at: d
 const offers = [
   {
     ...base,
-    id: 'off_1', merchant_id: 'm1', price_iqd: 18000, delivery_fee_iqd: 2000, total_iqd: 20000, completion_days: 3, delivery_method: 'merchant_delivery',
+    ...(params.has('choices') ? { payment_options: { plans: ['half', 'quarter', 'fixed', 'delivery', 'direct'], fixed_iqd: 6000 } } : {}),
+    id: 'off_1', merchant_id: 'm1', payment_plan: params.get('plan') ?? 'full', price_iqd: 18000, delivery_fee_iqd: 2000, total_iqd: 20000, completion_days: 3, delivery_method: 'merchant_delivery',
     message: en ? 'I can start tomorrow, black PETG in stock.' : 'أبدأ غدًا، عندي PETG أسود.', material_ids: ['petg'], included: en ? 'Light sanding' : 'صنفرة خفيفة',
     warranty_terms: en ? 'Reprint if it cracks in 30 days' : 'إعادة طباعة إن انكسر خلال 30 يومًا', terms: en ? 'Colour as in the photo.' : 'اللون كما في الصورة.', quantity: 2, color: en ? 'Matte black' : 'أسود مطفي',
     state: accepted ? 'accepted' : 'pending', expires_at: day(6), valid_until: day(6), revision: 2, revised: true,
@@ -211,6 +213,13 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   if (p === '/api/marketplace/print/catalog') return ok({ materials, qualities: [], min_job_iqd: 5000 });
   if (p === '/api/marketplace/requests/req_1' && method === 'GET') {
+    if (awarded) return ok({
+      request: { ...request, customer_name: undefined, budget_iqd: null }, is_owner: false, files: [],
+      public_offers: offers.slice(0, 2).map((o,i) => ({
+        merchant_id: o.merchant_id, store_name: o.merchant.name, total_iqd: o.total_iqd, completion_days: o.completion_days,
+        payment_plan: i === 0 ? 'half' : 'full', chosen: i === 0 ? 1 : 0,
+      })),
+    });
     if (viewer === 'guest' && requestState !== 'receiving_offers') return refuse(404, 'NOT_FOUND', 'Request not found');
     return ok({
       request,

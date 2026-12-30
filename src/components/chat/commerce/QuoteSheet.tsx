@@ -11,6 +11,8 @@
  * marketplace.ts `readOfferTerms`); the price the customer finally pays is the
  * price on the card they accept — never a number from this form.
  */
+import { readPaymentOptions, type CommunityPaymentOptions } from '@levonis/contracts/communityPayment';
+import PaymentPlanField from './PaymentPlanField';
 import { useEffect, useId, useRef, useState } from 'react';
 import { Sheet } from '../../ui/Sheet';
 import { Field, Input, Select, Textarea, focusFirstInvalid } from '../../ui/Field';
@@ -32,6 +34,7 @@ interface Form {
   price: string;
   days: string;
   delivery: string;
+  fee: string;
   message: string;
   included: string;
   warranty: string;
@@ -40,7 +43,7 @@ interface Form {
 
 const EMPTY: Form = {
   title: '', description: '', quantity: '1', material: '', color: '', price: '', days: '3',
-  delivery: 'merchant_delivery', message: '', included: '', warranty: '', valid: '7',
+  delivery: 'merchant_delivery', fee: '', message: '', included: '', warranty: '', valid: '7',
 };
 
 const text = (v: unknown) => (typeof v === 'string' ? v : v === null || v === undefined ? '' : String(v));
@@ -63,6 +66,7 @@ export default function QuoteSheet({
   const formRef = useRef<HTMLFormElement>(null);
   const [f, setF] = useState<Form>(EMPTY);
   const [errors, setErrors] = useState<Partial<Record<keyof Form, string>>>({});
+  const [options, setOptions] = useState<CommunityPaymentOptions>({ plans: ['full'] });
   const [busy, setBusy] = useState(false);
   // One name per opening of the sheet: a retry after a lost answer is the same
   // quote (the server answers it as a replay), a fresh opening a new one.
@@ -76,19 +80,24 @@ export default function QuoteSheet({
     if (!open) return;
     setErrors({});
     sendId.current = newClientId();
-    const fromSnapshot = (s: Record<string, unknown>) => ({
-      ...EMPTY,
-      price: text(s.price_iqd),
-      days: text(s.completion_days ?? '0'),
-      delivery: text(s.delivery_method) || 'merchant_delivery',
-      message: text(s.message),
-      included: text(s.included),
-      warranty: text(s.warranty_terms),
-    });
+    const fromSnapshot = (s: Record<string, unknown>) => {
+      setOptions(readPaymentOptions(s.payment_options, s.payment_plan));
+      return {
+        ...EMPTY,
+        price: text(s.price_iqd),
+        days: text(s.completion_days ?? '0'),
+        delivery: text(s.delivery_method) || 'merchant_delivery',
+        fee: text(s.delivery_fee_iqd ?? ''),
+        message: text(s.message),
+        included: text(s.included),
+        warranty: text(s.warranty_terms),
+      };
+    };
     if (editing && prefill.edit && Object.keys(prefill.edit.snapshot).length) {
       setF(fromSnapshot(prefill.edit.snapshot));
       return;
     }
+    setOptions({ plans: ['full'] });
     setF(EMPTY);
     if (editing && prefill.requestId) {
       api
@@ -103,17 +112,30 @@ export default function QuoteSheet({
 
   const set = (k: keyof Form) => (e: { target: { value: string } }) => setF((prev) => ({ ...prev, [k]: e.target.value }));
 
+  const deliveryIqd = f.delivery === 'pickup' ? 0 : Number(f.fee);
+  const updateDelivery = (delivery: string, fee: string) => {
+    setF((prev) => ({ ...prev, delivery, fee }));
+    if (delivery === 'pickup' || !(Number(fee) > 0)) {
+      setOptions((prev) => ({ ...prev, plans: prev.plans.filter((p) => p !== 'delivery') }));
+    }
+  };
+
   function validate(): boolean {
     const next: Partial<Record<keyof Form, string>> = {};
     if (!editing && !onRequest && f.title.trim().length < 4) next.title = loc('اكتب اسمًا للعمل (4 أحرف على الأقل)', 'Name the job (at least 4 characters)', 'ناوێک بۆ کارەکە بنووسە (لانیکەم 4 پیت)');
     const price = Number(f.price);
-    if (!Number.isInteger(price) || price < 1) next.price = loc('اكتب السعر بالدينار', 'Enter the price in dinars', 'نرخ بە دینار بنووسە');
+    if (!Number.isSafeInteger(price) || price < 1 || price > 1_000_000_000) next.price = loc('اكتب السعر بالدينار', 'Enter the price in dinars', 'نرخ بە دینار بنووسە');
+    if (!Number.isSafeInteger(deliveryIqd) || deliveryIqd < 0 || deliveryIqd > 1_000_000_000) {
+      next.fee = loc('أدخل أجرة التوصيل بالدينار', 'Enter delivery in whole IQD', 'کرێی گەیاندن بە دینار بنووسە');
+    }
     const days = Number(f.days);
     if (!Number.isInteger(days) || days < 0 || days > 365) next.days = loc('من 0 إلى 365 يومًا', 'From 0 to 365 days', 'لە 0 تا 365 ڕۆژ');
     const valid = Number(f.valid);
     if (!Number.isInteger(valid) || valid < 1 || valid > 60) next.valid = loc('من يوم إلى 60 يومًا', 'From 1 to 60 days', 'لە 1 تا 60 ڕۆژ');
     setErrors(next);
-    return Object.keys(next).length === 0;
+    const fixed = options.fixed_iqd;
+    const invalidAdvance = options.plans.includes('fixed') && (!fixed || fixed < 1 || fixed >= price + deliveryIqd);
+    return !invalidAdvance && Object.keys(next).length === 0;
   }
 
   async function submit(e: React.FormEvent) {
@@ -124,9 +146,11 @@ export default function QuoteSheet({
     }
     setBusy(true);
     const terms = {
+      payment_options: options,
       price_iqd: Number(f.price),
       completion_days: Number(f.days),
       delivery_method: f.delivery,
+      delivery_fee_iqd: deliveryIqd,
       message: f.message.trim(),
       included: f.included.trim(),
       warranty_terms: f.warranty.trim(),
@@ -138,7 +162,9 @@ export default function QuoteSheet({
         await chatCommerceApi.editQuote(chatId, editing, terms);
         toast.success(loc('أُرسل العرض المعدّل', 'The updated quote was sent', 'پێشنیارە دەستکاریکراوەکە نێردرا'));
       } else {
-        await chatCommerceApi.quote(chatId, {
+        if (prefill.board && prefill.requestId) {
+          await chatCommerceApi.boardQuote(chatId, prefill.requestId, prefill.board.hash, terms);
+        } else await chatCommerceApi.quote(chatId, {
           ...terms,
           ...(onRequest
             ? { request_id: prefill.requestId }
@@ -196,6 +222,12 @@ export default function QuoteSheet({
       }
     >
       <form ref={formRef} onSubmit={(e) => void submit(e)} noValidate className="flex flex-col gap-4 px-4 py-4">
+        {prefill.board && (
+          <div className="rounded-xl bg-surface-raised p-3 text-sm">
+            <strong dir="auto">{prefill.board.title}</strong>
+            <p className="mt-1 text-xs">{loc('سيظهر السعر وشروط العرض في المنشور العام وفي هذه المحادثة.', 'The price and terms will appear on the public post and in this chat.', 'نرخ و مەرجەکان لە بڵاوکراوەی گشتی و ئەم گفتوگۆیە دەردەکەون.')}</p>
+          </div>
+        )}
         {!editing && !onRequest && (
           <>
             <Field label={loc('العمل', 'The job', 'کارەکە')} error={errors.title} required>
@@ -226,12 +258,18 @@ export default function QuoteSheet({
           </Field>
         </div>
         <Field label={loc('طريقة التسليم', 'Handover', 'ڕادەستکردن')}>
-          <Select value={f.delivery} onChange={set('delivery')}>
+          <Select value={f.delivery} onChange={(e) => updateDelivery(e.target.value, f.fee)}>
             {DELIVERY_METHODS.map((m) => (
               <option key={m} value={m}>{deliveryText(m, loc)}</option>
             ))}
           </Select>
         </Field>
+        {f.delivery !== 'pickup' && (
+          <Field label={loc('أجرة التوصيل (د.ع)', 'Delivery fee (IQD)', 'کرێی گەیاندن (د.ع)')} error={errors.fee} optional>
+            <Input value={f.fee} onChange={(e) => updateDelivery(f.delivery, e.target.value)} placeholder="0" inputMode="numeric" ltr data-quote-delivery-fee />
+          </Field>
+        )}
+        <PaymentPlanField options={options} onChange={setOptions} price={Number(f.price)} deliveryIqd={deliveryIqd} disabled={busy} />
         <Field label={loc('رسالة للزبون', 'Message to the customer', 'نامەیەک بۆ کڕیار')} optional>
           <Textarea value={f.message} onChange={set('message')} rows={3} maxLength={2000} />
         </Field>
@@ -245,10 +283,7 @@ export default function QuoteSheet({
           <Input value={f.valid} onChange={set('valid')} inputMode="numeric" ltr />
         </Field>
         <p className="rounded-lg bg-surface-raised px-3 py-2 text-[12px] leading-relaxed text-text-secondary">
-          {loc(
-            'عند قبول الزبون يُحجز المبلغ من محفظته في الضمان، ويُحوَّل لك بعد تأكيده الاستلام (أو تلقائيًا بعد المدة المحددة). لا يمكن تعديل العرض بعد قبوله.',
-            'When the customer accepts, the amount is held from their wallet and paid to you after they confirm receipt (or automatically after the set period). An accepted quote cannot be changed.', 'کاتێک کڕیار قبوڵی دەکات، بڕەکە لە جزدانەکەی ڕادەگیرێت و دوای پشتڕاستکردنەوەی وەرگرتن (یان خۆکار دوای ماوەی دیاریکراو) بۆ تۆ دەنێردرێت. پێشنیاری قبوڵکراو ناگۆڕدرێت.'
-          )}
+          {loc('عند القبول تُثبّت الشروط والسعر ولا يمكن تعديلهما.', 'Acceptance locks the price and terms.', 'دوای قبوڵکردن نرخ و مەرجەکان ناگۆڕدرێن.')}
         </p>
       </form>
     </Sheet>

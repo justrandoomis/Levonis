@@ -45,7 +45,7 @@ export const REQUEST_FILE_LIMITS = {
   /** Attachments on one request, counted on every door. */
   maxFiles: 6,
   /** The largest file of each kind, on every door. */
-  maxBytes: { image: 25 * MiB, model: 300 * MiB, document: 25 * MiB } as Readonly<Record<RequestFileKind, number>>,
+  maxBytes: { image: 25 * MiB, model: 2 * 1024 * MiB, document: 25 * MiB } as Readonly<Record<RequestFileKind, number>>,
   /** The whole-body route reads a file into memory: above this a file takes the resumable session. */
   wholeBodyMaxBytes: WHOLE_BODY_MAX_BYTES,
 } as const;

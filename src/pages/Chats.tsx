@@ -22,7 +22,7 @@ import { api } from '../lib/api';
 import { readDrafts, readList, writeList } from '../lib/chatCache';
 import { applyListEvent, chatFilters, findChats, type ChatFilter, type ChatListRow } from '../lib/chatList';
 import { useLiveEvents, useLiveSync } from '../lib/chatLive';
-import { adoptChatUser, outbox, threadOf } from '../lib/chatRuntime';
+import { adoptChatUser, outbox, refreshChatCopies, threadOf } from '../lib/chatRuntime';
 import ChatRow, { type RowPending } from '../components/chat/list/ChatRow';
 import { classifyError, ErrorState, EmptyState, UnauthorizedState } from '../components/ui/AsyncStates';
 import { Skeleton, SkeletonGroup } from '../components/ui/Skeleton';
@@ -156,6 +156,7 @@ function useChatRows(uid: string | null) {
     if (e.type === 'typing') return setTypingOf(e.chat_id, e.typing ? Math.min(6_000, e.ttl_ms) : 0);
     if (e.type !== 'message' && e.type !== 'change' && e.type !== 'read') return;
     if (e.type === 'message' && (e.message as { mine?: boolean } | null)?.mine !== true) setTypingOf(e.chat_id, 0);
+    if (uid) refreshChatCopies(uid, e);
     live.current.news++;
     if (!live.current.rows) return;
     const next = applyListEvent(live.current.rows, e);

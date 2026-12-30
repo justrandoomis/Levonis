@@ -126,7 +126,7 @@ test('a merchant product goes into the cart, and the cart says whose it is', asy
   assert.equal(line.product_id, null, 'a merchant line names no Levonis product');
 });
 
-test('a SECOND merchant is refused, and the refusal names both shops', async () => {
+test('both merchants remain in the same cart with independent eligibility', async () => {
   const raw = freshDb();
   seed(raw);
   const app = buyerApp(asD1(raw));
@@ -134,13 +134,13 @@ test('a SECOND merchant is refused, and the refusal names both shops', async () 
 
   const res = await addMerchant(app, 'cp_zain');
   const body = await json(res);
-  assert.equal(res.status, 400);
-  assert.equal(body.code, 'CART_SELLER_CONFLICT');
-  // Naming both is the whole point: "items from another store" leaves the
-  // customer guessing which of the shops they were browsing is in the way.
-  assert.equal(body.details.cart_seller_name, 'Ali 3D');
-  assert.equal(body.details.incoming_seller_name, 'Zain Print');
-  assert.equal(lines(raw), 1, 'a refused add writes nothing');
+  assert.equal(res.status, 201, JSON.stringify(body));
+  assert.equal(lines(raw), 2);
+  assert.deepEqual(body.stores.map((s: { id: string }) => s.id).sort(), ['s_ali', 's_zain']);
+  for (const line of body.items) {
+    assert.equal(line.available, true);
+    assert.equal(line.store_id, line.product_id === 'cp_ali' ? 's_ali' : 's_zain');
+  }
 });
 
 test('the official store and a merchant refuse each other, in both directions', async () => {

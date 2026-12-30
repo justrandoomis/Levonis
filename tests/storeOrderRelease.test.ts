@@ -125,7 +125,7 @@ test('B10 «تم التسليم» by the merchant does NOT make the money availa
     '/api/merchant/payouts'
   ));
   assert.equal(payouts.balance.available_iqd, 0);
-  assert.equal(payouts.balance.pending_iqd, 13300);
+  assert.equal(payouts.balance.pending_iqd, 13762);
   const detail = await json(await get(merchantApp(asD1(raw)), `/api/merchant/orders/${id}`));
   assert.equal(detail.order.credit_state, 'pending');
   assert.ok(detail.order.release_after, 'the merchant is told when it releases on its own');

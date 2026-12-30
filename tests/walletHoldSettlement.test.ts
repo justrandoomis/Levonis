@@ -10,7 +10,7 @@
  * the real routes and the real migrations:
  *
  *   - a wallet-paid store order debits the buyer EXACTLY once, at placement;
- *   - place → cancel returns the balance to exactly the deposit, never above;
+ *   - place → cancel returns the net after the store fee;
  *   - an escrow release debits the customer once and pays the merchant in
  *     the same batch; a partial refund nets to what the merchant receives;
  *   - a merchant is never credited unless the buyer's debit posted in the
@@ -107,7 +107,7 @@ test('a wallet-paid store order debits the buyer exactly once, at placement, ins
   await Promise.allSettled(pending);
 });
 
-test('place → cancel returns the balance to EXACTLY the original deposit, never above it', async () => {
+test('place → cancel returns the deposit less the 1.7% store fee', async () => {
   const raw = freshDb();
   seedStore(raw);
   const app = buyerApp(asD1(raw));
@@ -120,11 +120,11 @@ test('place → cancel returns the balance to EXACTLY the original deposit, neve
 
   const refund = row<{ amount: number; type: string }>(raw, 'SELECT amount, type FROM wallet_transactions WHERE id = ?', `wtx_refund_${orderId}_usd`);
   assert.ok(refund, 'the refund reverses the debit');
-  assert.equal(refund.amount, 1000);
-  assert.equal(spendable(raw, 'buyer'), DEP, 'back to the deposit — not a cent more');
+  assert.equal(refund.amount, 983);
+  assert.equal(spendable(raw, 'buyer'), DEP - 17, '1.7% of 14,000 IQD is retained');
 
   // Ledger: seed deposit, the purchase debit, the refund credit. Nothing else.
-  assert.deepEqual(ledger(raw, 'buyer').map((t) => [t.type, t.amount]), [['deposit', DEP], ['withdrawal', 1000], ['deposit', 1000]]);
+  assert.deepEqual(ledger(raw, 'buyer').map((t) => [t.type, t.amount]), [['deposit', DEP], ['withdrawal', 1000], ['deposit', 983]]);
   await Promise.allSettled(pending);
 });
 

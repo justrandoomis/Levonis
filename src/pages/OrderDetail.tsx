@@ -294,6 +294,7 @@ export default function OrderDetail() {
     navigate(`/orders/${encodeURIComponent(id)}${t === 'tracking' ? '' : `?tab=${t}`}`, { replace: true });
 
   const [order, setOrder] = useState<ApiOrder | null>(null);
+  const loadSequence = React.useRef(0);
   const [orderError, setOrderError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
   const [tracking, setTracking] = useState<OrderTrackingPublic | null>(null);
@@ -325,6 +326,7 @@ export default function OrderDetail() {
    * cancelling an order really does change the whole page.
    */
   const load = useCallback(async (opts?: { quiet?: boolean }) => {
+    const request = ++loadSequence.current;
     if (!opts?.quiet) setLoading(true);
     setOrderError(null);
     const [o, t, u] = await Promise.allSettled([
@@ -335,6 +337,7 @@ export default function OrderDetail() {
       api.get<OrderTrackingPublic>(`/api/orders/${encodeURIComponent(id)}/tracking?lang=${encodeURIComponent(lang)}`),
       api.get<{ units: OrderUnitPublic[] }>(`/api/orders/${encodeURIComponent(id)}/units`),
     ]);
+    if (request !== loadSequence.current) return;
     if (o.status === 'fulfilled') setOrder(o.value.order);
     else {
       setOrder(null);
@@ -521,7 +524,7 @@ export default function OrderDetail() {
           {notice}
         </p>
 
-        {loading ? (
+        {loading || (order && order.id !== id) ? (
           <DetailSkeleton />
         ) : notFound ? (
           <NotFoundState onBack={() => navigate('/orders')} />
@@ -589,6 +592,22 @@ export default function OrderDetail() {
                   {tracking?.shipping_type_label && <span className="block text-text-muted">{tracking.shipping_type_label}</span>}
                 </p>
               </div>
+              {order.refundable_iqd != null && (
+                <div className="mt-3 border-t border-border-subtle pt-3 text-[12.5px] text-text-secondary">
+                  <p>{loc('المدفوع عبر ليفو', 'Paid through Levo')} <bdi>{money(order.wallet_applied_iqd)}</bdi></p>
+                  {order.status !== 'cancelled' && order.due_on_delivery_iqd > 0 && (
+                    <p>{loc('المتبقي للتاجر عند الاستلام', 'Due to merchant on receipt')} <bdi>{money(order.due_on_delivery_iqd)}</bdi></p>
+                  )}
+                  {order.wallet_applied_iqd > 0 ? (
+                    <p>
+                      {loc('صافي الاسترداد عند الإلغاء', 'Net refund on cancellation')} <bdi>{money(order.refundable_iqd)}</bdi>
+                      {' · '}{loc('العمولة المخصومة', 'Commission retained')} <bdi>{money(order.refund_fee_iqd ?? 0)}</bdi>
+                    </p>
+                  ) : (
+                    <p>{loc('الدفع المباشر للتاجر خارج ضمان ليفو.', 'Levo cannot refund direct payments to the merchant.')}</p>
+                  )}
+                </div>
+              )}
               {/*
                 «ملاحظه مهمه للمستخدم ان الطلب لم يتم تاكيده الا بعد طلب من
                 تطبيق جني وتاكيد مسح باركود الاستلام» — SAID HERE TOO.
@@ -717,6 +736,26 @@ export default function OrderDetail() {
                     <p role="alert" className="lv-alert lv-alert-danger text-[12.5px] leading-[1.6] text-text-secondary">
                       {dayError}
                     </p>
+                  )}
+                  {!!order.sibling_deliveries?.length && (
+                    <section className="lv-surface p-3" data-sibling-deliveries>
+                      <h2 className="text-[13px] font-semibold text-text-primary">
+                        {loc('تتبّع بقية طلبات هذه السلة', 'Track other orders from this checkout', 'بەدواداچوونی داواکارییەکانی تری ئەم سەبەتەیە')}
+                      </h2>
+                      <ul className="mt-1 divide-y divide-border-subtle">
+                        {order.sibling_deliveries.map((sibling) => (
+                          <li key={sibling.id}>
+                            <Link to={`/orders/${encodeURIComponent(sibling.id)}`}
+                              className="flex min-h-11 items-center gap-2 text-[12.5px] text-text-primary">
+                              <Truck aria-hidden className="size-4 shrink-0 text-gold" />
+                              <bdi className="min-w-0 flex-1 truncate">{sibling.store_name}</bdi>
+                              <bdi dir="ltr" className="shrink-0 text-text-secondary">{sibling.id}</bdi>
+                              <ChevronRight aria-hidden className="size-4 shrink-0 rtl:rotate-180" />
+                            </Link>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
                   )}
                   {(tracking?.tracking_no || order.tracking_no) && (
                     <CopyField label={s.trackingNo} value={String(tracking?.tracking_no || order.tracking_no)} mono />
@@ -1063,7 +1102,7 @@ export default function OrderDetail() {
         ) : null}
       </div>
 
-      <CancelOrderSheet open={cancelOpen} orderId={order?.id ?? null} onClose={() => setCancelOpen(false)} onCancelled={onCancelled} />
+      <CancelOrderSheet terms={order} open={cancelOpen} orderId={order?.id ?? null} onClose={() => setCancelOpen(false)} onCancelled={onCancelled} />
       {order && (
         <ReviewSheet
           open={reviewOpen}

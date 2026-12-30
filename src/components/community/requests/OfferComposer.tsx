@@ -19,6 +19,9 @@
  */
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Box, FileText, Image as ImageIcon, Paperclip, Send, Trash2 } from 'lucide-react';
+import { readPaymentOptions, type CommunityPaymentOptions } from '@levonis/contracts/communityPayment';
+import { planLabel } from './PaymentTerms';
+import { MerchantPaymentChoices } from './PaymentChoice';
 import { useLanguage } from '../../../LanguageContext';
 import { ApiError } from '../../../lib/api';
 import { apiRefusal } from '../../../lib/refusalStrings';
@@ -89,6 +92,7 @@ interface Terms {
   fee: number | null;
   days: number | null;
   delivery: OfferDeliveryMethod;
+  options: CommunityPaymentOptions;
   quantity: number | null;
   picked: string[];
   color: string;
@@ -108,6 +112,7 @@ export function termsFrom(offer: OfferV2 | null | undefined, prefill: OfferPrefi
     fee: offer && offer.delivery_fee_iqd > 0 ? offer.delivery_fee_iqd : null,
     days: offer?.completion_days || null,
     delivery: method,
+    options: readPaymentOptions(offer?.payment_options, offer?.payment_plan),
     quantity: offer?.quantity ?? opts.quantity ?? null,
     picked: offer?.material_ids ?? [],
     color: offer?.color ?? '',
@@ -140,6 +145,8 @@ export function offerBody(
   const b: OfferInputV2 = {
     delivery_fee_iqd: t.delivery === 'pickup' ? 0 : Math.max(0, t.fee ?? 0),
     delivery_method: t.delivery,
+    payment_options: t.options.plans.includes('delivery') && (t.delivery === 'pickup' || !t.fee)
+      ? { ...t.options, plans: t.options.plans.filter((p) => p !== 'delivery') } : t.options,
     quantity: t.quantity ?? null,
     material_ids: t.picked.slice(0, OFFER_MATERIALS_MAX),
     color: t.color.trim(),
@@ -230,7 +237,7 @@ export interface OfferComposerProps {
 }
 
 export default function OfferComposer({ open, requestId, offer, materials, defaultQuantity, deliveryPref, prefill = null, parts = [], requestHash = '', onClose, onSaved }: OfferComposerProps) {
-  const { lang } = useLanguage();
+  const { lang, loc } = useLanguage();
   const s = useRequestStrings();
   const L = requestLang(lang);
   const titleId = useId();
@@ -333,6 +340,11 @@ export default function OfferComposer({ open, requestId, offer, materials, defau
         return;
       }
     }
+    if (t.options.plans.includes('fixed') && (!t.options.fixed_iqd || (total && t.options.fixed_iqd >= total))) {
+      setError(loc('حدّد دفعة موجبة أقل من الإجمالي.', 'Set a positive advance below the total.', 'بڕی پێشەکی کەمتر لە کۆی گشتی بێت.'));
+      requestAnimationFrame(() => focusFirstInvalid(formRef.current));
+      return;
+    }
     setError('');
     setBusy(how);
     const quoteId = prefill?.quote_id ?? null;
@@ -384,7 +396,7 @@ export default function OfferComposer({ open, requestId, offer, materials, defau
       footer={
         // The Sheet's footer pads itself (px-4 pt-3); px-1 lines this up with the body's px-5.
         <div className="px-1">
-          <div className="mb-2 flex items-center justify-between gap-3 text-[13px]" data-offer-total-preview={total ?? ''}>
+          <div className="mb-3 flex items-baseline justify-between gap-3 border-t border-border-subtle pt-2 text-sm" data-offer-total-preview={total ?? ''}>
             <span className="text-text-muted">{s.totalLine}</span>
             <span className="text-[16px] font-bold text-text-primary">
               <Money iqd={total} />
@@ -434,7 +446,7 @@ export default function OfferComposer({ open, requestId, offer, materials, defau
           </Field>
         </div>
         <div>
-          <p className="mb-2 text-[13px] font-semibold text-text-secondary">{s.handover}</p>
+          <p className="mb-2 text-sm font-bold text-text-primary">{s.handover}</p>
           <Segmented
             group="offer-delivery"
             size="sm"
@@ -450,6 +462,15 @@ export default function OfferComposer({ open, requestId, offer, materials, defau
             <NumberInput kind="money" value={t.fee} onValueChange={(v) => set('fee', v)} data-offer-fee />
           </Field>
         )}
+        <div className="space-y-3 border-y border-border-subtle py-4">
+          <MerchantPaymentChoices options={t.options} total={total} deliveryIqd={t.delivery === 'pickup' ? 0 : t.fee ?? 0}
+            onChange={(options) => set('options', options)} />
+          <p className="text-xs leading-relaxed text-text-secondary">{loc(
+            'عند اختيار عرض على طلب عام، يظهر اسم المتجر والسعر للجميع. تبقى رسالتك ومرفقاتك خاصة.',
+            'After a public request is awarded, the store and price are public. Messages and attachments stay private.',
+            'دوای هەڵبژاردنی ئۆفەر، ناوی فرۆشگا و نرخ دەردەکەون. نامە و هاوپێچەکان تایبەتن.'
+          )}</p>
+        </div>
         <div className="grid grid-cols-2 gap-3">
           <Field label={multiPart ? s.setsLabel : s.quantityLabel} optional hint={s.quantityHint}>
             <NumberInput kind="quantity" min={1} max={100000} value={t.quantity} onValueChange={(v) => set('quantity', v)} data-offer-quantity />
@@ -945,7 +966,7 @@ export function OfferBrief({ o, s, lang, parts = [], materials = [] }: { o: Offe
             <Money iqd={o.price_iqd} /> + <Money iqd={o.delivery_fee_iqd} /> {s.feeShort}
           </span>
         )}
-        {facts.join(' · ')}
+        {facts.join(' · ')} · {readPaymentOptions(o.payment_options, o.payment_plan).plans.map((p) => planLabel(p, lang)).join(' · ')}
       </p>
       {partial && (
         <p className="mt-1.5 flex flex-wrap items-center gap-2 text-[12px] text-text-secondary" data-offer-brief-partial>

@@ -99,7 +99,7 @@ function harness() {
   const raw = freshDb();
   raw.exec(`
     INSERT INTO users (id,name,email,password_hash,role) VALUES
-      ('boss','Owner','boss@x.co','h','admin'),
+      ('boss','Owner','boss@x.co','h','admin'), ('staff','Staff','staff@x.co','h','admin'),
       ('cust','Sara','sara@x.co','h','customer'),
       ('other','Zed','zed@x.co','h','customer');
     INSERT INTO chats (id) VALUES ('chat_1');
@@ -109,6 +109,7 @@ function harness() {
   const hono = new Hono<AppContext>();
   const users: Record<string, unknown> = {
     boss: { id: 'boss', role: 'admin', email: 'boss@x.co' },
+    staff: { id: 'staff', role: 'admin', email: 'staff@x.co' },
     cust: { id: 'cust', role: 'customer', email: 'sara@x.co' },
     other: { id: 'other', role: 'customer', email: 'zed@x.co' },
   };
@@ -141,6 +142,27 @@ function harness() {
     ((await (await as(who, '/api/chats/chat_1/messages')).json()) as { messages: Array<Record<string, unknown>> }).messages;
   return { raw, bucket, as, upload, send, read };
 }
+
+test('print files require committed, privately owned uploads for this thread, and remain documents', async () => {
+  const h = harness();
+  const key = 'chat/chat_1/files/print.glb';
+  await h.bucket.put(key, new Uint8Array([1, 2, 3]));
+  const body = { kind: 'file', fileKey: key, body: 'Print this file' };
+  assert.equal((await h.send('cust', body)).status, 400, 'R2 alone is not proof of a validated upload');
+  h.raw.prepare(`INSERT INTO file_objects (object_key,visibility,domain,owner_id,entity_id,mime_type,byte_size,purpose)
+    VALUES (?,'private','chat','cust','chat_1','model/gltf-binary',3,'chat')`).run(key);
+  assert.equal((await h.send('boss', body)).status, 400, 'a participant cannot pose as uploader');
+  assert.equal((await h.send('cust', body)).status, 200);
+  const [m] = await h.read('boss');
+  assert.equal(m.kind, 'file');
+  assert.equal(m.fileUrl, `/files/${key}`);
+  for (const suffix of ['', '?preview=mesh']) {
+    const denied = await h.as('staff', `${m.fileUrl}${suffix}`);
+    assert.ok([403, 404].includes(denied.status), 'no read-only staff access to personal conversations');
+  }
+  assert.equal((await h.as('cust', `/api/chats/chat_1/messages/${m.id}`, { method: 'DELETE' })).status, 200);
+  assert.equal((await h.send('cust', body)).status, 400, 'an unsent model cannot be brought back by key');
+});
 
 const file = (b: Uint8Array, name: string, type: string) => new File([b as unknown as BlobPart], name, { type });
 

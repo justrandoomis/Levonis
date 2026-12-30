@@ -40,6 +40,9 @@ import { offersApi } from '../offers/types';
 import { KitButton, kitButtonClass } from '../kit/buttons';
 import { ActionDock } from '../kit/display';
 import { offersV2Api, type CatalogMaterial, type OfferFileV2, type OfferV2 } from './api';
+import PaymentTerms from './PaymentTerms';
+import { BuyerPaymentChoice } from './PaymentChoice';
+import { availablePaymentPlans, readPaymentOptions, type CommunityPaymentPlan } from '@levonis/contracts/communityPayment';
 import { FileGlyph } from './OfferComposer';
 import OfferCard from './OfferCard';
 import { daysLabel, fill, handoverLabel, requestLang, useRequestStrings, type RequestStrings } from './strings';
@@ -165,7 +168,7 @@ export default function OfferCompare({ requestId, offers, takingOffers, material
       {liveCount >= 2 && (
         <KitButton
           size="sm"
-          className="mb-3"
+          className="mb-3 w-full justify-center sm:w-auto"
           icon={<Scale aria-hidden="true" className="h-4 w-4" />}
           onClick={() => {
             setAsked((a) => ({ ...a, compare: true }));
@@ -205,7 +208,12 @@ export default function OfferCompare({ requestId, offers, takingOffers, material
       {/* The one gold verb of the screen: disabled, and saying why, until the customer chooses. */}
       {choosable.length > 0 && (
         <ActionDock className="-mx-4 mt-4 flex-col">
-          {!chosenOffer && (
+          {chosenOffer ? (
+            <div className="flex w-full items-baseline justify-between gap-3 text-sm font-semibold text-text-primary" aria-live="polite" data-selected-quote>
+              <bdi className="truncate">{chosenOffer.merchant?.name ?? s.theMerchant}</bdi>
+              <Money className="shrink-0 font-bold tabular-nums" iqd={chosenOffer.total_iqd} />
+            </div>
+          ) : (
             <p id={hintId} className="text-center text-[12px] text-text-muted" data-offer-choose-first>
               {s.chooseOfferFirst}
             </p>
@@ -335,11 +343,12 @@ function AcceptSheet({
   onAccepted: (o: OfferV2) => void;
   onRefresh: () => void;
 }) {
-  const { lang } = useLanguage();
+  const { lang, loc } = useLanguage();
   const s = useRequestStrings();
   const L = requestLang(lang);
   const titleId = useId();
   const [shown, setShown] = useState<OfferV2 | null>(offer);
+  const [choice, setChoice] = useState<CommunityPaymentPlan>(offer?.payment_plan ?? 'full');
   const [changed, setChanged] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [error, setError] = useState('');
@@ -353,12 +362,14 @@ function AcceptSheet({
   useEffect(() => {
     if (!offer) return;
     setShown(offer);
+    setChoice(offer.payment_plan ?? 'full');
     setAckPartial(false);
     setAckSubs(false);
     setChanged(false);
     setNotice(null);
     setError('');
     setNeedsTopUp(false);
+    setAddressId('');
     if (offer.delivery_method === 'pickup') return;
     let alive = true;
     setAddresses(null);
@@ -376,7 +387,10 @@ function AcceptSheet({
     };
   }, [offer]);
 
-  const o = shown;
+  const options = readPaymentOptions(shown?.payment_options, shown?.payment_plan);
+  const plans = availablePaymentPlans(options, shown?.total_iqd ?? 0, shown?.delivery_fee_iqd ?? 0);
+  const plan = plans.includes(choice) ? choice : 'full';
+  const o = shown ? { ...shown, payment_plan: plan, payment_options: options } : null;
   async function accept() {
     if (!o || o.total_iqd === null) return;
     setError('');
@@ -390,7 +404,7 @@ function AcceptSheet({
       if (code === 'OFFER_SUBSTITUTION_UNACCEPTED' || code === 'OFFER_PARTIAL_UNACCEPTED') {
         // P1-05: what this offer needs acknowledged, on the fresh offer the refusal carries.
         const fresh = e instanceof ApiError ? (e.details?.offer as Partial<OfferV2> | undefined) : undefined;
-        if (fresh) setShown({ ...o, ...fresh, merchant: o.merchant, files: o.files, history: o.history });
+        if (fresh) setShown({ ...o, ...fresh, payment_options: readPaymentOptions(fresh.payment_options ?? shown?.payment_options, fresh.payment_plan ?? shown?.payment_plan), merchant: o.merchant, files: o.files, history: o.history });
         setAckPartial(false);
         setAckSubs(false);
         setNotice({ code, text: apiRefusal(e, L, s.couldNotAccept) });
@@ -400,7 +414,7 @@ function AcceptSheet({
         const fresh = e instanceof ApiError ? (e.details?.offer as Partial<OfferV2> | undefined) : undefined;
         if (fresh && code === 'OFFER_CHANGED') {
           // The fresh terms from the refusal itself: the total and the version the next press confirms.
-          setShown({ ...o, ...fresh, merchant: o.merchant, files: o.files, history: o.history });
+          setShown({ ...o, ...fresh, payment_options: readPaymentOptions(fresh.payment_options ?? shown?.payment_options, fresh.payment_plan ?? shown?.payment_plan), merchant: o.merchant, files: o.files, history: o.history });
           setChanged(true);
           setAckPartial(false);
           setAckSubs(false);
@@ -457,8 +471,8 @@ function AcceptSheet({
             </Link>
           )}
           {!stale && (
-            <Button variant="primary" block onClick={accept} disabled={!acknowledged} loadingLabel={s.holding} data-accept-confirm>
-              {changed ? s.acceptNewTerms : s.acceptAndHold}
+            <Button variant="primary" block onClick={accept} disabled={!acknowledged || (o?.delivery_method !== 'pickup' && addresses === null)} loadingLabel={s.holding} data-accept-confirm>
+              {changed ? s.acceptNewTerms : o?.payment_plan === 'direct' ? loc('قبول دون خصم من المحفظة', 'Accept without a wallet charge', 'قبوڵکردن بەبێ کەمکردنەوەی پارە') : s.acceptAndHold}
             </Button>
           )}
           <Button block variant="ghost" onClick={onClose}>
@@ -477,21 +491,23 @@ function AcceptSheet({
               </Button>
             </div>
           )}
-          <div className="rounded-lg bg-surface-raised px-3.5 py-3">
-            <div className="flex items-center justify-between gap-3">
+          <div className="border-b border-border-subtle pb-3">
+            <div className="flex items-baseline justify-between gap-3 text-[15px]">
               <bdi className="truncate font-semibold text-text-primary">{name}</bdi>
-              <span className="shrink-0 text-[16px] font-bold text-text-primary" data-accept="total" data-accept-total={o.total_iqd ?? ''}>
+              <span className="shrink-0 text-xl font-bold tabular-nums text-text-primary" data-accept="total" data-accept-total={o.total_iqd ?? ''}>
                 <Money iqd={o.total_iqd} />
               </span>
             </div>
-            <p className="mt-1 text-[12px] text-text-muted">
+            <p className="mt-1 flex flex-wrap items-baseline gap-x-1 text-xs text-text-secondary">
               {o.delivery_fee_iqd > 0 && (
                 <>
-                  <Money iqd={o.price_iqd} /> + <Money iqd={o.delivery_fee_iqd} /> {s.feeShort} ·{' '}
+                  <Money iqd={o.price_iqd} /> + <Money iqd={o.delivery_fee_iqd} /> {s.feeShort}
                 </>
               )}
-              {o.completion_days ? `${fill(s.inDays, { days: daysLabel(o.completion_days, L) })} · ` : ''}
-              {handoverLabel(o.delivery_method, s)} · {fill(s.version, { n: o.revision })}
+              <span className="basis-full">
+                {o.completion_days ? `${fill(s.inDays, { days: daysLabel(o.completion_days, L) })} · ` : ''}
+                {handoverLabel(o.delivery_method, s)} · {fill(s.version, { n: o.revision })}
+              </span>
             </p>
           </div>
           {subs.length > 0 && (
@@ -513,10 +529,12 @@ function AcceptSheet({
               {s.partsNotLoaded}
             </p>
           )}
-          <p>{s.heldExplain}</p>
+          <BuyerPaymentChoice options={options} plan={plan} total={o.total_iqd ?? 0} deliveryIqd={o.delivery_fee_iqd}
+            onChange={(next) => { setChoice(next); setError(''); setNeedsTopUp(false); }} />
+          <PaymentTerms plan={plan} options={options} deliveryIqd={o.delivery_fee_iqd} total={o.total_iqd} explain />
           {o.delivery_method !== 'pickup' && (
             <div>
-              <label htmlFor={`${titleId}-address`} className="mb-1.5 block text-[12.5px] font-semibold text-text-secondary">
+              <label htmlFor={`${titleId}-address`} className="mb-1.5 block text-sm font-bold text-text-primary">
                 {s.deliveryAddress}
               </label>
               {addresses === null ? (
@@ -537,7 +555,7 @@ function AcceptSheet({
               )}
             </div>
           )}
-          <p className="text-[12px] text-text-muted" data-accept="contact-consent">
+          <p className="text-xs leading-relaxed text-text-secondary" data-accept="contact-consent">
             {fill(s.contactConsent, { name, address: o.delivery_method !== 'pickup' ? s.andAddress : '' })}
           </p>
         </div>

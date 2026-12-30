@@ -73,6 +73,7 @@ export interface StoreRow {
   profile_facts: string;
   accepts_custom_requests: number;
   sells_direct_products: number;
+  payment_options?: string | null;
   status: string;
   status_reason: string;
   created_at: string;

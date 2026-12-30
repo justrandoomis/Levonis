@@ -10,6 +10,8 @@
  * The picture is one the store uploads here (its own media, checked by the
  * server); no link from elsewhere is accepted.
  */
+import { readPaymentOptions, type CommunityPaymentOptions } from '@levonis/contracts/communityPayment';
+import PaymentPlanField from './PaymentPlanField';
 import { useEffect, useId, useRef, useState } from 'react';
 import { ImagePlus, ShoppingBag, X } from 'lucide-react';
 import { Sheet } from '../../ui/Sheet';
@@ -55,6 +57,7 @@ export default function CustomProductSheet({
   const [image, setImage] = useState<{ url: string; key: string } | null>(null);
   const [uploading, setUploading] = useState(false);
   const [errors, setErrors] = useState<Partial<Record<keyof Form, string>>>({});
+  const [options, setOptions] = useState<CommunityPaymentOptions>({ plans: ['full'] });
   const [busy, setBusy] = useState(false);
   const [baseOpen, setBaseOpen] = useState(false);
   // One name per opening of the sheet: a retry is the same product (a replay).
@@ -76,6 +79,7 @@ export default function CustomProductSheet({
     if (!open) return;
     setErrors({});
     setImage(null);
+    setOptions(readPaymentOptions(prefill.payment_options, prefill.payment_plan));
     sendId.current = newClientId();
     setF({
       name: prefill.name ?? '',
@@ -106,13 +110,15 @@ export default function CustomProductSheet({
     const next: Partial<Record<keyof Form, string>> = {};
     if (f.name.trim().length < 2) next.name = loc('اكتب اسم المنتج', 'Name the product', 'ناوی بەرهەم بنووسە');
     const price = Number(f.price);
-    if (!Number.isInteger(price) || price < 1) next.price = loc('اكتب السعر بالدينار', 'Enter the price in dinars', 'نرخ بە دینار بنووسە');
+    if (!Number.isSafeInteger(price) || price < 1 || price > 1_000_000_000) next.price = loc('اكتب السعر بالدينار', 'Enter the price in dinars', 'نرخ بە دینار بنووسە');
     const prep = Number(f.prep);
     if (!Number.isInteger(prep) || prep < 0 || prep > 365) next.prep = loc('من 0 إلى 365 يومًا', 'From 0 to 365 days', 'لە 0 تا 365 ڕۆژ');
     const valid = Number(f.valid);
     if (!Number.isInteger(valid) || valid < 1 || valid > 60) next.valid = loc('من يوم إلى 60 يومًا', 'From 1 to 60 days', 'لە 1 تا 60 ڕۆژ');
     setErrors(next);
-    return Object.keys(next).length === 0;
+    const fixed = options.fixed_iqd;
+    const invalidAdvance = options.plans.includes('fixed') && (!fixed || fixed < 1 || fixed >= price);
+    return !invalidAdvance && Object.keys(next).length === 0;
   }
 
   async function submit(e: React.FormEvent) {
@@ -127,6 +133,7 @@ export default function CustomProductSheet({
         name: f.name.trim(),
         description: f.description.trim(),
         price_iqd: Number(f.price),
+        payment_options: options,
         prep_days: Number(f.prep),
         valid_days: Number(f.valid),
         image: image?.key ?? null,
@@ -222,12 +229,7 @@ export default function CustomProductSheet({
         <Field label={loc('متاح للشراء لمدة (أيام)', 'Available to buy for (days)', 'بۆ کڕین بەردەستە بۆ ماوەی (ڕۆژ)')} error={errors.valid}>
           <Input value={f.valid} onChange={set('valid')} inputMode="numeric" ltr />
         </Field>
-        <p className="rounded-lg bg-surface-raised px-3 py-2 text-[12px] leading-relaxed text-text-secondary">
-          {loc(
-            'قطعة واحدة. يدفع الزبون من محفظته عند الشراء، ويصبح مستحقك متاحًا بعد تأكيده الاستلام أو بعد 3 أيام من التسليم.',
-            'One piece. The customer pays from their wallet at checkout; your share becomes available after they confirm receipt or 3 days after delivery.', 'یەک دانە. کڕیار لە کاتی کڕیندا لە جزدانەکەیەوە پارە دەدات، و بەشی تۆ دوای پشتڕاستکردنەوەی وەرگرتن یان 3 ڕۆژ دوای گەیاندن بەردەست دەبێت.'
-          )}
-        </p>
+        <PaymentPlanField options={options} onChange={setOptions} price={Number(f.price)} disabled={busy} />
       </form>
       {baseOpen && (
         <ProductPickerSheet

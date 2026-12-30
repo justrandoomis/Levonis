@@ -189,7 +189,9 @@ export function cancellationPolicy(state: CommunityOrderState): {
  * original receivable.
  */
 export const CUSTOM_ORDER_EARNED_SQL = `(o.state = 'completed' OR (o.state = 'refunded' AND e.state = 'partially_refunded'))`;
-export const CUSTOM_ORDER_KEPT_RECEIVABLE_SQL = `CASE WHEN e.state = 'partially_refunded'
+export const CUSTOM_ORDER_KEPT_RECEIVABLE_SQL = `CASE WHEN e.state = 'partially_refunded' AND CASE WHEN json_valid(o.offer_snapshot) THEN json_extract(o.offer_snapshot, '$.refund_fee_iqd') END IS NOT NULL
+  THEN MAX(0, e.gross_iqd - e.refunded_iqd - e.platform_fee_iqd)
+  WHEN e.state = 'partially_refunded'
   THEN (e.gross_iqd - e.refunded_iqd) - MIN(e.gross_iqd - e.refunded_iqd, MAX(0, CAST(ROUND(
          CASE WHEN o.commission_percent_x100 > 0
               THEN (e.gross_iqd - e.refunded_iqd) * o.commission_percent_x100 / 10000.0

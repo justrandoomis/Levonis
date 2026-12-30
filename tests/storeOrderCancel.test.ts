@@ -101,9 +101,9 @@ const order = (raw: DatabaseSync, id: string) =>
 /** Everything a store cancellation owes, asserted as one. */
 function assertFullyCancelled(raw: DatabaseSync, id: string, actorAudit = 1) {
   assert.deepEqual(order(raw, id), { status: 'cancelled', stage: 'cancelled' });
-  assert.equal(spendable(raw, 'buyer'), DEP, 'the buyer has every cent back');
+  assert.equal(spendable(raw, 'buyer'), DEP - 34, 'the buyer gets the net after the frozen fee');
   const refund = row<{ amount: number; amount_iqd: number | null }>(raw, 'SELECT amount, amount_iqd FROM wallet_transactions WHERE id = ?', `wtx_refund_${id}_usd`)!;
-  assert.deepEqual(refund, { amount: 2000, amount_iqd: 28000 }, 'the refund copies the debit’s cents AND dinars');
+  assert.deepEqual(refund, { amount: 1966, amount_iqd: 27524 }, 'the refund retains 1.7% of 28,000 paid online');
   assert.deepEqual(product(raw), { stock: 5, sold_count: 0 }, 'stock and sold_count restored');
   assert.equal(couponUses(raw), 0, 'the coupon use given back');
   assert.equal(credit(raw, id).state, 'reversed', 'the merchant is not owed a refunded sale');
@@ -120,7 +120,7 @@ test('the MERCHANT cancels a paid store order: the buyer is refunded (B2), stock
   const res = await post(merchantApp(asD1(raw)), `/api/merchant/orders/${id}/status`, { status: 'cancelled', reason: 'out of filament' });
   const body = await json(res);
   assert.equal(res.status, 200, JSON.stringify(body));
-  assert.equal(body.refunded_usd_cents, 2000);
+  assert.equal(body.refunded_usd_cents, 1966);
   await Promise.allSettled(pending.splice(0));
   assertFullyCancelled(raw, id);
   const bell = row<{ n: number }>(raw, "SELECT COUNT(*) AS n FROM user_notifications WHERE user_id = 'buyer' AND event_key = ?", `order.status.cancelled:${id}`)!;
@@ -269,5 +269,5 @@ test('cancelling after the credit was released takes it back out of «available�
   assert.equal(reversal.amount_iqd, -owed);
   assert.ok(reversal.n >= 1);
   assert.equal((await merchantBalance(asD1(raw), 'm_ali')).available_iqd, 0, 'nothing left to pay out for a refunded sale');
-  assert.equal(spendable(raw, 'buyer'), DEP);
+  assert.equal(spendable(raw, 'buyer'), DEP - 34);
 });

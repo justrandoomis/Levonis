@@ -110,8 +110,8 @@ export const offersApi = {
     api.get<{ role: 'customer' | 'merchant'; contact: OrderContact | null; thread: { request_id: string; merchant_id: string }; order: { id: string; state: string } }>(
       `/api/marketplace/orders/${encodeURIComponent(orderId)}`
     ),
-  openThread: (requestId: string, merchantId?: string) =>
-    chatApi.post<{ chatId: string }>('/api/chats/open', merchantId ? { requestId, merchantId } : { requestId }),
+  openThread: (requestId: string, merchantId?: string, inquire = false) =>
+    chatApi.post<{ chatId: string }>('/api/chats/open', merchantId ? { requestId, merchantId } : inquire ? { requestId, inquire: true } : { requestId }),
 };
 
 export function deliveryLabel(method: string, loc: Loc): string {

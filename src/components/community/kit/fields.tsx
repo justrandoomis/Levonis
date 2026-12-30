@@ -239,6 +239,7 @@ export function SelectButton({ label, value, placeholder, icon, swatch, expanded
 }
 
 export interface DropZoneProps {
+  compact?: boolean;
   title: React.ReactNode;
   subtitle?: React.ReactNode;
   /** The formats line under the zone («الصيغ المدعومة: STL · 3MF …»). */
@@ -253,7 +254,7 @@ export interface DropZoneProps {
 }
 
 /** «أضف ملفًا أو صورة»: click, Enter or Space, drag and drop, or the camera on touch. */
-export function DropZone({ title, subtitle, formats, accept, multiple = true, disabled = false, onFiles, cameraLabel, className = '' }: DropZoneProps) {
+export function DropZone({ title, subtitle, formats, compact, accept, multiple = true, disabled = false, onFiles, cameraLabel, className = '' }: DropZoneProps) {
   const fine = usePointerFine();
   const [over, setOver] = useState(false);
   const pick = useRef<HTMLInputElement | null>(null);
@@ -282,6 +283,7 @@ export function DropZone({ title, subtitle, formats, accept, multiple = true, di
           setOver(false);
           if (!disabled) take(e.dataTransfer.files);
         }}
+        style={compact ? { minHeight: '6rem', gap: '0.75rem', textAlign: 'start' } : undefined}
         className="cm-drop cm-drop-zone flex min-h-28 w-full items-center justify-center rounded-md p-3 text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-40"
       >
         <span className="flex min-w-0 flex-col gap-1">

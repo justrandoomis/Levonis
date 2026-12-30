@@ -2,7 +2,7 @@
  * «أضف إلى السلة» FROM A CARD — the store cart's own door
  * (`POST /api/cart/merchant-items`, an id and a quantity; the server prices it).
  *
- * A cart holds one store (docs/MERCHANT_PLATFORM.md §2 decision 1) and is never
+ * A merchant basket can hold several stores. A platform basket is never
  * emptied silently: the server refuses the add unless it carries `replaceCart`,
  * which only the answered question below sends — both stores named, the
  * destructive choice the deliberate one.
@@ -43,8 +43,8 @@ export function useAddToCart(originChatId?: string) {
         const replace = await confirm({
           title: loc(`سلتك فيها منتجات من ${current}`, `Your cart has items from ${current}`, `سەبەتەکەت بەرهەمی ${current}ی تێدایە`),
           consequence: loc(
-            `السلة تحمل منتجات متجر واحد. إفراغها يحذف ما فيها الآن ويضيف «${name}».`,
-            `A cart holds one store's items. Emptying it removes what is in it now and adds “${name}”.`, `سەبەتە تەنها بەرهەمی یەک فرۆشگا هەڵدەگرێت. بەتاڵکردنی ئەوەی ئێستا تێیدایە لادەبات و «${name}» زیاد دەکات.`
+            `سلة المجتمع منفصلة عن سلة ليفو. إفراغ السلة يحذف محتوياتها ويضيف «${name}».`,
+            `Community shops and Levo use separate carts. Emptying it removes what is in it now and adds “${name}”.`, `سەبەتەی کۆمەڵگا و لیڤۆ جیاوازن. بەتاڵکردنی ئەوەی ئێستا تێیدایە لادەبات و «${name}» زیاد دەکات.`
           ),
           confirmLabel: loc('إفراغ السلة وإضافة المنتج', 'Empty the cart and add', 'سەبەتە بەتاڵ بکە و زیادی بکە'),
           cancelLabel: loc('أبقِ سلتي', 'Keep my cart', 'سەبەتەکەم بهێڵەوە'),

@@ -18,7 +18,15 @@
  * the file URL is on this origin, and nothing about the conversation needs to
  * travel in a Referer header.
  */
-import { FileText } from 'lucide-react';
+import { lazy, Suspense } from 'react';
+import { requestFileKind } from '../../../packages/contracts/src/requestFiles';
+import { Download, FileText } from 'lucide-react';
+
+const Preview = lazy(() => import('../media/ChatModelPreview').then((m) => ({ default: m.ChatModelPreview })));
+
+export function ModelInChat({ url, name }: { url: string; name?: string }) {
+  return <Suspense fallback={null}><Preview url={url} name={name} /></Suspense>;
+}
 
 export type ChatAttachmentKind = 'image' | 'video' | 'audio' | 'file';
 
@@ -29,6 +37,7 @@ export function isAttachmentKind(kind: unknown): kind is ChatAttachmentKind {
 /** What a picked or recorded file will be once the server has sniffed it —
  *  for the optimistic bubble only; the server's answer replaces it. */
 export function attachmentKindOfFile(file: { type?: string; name?: string }): ChatAttachmentKind {
+  if (file.name && requestFileKind(file.name) === 'model') return 'file';
   const type = (file.type || '').toLowerCase();
   if (type.startsWith('image/')) return 'image';
   if (type.startsWith('video/')) return 'video';
@@ -89,6 +98,18 @@ export default function ChatAttachment({
     );
   }
   if (kind === 'file') {
+    if (requestFileKind(url) === 'model') {
+      return (
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <a href={url} download referrerPolicy="no-referrer" data-chat-file className="inline-flex min-h-11 items-center gap-2 text-sm font-semibold hover:underline">
+            <Download className="size-4 shrink-0" aria-hidden />
+            {loc('تنزيل ملف الطباعة', 'Download print file', 'داگرتنی فایلی چاپ')}
+            <bdi className="ms-auto text-xs font-bold text-text-secondary">{url.split('.').pop()?.toUpperCase()}</bdi>
+          </a>
+          <ModelInChat url={url} />
+        </div>
+      );
+    }
     return (
       <a
         href={url}

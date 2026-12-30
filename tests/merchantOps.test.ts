@@ -178,8 +178,8 @@ test('a fractional dinar is never invented — the fee floors, the merchant keep
 test('the commission comes from admin settings, and store and request rates are independent', async () => {
   const { raw, d1 } = db();
   const seeded = await feeSettings(d1);
-  assert.equal(seeded.storePercentX100, 500, 'the seeded default is 5%');
-  assert.equal(seeded.requestPercentX100, 500);
+  assert.equal(seeded.storePercentX100, 170, 'the seeded default is 1.7%');
+  assert.equal(seeded.requestPercentX100, 170);
 
   raw.exec("UPDATE admin_settings SET value='250' WHERE key='communityFeeStorePercentX100'");
   raw.exec("UPDATE admin_settings SET value='1000' WHERE key='communityFeeRequestPercentX100'");
@@ -195,8 +195,8 @@ test('a corrupt or negative setting falls back to the default instead of chargin
   raw.exec("UPDATE admin_settings SET value='not a number' WHERE key='communityFeeStorePercentX100'");
   raw.exec("UPDATE admin_settings SET value='-50' WHERE key='communityFeeRequestPercentX100'");
   const s = await feeSettings(d1);
-  assert.equal(s.storePercentX100, 500);
-  assert.equal(s.requestPercentX100, 500);
+  assert.equal(s.storePercentX100, 170);
+  assert.equal(s.requestPercentX100, 170);
 });
 
 // -------------------------------------------------------------- badges

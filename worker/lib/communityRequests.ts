@@ -750,6 +750,7 @@ export async function reconcileCommunityAcceptances(
             (SELECT e.state FROM community_escrows e WHERE e.community_order_id = o.id) AS escrow_state
        FROM community_orders o
       WHERE o.state = 'accepted' AND o.created_at < ?
+        AND CASE WHEN json_valid(o.offer_snapshot) THEN COALESCE(json_extract(o.offer_snapshot, '$.payment_plan'),'full') ELSE 'full' END <> 'direct'
       LIMIT ?`
   )
     .bind(cutoff, limit)

@@ -706,6 +706,7 @@ export default function Orders() {
 
       <CancelOrderSheet
         open={cancelFor !== null}
+        terms={cancelFor}
         orderId={cancelFor?.id ?? null}
         onClose={() => setCancelFor(null)}
         onCancelled={onCancelled}

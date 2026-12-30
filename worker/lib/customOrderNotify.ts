@@ -41,11 +41,14 @@ interface OrderFacts {
   customer_id: string;
   merchant_id: string;
   auto_complete_at: string | null;
+  payment_plan: string | null;
 }
 
 async function orderFacts(env: Env, orderId: string): Promise<OrderFacts | null> {
   return env.DB.prepare(
-    'SELECT id, request_id, customer_id, merchant_id, auto_complete_at FROM community_orders WHERE id = ?'
+    `SELECT id, request_id, customer_id, merchant_id, auto_complete_at,
+            CASE WHEN json_valid(offer_snapshot) THEN json_extract(offer_snapshot, '$.payment_plan') END AS payment_plan
+       FROM community_orders WHERE id = ?`
   )
     .bind(orderId)
     .first<OrderFacts>();
@@ -126,13 +129,14 @@ export async function notifyCustomOrderStarted(env: Env, orderId: string): Promi
   try {
     const o = await orderFacts(env, orderId);
     if (!o) return false;
+    const direct = o.payment_plan === 'direct';
     return await tellCustomer(env, o, 'started', {
       title_ar: 'بدأت الورشة العمل على طلبك',
       title_en: 'The workshop started work on your order',
       title_ckb: 'وۆرکشۆپەکە دەستی کرد بە کارکردن لەسەر داواکارییەکەت',
-      body_ar: `بدأ تنفيذ الطلب ${iso(o.id)}. مبلغك محجوز لدى Levonis حتى تؤكّد الاستلام.`,
-      body_en: `Work on order ${o.id} has started. Levonis holds your money until you confirm receipt.`,
-      body_ckb: `کارکردن لەسەر داواکاریی ${iso(o.id)} دەستی پێکرد. پارەکەت لەلای Levonis ڕاگیراوە تا وەرگرتن پشتڕاست دەکەیتەوە.`,
+      body_ar: direct ? 'بدأ التنفيذ. الدفع مباشرةً للورشة خارج ضمان ليفو.' : `بدأ تنفيذ الطلب ${iso(o.id)}. ليفو يحجز فقط ما دفعته عبر الموقع.`,
+      body_en: direct ? 'Work started. Direct payments are outside Levo protection.' : `Work on order ${o.id} has started. Levo holds only the amount paid on the site.`,
+      body_ckb: direct ? 'کار دەستی پێکرد. پارەدانی ڕاستەوخۆ لە دەرەوەی گەرەنتی لیڤۆیە.' : 'کار دەستی پێکرد. تەنها پارەی ناو لیڤۆ ڕادەگیرێت.',
     });
   } catch (e) {
     console.error('custom order started notice failed', orderId, e instanceof Error ? e.message : String(e));
@@ -157,13 +161,13 @@ export async function notifyCustomOrderDelivered(env: Env, orderId: string): Pro
         title_ar: 'سلّمت الورشة طلبك — أكّد الاستلام',
         title_en: 'The workshop delivered your order — confirm receipt',
         title_ckb: 'وۆرکشۆپەکە داواکارییەکەتی گەیاند — وەرگرتن پشتڕاست بکەرەوە',
-        body_ar: auto
+        body_ar: o.payment_plan === 'direct' ? 'أكّد الاستلام عند وصول الطلب. تواصل مع الورشة مباشرةً بخصوص الدفع.' : auto
           ? `إذا وصلك الطلب ${iso(o.id)} كما اتفقتما فاضغط «أكّد الاستلام». إن لم تؤكّد ولم تفتح نزاعًا يكتمل الطلب تلقائيًا في ${iso(day(auto, 'ar'))}.`
           : `إذا وصلك الطلب ${iso(o.id)} كما اتفقتما فاضغط «أكّد الاستلام»، أو افتح نزاعًا إن كانت هناك مشكلة.`,
-        body_en: auto
+        body_en: o.payment_plan === 'direct' ? 'Confirm receipt after delivery. Arrange payment directly with the workshop.' : auto
           ? `If order ${o.id} arrived as agreed, tap "Confirm receipt". Unless you confirm or open a dispute, it completes automatically on ${day(auto, 'en')}.`
           : `If order ${o.id} arrived as agreed, tap "Confirm receipt" — or open a dispute if something is wrong.`,
-        body_ckb: auto
+        body_ckb: o.payment_plan === 'direct' ? 'وەرگرتن پشتڕاست بکەرەوە و پارە ڕاستەوخۆ بدە بە وۆرکشۆپ.' : auto
           ? `ئەگەر داواکاریی ${iso(o.id)} وەک ڕێککەوتبوون گەیشت، «وەرگرتن پشتڕاست بکەرەوە» دابگرە. ئەگەر پشتڕاستی نەکەیتەوە و ناکۆکییەک نەکەیتەوە، داواکارییەکە لە ${iso(day(auto, 'ckb'))} بە خۆکاری تەواو دەبێت.`
           : `ئەگەر داواکاریی ${iso(o.id)} وەک ڕێککەوتبوون گەیشت، «وەرگرتن پشتڕاست بکەرەوە» دابگرە، یان ئەگەر کێشەیەک هەیە ناکۆکییەک بکەرەوە.`,
       },
@@ -184,11 +188,11 @@ export async function notifyCustomOrderCancelledByCustomer(env: Env, orderId: st
       kind: 'order_needs_action',
       title_ar: `ألغى الزبون الطلب المخصص ${iso(o.id)} — لا تبدأ العمل`,
       title_en: `The customer cancelled custom order ${o.id} — do not start work`,
-      body_ar: 'أُعيد المبلغ المحجوز إلى محفظة الزبون، ولم يعد ملف التصميم متاحًا لك.',
-      body_en: 'The held money went back to the customer’s wallet, and the design file is no longer available to you.',
+      body_ar: 'لم يعد ملف التصميم متاحًا لك.',
+      body_en: 'The design file is no longer available to you.',
       meta: {
         title_ckb: `کڕیارەکە داواکاریی تایبەتی ${iso(o.id)} هەڵوەشاندەوە — دەست بە کار مەکە`,
-        body_ckb: 'پارە ڕاگیراوەکە گەڕێندرایەوە بۆ جزدانی کڕیار، و فایلی دیزاینەکە چیتر بۆ تۆ بەردەست نییە.',
+        body_ckb: 'فایلی دیزاینەکە چیتر بۆ تۆ بەردەست نییە.',
       },
       link: merchantHref.customOrder(o.id),
       entity_type: 'custom_order',
@@ -273,17 +277,17 @@ export async function notifyEscrowResolved(
               title_ar: `أُعيد إليك مبلغ الطلب ${iso(o.id)}`,
               title_en: `Order ${o.id} was refunded to you`,
               title_ckb: `پارەی داواکاریی ${iso(o.id)} بۆت گەڕێندرایەوە`,
-              body_ar: `قرّرت الإدارة إعادة المبلغ كاملًا (${iso(refund)} د.ع) إلى محفظتك.`,
-              body_en: `The admin team refunded the full amount (${refund} IQD) to your wallet.`,
-              body_ckb: `تیمی بەڕێوەبردن بڕیاری دا هەموو بڕەکە (${iso(refund)} د.ع) بگەڕێنرێتەوە بۆ جزدانەکەت.`,
+              body_ar: `أعادت الإدارة صافي المبلغ المستحق (${iso(refund)} د.ع) إلى محفظتك.`,
+              body_en: `The admin team refunded the net amount (${refund} IQD) to your wallet.`,
+              body_ckb: `تیمی بەڕێوەبردن بڕیاری دا بڕی پاک (${iso(refund)} د.ع) بگەڕێنرێتەوە بۆ جزدانەکەت.`,
             }
           : {
               title_ar: `أُعيد إليك جزء من مبلغ الطلب ${iso(o.id)}`,
               title_en: `Part of order ${o.id} was refunded to you`,
               title_ckb: `بەشێک لە پارەی داواکاریی ${iso(o.id)} بۆت گەڕێندرایەوە`,
-              body_ar: `قرّرت الإدارة إعادة ${iso(refund)} د.ع إلى محفظتك، وتحويل الباقي إلى الورشة.`,
-              body_en: `The admin team refunded ${refund} IQD to your wallet and released the rest to the workshop.`,
-              body_ckb: `تیمی بەڕێوەبردن بڕیاری دا ${iso(refund)} د.ع بگەڕێنرێتەوە بۆ جزدانەکەت، و ئەوەی ماوە بۆ وۆرکشۆپەکە بنێردرێت.`,
+              body_ar: `قرّرت الإدارة إعادة ${iso(refund)} د.ع إلى محفظتك، وتحويل مستحقات الورشة إليها.`,
+              body_en: `The admin team refunded ${refund} IQD to your wallet and released the workshop’s share.`,
+              body_ckb: `تیمی بەڕێوەبردن بڕیاری دا ${iso(refund)} د.ع بگەڕێنرێتەوە بۆ جزدانەکەت، و بەشی وۆرکشۆپەکە بنێردرێت.`,
             };
     await tellCustomer(env, o, `resolved:${p.decision}`, customerCopy, { decision: p.decision, refunded_iqd: p.refundedIqd });
 
@@ -296,14 +300,14 @@ export async function notifyEscrowResolved(
           }
         : p.decision === 'refund'
           ? {
-              ar: 'قرّرت الإدارة إعادة المبلغ كاملًا إلى الزبون.',
-              en: 'The admin team refunded the full amount to the customer.',
-              ckb: 'تیمی بەڕێوەبردن بڕیاری دا هەموو بڕەکە بگەڕێنرێتەوە بۆ کڕیار.',
+              ar: 'أعادت الإدارة صافي المبلغ المستحق إلى الزبون.',
+              en: 'The admin team refunded the net amount to the customer.',
+              ckb: 'تیمی بەڕێوەبردن بڕیاری دا بڕی پاک بگەڕێنرێتەوە بۆ کڕیار.',
             }
           : {
-              ar: `قرّرت الإدارة إعادة ${iso(refund)} د.ع إلى الزبون وتحويل الباقي إليك.`,
-              en: `The admin team refunded ${refund} IQD to the customer and released the rest to you.`,
-              ckb: `تیمی بەڕێوەبردن بڕیاری دا ${iso(refund)} د.ع بگەڕێنرێتەوە بۆ کڕیار و ئەوەی ماوە بۆ تۆ بنێردرێت.`,
+              ar: `قرّرت الإدارة إعادة ${iso(refund)} د.ع إلى الزبون وتحويل ${iso(money(credited))} د.ع إليك.`,
+              en: `The admin team refunded ${refund} IQD to the customer and released ${money(credited)} IQD to you.`,
+              ckb: `تیمی بەڕێوەبردن بڕیاری دا ${iso(refund)} د.ع بگەڕێنرێتەوە بۆ کڕیار و ${iso(money(credited))} د.ع بۆ تۆ بنێردرێت.`,
             };
     await notifyMerchant(env, { merchantId: o.merchant_id }, {
       kind: 'dispute_resolved',

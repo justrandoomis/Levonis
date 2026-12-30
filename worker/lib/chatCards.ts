@@ -25,11 +25,13 @@
  * server after a money move has committed, with an event key that makes a
  * second post of the same event a no-op. Posting one never fails the money.
  */
+import type { CommunityPaymentOptions } from '../../packages/contracts/src/communityPayment';
 import type { Env } from './types';
 import { safeParse } from './types';
 import { HttpError, badRequest } from './http';
 import { newId } from './crypto';
 import { isSchemaMissing } from './membershipBenefits';
+import { fileSourceRoles } from './requestModel';
 import { budgetSwitchOf } from './requestBudget';
 import { threadRole, type StoreThread } from './chatThread';
 import { publishLineQuietly } from './chatPublish';
@@ -204,10 +206,12 @@ export async function printRequestCard(db: D1Database, requestId: string): Promi
     .bind(requestId)
     .first<Record<string, unknown>>();
   if (!r) throw notInThread('This request');
-  const { results: files } = await db
-    .prepare('SELECT id, file_name, kind, content_type FROM community_request_files WHERE request_id = ? ORDER BY rowid')
-    .bind(requestId)
-    .all<{ id: string; file_name: string; kind: string; content_type: string }>();
+  const [{ results: files }, roles] = await Promise.all([
+    db.prepare('SELECT id, file_name, kind, content_type, preview_key IS NOT NULL AS preview FROM community_request_files WHERE request_id = ? ORDER BY rowid')
+      .bind(requestId)
+      .all<{ id: string; file_name: string; kind: string; content_type: string; preview: number }>(),
+    fileSourceRoles(db, requestId),
+  ]);
   const snapshot = {
     v: 1,
     request_id: String(r.id),
@@ -224,13 +228,38 @@ export async function printRequestCard(db: D1Database, requestId: string): Promi
     governorate: clip(r.governorate, 60),
     delivery_pref: clip(r.delivery_pref, 40),
     created_by: r.created_by === 'merchant' ? 'merchant' : 'customer',
-    files: (files ?? []).map((f) => ({ id: f.id, name: clip(f.file_name, 120), kind: clip(f.kind, 20), inline: String(f.content_type ?? '').startsWith('image/') })),
+    files: (files ?? []).map((f) => ({
+      id: f.id, name: clip(f.file_name, 120), kind: clip(f.kind, 20), inline: String(f.content_type ?? '').startsWith('image/'),
+      ...(f.kind === 'model' ? { preview: !!f.preview, source: roles.get(f.id) === 'source' } : {}),
+    })),
   };
   return { type: 'print_request', ref: String(r.id), snapshot, body: `🖨️ ${clip(r.title, 200)}` };
 }
 
 /** What a quote card freezes: one revision of one offer, with the job it priced. */
+/** Snapshot the exact version inserted by the board in the same transaction.
+ * Only the terms visible to the customer belong here. A nonstandard scope
+ * must be acknowledged on the request, including any file-specific terms.
+ */
+export const boardQuoteSnapshotSql = `json_object(
+  'v',1, 'board',1, 'offer_id',o.id, 'request_id',r.id,
+  'revision',o.revision, 'request_revision',o.request_revision,
+  'title',r.title, 'quantity',COALESCE(o.quantity,r.quantity,1),
+  'material',r.material, 'color',COALESCE(NULLIF(o.color,''),r.color),
+  'price_iqd',o.price_iqd, 'delivery_fee_iqd',o.delivery_fee_iqd, 'payment_plan',o.payment_plan,
+  'payment_options',json(o.payment_options),
+  'completion_days',o.completion_days, 'delivery_method',o.delivery_method,
+  'message',o.message, 'included',o.included, 'materials',o.materials,
+  'warranty_terms',o.warranty_terms, 'expires_at',o.expires_at, 'terms',o.terms,
+  'review_on_request',CASE WHEN o.covers_all = 0 OR COALESCE(o.substitutions_json, '[]') NOT IN ('[]','')
+    OR EXISTS (SELECT 1 FROM community_offer_files WHERE offer_id = o.id)
+    THEN 1 ELSE 0 END
+)`;
+
 export interface QuoteTerms {
+  delivery_fee_iqd?: number;
+  payment_plan?: string;
+  payment_options?: CommunityPaymentOptions;
   offer_id: string;
   request_id: string;
   revision: number;
@@ -262,6 +291,9 @@ export function quoteCardFrom(t: QuoteTerms): ResolvedCard {
     material: clip(t.material, 60),
     color: clip(t.color, 60),
     price_iqd: t.price_iqd,
+    payment_plan: t.payment_plan ?? 'full',
+    payment_options: t.payment_options,
+    delivery_fee_iqd: t.delivery_fee_iqd ?? 0,
     completion_days: t.completion_days,
     delivery_method: clip(t.delivery_method, 40),
     message: clip(t.message, 2000),
@@ -295,8 +327,15 @@ export function orderCoverageFacts(order: Record<string, unknown>): { covers_all
 
 /** A funded (or moved) custom order's card — the event it records is part of the snapshot. */
 export function customOrderCard(order: Record<string, unknown>, title: string, event: string): ResolvedCard {
+  const offer = typeof order.offer_snapshot === 'string'
+    ? safeParse<Record<string, unknown>>(order.offer_snapshot, {}) ?? {}
+    : (order.offer_snapshot ?? {}) as Record<string, unknown>;
   const snapshot = {
     v: 1,
+    ...(offer.payment_plan ? {
+      payment_plan: offer.payment_plan,
+      paid_iqd: Number(offer.paid_iqd ?? 0), remaining_iqd: Number(offer.remaining_iqd ?? 0),
+    } : {}),
     order_id: String(order.id),
     request_id: String(order.request_id ?? ''),
     title: clip(title, 140),
@@ -311,6 +350,8 @@ export function customOrderCard(order: Record<string, unknown>, title: string, e
 
 /** What a private product's card freezes (0152) — the values its creating batch writes. */
 export interface CustomProductTerms {
+  payment_plan?: string;
+  payment_options?: CommunityPaymentOptions;
   product_id: string;
   name: string;
   name_ar: string;
@@ -332,6 +373,8 @@ export function customProductCardFrom(t: CustomProductTerms): ResolvedCard {
     description: clip(t.description, 2000),
     image: picture(t.image),
     price_iqd: t.price_iqd,
+    payment_plan: t.payment_plan ?? 'full',
+    payment_options: t.payment_options,
     prep_days: t.prep_days,
     expires_at: t.expires_at,
     quote_id: t.quote_id,
@@ -351,6 +394,9 @@ export function storeOrderCard(
     v: 1,
     order_id: String(order.id),
     total_iqd: Number(order.total_iqd ?? 0),
+    ...(Number(order.due_on_delivery_iqd) > 0 ? {
+      paid_iqd: Number(order.wallet_applied_iqd ?? 0), remaining_iqd: Number(order.due_on_delivery_iqd),
+    } : {}),
     items,
     lines: lines.slice(0, 3).map((l) => ({ name: clip(l.name, 120), qty: Number(l.qty) || 1 })),
     image: picture(lines[0]?.image ?? null),
@@ -797,8 +843,14 @@ async function quoteCurrents(
     if (!latest && (status === 'pending' || status === 'superseded')) status = 'changed';
     const actions: string[] = [];
     if (viewer === 'customer' && status === 'pending') actions.push('accept', 'decline');
-    if (viewer === 'merchant' && latest && status === 'pending') actions.push('edit', 'withdraw');
-    if (viewer === 'merchant' && latest && status === 'superseded') actions.push('reconfirm', 'edit', 'withdraw');
+    if (viewer === 'merchant' && latest && status === 'pending') {
+      if (thread?.context_type !== 'request') actions.push('edit');
+      actions.push('withdraw');
+    }
+    if (viewer === 'merchant' && latest && status === 'superseded') {
+      if (thread?.context_type !== 'request') actions.push('reconfirm', 'edit');
+      actions.push('withdraw');
+    }
     out.set(row.id, {
       status,
       actions,
@@ -837,7 +889,7 @@ async function customOrderCurrents(
     // The next step each side takes, from the conversation — the order's own
     // routes decide (worker/routes/marketplace.ts); a dispute needs the order
     // page, where its reason is written.
-    if (viewer === 'merchant' && state === 'funded') actions.unshift('start');
+    if (viewer === 'merchant' && (state === 'funded' || state === 'accepted')) actions.unshift('start');
     if (viewer === 'merchant' && state === 'in_progress') actions.unshift('deliver');
     if (viewer === 'customer' && state === 'merchant_marked_delivered') actions.unshift('confirm');
     if (viewer === 'staff') actions.length = 0;

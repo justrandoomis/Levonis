@@ -21,6 +21,9 @@ test('the sheet and the badge count only this store’s lines', () => {
   assert.equal(storeUnits(mine, 's2'), 0);
   assert.equal(storeUnits({ store: null, items: [] }, 's1'), 0);
   assert.equal(storeUnits(null, 's1'), 0);
+  const shared = { store: { id: 's1' }, items: [{ qty: 1, store_id: 's1' }, { qty: 3, store_id: 's2' }] };
+  assert.equal(storeUnits(shared, 's1'), 1);
+  assert.equal(storeUnits(shared, 's2'), 3);
 });
 
 test('the dock is on the shop pages, not on the platform pages; a product page draws its own', () => {
@@ -46,7 +49,8 @@ test('the cart sheet is the iOS sheet with two heights and goes to the store che
   const sheet = read('src/components/storeDock/StoreCartSheet.tsx');
   assert.match(sheet, /detents=\{\['medium', 'large'\]\}/);
   assert.match(sheet, /storeLines\(cart, storeId\)/);
-  assert.match(sheet, /go\('\/store-checkout'\)/);
+  assert.ok(sheet.includes('go(`/store-checkout?store=${encodeURIComponent(storeId)}`)'));
+  assert.ok(sheet.includes("go('/cart')"));
 });
 
 test('the product page has one buy bar: the dock, with the add button inside it, and tells the dock after an add', () => {

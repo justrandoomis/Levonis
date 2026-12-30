@@ -323,8 +323,9 @@ export const printApi = {
     ),
 
   /** A page of the customer's own requests (plan B3: `cursor`, `limit`); `next_cursor` is absent on an older Worker. */
-  myRequests: (cursor: string | null = null, limit?: number) => {
+  myRequests: (cursor: string | null = null, limit?: number, filters?: { q?: string; states?: string; governorate?: string; process?: string }) => {
     const p = new URLSearchParams();
+    for (const [field, value] of Object.entries(filters ?? {})) if (value) p.set(field, value);
     if (cursor) p.set('cursor', cursor);
     if (limit) p.set('limit', String(limit));
     const qs = p.toString();

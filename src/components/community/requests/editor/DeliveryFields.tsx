@@ -20,7 +20,8 @@
  * used: it would promise the opposite of the default. The switch appears
  * once there is a budget to show (design critique 19).
  */
-import { useId, useRef, useState } from 'react';
+import { api, type ApiAddress } from '../../../../lib/api';
+import { useEffect, useId, useRef, useState } from 'react';
 import { ArrowLeftRight, MapPin, Store, Truck } from 'lucide-react';
 import { GOVERNORATES } from '../../../../lib/governorates';
 import { iqdUnit } from '../../../../lib/money';
@@ -113,6 +114,23 @@ export function DeliveryFields({
   t: EditorStrings;
 }) {
   const [picking, setPicking] = useState(false);
+  const [savedGov, setSavedGov] = useState('');
+  useEffect(() => {
+    if (published || value.governorate) return;
+    const controller = new AbortController();
+    api.get<{ addresses: ApiAddress[] }>('/api/addresses', { signal: controller.signal })
+      .then(({ addresses }) => {
+        const saved = addresses.find((a) => a.is_default) ?? addresses[0];
+        if (!controller.signal.aborted && saved?.governorate) {
+          // Only a governorate can travel into the public draft. The full
+          // address stays in the account until the customer accepts an offer.
+          const gov = GOVERNORATES.find((g) => [g.id, g.ar, g.en, g.ckb].includes(saved.governorate!));
+          if (gov) setSavedGov(gov.id);
+        }
+      })
+      .catch(() => { /* The normal picker remains available. */ });
+    return () => controller.abort();
+  }, [published, value.governorate]);
   const govButton = useRef<HTMLButtonElement | null>(null);
   const hasBudget = value.budget !== null && value.budget > 0;
   const day = dayInWords(value.deadline, lang);
@@ -130,6 +148,14 @@ export function DeliveryFields({
           onClick={() => setPicking(true)}
           data-editor="governorate"
         />
+        {!value.governorate && savedGov && (
+          <button type="button" className="mt-1 flex min-h-11 items-center gap-1.5 text-[13px] font-semibold text-gold"
+            data-editor-saved-governorate onClick={() => onChange({ governorate: savedGov })}>
+            <MapPin size={16} aria-hidden="true" />
+            {lang === 'ar' ? 'استخدم محافظة عنواني المحفوظ' : lang === 'ckb' ? 'پارێزگای ناونیشانی پاشەکەوتکراو' : 'Use saved address governorate'}
+            <bdi>{governorateWords(savedGov, lang, t)}</bdi>
+          </button>
+        )}
       </SectionCard>
       {picking && (
         <GovernoratePicker

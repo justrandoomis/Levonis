@@ -23,6 +23,8 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, Play, User } from 'lucide-react';
+import { isCommunityPaymentPlan, type CommunityPaymentPlan } from '@levonis/contracts/communityPayment';
+import PaymentTerms from '../../community/requests/PaymentTerms';
 import { useLanguage } from '../../../LanguageContext';
 import { ApiError } from '../../../lib/api';
 import { communityOrdersApi } from '../../../lib/merchant';
@@ -47,6 +49,10 @@ export interface CustomOrderView {
   state: string;
   /** THE TOTAL the customer confirmed — the money identity (price + delivery fee). */
   price_iqd: number;
+  payment_plan?: CommunityPaymentPlan;
+  paid_iqd?: number;
+  refundable_iqd?: number;
+  refund_fee_iqd?: number;
   completion_days: number | null;
   delivery_method: string;
   request_title: string;
@@ -108,6 +114,10 @@ export function readCustomOrder(d: { order: Record<string, unknown>; escrow: Rec
     id: text(o.id),
     state: text(o.state),
     price_iqd: num(o.price_iqd) ?? 0,
+    ...(typeof o.paid_iqd === 'number' ? { paid_iqd: o.paid_iqd } : {}),
+    ...(typeof o.refundable_iqd === 'number' ? { refundable_iqd: o.refundable_iqd } : {}),
+    ...(typeof o.refund_fee_iqd === 'number' ? { refund_fee_iqd: o.refund_fee_iqd } : {}),
+    ...(isCommunityPaymentPlan(o.payment_plan) ? { payment_plan: o.payment_plan } : {}),
     completion_days: num(o.completion_days),
     delivery_method: text(o.delivery_method),
     request_title: text(o.request_title) || text(req.title),
@@ -406,6 +416,7 @@ export default function CustomOrderScreen({ id, onBack, onChanged }: { id: strin
             </div>
           )}
         </dl>
+        {order.payment_plan && order.payment_plan !== 'full' && <PaymentTerms plan={order.payment_plan} total={order.price_iqd} paid={order.paid_iqd} />}
 
         {facts.length > 0 && (
           <ul className="mt-3 flex flex-wrap gap-1.5 text-[11.5px] text-text-secondary">
@@ -454,7 +465,7 @@ export default function CustomOrderScreen({ id, onBack, onChanged }: { id: strin
         <h3 id={`custom-order-${id}-timeline`} className="mb-3 text-[14px] font-bold text-text-primary">
           {s.timeline}
         </h3>
-        <OrderTimeline orderId={id} actions={{ cancel: order.can.cancel, dispute: order.can.dispute }} onChanged={changed} refreshKey={moves} />
+        <OrderTimeline orderId={id} actions={{ cancel: order.can.cancel, dispute: order.can.dispute, refundIqd: order.refundable_iqd, refundFee: order.refund_fee_iqd }} onChanged={changed} refreshKey={moves} />
       </section>
 
       {/* THE CONTACT the acceptance revealed — withdrawn by the server once the order is closed without the job. */}

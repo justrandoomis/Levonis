@@ -410,8 +410,8 @@ export function OrdersTab({
           <p className="text-text-secondary text-[13px] mt-2 leading-relaxed">
             {/* OWNER: Sorani to be written by hand. */}
             {loc(
-              'يُعاد إلى الزبون كامل ما دفعه في محفظته، وتعود الكمية إلى مخزونك، ويُحرَّر استخدام الكوبون. لا يمكن التراجع عن الإلغاء.',
-              'The customer gets back everything they paid, to their wallet; the units return to your stock and the coupon use is released. A cancellation cannot be undone.'
+              'يُعاد للزبون ما دفعه عبر ليفو بعد خصم العمولة المتفق عليها عند الشراء. تعود الكمية إلى مخزونك ويُتاح الكوبون مجددًا. الإلغاء نهائي.',
+              'The customer receives their wallet payment less the fee agreed at checkout. Stock and coupon use are restored. Cancellation is final.'
             )}
           </p>
           <p role="alert" aria-live="assertive" className="text-red-400 text-[12.5px] mt-3 min-h-[1.25em]">
@@ -558,8 +558,14 @@ function OrderDetail({ id }: { id: string }) {
         )}
         <Row label={loc('التوصيل', 'Delivery', 'گەیاندن')} value={iqd(Number(o.shipping_iqd))} />
         <Row label={loc('الإجمالي', 'Total', 'کۆی گشتی')} value={iqd(Number(o.total_iqd))} strong />
+        {Number(o.due_on_delivery_iqd) > 0 && (
+          <>
+            <Row label={loc('دفع الزبون عبر ليفو', 'Paid through Levo')} value={iqd(Number(o.total_iqd) - Number(o.due_on_delivery_iqd))} />
+            <Row label={loc('المتبقي عند الاستلام', 'Balance on receipt')} value={iqd(Number(o.due_on_delivery_iqd))} strong />
+          </>
+        )}
         <Row label={loc('عمولة المنصة', 'Platform fee', 'کۆمیشن')} value={`− ${iqd(Number(o.platform_fee_iqd))}`} />
-        <Row label={loc('صافي أرباحك', 'Your share', 'بەشی تۆ')} value={iqd(Number(o.merchant_receivable_iqd))} gold />
+        <Row label={loc('صافيك من ليفو', 'Net payout from Levo', 'بەشی تۆ لە لیڤۆ')} value={iqd(Number(o.merchant_receivable_iqd))} gold />
         <Row
           label={loc('الدفع', 'Payment', 'پارەدان')}
           value={o.payment_method_id === 'wallet' ? loc('محفظة (مدفوع)', 'Wallet (paid)', 'جزدان') : loc('عند الاستلام', 'Cash on delivery', 'لە گەیاندن')}

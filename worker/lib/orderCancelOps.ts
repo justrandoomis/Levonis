@@ -27,12 +27,31 @@
 import type { Env } from './types';
 import { HttpError } from './http';
 import { releaseOrderRedemptionsStatement } from './offers';
-import { walletLedgerDinarsReady } from './walletOps';
+import { walletLedgerDinarsReady, walletSpendCents } from './walletOps';
 import { refundCentsAcrossRebase } from './fx/officialRate';
 import { baghdadDay, journalPlan, operationsInstalled } from './operations';
 
-/** The order row as both routes hold it (a raw `SELECT *`); only four columns are read. */
+/** The order row as both routes hold it (a raw `SELECT *`). */
 export type CancellableOrderMoney = Record<string, unknown>;
+
+/** 0280 terms are frozen at checkout. Older and official orders retain their original agreement. */
+export function storeCancellationTerms(order: CancellableOrderMoney) {
+  if (order.seller_type !== 'merchant' || order.store_refund_fee_iqd == null) return null;
+  const paid = Number(order.wallet_applied_iqd);
+  const cents = Number(order.wallet_applied_usd_cents);
+  const fee = Number(order.store_refund_fee_iqd);
+  if (![paid, cents, fee].every(Number.isSafeInteger) || fee < 0 || fee > paid || cents < 0 || (paid > 0) !== (cents > 0)) {
+    throw new Error('Invalid store payment snapshot');
+  }
+  const net = paid - fee;
+  return {
+    refundFeeIqd: fee,
+    refundableIqd: net,
+    // The wallet stores integer cents plus exact dinars. Keep the debit as a
+    // ceiling even if its funding included a large dinar remainder.
+    refundCents: !net ? 0 : !fee ? cents : Math.max(1, walletSpendCents(net, cents, Number(order.exchange_rate))),
+  };
+}
 
 /** `?2` is the order id in every statement below. */
 const ORDER_IS_CANCELLED = `EXISTS (SELECT 1 FROM orders o WHERE o.id = ?2 AND o.status = 'cancelled')`;
@@ -113,6 +132,8 @@ export async function cancelledOrderRefundStatements(
   const id = String(order.id);
   const userId = String(order.user_id);
   const walletCents = Number(order.wallet_applied_usd_cents) || 0;
+  const terms = storeCancellationTerms(order);
+  const refundCents = terms?.refundCents ?? walletCents;
   const points = Number(order.points_discount_iqd) || 0;
   const out: D1PreparedStatement[] = [];
   const ledgerDinars = walletCents > 0 ? await walletLedgerDinarsReady(env.DB) : false;
@@ -128,9 +149,15 @@ export async function cancelledOrderRefundStatements(
   const cancelling = String(order.status ?? '') !== 'cancelled';
   out.push(env.DB.prepare(`UPDATE orders SET status=CASE WHEN status='cancelled'
     AND user_id=?2 AND wallet_applied_usd_cents=?3 AND points_discount_iqd=?4
-    AND wallet_applied_iqd IS ?5 AND exchange_rate IS ?6${cancelling ? ` AND NOT ${returnMovedSql('?1')}` : ''}
+    AND wallet_applied_iqd IS ?5 AND exchange_rate IS ?6
+    ${terms ? `AND store_refund_fee_iqd IS ?7 AND (?3 = 0 OR EXISTS (
+      SELECT 1 FROM wallet_transactions debit
+       WHERE debit.user_id = ?2 AND debit.ref = ?1 AND debit.currency = 'USD'
+         AND debit.type = 'withdrawal' AND debit.status = 'approved' AND debit.amount = ?3
+         AND debit.amount_iqd = ?5 AND debit.exchange_rate_snapshot = ?6))` : ''}
+    ${cancelling ? ` AND NOT ${returnMovedSql('?1')}` : ''}
     THEN status ELSE NULL END WHERE id=?1`)
-    .bind(id, userId, walletCents, points, order.wallet_applied_iqd ?? null, order.exchange_rate ?? null));
+    .bind(id, userId, walletCents, points, order.wallet_applied_iqd ?? null, order.exchange_rate ?? null, ...(terms ? [terms.refundFeeIqd] : [])));
 
   /**
    * Wallet money comes back by its own channel, as an approved credit that
@@ -166,7 +193,7 @@ export async function cancelledOrderRefundStatements(
    * the larger rate cannot make the refund claim more dinars than the debits
    * recorded (the dinars themselves are SUMmed, not derived from the rate).
    */
-  if (walletCents > 0) {
+  if (refundCents > 0) {
     // MINUS what a customer-approved price cut already handed back (0140,
     // worker/lib/orderPriceAdjust.ts): those rows carry their own ref
     // (`order-price:<id>`) and `wallet_applied_usd_cents` already fell by
@@ -195,7 +222,7 @@ export async function cancelledOrderRefundStatements(
      * overpaid D × (1 − L / R) for a debit taken at a rate R above L.
      * The payment's time is its wallet debit's (the order's when none is found).
      */
-    const back = await refundCentsAcrossRebase(env.DB, walletCents, async () => {
+    const back = await refundCentsAcrossRebase(env.DB, refundCents, async () => {
       const debit = await env.DB.prepare(
         `SELECT MIN(created_at) AS at FROM wallet_transactions
           WHERE ref = ? AND user_id = ? AND currency = 'USD' AND type = 'withdrawal' AND status = 'approved'`
@@ -209,19 +236,23 @@ export async function cancelledOrderRefundStatements(
             FROM (SELECT MIN(${refundDinarsSql}, COALESCE(?11, ${refundDinarsSql})) AS d, ${refundRateSql} AS r) x)`
       : refundDinarsSql;
     const paidIqd = Math.trunc(Number(order.wallet_applied_iqd) || 0);
+    // The gross debit is fenced above. Only new community orders retain the
+    // fee, in both wallet units. Direct payment has no approved debit here.
+    const payoutSql = terms ? `MIN(${dinarsSql}, ${back.rescaled ? '?12' : '?8'})` : dinarsSql;
     out.push(
       env.DB.prepare(
         ledgerDinars
           ? `INSERT INTO wallet_transactions (id, user_id, type, currency, amount, status, note, ref, created_by, decided_at, amount_iqd, exchange_rate_snapshot)
          SELECT ?1, ?3, 'deposit', 'USD', CASE WHEN ${ORDER_IS_CANCELLED} THEN ?4 ELSE -1 END, 'approved', ?5, ?2, ?6, ?7,
-                ${dinarsSql}, ${rateSql}
+                ${payoutSql}, ${rateSql}
           WHERE NOT EXISTS (SELECT 1 FROM wallet_transactions t WHERE t.id = ?1)`
           : `INSERT INTO wallet_transactions (id, user_id, type, currency, amount, status, note, ref, created_by, decided_at)
          SELECT ?1, ?3, 'deposit', 'USD', CASE WHEN ${ORDER_IS_CANCELLED} THEN ?4 ELSE -1 END, 'approved', ?5, ?2, ?6, ?7
           WHERE NOT EXISTS (SELECT 1 FROM wallet_transactions t WHERE t.id = ?1)`
       ).bind(
         `wtx_refund_${id}_usd`, id, userId, back.cents, `Refund for cancelled order ${id}`, createdBy, nowIso,
-        ...(ledgerDinars && back.rescaled ? [back.rate, walletCents, back.legacyRate, paidIqd > 0 ? paidIqd : null] : [])
+        ...(ledgerDinars && back.rescaled ? [back.rate, walletCents, back.legacyRate, paidIqd > 0 ? paidIqd : null] : []),
+        ...(ledgerDinars && terms ? [terms.refundableIqd] : [])
       )
     );
     if (ledgerDinars) {

@@ -33,17 +33,13 @@ export function announceStoreCartChanged(): void {
 /** The part of `GET /api/cart/merchant` the dock reads. */
 export interface StoreCartRead {
   store: { id: string } | null;
-  items: Array<{ qty: number; unavailable_reason?: string | null }>;
+  items: Array<{ qty: number; store_id?: string; unavailable_reason?: string | null }>;
 }
 
-/**
- * THIS STORE'S lines of the merchant cart. A cart holds one seller at a time:
- * when it is locked to another store (or holds nothing of a store), this store
- * has none in it. A line the server marks `other_store` is never this store's.
- */
+/** A storefront dock only counts its own goods. Older carts carry one store at the top level. */
 export function storeLines<L extends StoreCartRead['items'][number]>(cart: { store: { id: string } | null; items: L[] } | null, storeId: string): L[] {
-  if (!cart?.store || cart.store.id !== storeId) return [];
-  return cart.items.filter((l) => l.unavailable_reason !== 'other_store');
+  if (!cart) return [];
+  return cart.items.filter((l) => (l.store_id ?? cart.store?.id) === storeId && l.unavailable_reason !== 'other_store');
 }
 
 /** The units the dock's badge shows. */

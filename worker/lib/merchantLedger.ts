@@ -193,9 +193,9 @@ export interface StoreSaleInput {
   storeId: string | null;
   /** The goods the customer paid for, after the merchant's coupon. */
   goodsIqd: number;
-  /** The platform's commission on the goods (5% by default, admin-editable). */
+  /** Commission on the onsite payment, including paid delivery. */
   commissionIqd: number;
-  /** The merchant's own delivery fee — never part of the commission base. */
+  /** The part of delivery collected through the platform. */
   deliveryIqd: number;
   ts: string;
   createdBy?: string | null;
@@ -215,13 +215,15 @@ export function storeSaleReceivable(p: Pick<StoreSaleInput, 'goodsIqd' | 'commis
  */
 export function storeSaleLedgerStatements(db: D1Database, p: StoreSaleInput): D1PreparedStatement[] {
   if (!p.orderId || !p.merchantId) throw new Error('storeSaleLedgerStatements: order and merchant are required');
-  if (!isMoney(p.goodsIqd) || !isMoney(p.commissionIqd) || !isMoney(p.deliveryIqd) || p.commissionIqd > p.goodsIqd) {
+  if (!isMoney(p.goodsIqd) || !isMoney(p.commissionIqd) || !isMoney(p.deliveryIqd) || p.commissionIqd > p.goodsIqd + p.deliveryIqd) {
     throw new Error(`storeSaleLedgerStatements: invalid figures for ${p.orderId}`);
   }
   const lines: Array<[string, LedgerKind, number, string]> = [
     ['gross', 'sale_gross', p.goodsIqd, 'store sale'],
-    ['commission', 'commission', -p.commissionIqd, 'platform commission'],
+    // Credit both sources first. A delivery-only advance has no goods credit
+    // and the ledger checks the bucket after each statement in the batch.
     ['delivery', 'delivery_fee', p.deliveryIqd, 'your delivery fee'],
+    ['commission', 'commission', -p.commissionIqd, 'platform commission'],
   ];
   return lines
     .filter(([, , amount]) => amount !== 0)
@@ -293,6 +295,8 @@ export interface ReverseInput {
   actorId: string | null;
   note: string;
   ts: string;
+  /** New orders retain their fee. Reverse the net amount only, without a commission credit. */
+  retainCommission?: boolean;
   /** This batch's id prefix; the lines are `<prefix>_refund` and so on. */
   idPrefix?: string;
   /** A further condition, INSIDE the statement; placeholders from ?7. */
@@ -302,9 +306,9 @@ export interface ReverseInput {
 /**
  * THE SALE UNDONE: refund lines that zero what the order still holds —
  * in pending when it was never released, in available when it was (a
- * claw-back, which may leave the merchant owing). Mirrors the sale's own
- * lines: refund (the goods), commission_refund (the platform gives its cut
- * back), delivery_refund. ONE statement: the bucket and the figures are
+ * claw-back, which may leave the merchant owing). New sales reverse the net
+ * in one line. Older sales reverse goods, commission and delivery separately.
+ * ONE statement: the bucket and the figures are
  * computed once, before any line of it is written, and a second reversal
  * finds nothing left to reverse. Keys `reversal:<order>:<part>`.
  */
@@ -318,7 +322,7 @@ export function reverseOrderCreditStatement(db: D1Database, p: ReverseInput): { 
        SELECT ?1 || '_' || q.part, ?2, q.store_id, ?3, q.kind, q.bucket, q.amt, 'reversal:' || ?3 || ':' || q.part, ?4, ?5, ?6
          FROM (
            SELECT s.store_id, s.bucket, k.part, k.kind,
-                  CASE WHEN s.total + s.f - s.d > 0
+                  CASE WHEN ${p.retainCommission ? '0' : 's.total + s.f - s.d > 0'}
                        THEN CASE k.part WHEN 'refund' THEN -(s.total + s.f - s.d)
                                         WHEN 'commission_refund' THEN s.f
                                         ELSE -s.d END

@@ -16,6 +16,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { buildRows, dayText, markBlocks, newestEvents, newestSeen, unseenCount, type ChatLine, type Row } from '../../../lib/chatThread';
 import type { OutEntry } from '../../../lib/chatOutbox';
 import type { ThreadState, ThreadStore } from '../../../lib/chatThreadStore';
+import { createPortal } from 'react-dom';
 import { DownIcon } from './icons';
 import MessageMenu, { hasMenu, type MenuActions } from './MessageMenu';
 import MessageRow, { type RowActions } from './MessageRow';
@@ -81,6 +82,7 @@ export interface ThreadListProps {
   actions: MenuActions & Pick<RowActions, 'retry' | 'remove' | 'photo' | 'orderHref'>;
   onMissing: () => void;
   onEscape: () => void;
+  jumpSlot?: HTMLDivElement | null;
 }
 
 function ThreadList(p: ThreadListProps) {
@@ -411,6 +413,12 @@ function ThreadList(p: ThreadListProps) {
   };
 
   const jumpOn = away || (unseen > 0 && !near);
+  const jumpButton = (
+    <button type="button" className="lvc-jump" data-on={jumpOn || undefined} data-chat-jump tabIndex={jumpOn ? 0 : -1} aria-hidden={!jumpOn} aria-label={unseen ? `${w.toBottom}. ${w.newMessages}: ${unseen}` : w.toBottom} onClick={toBottom}>
+      <DownIcon size={22} />
+      {unseen > 0 && <b>{unseen > 99 ? '99+' : unseen}</b>}
+    </button>
+  );
   return (
     <>
       <div
@@ -450,10 +458,7 @@ function ThreadList(p: ThreadListProps) {
           {p.tail}
         </div>
       </div>
-      <button type="button" className="lvc-jump" data-on={jumpOn || undefined} data-chat-jump tabIndex={jumpOn ? 0 : -1} aria-hidden={!jumpOn} aria-label={unseen ? `${w.toBottom}. ${w.newMessages}: ${unseen}` : w.toBottom} onClick={toBottom}>
-        <DownIcon size={22} />
-        {unseen > 0 && <b>{unseen > 99 ? '99+' : unseen}</b>}
-      </button>
+      {p.jumpSlot ? createPortal(jumpButton, p.jumpSlot) : jumpButton}
       <MessageMenu line={menuLine} anchor={anchorEl} focus={!menu?.touch} onClose={() => setMenu(null)} w={w} actions={p.actions} />
     </>
   );

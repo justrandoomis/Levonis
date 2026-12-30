@@ -22,7 +22,7 @@ import {
   asD1, count, ctx, freshDb, get, json, memoryBucket, patch, post, row, stubApp, type App, type MemoryBucket, type StubUser,
 } from './fixtures/app';
 import type { DatabaseSync } from 'node:sqlite';
-import { uploadRoutes } from '../worker/routes/uploads';
+import { fileRoutes, uploadRoutes } from '../worker/routes/uploads';
 import { sweepExpiredUploadSessions, uploadSessionRoutes } from '../worker/routes/uploadSessions';
 import { adminCommunityRoutes } from '../worker/routes/adminCommunity';
 import { getSetting } from '../worker/lib/settings';
@@ -51,6 +51,7 @@ const app = (raw: DatabaseSync, user: StubUser | null, bucket: MemoryBucket): Ap
     asD1(raw),
     user,
     (a) => {
+      a.route('/files', fileRoutes);
       a.route('/api/uploads', uploadRoutes);
       a.route('/api/uploads/sessions', uploadSessionRoutes);
       a.route('/api/admin/community', adminCommunityRoutes);
@@ -120,6 +121,76 @@ const THREE_MF_XML = `<?xml version="1.0" encoding="UTF-8"?>
 const good3mf = () => zipSync({ '[Content_Types].xml': strToU8('<Types/>'), '3D/3dmodel.model': strToU8(THREE_MF_XML) });
 
 // ------------------------------------------------------------ the tests
+
+test('chat models require a sent file, follow thread access, and never expose previews by key', async () => {
+  const db = seed();
+  const bucket = memoryBucket();
+  const owner = app(db, U1, bucket);
+  const peer = app(db, U2, bucket);
+  const bytes = stlCube();
+  const body = { purpose: 'chat', entity_id: 'chat_1', file_name: 'قطعة.stl', bytes: bytes.length, sha256: sha(bytes) };
+  assert.equal((await open(peer, body)).status, 403);
+  const created = await open(owner, body);
+  assert.equal(created.status, 201);
+  await sendAll(owner, created.body.session_id, bytes, created.body.chunk_bytes);
+  const done = await json(await complete(owner, created.body.session_id));
+  assert.match(done.url, /^\/files\/chat\/chat_1\/files\/[\w-]+\.stl$/);
+  const key = done.url.slice('/files/'.length);
+  const preview = done.url + '?preview=mesh';
+  assert.equal((await get(owner, done.url)).status, 404);
+  assert.equal((await get(owner, preview)).status, 404);
+  assert.equal((await json(await get(owner, '/api/uploads/sessions/' + created.body.session_id))).file.url, done.url);
+  db.prepare(`INSERT INTO chat_messages (id,chat_id,sender_id,kind,body,file_key,attachment_kind)
+                VALUES ('msg','chat_1','u1','text','',?,'file')`).run(key);
+  assert.equal((await get(peer, preview)).status, 403);
+  db.exec("INSERT INTO chat_participants (chat_id,user_id) VALUES ('chat_1','u2')");
+  const mesh = await get(peer, preview);
+  assert.equal(mesh.status, 200);
+  assert.equal(mesh.headers.get('Cache-Control'), 'private, no-store');
+  const received = new Uint8Array(await mesh.arrayBuffer());
+  assert.equal(new TextDecoder().decode(received.subarray(0, 4)), 'LVM1');
+  assert.equal(received.byteLength, 32 + 36 * 12);
+  const direct = '/files/' + key.replace('chat/', 'chat-previews/') + '.lvm';
+  assert.equal((await get(owner, direct)).status, 404);
+  const download = await get(peer, done.url);
+  assert.equal(download.status, 200);
+  assert.match(download.headers.get('Content-Disposition') ?? '', /^attachment;/);
+  assert.deepEqual(new Uint8Array(await download.arrayBuffer()), bytes);
+  db.exec("UPDATE chat_messages SET deleted_at = datetime('now') WHERE id = 'msg'");
+  assert.equal((await get(peer, preview)).status, 404);
+  assert.equal((await get(owner, done.url)).status, 404);
+});
+
+test('chat and request models over 1 GiB use bounded private sessions with quota reservations', async () => {
+  const db = seed();
+  const bucket = memoryBucket();
+  const a = app(db, U1, bucket);
+  for (const [purpose, entity_id] of [['chat', 'chat_1'], ['request', 'req1']]) {
+    const body = { purpose, entity_id, file_name: 'cube.stl', bytes: 2048 * MiB, sha256: 'a'.repeat(64) };
+    assert.equal((await open(a, { ...body, bytes: body.bytes + 1 })).body.code, 'UPLOAD_TOO_LARGE');
+    assert.equal((await open(a, { ...body, file_name: 'too-big.pdf' })).body.code, 'UPLOAD_TOO_LARGE');
+    for (let i = 0; i < 3; i++) {
+      const slot = await open(a, body);
+      assert.equal(slot.status, 201, JSON.stringify(slot));
+      assert.equal(slot.body.chunk_bytes, 8 * MiB);
+    }
+    assert.equal((await open(a, body)).body.code, 'UPLOAD_QUOTA_EXCEEDED');
+  }
+});
+
+test('chat upload finalization checks access again and removes refused bytes', async () => {
+  const db = seed();
+  const bucket = memoryBucket();
+  const a = app(db, U1, bucket);
+  const bytes = stlCube();
+  const opened = await open(a, { purpose: 'chat', entity_id: 'chat_1', file_name: 'cube.stl', bytes: bytes.length, sha256: sha(bytes) });
+  await sendAll(a, opened.body.session_id, bytes, opened.body.chunk_bytes);
+  db.exec("DELETE FROM chat_participants WHERE chat_id = 'chat_1'");
+  assert.equal((await complete(a, opened.body.session_id)).status, 403);
+  assert.equal(bucket.objects.size, 0);
+  assert.equal(count(db, 'SELECT count(*) AS n FROM file_objects'), 0);
+});
+
 
 test('a session is its owner’s at every step — 404 UPLOAD_SESSION_NOT_FOUND for anyone else', async () => {
   const db = seed();

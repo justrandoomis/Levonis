@@ -52,7 +52,9 @@ import {
 } from '../lib/attachments';
 import { mp4IsFastStart, sniffStoredMp4, sniffVideo } from '../lib/videoSniff';
 import { rasterDimensions, stripCustomerMediaMetadata } from '../lib/imageMetadata';
-import { analyseModel, type ModelAnalysis } from '../lib/modelGeometry';
+import { streamedStl } from '../lib/streamedStl';
+import { chatPreviewKey, writePrintPreview } from '../lib/printPreview';
+import { analyseModel, viewerMesh, type ModelAnalysis } from '../lib/modelGeometry';
 import { MEASURE_MAX_BYTES, afterRequestFileAdded, insertRequestFile, outliveClient } from '../lib/requestFileHooks';
 import { waitUntilFrom } from '../lib/eventBus';
 import { assertRequestFileRoom, assertRequestTakesFiles } from '../lib/requestFileRoom';
@@ -62,6 +64,7 @@ import {
   KEY_PURPOSES,
   MiB,
   SESSION_PURPOSES,
+  SESSION_PART_MAX_BYTES,
   assertQuota,
   assertRewardAdVideo,
   assertUploadEntity,
@@ -318,13 +321,26 @@ class Sha256 {
 type DigestStreamCtor = new (algorithm: string) => WritableStream<Uint8Array> & { readonly digest: Promise<ArrayBuffer> };
 
 /** The object's SHA-256, streamed: never more than one chunk of it in memory. */
-export async function sha256OfObject(env: Env, visibility: MediaVisibility, key: string): Promise<string> {
+export async function sha256OfObject(
+  env: Env, visibility: MediaVisibility, key: string, sample?: ReturnType<typeof streamedStl>
+): Promise<string> {
   const obj = await getMediaObject(env, visibility, key);
   if (!obj) throw new Error('the assembled object vanished before it could be verified');
   const DigestStream = (crypto as unknown as { DigestStream?: DigestStreamCtor }).DigestStream;
   if (DigestStream) {
     const stream = new DigestStream('SHA-256');
-    await obj.body.pipeTo(stream);
+    if (sample) {
+      // Keep native hashing, and apply backpressure even if storage is faster.
+      const writer = stream.getWriter();
+      await obj.body.pipeTo(new WritableStream<Uint8Array>({
+        write(chunk) {
+          sample.update(chunk);
+          return writer.write(chunk);
+        },
+        close: () => writer.close(),
+        abort: (err) => writer.abort(err),
+      }));
+    } else await obj.body.pipeTo(stream);
     return hex(new Uint8Array(await stream.digest));
   }
   const hasher = new Sha256();
@@ -332,6 +348,7 @@ export async function sha256OfObject(env: Env, visibility: MediaVisibility, key:
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
+    sample?.update(value);
     hasher.update(value);
   }
   return hasher.digestHex();
@@ -355,6 +372,7 @@ interface Verdict {
   analysis?: ModelAnalysis;
   /** The model's bytes, when they were read to be measured — a request stores the mesh from them. */
   modelBytes?: Uint8Array;
+  streamedMesh?: Uint8Array;
 }
 
 /**
@@ -452,7 +470,10 @@ async function inspectStoredObject(env: Env, s: SessionRow, visibility: MediaVis
   // 4. THE CHECKSUM. The client hashed the file it chose; the object is what
   //    arrived. A difference — a file edited mid-upload, a part from another
   //    file, a corrupted transfer — is not stored under any name.
-  const digest = await sha256OfObject(env, visibility, key);
+  const sample = (s.purpose === 'chat' || s.purpose === 'request') && ext === 'stl' && size > ANALYSIS_MAX_BYTES
+    ? streamedStl(head, size)
+    : null;
+  const digest = await sha256OfObject(env, visibility, key, sample);
   if (digest !== s.sha256) {
     throw badRequest('The file changed during the upload — its checksum does not match', 'CHECKSUM_MISMATCH', { declared: s.sha256, actual: digest });
   }
@@ -480,19 +501,20 @@ async function inspectStoredObject(env: Env, s: SessionRow, visibility: MediaVis
       modelBytes = undefined;
     }
   }
-  return { mime, ext, width, height, warnings, analysis, modelBytes };
+  return { mime, ext, width, height, warnings, analysis, modelBytes, streamedMesh: sample?.finish() ?? undefined };
 }
 
 // ------------------------------------------------------------ the routes
 
 /**
  * THE CEILINGS A SESSION IS HELD TO. The admin's `uploadLimits` for every
- * purpose but one: a request's file reads the table every request door reads
+ * purpose except request attachments and private chat models, which use
  * (packages/contracts/src/requestFiles.ts, R5), so the wizard, the request
  * page, the whole-body route and this door give one file one answer. The
  * part size and the session's lifetime stay the admin's.
  */
 export function limitsForPurpose(purpose: string, admin: UploadLimits): UploadLimits {
+  if (purpose === 'chat') return { ...admin, model_mb: REQUEST_FILE_LIMITS.maxBytes.model / MiB };
   if (purpose !== 'request') return admin;
   const mb = (bytes: number) => bytes / MiB;
   return {
@@ -584,8 +606,7 @@ uploadSessionRoutes.post('/', async (c) => {
 });
 
 uploadSessionRoutes.put('/:id/parts/:n', async (c) => {
-  // A part is an R2 write and up to 40 MiB of ingress; the ceiling is the
-  // hourly sessions × a 300 MB model's parts × a retry allowance.
+  // Enough for a full quota at the default 8 MiB plus retries.
   await rateLimit(c, 'upload-part', 3600, 3600);
   const user = c.get('user')!;
   const s = await loadOpenSession(c.env, c.req.param('id'), user.id);
@@ -596,13 +617,25 @@ uploadSessionRoutes.put('/:id/parts/:n', async (c) => {
   const partTooLarge = () =>
     badRequest(`Part ${n} must be ${expected} bytes`, 'UPLOAD_PART_TOO_LARGE', { chunk_bytes: s.chunk_bytes, expected_bytes: expected, part: n });
 
-  // Refused on the declared length BEFORE the body is read, so an oversized
-  // part is never buffered; the real length is checked again after.
+  // Enforce the limit during the read too, including chunked requests that
+  // arrived without a Content-Length. Memory stays bounded by a single part.
   const declaredLen = Number(c.req.header('content-length') ?? '');
-  if (Number.isFinite(declaredLen) && declaredLen > s.chunk_bytes) throw partTooLarge();
-  const body = new Uint8Array(await c.req.arrayBuffer());
-  if (body.byteLength > expected) throw partTooLarge();
-  if (body.byteLength !== expected) throw badRequest(`Part ${n} must be exactly ${expected} bytes`);
+  if (declaredLen > expected || expected > SESSION_PART_MAX_BYTES) throw partTooLarge();
+  const reader = c.req.raw.body?.getReader();
+  if (!reader) throw badRequest('Missing upload part');
+  const body = new Uint8Array(expected);
+  let written = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    if (written + value.length > expected) {
+      void reader.cancel().catch(() => undefined);
+      throw partTooLarge();
+    }
+    body.set(value, written);
+    written += value.length;
+  }
+  if (written !== expected) throw badRequest(`Part ${n} must be exactly ${expected} bytes`);
 
   let uploaded: { etag: string };
   try {
@@ -651,6 +684,17 @@ uploadSessionRoutes.get('/:id', async (c) => {
       return c.json({ success: true, ...sessionPublic(s), sha256: s.sha256, file });
     }
   }
+  if (s.state === 'completed' && s.purpose === 'chat') {
+    await assertUploadEntity(c.env.DB, user, 'chat', s.entity_id, c.env);
+    const stored = await c.env.DB.prepare(
+      `SELECT mime_type, byte_size FROM file_objects WHERE object_key = ? AND purpose = 'chat'
+         AND owner_id = ? AND entity_id = ? AND deleted_at IS NULL`
+    ).bind(s.object_key, user.id, s.entity_id).first<{ mime_type: string; byte_size: number }>();
+    if (stored) return c.json({
+      success: true, ...sessionPublic(s), sha256: s.sha256,
+      file: { url: `/files/${s.object_key}`, content_type: stored.mime_type, size_bytes: stored.byte_size },
+    });
+  }
   return c.json({ success: true, ...sessionPublic(s) });
 });
 
@@ -695,11 +739,14 @@ uploadSessionRoutes.post('/:id/complete', async (c) => {
     // while it took files and had room; since then an offer may have been
     // accepted, or another upload may have taken the sixth slot.
     if (s.purpose === 'request') await assertRequestTakesFiles(c.env.DB, s.entity_id, s.owner_id);
+    if (s.purpose === 'chat') await assertUploadEntity(c.env.DB, user, 'chat', s.entity_id, c.env);
     // The quota, asked again with this session left out of the count: two
     // sessions opened in the same instant both passed it once; only the first
     // to complete may land (UPLOAD_QUOTA_EXCEEDED for the other).
     await assertQuota(c.env.DB, s.owner_id, s.purpose, s.declared_bytes, { excludeSessionId: s.id });
     verdict = await inspectStoredObject(c.env, s, visibility, limits);
+    // The verification pass over a large file may outlast a cancellation.
+    await loadOpenSession(c.env, s.id, user.id);
   } catch (error) {
     await deleteMediaObject(c.env, visibility, s.object_key).catch(() => undefined);
     await markSession(c.env.DB, s.id, 'aborted');
@@ -736,14 +783,15 @@ uploadSessionRoutes.post('/:id/complete', async (c) => {
   const ledger = c.env.DB.prepare(
     `INSERT INTO file_objects
        (object_key, visibility, domain, owner_id, entity_id, mime_type, byte_size, width, height, original_name, sha256, purpose)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     VALUES (?, CASE WHEN EXISTS (SELECT 1 FROM upload_sessions WHERE id = ? AND state = 'open')
+                     THEN ? END, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(object_key) DO UPDATE SET
        visibility = excluded.visibility, domain = excluded.domain, mime_type = excluded.mime_type,
        byte_size = excluded.byte_size, width = excluded.width, height = excluded.height,
        sha256 = excluded.sha256, purpose = excluded.purpose, deleted_at = NULL`
   )
     .bind(
-      s.object_key, visibility, domain, s.owner_id, s.entity_id || s.owner_id, verdict.mime, storedBytes,
+      s.object_key, s.id, visibility, domain, s.owner_id, s.entity_id || s.owner_id, verdict.mime, storedBytes,
       verdict.width, verdict.height, originalName, storedSha, s.purpose
     );
 
@@ -786,7 +834,8 @@ uploadSessionRoutes.post('/:id/complete', async (c) => {
         c.env,
         added,
         user,
-        kind === 'model' && verdict.modelBytes ? { bytes: verdict.modelBytes, analysis: verdict.analysis } : null
+        kind === 'model' && verdict.modelBytes ? { bytes: verdict.modelBytes, analysis: verdict.analysis } : null,
+        verdict.streamedMesh
       )
     );
     // The same shape the whole-body door answers: `{id, url, inline}` and the
@@ -801,8 +850,21 @@ uploadSessionRoutes.post('/:id/complete', async (c) => {
       url: requestFileUrl(s.entity_id, added.id),
     };
   } else {
-    await ledger.run();
-    await markSession(c.env.DB, s.id, 'completed');
+    try {
+      await c.env.DB.batch([ledger, markSessionStatement(c.env.DB, s.id, 'completed')]);
+    } catch (error) {
+      await deleteMediaObject(c.env, visibility, s.object_key).catch(() => undefined);
+      await markSession(c.env.DB, s.id, 'aborted');
+      throw error;
+    }
+    if (s.purpose === 'chat' && uploadKindForMime(verdict.mime) === 'model') {
+      try {
+        const mesh = verdict.streamedMesh ?? (verdict.modelBytes && viewerMesh(verdict.modelBytes, s.file_name));
+        if (mesh) await writePrintPreview(c.env, chatPreviewKey(s.object_key), mesh, s.owner_id, s.entity_id, 'chat');
+      } catch {
+        console.warn('chat preview unavailable', s.id);
+      }
+    }
   }
 
   return c.json({

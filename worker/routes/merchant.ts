@@ -22,6 +22,7 @@ import type { AppContext } from '../lib/types';
 import { safeParse } from '../lib/types';
 import { requireAuth, badRequest, forbidden, notFound, conflict, str, int, oneOf, HttpError } from '../lib/http';
 import { profileHref } from '@levonis/storeLayout/refs';
+import { parsePaymentOptions, readPaymentOptions } from '@levonis/contracts/communityPayment';
 import { communityClosedRefusal, communityMayEnter, readCommunityGate } from '../lib/communityGate';
 import { newId } from '../lib/crypto';
 import { rateLimit } from '../lib/ratelimit';
@@ -123,6 +124,7 @@ function storePublicShape(ctx: StoreContext, rootDomain: string | null) {
     profile_facts: safeParse(s.profile_facts, []),
     accepts_custom_requests: !!s.accepts_custom_requests,
     sells_direct_products: !!s.sells_direct_products,
+    ...(s.payment_options !== undefined ? { payment_options: readPaymentOptions(s.payment_options) } : {}),
     status: s.status,
     status_reason: s.status_reason,
     created_at: s.created_at,
@@ -444,6 +446,20 @@ merchantRoutes.patch('/store', async (c) => {
     put('accepts_custom_requests', body.accepts_custom_requests ? 1 : 0);
   if (body.sells_direct_products !== undefined)
     put('sells_direct_products', body.sells_direct_products ? 1 : 0);
+  if (body.payment_options !== undefined) {
+    if (ctx.store.payment_options === undefined) {
+      throw conflict('Payment options are not available yet', 'PAYMENT_OPTIONS_UNAVAILABLE');
+    }
+    try {
+      if (body.payment_options === null) throw new RangeError('Missing payment choices');
+      put('payment_options', JSON.stringify(parsePaymentOptions(body.payment_options)));
+    } catch (err) {
+      if (!(err instanceof RangeError)) throw err;
+      throw badRequest('Check the payment choices and fixed amount', 'STORE_FIELD_INVALID', {
+        field: 'payment_options', reason: 'invalid',
+      });
+    }
+  }
   // Logo and banner must address an object THIS platform issued to THIS
   // merchant. An arbitrary string here would put a URL the merchant chose
   // into every visitor's browser — an off-platform tracking pixel wearing a

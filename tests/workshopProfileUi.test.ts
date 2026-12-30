@@ -27,6 +27,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
 import { ROOT } from './fixtures/d1';
 import type { RequestPrefsV2 } from '../src/components/community/requests/api';
+import type { CommunityPaymentOptions } from '@levonis/contracts/communityPayment';
 
 let storedLang = 'ar';
 (globalThis as { localStorage?: unknown }).localStorage = {
@@ -89,6 +90,23 @@ const flat = (o: Record<string, unknown>, prefix = ''): Record<string, string> =
 };
 
 // ------------------------------------------------------------------ words
+
+test('the merchant settings editor shows saved payment options, with full locked and a fixed amount, in every language', () => {
+  const options: CommunityPaymentOptions = { plans: ['full', 'quarter', 'fixed'], fixed_iqd: 12_000 };
+  for (const lang of ['ar', 'en', 'ckb'] as const) {
+    const h = html(createElement(settings.StorePaymentSettings, { options, onChange: () => {}, disabled: false }), lang);
+    const box = h.split('data-store-payment-options')[1].split('</fieldset>')[0];
+    assert.deepEqual(attrs(box, 'data-payment-option'), ['full', 'half', 'quarter', 'fixed', 'direct', 'delivery']);
+    const option = (name: string) => (box.match(new RegExp('<input[^>]*data-payment-option="' + name + '"[^>]*>')) ?? [])[0] ?? '';
+    assert.match(option('full'), /disabled/);
+    assert.match(option('full'), /checked/);
+    assert.match(option('quarter'), /checked/);
+    assert.doesNotMatch(option('half'), /checked/);
+    assert.doesNotMatch(option('delivery'), /disabled/);
+    assert.match(box, /data-payment-fixed/);
+    assert.match(box, /12,?000/);
+  }
+});
 
 test('every word of «ملف الورشة» and of the storefront facts exists in ar, en and real Sorani', () => {
   for (const [name, table] of [

@@ -6,7 +6,7 @@
  * commerce chat from both sides, in Arabic and English, phone and desktop,
  * in the app's two themes:
  *
- *   /tests/browser/commerce-chat.html?lang=ar|en&theme=dark|light&side=customer|merchant&scene=deal|orders
+ *   /tests/browser/commerce-chat.html?lang=ar|en&theme=dark|light&side=customer|merchant&scene=deal|orders&payments=all
  *
  *   deal    a print request → a quote updated once (the old one says so) →
  *           a product whose price moved → a private product
@@ -31,6 +31,7 @@ import '../../src/index.css';
 const params = new URLSearchParams(location.search);
 const lang = params.get('lang') === 'en' ? 'en' : 'ar';
 const side = params.get('side') === 'merchant' ? 'merchant' : 'customer';
+const allPayments = params.get('payments') === 'all';
 const scene = params.get('scene') === 'orders' ? 'orders' : 'deal';
 localStorage.setItem('levo_lang', lang);
 document.documentElement.lang = lang;
@@ -101,6 +102,10 @@ const request: Card = {
 const quoteTerms = (revision: number, price: number, days: number, message: string) => ({
   v: 1, offer_id: 'off_1', request_id: 'req_1', revision, request_revision: 1, ...job,
   price_iqd: price, completion_days: days, delivery_method: 'merchant_delivery', message,
+  ...(allPayments ? {
+    delivery_fee_iqd: 5000,
+    payment_options: { plans: ['full', 'half', 'quarter', 'fixed', 'direct', 'delivery'], fixed_iqd: 30000 },
+  } : {}),
   included: L('التغليف لكل قطعة', 'Each piece packed'), warranty_terms: L('إعادة الطباعة إن انكسر خلال 30 يومًا', 'Reprint if one breaks within 30 days'),
   expires_at: day(7),
 });
@@ -207,6 +212,10 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   const p = url.pathname;
   const method = init?.method ?? 'GET';
   if (p === '/api/auth/me') return ok({ user: me });
+  if (allPayments && p === '/api/addresses') return ok({ addresses: [
+    { id: 'work', label: L('العمل', 'Work'), address: L('بغداد، المنصور', 'Baghdad, Mansour') },
+    { id: 'home', label: L('البيت', 'Home'), address: L('بغداد، الكرادة', 'Baghdad, Karrada'), is_default: true },
+  ] });
   if (p === '/api/settings/public') return ok({ settings: { exchangeRate: 1400 } });
   if (p === '/api/wallet') return ok({ balance_usd_cents: 0, balance_iqd: 420000, point_balance: 0, transactions: [], point_transactions: [] });
   if (p === '/api/chats/ch_1') return ok({ chat: thread });

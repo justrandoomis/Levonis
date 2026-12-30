@@ -31,6 +31,7 @@
 import { Hono } from 'hono';
 import { sameAccount } from '../lib/chatAccount';
 import type { Context } from 'hono';
+import { availablePaymentPlans, parsePaymentOptions, readPaymentOptions, type CommunityPaymentOptions } from '../../packages/contracts/src/communityPayment';
 import type { AppContext } from '../lib/types';
 import { requireAuth, badRequest, conflict, forbidden, str, int, HttpError } from '../lib/http';
 import { newId } from '../lib/crypto';
@@ -51,6 +52,7 @@ import { assertDirectStanding, directRequest } from '../lib/directRequests';
 import { storeThreadOf, threadRole, type StoreThread } from '../lib/chatThread';
 import { afterResponse, chatLiveOn, publishLine } from '../lib/chatPublish';
 import {
+  boardQuoteSnapshotSql,
   cardInsertStatement,
   clientIdFrom,
   customProductCardFrom,
@@ -61,7 +63,7 @@ import {
   type ResolvedCard,
 } from '../lib/chatCards';
 import { assertMayWriteInThread, isClientIdClash, notifyStoreThread, publicPage, storedClientMessage } from './chats';
-import { offerShape, readOfferTerms, requestForReader } from './marketplace';
+import { offerShape, readOfferExtras, readOfferTerms, pickupFeeRule, requestForReader } from './marketplace';
 import { isSchemaMissing } from '../lib/membershipBenefits';
 
 export const chatCommerceRoutes = new Hono<AppContext>();
@@ -298,6 +300,39 @@ export async function sentDirectCard(c: Context<AppContext>, chatId: string, req
 
 // ================================================================ quotes
 
+/** Link a PUBLIC board quote to the very same request thread. All matching,
+ * coverage and eligibility checks run at the board's only creation endpoint.
+ * The snapshot reads the inserted row, never the merchant's raw payload.
+ */
+export async function boardQuoteMessage(c: Context<AppContext>, p: {
+  chatId: unknown; clientId: unknown; requestId: string; merchantId: string; offerId: string; at: string;
+}) {
+  const sender = c.get('user')!.id;
+  const db = c.env.DB;
+  const chatId = str(p.chatId, 'chat_id', { min: 1, max: 60 });
+  await assertMayWriteInThread(db, chatId, sender);
+  const thread = await storeThreadOf(db, chatId);
+  if (!thread || thread.context_type !== 'request' || thread.context_id !== p.requestId ||
+      thread.merchant_id !== p.merchantId || threadRole(thread, sender) !== 'merchant') {
+    throw notInThread('This request');
+  }
+  const messageId = newId('msg');
+  const statement = db.prepare(
+    `INSERT INTO chat_messages (id, chat_id, sender_id, kind, body, card_type, card_ref, card_snapshot, client_id, created_at)
+     SELECT ?1, ?2, ?3, 'text', '🧮 ' || substr(r.title,1,140), 'quote', o.id, ${boardQuoteSnapshotSql}, ?4, ?5
+       FROM community_offers o JOIN community_requests r ON r.id = o.request_id
+      WHERE o.id = ?6 AND o.merchant_id = ?7 AND r.id = ?8 AND r.customer_id = ?9 AND r.visibility = 'public'`
+  ).bind(messageId, chatId, sender, clientIdFrom(p.clientId), p.at, p.offerId, p.merchantId, p.requestId, thread.customer_id);
+  return {
+    statement,
+    async publish() {
+      // The board has already arranged the notification.
+      await stampThreadActivity(db, chatId, p.at);
+      await afterResponse(c, 'board quote card', () => publishLine(c.env, 'message', chatId, messageId));
+    },
+  };
+}
+
 /** The request a quote prices — its job fields, for the card. */
 async function jobOf(db: D1Database, requestId: string) {
   return db
@@ -328,6 +363,20 @@ async function quotingStore(c: Context<AppContext>, thread: StoreThread) {
  * the offer fenced on the request still being this store's, open and unexpired
  * (0151's trigger refuses any other store's offer even if a route forgot).
  */
+/** Delivery is priced by the store checkout for goods, and by the quote for custom work. */
+function paymentChoices(value: unknown, legacy: unknown, total: number, delivery?: number): CommunityPaymentOptions {
+  let choices: CommunityPaymentOptions;
+  try {
+    choices = parsePaymentOptions(value, legacy, total);
+  } catch {
+    throw badRequest('Choose valid payment options and an advance below the total', 'INVALID_PAYMENT_PLAN');
+  }
+  if (delivery !== undefined && availablePaymentPlans(choices, total, delivery).length !== choices.plans.length) {
+    throw badRequest('The advance must be below the total and delivery only requires a delivery fee', 'INVALID_PAYMENT_PLAN');
+  }
+  return choices;
+}
+
 const clientIdReused = () => conflict('That send was already used for another message', 'CLIENT_ID_REUSED');
 
 /**
@@ -367,6 +416,9 @@ chatCommerceRoutes.post('/:id/quotes', requireCommunityOpen, async (c) => {
   if (replay) return quoteReplay(c, replay, named);
   const ts = nowIso();
   const terms = await readOfferTerms(c.env.DB, body, ts, { partial: false });
+  const delivery = readOfferExtras({ delivery_fee_iqd: body.delivery_fee_iqd }, { partial: false }).delivery_fee_iqd ?? 0;
+  pickupFeeRule(terms.delivery_method, delivery, true);
+  const options = paymentChoices(terms.payment_options, terms.payment_plan, terms.price_iqd! + delivery, delivery);
   const db = c.env.DB;
   const stmts: D1PreparedStatement[] = [];
 
@@ -403,8 +455,8 @@ chatCommerceRoutes.post('/:id/quotes', requireCommunityOpen, async (c) => {
       `INSERT INTO community_offers
          (id, request_id, merchant_id, store_id, price_iqd, completion_days, delivery_method,
           message, materials, included, warranty_terms, state, expires_at, revision, request_revision,
-          created_at, updated_at, material_ids)
-       SELECT ?1, r.id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11, 1, r.revision, ?12, ?12, ?15
+          created_at, updated_at, material_ids, payment_plan, payment_options, delivery_fee_iqd)
+       SELECT ?1, r.id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11, 1, r.revision, ?12, ?12, ?15, ?16, ?17, ?18
          FROM community_requests r
         WHERE r.id = ?13 AND r.visibility = 'direct' AND r.target_merchant_id = ?2
           AND r.state IN ('open','receiving_offers') AND r.customer_id <> ?14
@@ -413,7 +465,8 @@ chatCommerceRoutes.post('/:id/quotes', requireCommunityOpen, async (c) => {
       offerId, ctx.merchant.id, ctx.store.id, terms.price_iqd!,
       terms.completion_days ?? 0, terms.delivery_method ?? '', terms.message ?? '', terms.materials ?? '',
       terms.included ?? '', terms.warranty_terms ?? '',
-      terms.expires_at ?? null, ts, requestId, user.id, JSON.stringify(terms.material_ids ?? [])
+      terms.expires_at ?? null, ts, requestId, user.id, JSON.stringify(terms.material_ids ?? []), terms.payment_plan ?? 'full',
+      body.payment_options == null ? null : JSON.stringify(options), delivery
     ),
     db.prepare(
       `UPDATE community_requests
@@ -426,7 +479,8 @@ chatCommerceRoutes.post('/:id/quotes', requireCommunityOpen, async (c) => {
   const card = quoteCardFrom({
     offer_id: offerId, request_id: requestId, revision: 1, request_revision: job.revision,
     title: job.title, quantity: job.quantity, material: job.material, color: job.color,
-    price_iqd: terms.price_iqd!, completion_days: terms.completion_days ?? 0, delivery_method: terms.delivery_method ?? '',
+    payment_options: options, delivery_fee_iqd: delivery,
+    payment_plan: terms.payment_plan, price_iqd: terms.price_iqd!, completion_days: terms.completion_days ?? 0, delivery_method: terms.delivery_method ?? '',
     message: terms.message ?? '', materials: terms.materials ?? '', included: terms.included ?? '',
     warranty_terms: terms.warranty_terms ?? '', expires_at: terms.expires_at ?? null,
   });
@@ -508,6 +562,22 @@ chatCommerceRoutes.patch('/:id/quotes/:offerId', requireCommunityOpen, async (c)
     sets.push(`${col} = ?`);
     vals.push(v);
   };
+  const editedFee = readOfferExtras({ delivery_fee_iqd: body.delivery_fee_iqd }, { partial: true }).delivery_fee_iqd;
+  const fee = editedFee ?? Number(before.delivery_fee_iqd ?? 0);
+  const delivery = pickupFeeRule(t.delivery_method ?? before.delivery_method, fee, editedFee !== undefined) === 'zero' ? 0 : fee;
+  if (editedFee !== undefined || delivery !== fee) put('delivery_fee_iqd', delivery);
+  const changingOptions = body.payment_options !== undefined || body.payment_plan !== undefined;
+  const options = paymentChoices(
+    changingOptions ? t.payment_options : readPaymentOptions(before.payment_options, before.payment_plan),
+    t.payment_plan, (t.price_iqd ?? Number(before.price_iqd)) + delivery, delivery
+  );
+  const optionsJson = changingOptions
+    ? body.payment_options == null ? null : JSON.stringify(options)
+    : before.payment_options ?? null;
+  if (changingOptions) {
+    put('payment_plan', t.payment_plan ?? 'full');
+    put('payment_options', optionsJson);
+  }
   if (t.price_iqd !== undefined) put('price_iqd', t.price_iqd);
   if (t.completion_days !== undefined) put('completion_days', t.completion_days);
   if (t.delivery_method !== undefined) put('delivery_method', t.delivery_method);
@@ -522,6 +592,8 @@ chatCommerceRoutes.patch('/:id/quotes/:offerId', requireCommunityOpen, async (c)
   const fromRevision = Number(before.revision ?? 1);
   const next = fromRevision + 1;
   const merged = {
+    payment_plan: changingOptions ? t.payment_plan ?? 'full' : String(before.payment_plan ?? 'full'),
+    payment_options: options, delivery_fee_iqd: delivery,
     price_iqd: t.price_iqd ?? Number(before.price_iqd),
     completion_days: t.completion_days ?? Number(before.completion_days ?? 0),
     delivery_method: t.delivery_method ?? String(before.delivery_method ?? ''),
@@ -557,7 +629,8 @@ chatCommerceRoutes.patch('/:id/quotes/:offerId', requireCommunityOpen, async (c)
       cardInsertStatement(
         db,
         { id: messageId, chatId, senderId: user.id, card, createdAt: ts, clientId },
-        { sql: 'EXISTS (SELECT 1 FROM community_offers WHERE id = ? AND revision = ?)', binds: [offerId, next] }
+        { sql: 'EXISTS (SELECT 1 FROM community_offers WHERE id = ? AND revision = ? AND updated_at = ? AND payment_plan = ? AND price_iqd = ? AND delivery_fee_iqd = ? AND payment_options IS ?)',
+          binds: [offerId, next, ts, merged.payment_plan, merged.price_iqd, delivery, optionsJson] }
       ),
     ]);
   } catch (e) {
@@ -628,6 +701,9 @@ chatCommerceRoutes.post('/:id/custom-products', async (c) => {
   const nameAr = str(body.name_ar, 'name_ar', { min: 0, max: 140, required: false });
   const description = str(body.description, 'description', { min: 0, max: 2000, required: false });
   const price = int(body.price_iqd, 'price_iqd', { min: 1, max: 1_000_000_000 });
+  const options = paymentChoices(body.payment_options, body.payment_plan, price);
+  const plan = body.payment_options == null && (body.payment_plan === 'half' || body.payment_plan === 'direct')
+    ? body.payment_plan : 'full';
   const prepDays = int(body.prep_days, 'prep_days', { min: 0, max: 365, def: 0 });
   const validDays = int(body.valid_days, 'valid_days', { min: 1, max: 60, def: 7 });
   // A picture the platform issued to THIS store's owner, or none — never a URL
@@ -666,12 +742,13 @@ chatCommerceRoutes.post('/:id/custom-products', async (c) => {
       `INSERT INTO community_products
          (id, merchant_id, store_id, slug, name, name_ar, description, images, price_iqd, stock, track_stock, prep_days,
           publish_state, lifecycle, status, variant_mode, audience_user_id, origin_chat_id, origin_offer_id, custom_expires_at,
-          created_at, updated_at)
-       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, 1, ?10, 'published', 'active', 'hidden', 'simple', ?11, ?12, ?13, ?14, ?15, ?15
-        WHERE ${quoteId ? quoteOpen.replace('?', '?16') : '1'}`
+          created_at, updated_at, payment_plan, payment_options)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, 1, ?10, 'published', 'active', 'hidden', 'simple', ?11, ?12, ?13, ?14, ?15, ?15, ?16, ?17
+        WHERE ${quoteId ? quoteOpen.replace('?', '?18') : '1'}`
     ).bind(
       id, ctx.merchant.id, ctx.store.id, `custom-${id}`, name, nameAr, description, JSON.stringify(image ? [image] : []),
-      price, prepDays, thread.customer_id, chatId, quoteId, expires, ts, ...(quoteId ? [quoteId] : [])
+      price, prepDays, thread.customer_id, chatId, quoteId, expires, ts, plan,
+      body.payment_options == null ? null : JSON.stringify(options), ...(quoteId ? [quoteId] : [])
     ),
   ];
   if (quoteId && quoteRequestId) {
@@ -684,7 +761,7 @@ chatCommerceRoutes.post('/:id/custom-products', async (c) => {
     );
   }
   const card = customProductCardFrom({
-    product_id: id, name, name_ar: nameAr, description, image, price_iqd: price, prep_days: prepDays, expires_at: expires,
+    product_id: id, payment_plan: plan, payment_options: options, name, name_ar: nameAr, description, image, price_iqd: price, prep_days: prepDays, expires_at: expires,
     quote_id: quoteId, store: { id: ctx.store.id, slug: ctx.store.slug, name: ctx.store.name },
   });
   const messageId = newId('msg');

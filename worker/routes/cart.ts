@@ -19,7 +19,9 @@ import { storeById } from '../lib/merchantAuth';
 import { isOwnStore, merchantVariantLabel, refuseDemoStorePurchase, storeTakesOrders } from '../lib/storeOrderOps';
 import { isSchemaMissing } from '../lib/membershipBenefits';
 import { storeThreadOf } from '../lib/chatThread';
-import { buyablePrivateIds } from '../lib/privateProducts';
+import { productPaymentPlansReady, buyablePrivateIds } from '../lib/privateProducts';
+import { storePaymentOptionsReady } from '../lib/storeCheckoutPayment';
+import { readPaymentOptions } from '../../packages/contracts/src/communityPayment';
 import { LINE_VARIANT_COLUMNS, LINE_VARIANT_JOIN, resolveCatalogLine } from '../lib/catalog/lines';
 import type { Context } from 'hono';
 import { cartLineSelect } from '../lib/cartLineProjection';
@@ -1923,6 +1925,20 @@ cartRoutes.get('/', async (c) => {
   // holding only a store's goods answered `scope: null`, the cart page never
   // rendered the store cart — the only way to /store-checkout — and the badge
   // was reset to 0 over a full cart.
+  const readLines = c.env.DB
+    .prepare('SELECT seller_type, merchant_id, store_id, qty FROM cart_items WHERE user_id = ? ORDER BY created_at, id')
+    .bind(user.id)
+    .all<{ seller_type: string; merchant_id: string | null; store_id: string | null; qty: number }>();
+  // Only the full cart page requests this projection. For a community cart,
+  // skip platform pricing altogether and send the priced groups in one trip.
+  if (c.req.query('view') === 'cart') {
+    const { results } = await readLines;
+    if (results.length && results.every((l) => l.seller_type === 'merchant')) {
+      const merchant = await loadMerchantCart(c);
+      return c.json({ success: true, items: [], scope: merchant.scope, merchant,
+        item_count: merchant.items.reduce((n, line) => n + line.qty, 0) });
+    }
+  }
   const [{ items, unavailable_lines, tier, tierActive, delivery_methods, delivery_tariff, membership, printer_extras, couponFactsOver }, liveOffers, allLines] = await Promise.all([
     loadCart(c),
     // Phase 5: the customer's live Levo Care part offers, read beside the cart (no extra round trip). FAIL OPEN:
@@ -1931,10 +1947,7 @@ cartRoutes.get('/', async (c) => {
       console.error('cart: Levo Care part offers not read', e instanceof Error ? e.message : String(e));
       return [] as LiveCareOffer[];
     }),
-    c.env.DB
-      .prepare('SELECT seller_type, merchant_id, store_id, qty FROM cart_items WHERE user_id = ? ORDER BY created_at, id')
-      .bind(user.id)
-      .all<{ seller_type: string; merchant_id: string | null; store_id: string | null; qty: number }>(),
+    readLines,
   ]);
   const lines = allLines.results ?? [];
   const merchantUnits = lines
@@ -4621,7 +4634,9 @@ cartRoutes.post('/merchant-items', async (c) => {
   // which of the shops they were browsing is in the way.
   const clash = sellerConflict(existingLines, incoming);
   if (clash && !replaceCart) throw await sellerConflictRefusal(c, incoming, String(product.m_name));
-  const replacing = !!clash && replaceCart;
+  // A legacy client may still ask explicitly to replace another shop. A
+  // normal add from a different community shop always keeps existing items.
+  const replacing = replaceCart && existingLines.some((l) => l.store_id !== product.s_id);
 
   // STOCK, OVER EVERY LINE OF THIS PRODUCT (B5). Two colours of a product with
   // one unit left were two lines of one unit each, and each passed a check
@@ -4711,7 +4726,7 @@ type MerchantLineBlock = 'unavailable' | 'out_of_stock' | 'option_gone' | 'store
  * defaults, warranty plans, support-gift eligibility — none of which applies
  * to a merchant's own goods. Forcing one function to do both would make the
  * platform path harder to read in order to serve a path that needs almost
- * none of it. The two never run together anyway: a cart is one seller.
+ * none of it. Community shops are grouped by the seller on each line.
  *
  * `available` IS THE CHECKOUT'S OWN ANSWER, asked early (B25): a hidden
  * product, a store that stopped taking orders, a choice the merchant removed,
@@ -4720,12 +4735,15 @@ type MerchantLineBlock = 'unavailable' | 'out_of_stock' | 'option_gone' | 'store
  * the last tap.
  */
 async function loadMerchantCart(c: Context<AppContext>) {
+  const [plans, optionsReady] = await Promise.all([productPaymentPlansReady(c.env.DB), storePaymentOptionsReady(c.env.DB)]);
   const user = c.get('user')!;
   const { results } = await c.env.DB.prepare(
     `SELECT ci.id AS cart_item_id, ci.qty, ci.option_id, ci.color_id, ci.created_at AS added_at,
             p.id, p.name, p.name_ar, p.images, p.price_iqd, p.original_price_iqd,
             p.stock, p.track_stock, p.lifecycle, p.status AS product_status, p.prep_days,
-            p.options, p.colors, p.store_id AS product_store_id, p.sku,
+            p.options, p.colors, p.store_id AS product_store_id, p.merchant_id AS product_merchant_id,
+            ${plans ? 'p.payment_plan' : "'full' AS payment_plan"}, p.sku,
+            ${optionsReady ? 'p.payment_options AS private_options, s.payment_options AS store_options,' : ''}
             ${LINE_VARIANT_COLUMNS},
             s.id AS store_id, s.slug AS store_slug, s.name AS store_name,
             m.id AS merchant_id, m.name AS merchant_name
@@ -4738,18 +4756,18 @@ async function loadMerchantCart(c: Context<AppContext>) {
       ORDER BY ci.created_at DESC, ci.id DESC`
   ).bind(user.id).all<Record<string, unknown>>();
 
-  // The cart belongs to its OLDEST line's seller — the one every door compares
-  // an add against. A cart the 0114 guard predates may still hold a second
-  // store; those lines are shown, flagged, and removable, never checked out.
-  const oldest = results.length ? results[results.length - 1] : null;
-  const ctx = oldest ? await storeById(c.env.DB, String(oldest.store_id)) : null;
-  const storeBlock: MerchantLineBlock | null = !ctx
-    ? oldest ? 'store_closed' : null
-    : isOwnStore(ctx, user.id)
-      ? 'own_store'
-      : (await storeTakesOrders(c.env.DB, ctx)).ok
-        ? null
-        : 'store_closed';
+  const oldest = results.at(-1);
+  const stores = new Map(results.map((r) => [String(r.store_id), {
+    id: String(r.store_id), slug: String(r.store_slug), name: String(r.store_name), merchant_id: String(r.merchant_id),
+  }]));
+  // One eligibility check per shop, independent of the number of lines.
+  const blocks = new Map<string, MerchantLineBlock>();
+  await Promise.all([...stores.values()].map(async (store) => {
+    const ctx = await storeById(c.env.DB, store.id);
+    if (!ctx || ctx.merchant.id !== store.merchant_id) blocks.set(store.id, 'store_closed');
+    else if (isOwnStore(ctx, user.id)) blocks.set(store.id, 'own_store');
+    else if (!(await storeTakesOrders(c.env.DB, ctx)).ok) blocks.set(store.id, 'store_closed');
+  }));
 
   const unitsPerProduct = new Map<string, number>();
   for (const r of results) {
@@ -4773,21 +4791,15 @@ async function loadMerchantCart(c: Context<AppContext>) {
     const line = unit * qty;
     subtotal += line;
     const tracked = !!Number(r.track_stock);
-    const block: MerchantLineBlock | null =
-      String(r.merchant_id) !== String(oldest?.merchant_id)
-        ? 'other_store'
-        : storeBlock
-          ? storeBlock
-          : !((r.lifecycle === 'active' && r.product_status === 'active') || privateOk.has(String(r.id))) ||
-              String(r.product_store_id) !== String(r.store_id)
-            ? 'unavailable'
-            : !priced.ok
-              ? 'option_gone'
-              : tracked && Number(r.stock) < (unitsPerProduct.get(String(r.id)) ?? qty)
-                ? 'out_of_stock'
-                : tracked && priced.variantId && priced.stock < (unitsPerVariant.get(priced.variantId) ?? qty)
-                  ? 'out_of_stock'
-                  : null;
+    const eligible = (r.lifecycle === 'active' && r.product_status === 'active') || privateOk.has(String(r.id));
+    const matches = r.product_store_id === r.store_id && r.product_merchant_id === r.merchant_id;
+    const block: MerchantLineBlock | null = blocks.get(String(r.store_id)) ?? (
+      !eligible || !matches ? 'unavailable'
+        : !priced.ok ? 'option_gone'
+          : tracked && Number(r.stock) < (unitsPerProduct.get(String(r.id)) ?? qty) ? 'out_of_stock'
+            : tracked && priced.variantId && priced.stock < (unitsPerVariant.get(priced.variantId) ?? qty) ? 'out_of_stock'
+              : null
+    );
     const variant = priced.ok ? { ok: true as const, label: priced.label } : { ok: false as const };
     return {
       cart_item_id: r.cart_item_id,
@@ -4806,6 +4818,9 @@ async function loadMerchantCart(c: Context<AppContext>) {
       line_total_iqd: line,
       prep_days: r.prep_days,
       store_name: r.store_name,
+      store_id: r.store_id,
+      payment_plan: r.payment_plan,
+      payment_options: privateOk.has(String(r.id)) ? readPaymentOptions(r.private_options, r.payment_plan) : readPaymentOptions(r.store_options),
       // Whether this line can still be bought. A product hidden or sold out
       // after it was added stays visible in the cart, flagged, rather than
       // vanishing without explanation.
@@ -4820,6 +4835,7 @@ async function loadMerchantCart(c: Context<AppContext>) {
     scope: cartSellerScope(
       [...results].reverse().map((r) => ({ seller_type: 'merchant', merchant_id: r.merchant_id, store_id: r.store_id }))
     ),
+    stores: [...stores.values()],
     store: oldest
       ? { id: oldest.store_id, slug: oldest.store_slug, name: oldest.store_name, merchant_id: oldest.merchant_id }
       : null,
@@ -4880,7 +4896,8 @@ cartRoutes.patch('/merchant-items/:id', async (c) => {
       WHERE ci.id = ? AND ci.user_id = ? AND ci.seller_type = 'merchant'`
   ).bind(id, user.id).first<Record<string, unknown>>();
   if (!line) throw notFound('Cart item not found');
-  if (line.lifecycle !== 'active' || line.status !== 'active') {
+  if (line.lifecycle !== 'active' || (line.status !== 'active' &&
+      !(await buyablePrivateIds(c.env.DB, [String(line.community_product_id)], user.id)).has(String(line.community_product_id)))) {
     throw badRequest('This product is no longer available', 'UNAVAILABLE');
   }
   // The product's OTHER lines (another colour, another option) hold units of
@@ -4904,7 +4921,7 @@ cartRoutes.patch('/merchant-items/:id', async (c) => {
 
   if (qty > LINE_QTY_MAX) throw lineCeilingRefusal();
 
-  await c.env.DB.prepare('UPDATE cart_items SET qty = ? WHERE id = ? AND user_id = ?')
+  await c.env.DB.prepare("UPDATE cart_items SET qty = ? WHERE id = ? AND user_id = ? AND seller_type = 'merchant'")
     .bind(qty, id, user.id).run();
   return c.json({ success: true, ...(await loadMerchantCart(c)) });
 });

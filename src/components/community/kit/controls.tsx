@@ -112,6 +112,7 @@ export interface ChoiceItem {
 }
 
 interface ChoiceBase {
+  compact?: boolean;
   items: ChoiceItem[];
   /** The group name read before the options. */
   label: string;
@@ -195,18 +196,19 @@ export function ChoiceTiles(props: ChoiceTilesProps) {
             disabled={it.disabled}
             data-choice={it.id}
             onClick={() => press(it.id)}
-            className={`cm-raised cm-sel relative flex min-h-14 w-full items-center rounded-md px-3 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${it.subtitle ? 'gap-3 text-start' : '@container'}`}
+            style={props.compact ? { gap: 8, padding: '12px 10px', boxShadow: 'none' } : undefined}
+            className={`cm-raised cm-sel relative flex min-h-14 w-full items-center rounded-md px-3 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${it.subtitle ? 'gap-3 text-start' : '@container'} ${props.compact ? 'max-[360px]:flex-col max-[360px]:text-center' : ''}`}
           >
             {it.subtitle ? (
               <>
                 {it.icon && (
-                  <span aria-hidden="true" className="cm-tile-icon flex size-10 shrink-0 items-center justify-center">
+                  <span aria-hidden="true" className={`cm-tile-icon flex ${props.compact ? 'size-6' : 'size-10'} shrink-0 items-center justify-center`}>
                     {it.icon}
                   </span>
                 )}
                 <span className="min-w-0 flex-1">
                   <span className="block text-[15px] font-bold">{it.title}</span>
-                  <span className="cm-sub block text-[12px]">{it.subtitle}</span>
+                  <span className={`cm-sub block text-[12px] ${props.compact ? 'mt-0.5' : ''}`}>{it.subtitle}</span>
                 </span>
               </>
             ) : (
@@ -241,6 +243,7 @@ export interface FilterSelectProps {
   options: FilterOption[];
   value: string | null;
   onChange: (id: string | null) => void;
+  multiline?: boolean;
   className?: string;
 }
 
@@ -254,11 +257,11 @@ export interface FilterSelectProps {
  * the requests board (B1FIX-R3-REG-2, community UI plan C3;
  * tests/communityScope.test.ts holds that page to it).
  */
-export function FilterSelect({ label, icon, options, value, onChange, className = '' }: FilterSelectProps) {
+export function FilterSelect({ label, icon, options, value, onChange, multiline, className = '' }: FilterSelectProps) {
   const s = useKitStrings();
   const chosen = options.find((o) => o.id === value) ?? null;
   return (
-    <span className={`inline-flex items-center ${className}`} data-filter-select={chosen ? chosen.id : ''}>
+    <span style={multiline ? { maxWidth: '56%' } : undefined} className={`inline-flex items-center ${className}`} data-filter-select={chosen ? chosen.id : ''}>
       <Menu
         label={label}
         align="start"
@@ -276,6 +279,7 @@ export function FilterSelect({ label, icon, options, value, onChange, className 
             on={!!chosen}
             check={false}
             shape="rect"
+            multiline={multiline}
             icon={icon}
             trailing={<ChevronDown aria-hidden="true" className="h-4 w-4" />}
             aria-label={chosen ? `${label}: ${chosen.label}` : label}

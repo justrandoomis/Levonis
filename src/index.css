@@ -109,6 +109,10 @@
 @source not "./components/community/requests/requestStates.ts";
 @source not "./components/ui/statCards.tsx";
 
+/* Ignore API names and prose which Tailwind interprets as bare utilities.
+   This does not affect the prefixed variants (e.g. resize-none, blur-sm). */
+@source not inline("collapse resize shadow ordinal blur invert container table outline");
+
 /* These Tailwind defaults are constant across all themes and the admin.
    Compile them into utilities while retaining rem scaling. Leave the type
    scale to Tailwind and keep colours, radii and other scoped tokens dynamic. */

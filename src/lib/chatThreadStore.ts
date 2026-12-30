@@ -160,7 +160,7 @@ export class ThreadStore {
     const taken = this.ahead && (!!this.head || (this.state.fresh && Date.now() - this.headAt < AHEAD_MS));
     this.ahead = false;
     if (!taken) this.renew();
-    if (!this.state.info) void this.loadInfo();
+    if (!this.state.info || this.state.info.context?.type === 'request') void this.loadInfo();
     if (taken && !this.head) return this.sync();
     await this.loadHead();
     if (this.behind) await this.sync();

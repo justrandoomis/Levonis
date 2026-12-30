@@ -20,6 +20,21 @@ import { isSchemaMissing } from './membershipBenefits';
 
 let ready = false;
 
+const planReady = new WeakSet<D1Database>();
+
+/** A worker may start serving ordinary store products before migration 0276. */
+export async function productPaymentPlansReady(db: D1Database): Promise<boolean> {
+  if (planReady.has(db)) return true;
+  try {
+    await db.prepare('SELECT payment_plan FROM community_products LIMIT 0').all();
+    planReady.add(db);
+    return true;
+  } catch (error) {
+    if (isSchemaMissing(error)) return false;
+    throw error;
+  }
+}
+
 /**
  * Does this database carry 0152? Remembered once true (a column never goes
  * away); asked again while false, so an isolate that outlives the migration

@@ -20,6 +20,7 @@ import type { ChatLine, ReplyPreview } from '../../../lib/chatThread';
 import { newClientId } from '../../../lib/chatCards';
 import { formatElapsed, useVoiceRecorder } from '../../../lib/voiceRecorder';
 import { IconButton } from '../../ui/Button';
+import { requestFileAccept } from '../../../../packages/contracts/src/requestFiles';
 import { attachmentKindOfFile, CHAT_FILE_ACCEPT, type ChatAttachmentKind } from '../ChatAttachment';
 import { CloseIcon } from './icons';
 import { quoteText } from './MessageRow';
@@ -38,6 +39,7 @@ export interface Picked {
   media: { w: number; h: number } | null;
 }
 export interface PlusOption {
+  commerce?: boolean;
   icon: ElementType;
   label: string;
   /** One of the composer's own file pickers… */
@@ -239,19 +241,19 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(p, 
     <div data-chat-composer className="relative z-10 shrink-0 bg-surface border-t border-border-subtle/70 pb-[max(env(safe-area-inset-bottom),0.5rem)]">
       <input type="file" multiple accept="image/*" className="hidden" ref={album} onChange={onPick} />
       <input type="file" accept="image/*" capture="environment" className="hidden" ref={camera} onChange={onPick} />
-      <input type="file" multiple accept={CHAT_FILE_ACCEPT} className="hidden" ref={papers} onChange={onPick} data-chat-document-input />
+      <input type="file" multiple accept={`${CHAT_FILE_ACCEPT},${requestFileAccept(['model'])}`} className="hidden" ref={papers} onChange={onPick} data-chat-document-input />
 
       {p.strip}
 
       {p.quick && !text && !files.length && !editing && !reply && !panel && !voice.recording && (
-        <div data-chat-suggestions role="group" className="flex overflow-x-auto overscroll-x-contain px-3 sm:px-4 py-2 gap-2 hide-scrollbar w-full" aria-label={w.quick}>
+        <div data-chat-suggestions role="group" className="flex overflow-x-auto overscroll-x-contain px-3 sm:px-4 pt-2 gap-2 hide-scrollbar w-full" aria-label={w.quick}>
           {p.quick.map((s) => (
             <button
               type="button"
               key={s}
               onMouseDown={keepFocus}
               onClick={() => { change(s); focus(); }}
-              className="whitespace-nowrap min-h-9 bg-surface-raised px-3 py-1.5 rounded-full text-xs text-text-secondary font-semibold hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="whitespace-nowrap min-h-11 bg-surface-raised px-3 py-1.5 rounded-full text-xs text-text-secondary font-semibold hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               {s}
             </button>
@@ -375,7 +377,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(p, 
 
       {/* Part of the composer's flow: they make room for themselves and never cover the last message. */}
       {panel === 'emoji' && (
-        <div className="px-3 sm:px-4 py-3 max-h-[28dvh] overflow-y-auto">
+        <div className="px-3 sm:px-4 py-3 overflow-y-auto" style={{ maxHeight: '28dvh' }}>
           <div className="flex flex-wrap gap-1.5 justify-between" role="group" aria-label={w.emoji}>
             {EMOJI.map((emoji) => (
               <button type="button" key={emoji} onMouseDown={keepFocus} onClick={() => insert(emoji)} className="min-w-11 min-h-11 rounded-md text-xl hover:bg-surface-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">
@@ -386,23 +388,25 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(p, 
         </div>
       )}
       {panel === 'plus' && (
-        <div className="px-3 sm:px-4 py-4 grid grid-cols-4 gap-y-4 gap-x-2 bg-surface max-h-[min(42dvh,21rem)] overflow-y-auto animate-in slide-in-from-bottom-2 fade-in duration-200">
-          {p.plus.map((opt) => (
-            <button
-              type="button"
-              key={opt.label}
-              onClick={() => {
-                setPanel(null);
-                if (opt.pick) ({ album, camera, file: papers })[opt.pick].current?.click();
-                else opt.onClick?.();
-              }}
-              className="min-h-20 rounded-md flex flex-col items-center justify-center gap-1.5 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus hover:bg-surface-raised"
-            >
-              <div className="w-10 h-10 lv-well rounded-md flex items-center justify-center">
-                <opt.icon className="w-5 h-5 text-text-primary" strokeWidth={1.5} />
-              </div>
-              <span className="text-[11px] text-text-muted text-center leading-tight line-clamp-2">{opt.label}</span>
-            </button>
+        <div role="group" aria-label={w.attach} style={{ maxHeight: 'min(45dvh, 24rem)' }} className="mx-3 sm:mx-4 overflow-y-auto overscroll-contain border-t border-border-subtle divide-y divide-border-subtle motion-safe:animate-in motion-safe:slide-in-from-bottom-2 motion-safe:fade-in">
+          {[true, false].map((commerce) => (
+            <div key={String(commerce)} className="grid grid-cols-2 sm:grid-cols-3 gap-2 px-1 py-3 empty:hidden">
+              {p.plus.filter((opt) => !!opt.commerce === commerce).map((opt) => (
+                <button
+                  type="button"
+                  key={opt.label}
+                  onClick={() => {
+                    setPanel(null);
+                    if (opt.pick) ({ album, camera, file: papers })[opt.pick].current?.click();
+                    else opt.onClick?.();
+                  }}
+                  className={`min-h-12 flex items-center gap-2 rounded-xl px-2.5 py-2 text-start text-sm font-medium text-text-primary hover:bg-surface-selected focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${commerce ? 'bg-surface-raised' : ''}`}
+                >
+                  <opt.icon className={`size-5 shrink-0 ${commerce || opt.pick === 'file' ? 'text-gold' : 'text-text-secondary'}`} strokeWidth={1.75} aria-hidden />
+                  <span className="min-w-0 [overflow-wrap:anywhere]">{opt.label}</span>
+                </button>
+              ))}
+            </div>
           ))}
         </div>
       )}

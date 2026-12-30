@@ -31,6 +31,7 @@ import {
   Component,
   Cuboid,
   Grid3x3,
+  Glasses,
   Link2Off,
   Loader2,
   RotateCcw,
@@ -42,6 +43,7 @@ import {
 } from 'lucide-react';
 import { useLanguage } from '../LanguageContext';
 import { api, ApiError } from '../lib/api';
+import { METRES_PER_MM, headsetPosition, surfacePosition } from '../lib/printScale';
 
 /**
  * No `name`: the server stopped sending the customer's own file name (audit 03
@@ -53,7 +55,7 @@ interface ViewerMeta {
   volume_mm3: number | null;
   triangle_count: number | null;
   shell_count: number | null;
-  expires_at: string;
+  expires_at?: string;
   /** 'preview' = the coarse mesh a merchant quoting on the board is sent (worker/routes/printRequests.ts). */
   grant?: 'full' | 'preview';
 }
@@ -61,6 +63,7 @@ interface ViewerMeta {
 /** The decoded LVM1 payload, already in the shape the GPU wants. */
 interface ParsedMesh {
   triangles: number;
+  sampled?: boolean;
   position: Float32Array;
   normal: Float32Array;
   /** 0 / 1 / 2 per vertex — the corner index, used only for the wireframe. */
@@ -92,7 +95,10 @@ interface XrViewport {
 interface XrViewerPose {
   readonly views: readonly XrView[];
 }
+type XrMode = 'immersive-ar' | 'immersive-vr';
+interface HitSource { cancel(): void }
 interface XrFrame {
+  getHitTestResults(source: HitSource): readonly { getPose(space: unknown): { transform: XrRigidTransform } | null }[];
   /** The reference space is an opaque handle we only ever hand back. */
   getViewerPose(space: unknown): XrViewerPose | null;
 }
@@ -104,7 +110,8 @@ interface XrSession {
   requestReferenceSpace(type: string): Promise<unknown>;
   updateRenderState(state: { baseLayer: XrWebGLLayer }): void;
   requestAnimationFrame(callback: (time: number, frame: XrFrame) => void): number;
-  addEventListener(type: 'end', listener: () => void): void;
+  requestHitTestSource(init: { space: unknown }): Promise<HitSource>;
+  addEventListener(type: 'end' | 'select', listener: () => void): void;
   end(): Promise<void>;
 }
 interface XrSystem {
@@ -152,7 +159,11 @@ const STR = {
     wireframe: 'الهيكل السلكي',
     ar: 'عرض بالواقع المعزز',
     arExit: 'إنهاء الواقع المعزز',
-    arFailed: 'تعذّر تشغيل الواقع المعزز على هذا الجهاز.',
+    arFailed: 'تعذّر بدء العرض. تحقق من دعم الجهاز والأذونات، ثم أعد المحاولة.',
+    vr: 'عرض في نظارة الواقع الافتراضي',
+    arGuide: 'وجّه الكاميرا نحو سطح أفقي وحركها ببطء. المس الشاشة لتثبيت المجسّم، والمسها ثانية لنقله.',
+    sizeNote: 'العرض بمقياس 1:1، بافتراض أن وحدة الملف هي المليمتر.',
+    noScale: 'لا يمكن معاينة هذا الملف هنا. يمكنك تنزيله وفتحه ببرنامج الطباعة.',
     hint: 'اسحب للتدوير · قرّب للتكبير',
     mm: 'ملم',
     cm3: 'سم³',
@@ -178,7 +189,11 @@ const STR = {
     wireframe: 'Wireframe',
     ar: 'View in AR',
     arExit: 'Exit AR',
-    arFailed: 'Augmented reality could not start on this device.',
+    arFailed: 'Could not start the session. Check device support and permissions and try again.',
+    vr: 'View in VR headset',
+    arGuide: 'Move the camera slowly over a level surface. Tap to place the model, then tap again to move it.',
+    sizeNote: 'Shown at 1:1, assuming the file uses millimetres.',
+    noScale: 'Preview unavailable. Download the file and open it in a slicer.',
     hint: 'Drag to rotate · pinch to zoom',
     mm: 'mm',
     cm3: 'cm³',
@@ -214,7 +229,7 @@ function parseLvm(buffer: ArrayBuffer): ParsedMesh | null {
 
   const triangles = head.getUint32(4, true);
   const floats = triangles * 9;
-  if (triangles === 0 || buffer.byteLength < 32 + floats * 4) return null;
+  if (triangles === 0 || triangles > 250_000 || buffer.byteLength !== 32 + floats * 4) return null;
 
   const min: [number, number, number] = [
     head.getFloat32(8, true),
@@ -227,6 +242,7 @@ function parseLvm(buffer: ArrayBuffer): ParsedMesh | null {
     head.getFloat32(28, true),
   ];
 
+  if (min.some((low, d) => !Number.isFinite(low) || !Number.isFinite(max[d]) || low > max[d])) return null;
   const position = new Float32Array(buffer, 32, floats);
   const normal = new Float32Array(floats);
   const corner = new Uint8Array(triangles * 3);
@@ -270,6 +286,7 @@ void main() {
   // bus instead of twelve.
   vBary = vec3(float(corner < 0.5), float(corner > 0.5 && corner < 1.5), float(corner > 1.5));
   gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  gl_PointSize = 3.5;
 }
 `;
 
@@ -327,20 +344,11 @@ void main() {
 }
 `;
 
-/** Millimetres → metres. In AR the part is shown at TRUE SIZE — that is the
- *  whole reason someone reaches for the button before paying to print it. */
-const AR_SCALE = 0.001;
-/** Roughly a tabletop below, and an arm's length ahead of, where the session
- *  starts. Placed rather than hit-tested: no plane detection is requested, so
- *  guessing a surface would be a lie the renderer cannot back up. */
-const AR_FLOOR_Y = -0.45;
-const AR_FORWARD_Z = -0.7;
-
 interface Viewer {
   reset(): void;
   setGrid(on: boolean): void;
   setWire(on: boolean): void;
-  startAr(): void;
+  startAr(mode: XrMode): void;
   stopAr(): void;
   destroy(): void;
 }
@@ -360,7 +368,7 @@ function mountViewer(
 ): Viewer {
   const renderer = new Renderer({
     canvas,
-    alpha: false,
+    alpha: true,
     antialias: true,
     dpr: Math.min(window.devicePixelRatio || 1, 2),
   });
@@ -409,6 +417,12 @@ function mountViewer(
   // here is what makes the part stand on the grid instead of lying on its face.
   model.rotation.x = -Math.PI / 2;
   model.setParent(scene);
+  // At very high reduction ratios individual facets can be subpixel. Draw
+  // the sampled vertices as well to keep the silhouette legible at rest.
+  const samples = data.sampled
+    ? new Mesh(gl, { geometry, program, mode: raw.POINTS, frustumCulled: false })
+    : null;
+  samples?.setParent(model);
 
   // ---- the ground grid, sitting exactly under the part
   const floorY = data.min[2] * fit;
@@ -486,6 +500,9 @@ function mountViewer(
   let arLayer: XrWebGLLayer | null = null;
   let arSpace: unknown = null;
   let arStarting = false;
+  let hits: HitSource | null = null;
+  let positioned = false;
+  let locked = false;
   let gridWanted = true;
   // Set by destroy(). Ending an XR session fires its own 'end' event, which
   // would otherwise restart the frame loop on a scene that is already gone.
@@ -530,18 +547,36 @@ function mountViewer(
     const pose = xrFrame.getViewerPose(arSpace);
     if (!pose) return;
 
+    if (hits && !locked) {
+      positioned = false;
+      for (const hit of xrFrame.getHitTestResults(hits)) {
+        const point = hit.getPose(arSpace);
+        const placement = point && surfacePosition(point.transform.matrix, data.min[2]);
+        if (placement) {
+          model.position.set(...placement);
+          positioned = true;
+          break;
+        }
+      }
+    } else if (!hits && !positioned && pose.views[0]) {
+      model.position.set(...headsetPosition(pose.views[0].transform.matrix, radius));
+      positioned = true;
+    }
+
     renderer.bindFramebuffer({ buffer: arLayer.framebuffer });
     renderer.enable(raw.DEPTH_TEST);
     renderer.setDepthMask(true);
     // Transparent clear: everything not covered by the model is the camera feed.
-    raw.clearColor(0, 0, 0, 0);
+    raw.clearColor(0, 0, 0, hits ? 0 : 1);
     raw.clear(raw.COLOR_BUFFER_BIT | raw.DEPTH_BUFFER_BIT);
+    if (!positioned) return;
     scene.updateMatrixWorld();
 
     for (const view of pose.views) {
       const viewport = arLayer.getViewport(view);
       if (!viewport) continue;
-      renderer.setViewport(viewport.width, viewport.height, viewport.x, viewport.y);
+      // Same-sized eyes differ by origin, which OGL's size-only cache ignores.
+      raw.viewport(viewport.x, viewport.y, viewport.width, viewport.height);
       // The headset owns the projection and the pose, so ogl's own camera maths
       // is bypassed and the matrices are copied in per eye.
       camera.projectionMatrix.fromArray(view.projectionMatrix);
@@ -549,14 +584,21 @@ function mountViewer(
       const p = view.transform.position;
       camera.worldPosition.set(p.x, p.y, p.z);
       model.draw({ camera });
+      samples?.draw({ camera });
     }
   };
 
   const endAr = () => {
+    hits = null;
+    locked = false;
+    positioned = false;
     arStarting = false;
     arSession = null;
     arLayer = null;
     arSpace = null;
+    if (dead) return;
+    raw.clearColor(0.0196, 0.0196, 0.0235, 1);
+    raw.viewport(0, 0, raw.drawingBufferWidth, raw.drawingBufferHeight);
     model.scale.set(fit, fit, fit);
     model.position.set(0, 0, 0);
     grid.visible = gridWanted;
@@ -568,40 +610,48 @@ function mountViewer(
     if (document.visibilityState === 'visible') start();
   };
 
-  const startAr = () => {
+  const startAr = (mode: XrMode) => {
     const parts = xrParts();
-    if (!parts || arSession || arStarting) return;
-    // The session only exists after two awaits, so a second tap in that window
-    // would open a second one. This flag is the door.
+    if (!parts || arSession || arStarting || dead) return;
     arStarting = true;
-    // requestSession FIRST: it needs the click's transient activation, and
-    // makeXRCompatible can take long enough to spend it.
-    parts.xr
-      .requestSession('immersive-ar', { optionalFeatures: ['local-floor'] })
+    const cameraMode = mode === 'immersive-ar';
+    // Request the session synchronously from the click to retain activation.
+    parts.xr.requestSession(mode, cameraMode ? { requiredFeatures: ['hit-test'] } : {})
       .then(async (session) => {
+        if (dead) return session.end();
+        arSession = session;
+        session.addEventListener('end', endAr);
         const compat = gl as unknown as { makeXRCompatible?: () => Promise<void> };
-        if (compat.makeXRCompatible) await compat.makeXRCompatible();
+        await compat.makeXRCompatible?.();
+        if (dead || arSession !== session) return;
         const layer = new parts.Layer(session, raw);
         session.updateRenderState({ baseLayer: layer });
-        arSpace = await session.requestReferenceSpace('local');
-        arSession = session;
+        const space = await session.requestReferenceSpace('local');
+        const source = cameraMode
+          ? await session.requestHitTestSource({ space: await session.requestReferenceSpace('viewer') })
+          : null;
+        if (dead || arSession !== session) {
+          source?.cancel();
+          return;
+        }
+        arSpace = space;
         arLayer = layer;
-        session.addEventListener('end', endAr);
-
+        hits = source;
+        session.addEventListener('select', () => {
+          if (hits && positioned) locked = !locked;
+          if (!hits) positioned = false;
+        });
         stop();
-        // True size, standing on the imagined surface rather than centred on it.
-        model.scale.set(AR_SCALE, AR_SCALE, AR_SCALE);
-        model.position.set(0, AR_FLOOR_Y - data.min[2] * AR_SCALE, AR_FORWARD_Z);
+        model.scale.set(METRES_PER_MM, METRES_PER_MM, METRES_PER_MM);
         grid.visible = false;
         hooks.onAr(true);
         session.requestAnimationFrame(arFrame);
       })
       .catch(() => {
+        if (dead) return;
         arStarting = false;
-        arSession = null;
-        arLayer = null;
+        void arSession?.end().catch(() => endAr());
         hooks.onArError();
-        if (document.visibilityState === 'visible') start();
       });
   };
 
@@ -624,6 +674,7 @@ function mountViewer(
     },
     destroy() {
       dead = true;
+      hits?.cancel();
       stop();
       void arSession?.end();
       arSession = null;
@@ -642,8 +693,15 @@ function mountViewer(
   };
 }
 
-export default function ModelViewer() {
+interface ViewerProps { modal?: boolean; viewerToken?: string; chatUrl?: string; chatFormat?: string }
+
+export default function ModelViewer({ viewerToken, chatUrl, chatFormat }: ViewerProps) {
   const { token } = useParams<{ token: string }>();
+  const grant = viewerToken ?? token;
+  return <Scene modal={!!(viewerToken || chatUrl)} key={chatUrl ?? grant} viewerToken={grant} chatUrl={chatUrl} chatFormat={chatFormat} />;
+}
+
+function Scene({ modal, viewerToken: token, chatUrl, chatFormat }: ViewerProps) {
   const { lang, dir } = useLanguage();
   const t = lang === 'en' ? STR.en : STR.ar;
 
@@ -656,6 +714,7 @@ export default function ModelViewer() {
   const [showGrid, setShowGrid] = useState(true);
   const [wireframe, setWireframe] = useState(false);
   const [arSupported, setArSupported] = useState(false);
+  const [vrSupported, setVrSupported] = useState(false);
   const [arActive, setArActive] = useState(false);
   const [arError, setArError] = useState(false);
 
@@ -666,6 +725,10 @@ export default function ModelViewer() {
   //    that means "the link is dead", and the panel it feeds is what the
   //    WebGL-less fallback falls back to.
   useEffect(() => {
+    if (chatUrl) {
+      setMeta({ format: chatFormat ?? '', dimensions_mm: null, volume_mm3: null, triangle_count: null, shell_count: null });
+      return;
+    }
     if (!token) {
       setFatal('gone');
       return;
@@ -683,20 +746,25 @@ export default function ModelViewer() {
     return () => {
       alive = false;
     };
-  }, [token]);
+  }, [token, chatUrl, chatFormat]);
 
   // 2. The mesh. Raw fetch, not `api`, because the body is binary — the client
   //    would try to parse octet-stream as JSON and throw on the first byte.
   useEffect(() => {
-    if (!token || !meta) return;
+    if (!meta || (!token && !chatUrl)) return;
+    const controller = new AbortController();
     let alive = true;
     (async () => {
       try {
-        const res = await fetch(`/api/marketplace/print/viewer/${encodeURIComponent(token)}/mesh`, {
-          credentials: 'same-origin',
+        const path = chatUrl ? `${chatUrl}?preview=mesh` : `/api/marketplace/print/viewer/${encodeURIComponent(token!)}/mesh`;
+        const res = await fetch(path, {
+          credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
         });
         if (!alive) return;
-        if (!res.ok) {
+        const contentBytes = Number(res.headers.get('Content-Length'));
+        const isMesh = res.headers.get('Content-Type')?.startsWith('application/octet-stream');
+        if (!res.ok || contentBytes > 32 + 36 * 250_000 || (chatUrl && !isMesh)) {
+          await res.body?.cancel();
           // The token already proved good above, so this is a format with no
           // cached preview — not a dead link.
           setNoPreview(true);
@@ -704,16 +772,20 @@ export default function ModelViewer() {
         }
         const parsed = parseLvm(await res.arrayBuffer());
         if (!alive) return;
-        if (parsed) setMesh(parsed);
-        else setNoPreview(true);
+        if (parsed) {
+          const size = Number(res.headers.get('X-Model-Bytes'));
+          parsed.sampled = meta.format === 'stl' && (chatUrl ? size > 40 * 1024 ** 2 : !meta.triangle_count);
+          setMesh(parsed);
+        } else setNoPreview(true);
       } catch {
         if (alive) setNoPreview(true);
       }
     })();
     return () => {
       alive = false;
+      controller.abort();
     };
-  }, [token, meta]);
+  }, [token, meta, chatUrl]);
 
   // 3. The scene. Built once per mesh and torn down on unmount.
   useEffect(() => {
@@ -752,6 +824,9 @@ export default function ModelViewer() {
     const parts = xrParts();
     if (!parts) return;
     let alive = true;
+    parts.xr.isSessionSupported('immersive-vr')
+      .then((ok) => { if (alive && ok) setVrSupported(true); })
+      .catch(() => undefined);
     parts.xr
       .isSessionSupported('immersive-ar')
       .then((ok) => {
@@ -763,15 +838,15 @@ export default function ModelViewer() {
     };
   }, []);
 
-  const onAr = useCallback(() => {
+  const onAr = useCallback((mode: XrMode) => {
     setArError(false);
     if (arActive) viewerRef.current?.stopAr();
-    else viewerRef.current?.startAr();
+    else viewerRef.current?.startAr(mode);
   }, [arActive]);
 
   const dims = meta?.dimensions_mm ??
     (mesh ? { x: mesh.max[0] - mesh.min[0], y: mesh.max[1] - mesh.min[1], z: mesh.max[2] - mesh.min[2] } : null);
-  const triangles = meta?.triangle_count ?? mesh?.triangles ?? null;
+  const triangles = meta?.triangle_count ?? (mesh?.sampled ? null : mesh?.triangles ?? null);
   const showCanvas = !fatal && !noWebgl && !noPreview;
   const showLoader = !fatal && !ready && !noWebgl && !noPreview;
 
@@ -819,13 +894,13 @@ export default function ModelViewer() {
         <>
           {/* Top bar: what this is, and the controls. Both float over the
               canvas so the model keeps the whole viewport. */}
-          <div className="pointer-events-none absolute inset-x-0 top-0 flex items-start gap-2 p-3">
+          <div className={`pointer-events-none absolute inset-x-0 top-0 flex items-start gap-2 p-3 ${modal ? 'ps-16' : ''}`}>
             <div className="pointer-events-auto min-w-0 flex-1 rounded-xl border border-white/10 bg-surface px-3 py-2">
               <div className="flex min-w-0 items-center gap-2">
                 <p className="truncate text-sm font-bold">{t.title}</p>
                 {/* The board's merchant is sent a coarse mesh, never the file:
                     say so, or a rough shape reads as a rough print. */}
-                {meta?.grant === 'preview' && (
+                {(meta?.grant === 'preview' || mesh?.sampled) && (
                   <span
                     data-viewer="simplified"
                     title={t.simplifiedHint}
@@ -847,19 +922,11 @@ export default function ModelViewer() {
               )}
             </div>
 
-            <div className="pointer-events-auto flex shrink-0 items-center gap-2">
-              {arSupported && mesh && !noWebgl && (
-                <button
-                  type="button"
-                  onClick={onAr}
-                  data-viewer="ar"
-                  aria-pressed={arActive}
-                  title={arActive ? t.arExit : t.ar}
-                  aria-label={arActive ? t.arExit : t.ar}
-                  className={`${btn} gap-2 px-3 ${arActive ? btnOn : ''}`}
-                >
-                  <Smartphone className="h-4 w-4" aria-hidden />
-                  <span className="hidden text-xs font-bold sm:inline">{arActive ? t.arExit : t.ar}</span>
+            <div className="pointer-events-auto flex shrink-0 items-center gap-1 sm:gap-2">
+              {vrSupported && ready && (
+                <button type="button" data-viewer="vr" onClick={() => onAr('immersive-vr')}
+                  aria-label={t.vr} className={btn} title={t.vr}>
+                  <Glasses className="h-5 w-5" aria-hidden />
                 </button>
               )}
               {showCanvas && (
@@ -901,18 +968,33 @@ export default function ModelViewer() {
             </div>
           </div>
 
+          {arSupported && ready && !arActive && (
+            <div className="absolute inset-x-3 top-20 mx-auto max-w-sm text-center">
+              <button
+                type="button" onClick={() => onAr('immersive-ar')} data-viewer="ar"
+                className={`${btn} gap-2 px-3 text-xs font-bold ${btnOn}`}
+              >
+                <Smartphone className="h-4 w-4" aria-hidden />{t.ar}
+              </button>
+              <p className="mt-1.5 text-xs leading-relaxed text-text-secondary">{t.arGuide}</p>
+            </div>
+          )}
+
           {/* Bottom: the measurements, and the gesture hint. */}
           <div className="pointer-events-none absolute inset-x-0 bottom-0 p-3">
             {(noPreview || noWebgl || arError) && (
               <p className="pointer-events-auto mx-auto mb-2 max-w-sm rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-center text-[13px] text-amber-200">
-                {arError ? t.arFailed : noWebgl ? t.noWebgl : t.noPreview}
+                {arError ? t.arFailed : noWebgl ? t.noWebgl : dims ? t.noPreview : t.noScale}
               </p>
             )}
 
+            {(arSupported || vrSupported) && ready && ['stl', 'obj'].includes(meta?.format.toLowerCase() ?? '') && (
+              <p className="mb-1.5 text-xs font-semibold text-text-secondary">{t.sizeNote}</p>
+            )}
             <div className="flex items-end justify-between gap-3">
               <dl
                 data-viewer="info"
-                className="lv-surface pointer-events-auto w-full max-w-[17rem] p-3 text-[13px]"
+                style={{ maxWidth: '17rem' }} className="lv-surface pointer-events-auto w-full p-3 text-[13px]"
               >
                 <div className="flex items-center gap-2 py-1">
                   <Ruler className="h-3.5 w-3.5 shrink-0 text-text-muted" aria-hidden />

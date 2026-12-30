@@ -10,7 +10,7 @@
  *
  * Each row is the owner card of the shared request card (community UI plan
  * C3, `RequestListCard variant="owner"`): the first picture, the own
- * budget, the estimate, the chosen merchant and the total held (price + delivery fee), and the marks a
+ * budget, the estimate, the chosen merchant and the agreed total (price + delivery fee), and the marks a
  * row must keep (the technical review, an estimate over some parts only,
  * models left out of it, the estimate confidence, a partial or substituted
  * order). Pages arrive as the list end comes into view (plan B3 `cursor`).
@@ -25,7 +25,7 @@
  * takes the person to the copy — never a success that was not one.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PackageSearch } from 'lucide-react';
 import { useLanguage } from '../../LanguageContext';
 import { useAuth } from '../../AuthContext';
@@ -73,14 +73,20 @@ export function filterMine(rows: MyRequestRow[], f: BoardFilterValues, q: string
       (!f.state || (MINE_STATES[f.state] ?? []).includes(r.state)) &&
       (!f.process || r.print?.process === f.process) &&
       (!f.governorate || r.governorate === f.governorate) &&
-      (!needle || r.title.toLowerCase().includes(needle))
+      (!needle || [r.title, r.id, r.material, r.color, r.accepted?.merchant_name, r.print?.material_id, r.print?.color_name]
+        .some((word) => word?.toLowerCase().includes(needle)))
   );
 }
 
 export default function MyRequestsList({ onOpen, filters = NO_FILTERS, q = '' }: { onOpen: (id: string) => void; filters?: BoardFilterValues; q?: string }) {
   const { lang, loc } = useLanguage();
   const s = requestStrings(lang);
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, user } = useAuth();
+  const generation = useRef(0);
+  const query = useMemo(() => ({
+    q, states: filters.state ? MINE_STATES[filters.state]?.join(',') : '',
+    process: filters.process ?? '', governorate: filters.governorate ?? '',
+  }), [q, filters.state, filters.process, filters.governorate]);
   const toast = useToast();
   const [rows, setRows] = useState<MyRequestRow[] | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -93,19 +99,25 @@ export default function MyRequestsList({ onOpen, filters = NO_FILTERS, q = '' }:
   const [loadError, setLoadError] = useState<unknown>(null);
 
   const load = useCallback(() => {
-    if (!isAuthenticated) {
+    const run = ++generation.current;
+    setRows(null);
+    setCursor(null);
+    setMore(false);
+    setMoreError(false);
+    if (!isAuthenticated || !user) {
       setRows([]);
       return;
     }
     setLoadError(null);
     printApi
-      .myRequests()
+      .myRequests(null, 24, query)
       .then((d) => {
+        if (run !== generation.current) return;
         setRows(d.requests);
         setCursor(d.next_cursor ?? null);
       })
-      .catch((e: unknown) => setLoadError(e));
-  }, [isAuthenticated]);
+      .catch((e: unknown) => { if (run === generation.current) setLoadError(e); });
+  }, [isAuthenticated, user, query]);
 
   useEffect(load, [load]);
 
@@ -113,14 +125,16 @@ export default function MyRequestsList({ onOpen, filters = NO_FILTERS, q = '' }:
     if (!cursor || more) return;
     setMore(true);
     setMoreError(false);
+    const run = generation.current;
     try {
-      const d = await printApi.myRequests(cursor);
+      const d = await printApi.myRequests(cursor, 24, query);
+      if (run !== generation.current) return;
       setRows((r) => [...(r ?? []), ...d.requests.filter((x) => !(r ?? []).some((y) => y.id === x.id))]);
       setCursor(d.next_cursor ?? null);
     } catch {
-      setMoreError(true);
+      if (run === generation.current) setMoreError(true);
     } finally {
-      setMore(false);
+      if (run === generation.current) setMore(false);
     }
   }
 
@@ -155,11 +169,11 @@ export default function MyRequestsList({ onOpen, filters = NO_FILTERS, q = '' }:
     );
   }
 
-  if (!rows.length) {
+  if (!rows.length && !q && !filters.state && !filters.process && !filters.governorate) {
     return (
       <div className="py-14 text-center" data-requests-empty="mine">
         <PackageSearch aria-hidden="true" className="mx-auto mb-3 h-9 w-9 text-text-muted" />
-        <p className="text-[13px] text-text-secondary">{s.noRequestsYet}</p>
+        <p className="text-sm text-text-secondary">{s.noRequestsYet}</p>
       </div>
     );
   }
@@ -183,7 +197,7 @@ export default function MyRequestsList({ onOpen, filters = NO_FILTERS, q = '' }:
       </ConfirmSheet>
 
       {!shown.length && (
-        <p className="py-10 text-center text-[13px] text-text-secondary" data-requests-empty={q ? 'search' : 'filters'}>
+        <p className="py-10 text-center text-sm text-text-secondary" data-requests-empty={q ? 'search' : 'filters'}>
           {q ? <bdi>{fill(s.noResultsFor, { q })}</bdi> : s.noFilterMatch}
         </p>
       )}
@@ -203,7 +217,7 @@ export default function MyRequestsList({ onOpen, filters = NO_FILTERS, q = '' }:
           estimated && p?.estimate_confidence ? s.confidence[p.estimate_confidence] : '',
           ...orderChips,
         ].filter(Boolean);
-        // The amount a row says is what the escrow holds: the price plus the
+        // The agreed total can exceed the paid amount. Include the price plus the
         // delivery fee (offers V2 §4e), the server's `total_iqd`, on its own
         // labelled line. An older Worker sends no total: the price beside
         // the name, as before.
@@ -223,6 +237,8 @@ export default function MyRequestsList({ onOpen, filters = NO_FILTERS, q = '' }:
           >
             <RequestListCard
               variant="owner"
+              board
+              level={2}
               request={{
                 id: r.id,
                 title: r.title,

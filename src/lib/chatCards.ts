@@ -56,6 +56,7 @@ export interface ChatThreadInfo {
   order_id: string | null;
   role: 'customer' | 'merchant' | 'member' | 'staff';
   read_only: boolean;
+  request?: { id: string; title: string; hash: string | null; quote: boolean; offer: Record<string, unknown> | null; actions: string[]; store_chat_id?: string | null; store_merchant_id?: string | null };
   store: { id: string; name: string; slug: string; logoUrl: string | null; url: string; open: boolean } | null;
   other: { name: string; username: string } | null;
   /** Staff only: which writer is the store and which the customer. */

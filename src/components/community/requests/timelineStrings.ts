@@ -80,8 +80,8 @@ const ar = {
   actions: {
     cancel: 'إلغاء الطلب',
     cancelTitle: 'إلغاء هذا الطلب؟',
-    cancelMerchant: 'يُلغى الطلب قبل بدء العمل، ويعود المبلغ المحجوز كاملًا إلى الزبون.',
-    cancelCustomer: 'يُلغى الطلب قبل أن تبدأ الورشة، ويعود المبلغ المحجوز إلى رصيدك.',
+    cancelMerchant: 'يُلغى الطلب قبل بدء العمل.',
+    cancelCustomer: 'يُلغى الطلب قبل أن تبدأ الورشة.',
     keep: 'أبقِ الطلب',
     dispute: 'فتح نزاع',
     disputeHint: 'صِف المشكلة (10 أحرف على الأقل). يُجمَّد المبلغ حتى تفصل إدارة Levonis.',
@@ -155,8 +155,8 @@ const en: TimelineStrings = {
   actions: {
     cancel: 'Cancel the order',
     cancelTitle: 'Cancel this order?',
-    cancelMerchant: 'The order is cancelled before work starts, and the held money goes back to the customer in full.',
-    cancelCustomer: 'The order is cancelled before the workshop starts, and the held money returns to your balance.',
+    cancelMerchant: 'The order is cancelled before work starts.',
+    cancelCustomer: 'The order is cancelled before the workshop starts.',
     keep: 'Keep the order',
     dispute: 'Open a dispute',
     disputeHint: 'Describe the problem (at least 10 characters). The money is frozen until Levonis decides.',
@@ -228,8 +228,8 @@ const ckb: TimelineStrings = {
   actions: {
     cancel: 'داواکاریەکە هەڵبوەشێنەوە',
     cancelTitle: 'ئەم داواکاریە هەڵبوەشێنرێتەوە؟',
-    cancelMerchant: 'داواکاریەکە پێش دەستپێکردنی کار هەڵدەوەشێتەوە و پارە ڕاگیراوەکە بە تەواوی دەگەڕێتەوە بۆ کڕیارەکە.',
-    cancelCustomer: 'داواکاریەکە پێش دەستپێکردنی وۆرکشۆپەکە هەڵدەوەشێتەوە و پارە ڕاگیراوەکە دەگەڕێتەوە بۆ باڵانسەکەت.',
+    cancelMerchant: 'داواکاریەکە پێش دەستپێکردنی کار هەڵدەوەشێتەوە.',
+    cancelCustomer: 'داواکاریەکە پێش دەستپێکردنی وۆرکشۆپەکە هەڵدەوەشێتەوە.',
     keep: 'داواکاریەکە بهێڵەرەوە',
     dispute: 'ناکۆکی بکەرەوە',
     disputeHint: 'کێشەکە باس بکە (لانیکەم 10 پیت). پارەکە دەبەسترێت تا بەڕێوەبەرایەتی Levonis بڕیار دەدات.',

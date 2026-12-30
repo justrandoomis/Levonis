@@ -1669,7 +1669,7 @@ adminCommunityRoutes.post('/escrows/:id/resolve', requireFinancialScope, async (
     });
   } else {
     const amount = decision === 'partial_refund'
-      ? int(body.amount_iqd, 'amount_iqd', { min: 1, max: esc.gross_iqd })
+      ? int(body.amount_iqd, 'amount_iqd', { min: 1, max: esc.gross_iqd - 1 })
       : undefined;
     result = await refundEscrow(c.env.DB, {
       escrowId, actorId: admin.id, actorRole: 'admin', reason, amountIqd: amount, idempotencyKey: key,
@@ -1736,16 +1736,17 @@ adminCommunityRoutes.post('/escrows/:id/resolve', requireFinancialScope, async (
 
   // The conversation the deal came from records the decision (D8).
   await announceCustomOrder(c.env, esc.community_order_id, orderState, admin.id);
+  const settled = await getEscrow(c.env.DB, escrowId);
   if (!replayed) {
     await audit(c.env.DB, admin.id, 'admin.escrow_resolved', escrowId, {
       decision,
       reason,
-      amount: body.amount_iqd ?? esc.gross_iqd,
+      amount: decision === 'partial_refund' ? Number(body.amount_iqd) : esc.gross_iqd,
+      refunded_iqd: settled?.refunded_iqd ?? 0,
     });
   }
   // Both parties are told, and the merchant hears when money reached their
   // balance (review F4). Keyed on the order and the decision: a replay is silent.
-  const settled = await getEscrow(c.env.DB, escrowId);
   await notifyEscrowResolved(c.env, {
     orderId: esc.community_order_id,
     escrowId,

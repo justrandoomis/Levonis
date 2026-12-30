@@ -11,6 +11,7 @@
  * Every write names the account the screen was drawn for (src/lib/chatAccount.ts):
  * a card's step from a tab left open under another account is refused, not done.
  */
+import type { CommunityPaymentOptions, CommunityPaymentPlan } from '@levonis/contracts/communityPayment';
 import { api } from './api';
 import { chatApi } from './chatAccount';
 import { newClientId } from './chatCards';
@@ -18,6 +19,9 @@ import { newClientId } from './chatCards';
 const enc = encodeURIComponent;
 
 export interface QuoteInput {
+  delivery_fee_iqd?: number;
+  payment_plan?: CommunityPaymentPlan;
+  payment_options?: CommunityPaymentOptions;
   request_id?: string;
   /** Only when there is no request: the job the quote makes for the customer. */
   title?: string;
@@ -49,6 +53,8 @@ export interface PrintRequestInput {
 }
 
 export interface CustomProductInput {
+  payment_plan?: CommunityPaymentPlan;
+  payment_options?: CommunityPaymentOptions;
   name: string;
   description: string;
   price_iqd: number;
@@ -79,15 +85,26 @@ export const chatCommerceApi = {
 
   // ---- the store's quote
   quote: (chatId: string, b: QuoteInput) => chatApi.post<{ offer: { id: string } }>(`/api/chats/${enc(chatId)}/quotes`, b),
+  boardQuote: (chatId: string, requestId: string, hash: string | null | undefined, terms: QuoteInput) =>
+    chatApi.post(`/api/marketplace/requests/${enc(requestId)}/offers`, {
+      ...terms, expected_request_hash: hash || undefined, chat_id: chatId,
+    }),
   editQuote: (chatId: string, offerId: string, b: Partial<QuoteInput>) =>
     chatApi.patch(`/api/chats/${enc(chatId)}/quotes/${enc(offerId)}`, b),
   withdraw: (offerId: string) => chatApi.post(`/api/marketplace/offers/${enc(offerId)}/withdraw`, {}),
   reconfirm: (offerId: string) => chatApi.post(`/api/marketplace/offers/${enc(offerId)}/reconfirm`, {}),
 
   // ---- the customer's answer — acceptance is the escrow's own door
-  accept: (offerId: string, seen: { price_iqd: number; revision: number }) =>
+  accept: (offerId: string, seen: {
+    price_iqd: number; revision: number; payment_plan: CommunityPaymentPlan;
+    expected_paid_iqd: number; expected_refund_iqd: number; address_id?: string;
+  }) =>
     chatApi.post<{ order: { id: string }; replayed?: boolean }>(`/api/marketplace/offers/${enc(offerId)}/accept`, {
-      expected_price_iqd: seen.price_iqd,
+      expected_total_iqd: seen.price_iqd,
+      expected_paid_iqd: seen.expected_paid_iqd,
+      expected_refund_iqd: seen.expected_refund_iqd,
+      payment_plan: seen.payment_plan,
+      address_id: seen.address_id,
       offer_revision: seen.revision,
     }),
   decline: (offerId: string) => chatApi.post(`/api/marketplace/offers/${enc(offerId)}/decline`, {}),

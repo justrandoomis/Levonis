@@ -41,6 +41,7 @@ import {
   type SupportRefState,
 } from '../lib/supportRef';
 import MerchantCartView from '../components/merchant/MerchantCartView';
+import type { MerchantCartData } from '../lib/merchant';
 import { isPaidTier, tierLabel } from '../components/subscription/tierMeta';
 import { pairedUsd, scaleUsdLine, shownSavingPercent, unitUsdBase, useMoney, type UsdLine } from '../CurrencyContext';
 import OfferBadge, { StruckMoney, offerPercentSr, offerPercentText } from '../components/ui/OfferBadge';
@@ -433,6 +434,7 @@ interface CartCareOffer {
 
 interface CartResponse {
   items: CartItem[];
+  merchant?: MerchantCartData;
   /** Phase 5 (row 358); absent from an older server. */
   care_offers?: CartCareOffer[];
   unavailable_lines?: UnavailableLine[];
@@ -513,8 +515,7 @@ export default function Cart() {
   const [unavailableLines, setUnavailableLines] = useState<UnavailableLine[]>([]);
   const [removingUnavailable, setRemovingUnavailable] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  // One cart, one seller (§14): the server says whose cart this is, and a
-  // merchant-store cart gets its own rendering with the shop's own terms.
+  const [merchantCart, setMerchantCart] = useState<MerchantCartData | null>(null);
   const [merchantScope, setMerchantScope] = useState<boolean | null>(null);
   // §10 — WHAT THE MEMBERSHIP IS WORTH ON THIS CART, exactly as the server
   // answered it. Nothing here is re-derived in the browser: the page pairs
@@ -822,7 +823,8 @@ export default function Cart() {
 
   const loadCart = useCallback(async (opts?: { silent?: boolean }) => {
     try {
-      const data = await api.get<CartResponse>('/api/cart');
+      const data = await api.get<CartResponse>('/api/cart?view=cart');
+      setMerchantCart(data.merchant ?? null);
       // The scope now rides on the cart itself, so the page knows which of the
       // two cart screens to render in the same tick it knows the items —
       // no second round trip, and no platform-cart flash before a merchant
@@ -2629,7 +2631,7 @@ export default function Cart() {
   };
 
   // /api/store-orders instead of the platform resolver.
-  if (merchantScope) return <MerchantCartView />;
+  if (merchantScope) return <MerchantCartView initialCart={merchantCart} />;
 
   return (
     // `min-h-dvh`, not `min-h-screen`: on mobile `100vh` is the tall viewport

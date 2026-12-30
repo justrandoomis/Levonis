@@ -39,10 +39,10 @@ function FileRow({ f, newTab }: { f: RequestFile; newTab: string }) {
         </span>
       )}
       <span className="min-w-0 flex-1">
-        <bdi className="block truncate text-[14px] font-medium text-text-primary">{f.file_name}</bdi>
-        <span dir="ltr" className="block text-start text-[12px] text-text-muted">
+        <span className="block truncate text-start text-[13px] font-semibold text-text-primary"><bdi>{f.file_name}</bdi></span>
+        <span className="mt-0.5 block text-start text-xs text-text-secondary"><bdi dir="ltr">
           {[ext, formatBytes(f.size_bytes)].filter(Boolean).join(' · ')}
-        </span>
+        </bdi></span>
       </span>
     </>
   );
@@ -86,7 +86,7 @@ export default function AttachmentsPreview({ files, lang, s, onOpenAll }: Attach
   }
   return (
     <div id="files" className="flex items-stretch gap-3 scroll-mt-14" data-attachments-preview>
-      <ul className="min-w-0 flex-1 divide-y divide-border-subtle" aria-label={s.files}>
+      <ul className="min-w-0 flex-1 space-y-2" aria-label={s.files}>
         {files.slice(0, 2).map((f) => (
           <FileRow key={f.id} f={f} newTab={k.opensNewTab} />
         ))}
@@ -96,12 +96,14 @@ export default function AttachmentsPreview({ files, lang, s, onOpenAll }: Attach
         onClick={onOpenAll}
         aria-label={fill(s.allFiles, { n: count })}
         aria-haspopup="dialog"
-        className="flex min-h-11 shrink-0 items-center gap-1.5 border-s border-border-subtle ps-3 text-[13px] font-semibold text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+        className="flex min-h-11 shrink-0 flex-col items-center justify-center gap-1.5 border-s border-border-subtle ps-3 text-xs font-semibold text-gold sm:flex-row sm:text-[13px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
         data-attachments-all={files.length}
       >
         <Paperclip aria-hidden="true" className="h-4 w-4 text-text-secondary" />
-        {count}
-        <OnwardChevron className="h-4 w-4 text-text-secondary" />
+        <span className="inline-flex items-center gap-1">
+          {count}
+          <OnwardChevron className="size-3.5" />
+        </span>
       </button>
     </div>
   );

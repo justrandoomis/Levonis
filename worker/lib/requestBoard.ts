@@ -2,17 +2,20 @@ import { sqlLikeClause } from './sqlLike';
 import { requestSummarySql } from './requestModel';
 
 /** What a board search reads: the request's own words. */
-const REQUEST_SEARCH = ['r.title', 'r.description'] as const;
+const REQUEST_SEARCH = ['r.title', 'r.description', 'r.material', 'r.color', 'r.governorate'] as const;
 
-/**
- * On the public board: published, still taking offers, public, not expired —
- * one rule for the community page (worker/routes/community.ts), the request
- * board (worker/routes/marketplace.ts) and the public API. `now` and `q` are
- * the placeholders holding the current ISO time and the `likePattern` term.
- */
-export const requestBoardVisible = (now: string, q: string) => `r.state IN ('open','receiving_offers') AND r.visibility = 'public'
-        AND (r.expires_at IS NULL OR r.expires_at > ${now})
+/** A published decision is readable independently of permission to bid or access a file. */
+export function publishedDecision(r: { visibility?: unknown; state?: unknown; accepted_offer_id?: unknown }) {
+  return r.visibility === 'public' && !!r.accepted_offer_id &&
+    ['in_progress', 'delivered', 'completed', 'disputed'].includes(String(r.state));
+}
+
+export const requestBoardVisible = (now: string, q: string, openOnly = false) => {
+  const open = `(r.state IN ('open','receiving_offers') AND (r.expires_at IS NULL OR r.expires_at > ${now}))`;
+  const awarded = `(r.accepted_offer_id IS NOT NULL AND r.state IN ('in_progress','delivered','completed','disputed'))`;
+  return `r.visibility = 'public' AND (${open}${openOnly ? '' : ' OR ' + awarded})
         AND (${q} = '' OR ${sqlLikeClause(REQUEST_SEARCH, q)})`;
+};
 
 /**
  * THE BOARD'S FILTERS (plan B3; packages/contracts/src/communityFilters.ts),

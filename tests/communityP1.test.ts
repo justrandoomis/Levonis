@@ -22,7 +22,7 @@ import { communityRoutes } from '../worker/routes/community';
 import { communityReviewRoutes } from '../worker/routes/merchantReviews';
 import { isBottomNavHidden } from '../src/components/BottomNav';
 import { isBottomNavSuppressed, suppressBottomNav } from '../src/lib/bottomNavSuppress';
-import { requestStateLabel, REQUEST_STATE_TONE } from '../src/components/community/requests/requestStates';
+import { requestStateLabel, requestTakesOffers, REQUEST_STATE_TONE } from '../src/components/community/requests/requestStates';
 
 const ROOT = join(import.meta.dirname, '..');
 const code = (p: string) => readFileSync(join(ROOT, p), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
@@ -129,7 +129,12 @@ test('C2/C3/C9/C11: the request page follows its address, says failures, and gat
   assert.match(page, /key=\{id\}/, 'another request never inherits this one\'s state');
   assert.match(page, /const goBack = useGoBack\('\/requests'\);/, '«رجوع» is a real step back');
   assert.match(board, /canOffer=\{!!me\?\.store && !!me\?\.can\.offers\}/);
+  assert.match(page, /const open = requestTakesOffers\(current\.state\);/);
+  for (const state of new Set([...Object.keys(REQUEST_STATE_TONE), 'open', 'receiving_offers', 'draft', 'unknown'])) {
+    assert.equal(requestTakesOffers(state), state === 'open' || state === 'receiving_offers', state);
+  }
   assert.match(page, /const canOffer = !!me\?\.store && !!me\?\.can\.offers && !isCustomer && open;/);
+  assert.match(page, /<MerchantOfferSection\b[^>]*\bcanOffer=\{canOffer\}[^>]*\btakingOffers=\{open\}/);
   for (const src of [board, page]) {
     assert.doesNotMatch(src, /\.catch\(\(\) => setRows\(\[\]\)\)/, 'a board that did not load is not «no requests»');
     assert.doesNotMatch(src, /\.catch\(\(\) => setOffers\(\[\]\)\)/, 'offers that did not load are not «no offers»');
@@ -141,7 +146,8 @@ test('C2/C3/C9/C11: the request page follows its address, says failures, and gat
   // Community UI plan C3: «أغلق الطلب» is a row of the «⋯» menu of the page header.
   assert.match(page, /if \(isOwner && open\) menu\.push\(\{ id: 'close', label: s\.closeRequest, destructive: true/);
   assert.match(page, /onConfirm=\{closePublished\}/);
-  assert.match(page, /\{me\?\.store && !isCustomer && !isOwner && current\.state !== 'draft' && \(/, 'the workshop card only for a merchant with a store');
+  assert.match(page, /\{me\?\.store && !isCustomer && !isOwner && open && \(\s*<div[^>]*>\s*<WorkshopRequestCard\b[^>]*\btakingOffers=\{open\}/,
+    'only another store sees the workshop card, and only while the request takes offers');
   const access = code('src/pages/community/access.tsx');
   assert.match(access, /error\.code === 'COMMUNITY_CLOSED'\) return <CommunityClosedCard onRecheck=\{onRetry\} \/>/);
 });

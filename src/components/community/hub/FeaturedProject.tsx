@@ -74,22 +74,22 @@ export default function FeaturedProject({ featured, wide }: { featured: Featured
       <div aria-hidden="true" className="pointer-events-none absolute inset-0" style={{ background: veil }} />
     </div>
   );
-  const big = wide ? 'text-4xl' : 'text-[22px]';
+  const big = wide ? 'text-[32px]' : 'text-xl';
   return (
     <article
       data-community-featured={featured.kind}
       data-project-card={post?.id}
-      className="cm-card-raised relative isolate overflow-hidden rounded-xl bg-surface-raised shadow-lg has-[a:focus-visible]:ring-2 has-[a:focus-visible]:ring-focus"
+      className="cm-card-raised relative isolate overflow-hidden rounded-xl bg-surface-raised shadow-sm has-[a:focus-visible]:ring-2 has-[a:focus-visible]:ring-focus"
       style={{ minHeight: wide ? 334 : 200 }}
     >
       {photo}
-      <div className={`relative flex flex-col items-start justify-center gap-1.5 ${wide ? 'p-8' : 'p-3'}`} style={{ minHeight: wide ? 334 : 200, inlineSize: wide ? '40%' : '52%' }}>
+      <div className={`relative flex flex-col items-start justify-center ${wide ? 'gap-3 p-8' : 'gap-2 p-3.5'}`} style={{ minHeight: wide ? 334 : 200, inlineSize: wide ? '40%' : '55%' }}>
         <p className={`font-semibold text-gold ${wide ? 'text-lg' : 'text-[12px]'}`}>{work ? s.fromWorkshops : s.trendingKicker}</p>
-        <h2 dir="auto" className={`line-clamp-2 text-start font-black leading-tight text-text-primary ${big}`}>
+        <h2 dir="auto" className={`line-clamp-2 text-start font-bold leading-snug text-text-primary ${big}`}>
           {title}
         </h2>
         {post?.excerpt && (
-          <p dir="auto" className={`line-clamp-2 text-start text-text-secondary ${wide ? 'text-lg' : 'text-[13px]'}`}>
+          <p dir="auto" className={`line-clamp-2 text-start leading-relaxed text-text-secondary ${wide ? 'text-base' : 'text-[13px]'}`}>
             {post.excerpt}
           </p>
         )}

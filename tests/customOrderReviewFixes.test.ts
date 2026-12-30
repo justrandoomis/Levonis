@@ -177,14 +177,15 @@ test('F4 + F9 + F12: a merchant dispute, then a partial refund — both told, th
   const ali = notes(raw, 'ali');
   assert.equal(ali.filter((n) => n.kind === 'dispute_resolved').length, 1);
   const credited = row<{ n: number }>(raw, "SELECT COALESCE(SUM(amount_iqd),0) AS n FROM merchant_ledger_entries WHERE escrow_id = ? AND kind IN ('escrow_release','commission')", a.escrowId)!.n;
-  // F5 (owner decision): the order's 5% on the 10,000 the merchant KEPT — its
-  // own commission line — and 9,500 to the merchant. It used to be 0 and 10,000.
+  // F5 (owner decision): the order's 1.7% on the 10,000 the merchant KEPT — its
+  // own commission line — and 9,830 to the merchant. It used to be 0 and 10,000.
   const lines = all<{ kind: string; amount_iqd: number }>(raw, 'SELECT kind, amount_iqd FROM merchant_ledger_entries WHERE escrow_id = ? ORDER BY kind', a.escrowId);
   assert.deepEqual(lines.map((l) => ({ ...l })), [
-    { kind: 'commission', amount_iqd: -500 },
+    { kind: 'commission', amount_iqd: -170 },
     { kind: 'escrow_release', amount_iqd: 10_000 },
   ]);
-  assert.equal(credited, 9_500);
+  assert.equal(credited, 9_830);
+  assert.equal(row<{ refunded_iqd: number }>(raw, 'SELECT refunded_iqd FROM community_escrows WHERE id = ?', a.escrowId)?.refunded_iqd, 9_830);
   const avail = ali.filter((n) => n.kind === 'payout_available');
   assert.equal(avail.length, 1);
   assert.match(avail[0].title_en, new RegExp(credited.toLocaleString('en-US')));

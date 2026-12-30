@@ -86,6 +86,8 @@ import {
 } from '../../components/community/requests/strings';
 import { Button } from '../../components/ui/Button';
 import { StatusChip } from '../../components/ui/Badge';
+import { PublicDecision, type PublicQuote } from '../../components/community/requests/PublicDecision';
+import PaymentTerms from '../../components/community/requests/PaymentTerms';
 import { Money } from '../../components/ui/Money';
 import { Sheet } from '../../components/ui/Sheet';
 import { NotFoundState } from '../../components/ui/AsyncStates';
@@ -240,7 +242,7 @@ export default function RequestPage() {
   const nudge = <ChannelNudge context="request" active={requestJustCreated} />;
 
   return (
-    <CommunitySurface>
+    <CommunitySurface key={user?.id ?? 'guest'}>
       <>
         <RequestDetail
           // Keyed on the request: another request never inherits the offers, files or answers of this one.
@@ -304,6 +306,7 @@ export function RequestDetail({
   const [loadError, setLoadError] = useState<unknown>(null);
   const [files, setFiles] = useState<PageFile[]>([]);
   const [isOwner, setIsOwner] = useState(false);
+  const [publicQuotes, setPublicQuotes] = useState<PublicQuote[] | null>(null);
   const [offers, setOffers] = useState<OfferV2[] | null>(null);
   const [myDraft, setMyDraft] = useState<OfferV2 | null>(null);
   const [offersError, setOffersError] = useState<unknown>(null);
@@ -342,12 +345,13 @@ export function RequestDetail({
 
   const loadRequest = useCallback(() => {
     api
-      .get<{ request: RequestRow; files: PageFile[]; is_owner: boolean }>(`/api/marketplace/requests/${encodeURIComponent(request.id)}`)
+      .get<{ request: RequestRow; files: PageFile[]; is_owner: boolean; public_offers?: PublicQuote[] }>(`/api/marketplace/requests/${encodeURIComponent(request.id)}`)
       .then((d) => {
         setLoadError(null);
         if (d.request) setCurrent(d.request);
         setFiles(d.files ?? []);
         setIsOwner(!!d.is_owner);
+        setPublicQuotes(d.public_offers ?? null);
       })
       .catch((e: unknown) => {
         // Under the maintenance card the read is refused while the offers
@@ -485,7 +489,9 @@ export function RequestDetail({
   async function openChat(merchantId?: string) {
     if (!current) return;
     try {
-      const r = await offersApi.openThread(current.id, merchantId);
+      const r = !merchantId && !myLive
+        ? await offersApi.openThread(current.id, undefined, true)
+        : await offersApi.openThread(current.id, merchantId);
       navigate(`/chat/${encodeURIComponent(r.chatId)}`);
     } catch (e) {
       toast.error(apiRefusal(e, L, s.couldNotOpenChat));
@@ -565,7 +571,7 @@ export function RequestDetail({
   const chosenName = accepted?.merchant?.name ?? null;
   const myLive = !isCustomer ? offers?.find((o) => o.state === 'pending' || o.state === 'superseded' || o.state === 'accepted') ?? null : null;
   /** THE CHAT DOOR has one counterpart: the chosen merchant for the customer, the customer for a merchant with an offer standing. */
-  const chatWith: 'merchant' | 'customer' | null = isCustomer ? (accepted ? 'merchant' : null) : myLive ? 'customer' : null;
+  const chatWith: 'merchant' | 'customer' | null = isCustomer ? (accepted ? 'merchant' : null) : myLive || canOffer ? 'customer' : null;
   const role: 'customer' | 'merchant' | null = order?.role ?? (isCustomer ? 'customer' : accepted ? 'merchant' : null);
   const gov = GOVERNORATE_LABELS[current.governorate];
   /** THE OWNER TABS (plan C3): «العروض (n)» and «تفاصيل الطلب». A workshop and an onlooker read one column, as before. */
@@ -688,7 +694,7 @@ export function RequestDetail({
 
   const detailsSection = (
     <section id="details" aria-labelledby="request-details-title" data-request-section="details" className="lv-section scroll-mt-14">
-      <h2 id="request-details-title" className="mb-2 text-[13px] font-semibold text-text-muted">
+      <h2 id="request-details-title" className="mb-3 text-[15px] font-bold text-text-primary">
         {s.details}
       </h2>
       {(current.customer_name || chosenName) && (
@@ -708,7 +714,7 @@ export function RequestDetail({
           <SourceLinkCard url={sourceUrl} />
         </div>
       )}
-      <dl className="grid grid-cols-2 gap-x-4 gap-y-3" data-request-facts>
+      <dl className="grid grid-cols-2 gap-x-3 gap-y-4 rounded-xl border border-border-subtle bg-surface p-4 sm:grid-cols-3" data-request-facts>
         {/* Q2: the server sends a budget to its owner (and an eligible merchant when shown); never to the public. */}
         {current.budget_iqd !== null && current.budget_iqd !== undefined && <Fact label={s.budget} value={<Money iqd={current.budget_iqd} />} />}
         {current.quantity > 1 && <Fact label={s.quantity} value={`×${current.quantity}`} />}
@@ -734,7 +740,7 @@ export function RequestDetail({
       )}
       {/* What Levonis measured and estimated — the estimate card. Renders
           nothing for a request that carries no print row. */}
-      <div className="mt-4">
+      {current.state !== 'awarded' && <div className="mt-4">
         <PrintSummary
           requestId={current.id}
           onLoaded={(f, extra) => {
@@ -743,13 +749,13 @@ export function RequestDetail({
             if (extra) setModelExtra(extra);
           }}
         />
-      </div>
+      </div>}
     </section>
   );
 
   const discussionSection = !draft && !discussionShut && (
     <section id="discussion" aria-labelledby="request-discussion-title" data-request-section="discussion" className="lv-section scroll-mt-14">
-      <h2 id="request-discussion-title" className="mb-2 text-[13px] font-semibold text-text-muted">
+      <h2 id="request-discussion-title" className="mb-3 text-[15px] font-bold text-text-primary">
         {s.discussion}
       </h2>
       <Discussion requestId={current.id} open={open} onUnavailable={() => setDiscussionShut(true)} />
@@ -769,7 +775,7 @@ export function RequestDetail({
       )}
       {/* The own verdict of the workshop on this request, with the reasons and
           the screen that fixes each, and its private costing (W5-B). */}
-      {me?.store && !isCustomer && !isOwner && current.state !== 'draft' && (
+      {me?.store && !isCustomer && !isOwner && open && (
         <div className="mb-3">
           <WorkshopRequestCard requestId={current.id} takingOffers={open} openCosting={openCosting} onUseAsOffer={setPrefill} />
         </div>
@@ -848,7 +854,7 @@ export function RequestDetail({
   // The workshop reads the offer its customer accepted; the customer reads it at the head of the offers tab.
   const acceptedSection = accepted && !isCustomer && (
     <section aria-labelledby="request-accepted-title" data-request-section="accepted" className="lv-section">
-      <h2 id="request-accepted-title" className="mb-2 text-[13px] font-semibold text-text-muted">
+      <h2 id="request-accepted-title" className="mb-3 text-[15px] font-bold text-text-primary">
         {s.accepted}
       </h2>
       <AcceptedOffer o={accepted} s={s} lang={L} materials={materials} mine={!isCustomer} orderState={order?.order.state ?? null} parts={partRefs} />
@@ -859,7 +865,7 @@ export function RequestDetail({
     <>
       {orderId && (
         <section id="timeline" aria-labelledby="request-timeline-title" data-request-section="timeline" className="lv-section scroll-mt-14">
-          <h2 id="request-timeline-title" className="mb-2 text-[13px] font-semibold text-text-muted">
+          <h2 id="request-timeline-title" className="mb-3 text-[15px] font-bold text-text-primary">
             {s.timeline}
           </h2>
           <TimelinePeek timeline={timeline} failed={timelineFailed} onRetry={retryTimeline} s={s} lang={L} onOpen={() => setTimelineOpen(true)} />
@@ -867,7 +873,7 @@ export function RequestDetail({
       )}
       {order && (
         <section aria-labelledby="request-escrow-title" data-request-section="escrow" className="lv-section">
-          <h2 id="request-escrow-title" className="mb-2 text-[13px] font-semibold text-text-muted">
+          <h2 id="request-escrow-title" className="mb-3 text-[15px] font-bold text-text-primary">
             {s.escrow}
           </h2>
           <EscrowLine order={order} s={s} lang={L} />
@@ -875,7 +881,7 @@ export function RequestDetail({
       )}
       {order && (
         <section aria-labelledby="request-delivery-title" data-request-section="delivery" className="lv-section">
-          <h2 id="request-delivery-title" className="mb-2 text-[13px] font-semibold text-text-muted">
+          <h2 id="request-delivery-title" className="mb-3 text-[15px] font-bold text-text-primary">
             {s.delivery}
           </h2>
           <ContactCard order={order} s={s} lang={L} />
@@ -907,9 +913,10 @@ export function RequestDetail({
           )}
         </RequestHeaderCard>
 
+        {publicQuotes && !isOwner && <PublicDecision offers={publicQuotes} myShop={me?.store?.merchant_id} />}
         {tabbed ? (
           <>
-            <div role="tablist" aria-label={s.requestTabs} onKeyDown={onTabKey} className="cm-card mt-4 flex gap-1 rounded-md p-1 shadow-sm" data-request-tabs>
+            <div role="tablist" aria-label={s.requestTabs} onKeyDown={onTabKey} className="mt-3 flex gap-2 border-b border-border-subtle" data-request-tabs>
               {(['offers', 'details'] as const).map((t) => (
                 <button
                   key={t}
@@ -920,10 +927,11 @@ export function RequestDetail({
                   aria-controls={`request-panel-${t}`}
                   tabIndex={tab === t ? 0 : -1}
                   onClick={() => chooseTab(t)}
-                  className={`cm-sel flex min-h-11 flex-1 items-center justify-center rounded-sm border border-transparent text-[15px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${tab === t ? '' : 'text-text-secondary'}`}
+                  className={`relative flex min-h-12 flex-1 items-center justify-center text-[15px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${tab === t ? 'font-bold text-gold' : 'font-medium text-text-secondary hover:text-text-primary'}`}
                   data-request-tab={t}
                 >
                   {t === 'offers' ? fill(s.offersTab, { n: liveOffers }) : s.details}
+                  {tab === t && <span aria-hidden="true" style={{ insetInline: '24%' }} className="absolute bottom-0 h-[3px] rounded-full bg-gold" />}
                 </button>
               ))}
             </div>
@@ -1174,6 +1182,7 @@ export function AcceptedOffer({
         <Money iqd={o.total_iqd} />
       </p>
       <Breakdown o={o} s={s} />
+      <PaymentTerms plan={o.payment_plan} options={o.payment_options} deliveryIqd={o.delivery_fee_iqd} total={o.total_iqd} />
       <dl className="mt-2 divide-y divide-border-subtle/60">
         {facts.map(([k, v]) => (
           <div key={k} className="flex items-start justify-between gap-3 py-2">
@@ -1262,11 +1271,11 @@ function EscrowLine({ order, s, lang }: { order: OrderView; s: RequestStrings; l
   const merchant = order.role === 'merchant';
   return (
     <div className="space-y-1.5 text-[13px]" data-request-escrow={e?.state ?? 'none'}>
-      <p className="text-text-primary">{escrowSentence(e?.state, s)}</p>
+      {e && <p className="text-text-primary">{escrowSentence(e.state, s)}</p>}
       {e && (
         <p className="flex flex-wrap gap-x-4 gap-y-1 text-[12.5px] text-text-muted">
           <span>
-            {s.total}: <Money iqd={e.gross_iqd} className="font-semibold text-text-primary" />
+            {lang === 'ar' ? 'داخل ليفو' : lang === 'ckb' ? 'لە لیڤۆ' : 'On Levo'} · <Money iqd={e.gross_iqd} className="font-semibold text-text-primary" />
           </span>
           {merchant && e.merchant_receivable_iqd > 0 && (
             <span data-request-receivable>{fillNodes(s.youReceive, { amount: <Money iqd={e.merchant_receivable_iqd} className="font-semibold text-text-primary" /> })}</span>
@@ -1336,7 +1345,7 @@ function ReviewSection({ orderId, s }: { orderId: string; s: RequestStrings }) {
   if (!item && !done) return null;
   return (
     <section aria-labelledby="request-review-title" data-request-section="review" className="lv-section">
-      <h2 id="request-review-title" className="mb-2 text-[13px] font-semibold text-text-muted">
+      <h2 id="request-review-title" className="mb-3 text-[15px] font-bold text-text-primary">
         {s.review}
       </h2>
       {item && !done ? <StoreReviewCard item={item} onDone={() => setDone(true)} /> : <p className="text-[13px] text-success">{s.reviewThanks}</p>}
@@ -1349,8 +1358,8 @@ function ReviewSection({ orderId, s }: { orderId: string; s: RequestStrings }) {
 function Fact({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="min-w-0">
-      <dt className="text-[11.5px] text-text-muted">{label}</dt>
-      <dd className="mt-0.5 break-words text-start text-[13px] font-semibold text-text-primary">
+      <dt className="text-xs text-text-secondary">{label}</dt>
+      <dd className="mt-1 break-words text-start text-sm font-semibold text-text-primary">
         <bdi>{value}</bdi>
       </dd>
     </div>

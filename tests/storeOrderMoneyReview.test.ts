@@ -20,7 +20,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DatabaseSync } from 'node:sqlite';
 import {
-  freshDb, asD1, stubApp, post, patch, get, json, count, row, pending, spendable, holds, ledger, failingD1,
+  freshDb, dbThrough, asD1, stubApp, post, patch, get, json, count, row, pending, spendable, holds, ledger, failingD1,
   type StubUser, approveMerchants,
 } from './fixtures/app';
 import { legacyLedgerWrite } from './fixtures/legacyLedger';
@@ -220,7 +220,7 @@ test('F4: the read-only detector lists BOTH legacy shapes to a financial admin �
 });
 
 test('F4 (probe P8b inverted): the unrefunded merchant-cancel victim is refunded — exactly the debit, once, audited — through the cancel operation’s own refund', async () => {
-  const raw = freshDb();
+  const raw = dbThrough('0279'); // pre-0280 orders retain full refunds
   seed(raw);
   const id = await unrefundedMerchantCancel(raw);
   const debit = row<{ amount: number; amount_iqd: number; exchange_rate_snapshot: number }>(raw,

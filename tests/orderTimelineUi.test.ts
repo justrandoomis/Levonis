@@ -324,7 +324,7 @@ test('pins: the list opens the screen lazily, the screen hands down its policy, 
   assert.doesNotMatch(tabs, /OrderContactCard/, 'the contact card lives on the screen now');
 
   const screen = code('src/components/merchant/orders/CustomOrderScreen.tsx');
-  assert.match(screen, /<OrderTimeline orderId=\{id\} actions=\{\{ cancel: order\.can\.cancel, dispute: order\.can\.dispute \}\}/);
+  assert.match(screen, /<OrderTimeline orderId=\{id\} actions=\{\{ cancel: order\.can\.cancel, dispute: order\.can\.dispute, refundIqd: order\.refundable_iqd, refundFee: order\.refund_fee_iqd \}\}/);
   assert.match(screen, /<OrderContactCard orderId=\{id\} compact \/>/);
   assert.match(screen, /can\.start_work/);
   assert.match(screen, /can\.mark_delivered/);
@@ -346,7 +346,7 @@ test('pins: the list opens the screen lazily, the screen hands down its policy, 
   // «جاهز» and a cancel are asked first, in the app's dialog (stood in for above).
   assert.equal((tl.match(/const \[confirm, confirmDialog\] = useConfirm\(\);/g) ?? []).length, 2, 'the composer and the actions each ask');
   assert.match(tl, /consequence: s\.composer\.readyConsequence/);
-  assert.match(tl, /consequence: role === 'merchant' \? s\.actions\.cancelMerchant : s\.actions\.cancelCustomer,[\s\S]*?destructive: true/);
+  assert.match(tl, /consequence: \[role === 'merchant' \? s\.actions\.cancelMerchant : s\.actions\.cancelCustomer, refund\][\s\S]*?destructive: true/);
   assert.match(tl, /if \(text\.length < DISPUTE_MIN \|\| busy\) return;/, 'a dispute says why, ten characters at least');
   assert.doesNotMatch(tl, /\bdark:|#[0-9a-fA-F]{3,6}\b/, 'tokens only');
 });

@@ -1,22 +1,7 @@
 /**
- * One cart, one seller.
- *
- * A Levonis cart belongs to the signed-in customer — there is no second cart
- * system and no per-store cart (§14, §89). But a single checkout settles with
- * exactly one seller: it produces one order, with one delivery promise, one
- * commission and one party responsible for it. Mixing Levonis stock with a
- * merchant's, or two merchants with each other, would produce an order nobody
- * can fulfil and money that cannot be split correctly.
- *
- * So the cart carries a SCOPE, derived from the lines themselves rather than
- * stored as a flag. A flag can disagree with reality after a line is removed;
- * a derivation cannot. This mirrors `lib/shippingType.ts`, which solved the
- * same shape of problem for air/sea/land, deliberately — one idiom, so the two
- * rules read the same way and a reader who understands one understands both.
- *
- * The rule is enforced on every door into the cart, server-side. The frontend
- * shows the confirmation dialogue, but the frontend is not what stops a mixed
- * cart: a request that skips the dialogue is refused the same way (§15).
+ * A cart holds platform items or community items. Community shops share
+ * checkout but receive separate orders. The scope still names the first
+ * shop for compatibility. Price and dispatch always use each line's store.
  */
 
 export interface SellerScope {
@@ -81,7 +66,7 @@ export function sellerConflict(
 ): SellerConflict | null {
   const current = cartSellerScope(lines);
   if (!current) return null;
-  if (sameSeller(current, incoming)) return null;
+  if (current.seller_type === incoming.seller_type) return null;
   return { current, incoming };
 }
 
@@ -117,7 +102,7 @@ export function conflictDetails(
 }
 
 /**
- * Did a write abort on the DATABASE's one-seller guard (migration 0114)?
+ * Did a write abort on the DATABASE's cart-type guard (migration 0276)?
  *
  * The add doors read the cart and decide before they insert, but two adds
  * from two tabs can both pass that read. The trigger refuses the second one

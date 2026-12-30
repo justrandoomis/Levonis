@@ -48,6 +48,7 @@ import { feedCursor } from '../lib/feedCursor';
 import { isIndecent } from '../lib/nameGuard';
 import { loadOwnerTerms } from '../lib/decency';
 import { blockedEither } from '../lib/userBlocks';
+import { publishedDecision } from '../lib/requestBoard';
 import { isDirectMerchant, isEngagedMerchant, onPublicBoard, type RequestForAccess } from '../lib/communityRequests';
 import { liveVerdictForUser } from '../lib/printMatchingStore';
 import { notifyGrouped, peopleAr, stampGroupedCkb } from '../lib/notifications';
@@ -77,6 +78,7 @@ export type SystemUpdateCode = (typeof SYSTEM_UPDATE_CODES)[number];
 const REPORT_REASONS = ['spam', 'abuse', 'nudity', 'fraud', 'copyright', 'offtopic', 'other'] as const;
 
 interface RequestRow extends RequestForAccess {
+  accepted_offer_id?: string | null;
   title: string;
   /** For the viewer the row was loaded for: an engaged merchant of it, the store a direct request names, a workshop at all. */
   v_engaged?: number;
@@ -105,7 +107,7 @@ async function loadRequest(db: D1Database, id: string): Promise<RequestRow | nul
 async function loadRequestFor(db: D1Database, id: string, viewerId: string): Promise<RequestRow | null> {
   return db
     .prepare(
-      `SELECT r.id, r.customer_id, r.state, r.visibility, r.expires_at, r.title,
+      `SELECT r.id, r.customer_id, r.state, r.visibility, r.expires_at, r.title, r.accepted_offer_id,
               CASE WHEN ?2 = '' THEN 0 ELSE EXISTS (
                 SELECT 1 FROM community_offers o JOIN community_merchants m ON m.id = o.merchant_id
                  WHERE o.request_id = r.id AND m.user_id = ?2 AND o.state = 'accepted'
@@ -176,7 +178,7 @@ function commentPublic(row: Record<string, unknown>, viewer: SessionUser | null 
       state: String(row.state) as 'visible' | 'hidden',
       created_at: String(row.created_at),
       author: null,
-      system: { code: String(decoded.code ?? ''), meta: decoded.meta && typeof decoded.meta === 'object' ? decoded.meta : {} },
+      system: { code: String(decoded.code ?? ''), meta: access !== 'board' && decoded.meta && typeof decoded.meta === 'object' ? decoded.meta : {} },
       viewer: { mine: false, can_remove: false },
     };
   }
@@ -280,7 +282,7 @@ requestDiscussionRoutes.get('/requests/:id/comments', requireCommunityOpen, asyn
   const cursor = feedCursor(c.req.query('cursor'));
   const r = await loadRequestFor(c.env.DB, id, viewer?.id ?? '');
   if (!r) throw notFound('Request not found');
-  const access = await discussionAccess(c.env, r, viewer);
+  const access = (await discussionAccess(c.env, r, viewer)) ?? (publishedDecision(r) ? 'board' : null);
   if (!access) throw notFound('Request not found');
   const admin = access === 'admin' ? 1 : 0;
 

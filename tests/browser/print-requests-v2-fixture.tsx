@@ -7,8 +7,8 @@
  *
  *   /tests/browser/print-requests-v2.html?lang=ar|en|ckb&view=wizard|new|edit|offers|merchant|mine|viewer|viewer-full[&step=1..4]
  *
- * The editor reads its step from the address; a signed-out session (no
- * /api/auth/me here) shows it as a signed-out reader would, without saving.
+ * The editor needs a signed-in customer to load a draft. Use customer=1
+ * for local editor checks. All requests are answered inside this fixture.
  *
  * `viewer` is /model-viewer/<token> with the grant a board merchant gets
  * ('preview' — the «معاينة مبسّطة» label); `viewer-full` the customer's.
@@ -25,16 +25,19 @@ import RequestEditor from '../../src/components/community/requests/editor/Reques
 import OfferCompare from '../../src/components/community/offers/OfferCompare';
 import MerchantOfferPanel from '../../src/components/community/offers/MerchantOfferPanel';
 import ModelViewer from '../../src/pages/ModelViewer';
+import { ChatModelPreview } from '../../src/components/media/ChatModelPreview';
 import MyOffersList from '../../src/components/community/offers/MyOffersList';
 import type { OfferV2 } from '../../src/components/community/offers/types';
 import type { CatalogMaterial } from '../../src/components/community/requests/api';
 import '../../src/index.css';
+import CommunitySurface from '../../src/components/community/CommunitySurface';
 
 const params = new URLSearchParams(location.search);
 const lang = params.get('lang') === 'en' ? 'en' : params.get('lang') === 'ckb' ? 'ckb' : 'ar';
 const view = params.get('view') ?? 'wizard';
 localStorage.setItem('levo_lang', lang);
 document.documentElement.lang = lang;
+document.documentElement.dataset.theme = params.get('theme') === 'light' ? 'light' : 'dark';
 document.documentElement.dir = lang === 'en' ? 'ltr' : 'rtl';
 
 const materials: CatalogMaterial[] = [
@@ -67,11 +70,25 @@ const mine = [
   { ...offers[1], id: 'off_8', state: 'expired', expired: true, request: { id: 'req_4', title: lang === 'en' ? 'Cosplay helmet' : 'خوذة كوسبلاي', state: 'expired', revision: 1, expires_at: null }, order_id: null },
 ];
 
+const chatModel = '/files/chat/group_1/files/small.stl';
+
+function testMesh(): Response {
+  const corners = [[-41.2, -32, -20.6], [41.2, -32, -20.6], [0, 32, -20.6], [0, 0, 20.6]];
+  const raw = new ArrayBuffer(32 + 36 * 4);
+  new Uint8Array(raw).set([76, 86, 77, 49]);
+  new DataView(raw).setUint32(4, 4, true);
+  new Float32Array(raw, 8).set([-41.2, -32, -20.6, 41.2, 32, 20.6, ...[0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3].flatMap(i => corners[i])]);
+  return new Response(raw, { headers: { 'Content-Type': 'application/octet-stream' } });
+}
+
 const json = (b: unknown) => new Response(JSON.stringify({ success: true, ...(b as object) }), { headers: { 'content-type': 'application/json' } });
 window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(String(input), location.origin);
   const p = url.pathname;
   const m = init?.method ?? 'GET';
+  if (p === '/api/auth/me' && params.get('customer') === '1') return json({ user: { id: 'print-buyer', name: 'Sara', role: 'customer' } });
+  if (p === chatModel && url.searchParams.get('preview') === 'mesh') return testMesh();
+  if (p === '/api/marketplace/print/viewer/tok_1/mesh' && params.has('mesh')) return testMesh();
   if (p === '/api/marketplace/print/viewer/tok_1') return json({ format: 'stl', dimensions_mm: { x: 82.4, y: 64, z: 41.2 }, volume_mm3: 38000, triangle_count: 12840, shell_count: 1, expires_at: day(1), grant: view === 'viewer' ? 'preview' : 'full' });
   if (p === '/api/marketplace/print/catalog') return json({ materials, qualities: [], min_job_iqd: 0 });
   if (p.endsWith('/draft')) return json({ draft: view === 'edit' ? { ...draft, state: 'receiving_offers', live_offers: 2 } : draft });
@@ -85,6 +102,7 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
 };
 
 function Page() {
+  if (view === 'chat-model') return <ChatModelPreview url={chatModel} />;
   if (view === 'viewer' || view === 'viewer-full') {
     return (
       <Routes>
@@ -92,14 +110,19 @@ function Page() {
       </Routes>
     );
   }
+  if (view === 'wizard' || view === 'new' || view === 'edit') {
+    return (
+      <CommunitySurface className="min-h-screen w-full">
+        <div className="mx-auto flex max-w-2xl flex-col px-4 lg:max-w-3xl">
+          <RequestEditor requestId={view === 'new' ? '' : 'req_1'} onDone={() => undefined} onLeave={() => undefined} />
+        </div>
+      </CommunitySurface>
+    );
+  }
   return (
     <div className="min-h-screen bg-canvas px-4 py-5 text-text-primary sm:px-6">
       <div className="mx-auto max-w-2xl lg:max-w-5xl">
-        {view === 'wizard' || view === 'new' || view === 'edit' ? (
-          <div className="mx-auto max-w-2xl">
-            <RequestEditor requestId={view === 'new' ? '' : 'req_1'} onDone={() => undefined} onLeave={() => undefined} />
-          </div>
-        ) : view === 'offers' ? (
+        {view === 'offers' ? (
           <>
             <h2 className="mb-3 text-[13px] font-bold text-gold">{lang === 'en' ? 'Offers received' : 'العروض المقدّمة'}</h2>
             <OfferCompare requestId="req_1" offers={offers} takingOffers materials={materials} onChanged={() => undefined} />

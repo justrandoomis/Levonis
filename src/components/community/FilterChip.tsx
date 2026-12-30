@@ -33,15 +33,16 @@ export interface FilterChipProps extends Omit<React.ComponentPropsWithRef<'butto
   trailing?: React.ReactNode;
   /** `pill` (default): the catalogue facet. `rect`: the community kit chip. */
   shape?: 'pill' | 'rect';
+  multiline?: boolean;
   children: React.ReactNode;
 }
 
-export default function FilterChip({ on, check = true, icon, trailing, shape = 'pill', children, className = '', type = 'button', ...rest }: FilterChipProps) {
+export default function FilterChip({ on, check = true, icon, trailing, shape = 'pill', multiline, children, className = '', type = 'button', ...rest }: FilterChipProps) {
   const lead = on && check ? <Check aria-hidden="true" className="size-3.5" strokeWidth={2.6} /> : (icon ?? null);
   if (shape === 'rect') {
     return (
       <button {...rest} type={type} className={`group inline-flex min-h-11 shrink-0 items-center focus-visible:outline-none ${className}`}>
-        <span data-selected={on || undefined} className="cm-raised cm-chip cm-sel inline-flex h-10 items-center gap-2 whitespace-nowrap px-3.5 text-[14px] font-semibold group-focus-visible:ring-2 group-focus-visible:ring-focus">
+        <span style={multiline ? { minHeight: '3rem', whiteSpace: 'normal' } : undefined} data-selected={on || undefined} className="cm-raised cm-chip cm-sel inline-flex h-10 items-center gap-2 whitespace-nowrap px-3.5 text-[14px] font-semibold group-focus-visible:ring-2 group-focus-visible:ring-focus">
           {lead}
           {children}
           {trailing}

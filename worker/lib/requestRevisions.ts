@@ -375,7 +375,8 @@ export function recordOfferRevisionStatement(
       `INSERT OR IGNORE INTO community_offer_revisions
          (id, offer_id, revision, request_revision, price_iqd, terms, reason, created_at)
        SELECT 'cor_' || o.id || '_' || o.revision, o.id, o.revision, o.request_revision, o.price_iqd,
-              json_object('completion_days', o.completion_days, 'delivery_method', o.delivery_method,
+              json_object('completion_days', o.completion_days, 'delivery_method', o.delivery_method, 'payment_plan', o.payment_plan,
+                          'payment_options', json(o.payment_options), 'delivery_fee_iqd', o.delivery_fee_iqd,
                           'materials', o.materials, 'material_ids', json(o.material_ids),
                           'included', o.included, 'warranty_terms', o.warranty_terms,
                           'message', o.message, 'expires_at', o.expires_at${v3}),

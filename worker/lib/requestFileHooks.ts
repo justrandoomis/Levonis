@@ -30,7 +30,7 @@
  */
 import type { Env } from './types';
 import { conflict } from './http';
-import { putMediaObject } from './mediaStorage';
+import { writePrintPreview } from './printPreview';
 import { analyseModel, viewerMesh, type ModelAnalysis } from './modelGeometry';
 import { MAX_FILES_PER_REQUEST, REQUEST_FILE_STATES, assertRequestTakesFiles } from './requestFileRoom';
 import { offerCountStatement, staleOfferNotifications } from './communityRequests';
@@ -47,7 +47,7 @@ const nowIso = () => new Date().toISOString();
 
 /**
  * THE LARGEST MODEL MEASURED IN A WORKER (R3). The session door has always
- * stopped here; `/analyze` read whatever the object held — up to the 300 MB
+ * stopped here; `/analyze` read whatever the object held — up to the 2 GiB
  * session ceiling — into a 128 MB Worker. Above it a model is kept and sent to
  * the workshops as a reference, and the customer types an approximate size.
  */
@@ -278,20 +278,7 @@ export async function measureRequestModel(
     const mesh = viewerMesh(p.bytes, p.fileName);
     if (mesh) {
       previewKey = `request-previews/${p.requestId}/${p.fileId}.lvm`;
-      await putMediaObject(
-        env,
-        {
-          key: previewKey,
-          visibility: 'private',
-          domain: 'print-requests',
-          mime: 'application/octet-stream',
-          bytes: mesh.byteLength,
-          ownerId: p.ownerId,
-          entityId: p.requestId,
-        },
-        mesh,
-        { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'private, max-age=0' } }
-      );
+      await writePrintPreview(env, previewKey, mesh, p.ownerId, p.requestId, 'print-requests');
     }
   }
   await env.DB.prepare(
@@ -354,11 +341,24 @@ export async function afterRequestFileAdded(
   env: Env,
   f: AddedRequestFile,
   actor: { id: string; name?: string | null; username?: string | null },
-  model?: { bytes: Uint8Array; analysis?: ModelAnalysis } | null
+  model?: { bytes: Uint8Array; analysis?: ModelAnalysis } | null,
+  streamedMesh?: Uint8Array
 ): Promise<void> {
   await afterFilesChanged(env.DB, f.requestId, f.ownerId);
   await notifyRequestFiles(env.DB, f.requestId, actor);
   await rematchAfterFiles(env, f.requestId);
+  if (streamedMesh && f.kind === 'model') {
+    // A sample is for viewing only. Never use it to estimate cost or volume.
+    const key = `request-previews/${f.requestId}/${f.id}.lvm`;
+    try {
+      await writePrintPreview(env, key, streamedMesh, f.ownerId, f.requestId, 'print-requests');
+      await env.DB.prepare("UPDATE community_request_files SET model_format = 'stl', preview_key = ? WHERE id = ? AND request_id = ?")
+        .bind(key, f.id, f.requestId).run();
+    } catch {
+      console.warn('request preview unavailable', f.id);
+    }
+    return;
+  }
   await measureOnArrival(env, f, model);
 }
 

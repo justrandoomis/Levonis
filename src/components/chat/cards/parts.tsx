@@ -32,7 +32,8 @@ export function CardShell({
     <article
       aria-label={label}
       data-chat-card={kind}
-      className={`w-full max-w-[min(80%,24rem)] mt-1 overflow-hidden rounded-xl border border-border-subtle bg-surface text-text-primary ${
+      style={{ maxWidth: 'min(90%,27rem)' }}
+      className={`w-full mt-1 overflow-hidden [overflow-wrap:anywhere] rounded-2xl border border-border-subtle bg-surface text-text-primary ${
         mine ? 'ltr:rounded-tr-sm rtl:rounded-tl-sm' : 'ltr:rounded-tl-sm rtl:rounded-tr-sm'
       }`}
     >
@@ -44,8 +45,8 @@ export function CardShell({
 /** The card's kind, small, above its title — «عرض سعر», «طلب طباعة»… */
 export function CardKicker({ icon: Icon, children }: { icon: React.ComponentType<{ className?: string; 'aria-hidden'?: boolean }>; children: React.ReactNode }) {
   return (
-    <p className="flex items-center gap-1.5 text-[11px] font-semibold text-text-muted">
-      <Icon className="w-3.5 h-3.5" aria-hidden />
+    <p className="flex items-center gap-1.5 text-xs font-semibold text-text-secondary">
+      <Icon className="size-4 shrink-0 text-gold" aria-hidden />
       {children}
     </p>
   );
@@ -54,8 +55,8 @@ export function CardKicker({ icon: Icon, children }: { icon: React.ComponentType
 export function StatusLine({ tone, children }: { tone: Tone; children: React.ReactNode }) {
   if (!children) return null;
   return (
-    <p className="flex items-center gap-1.5 text-[12px] text-text-secondary" data-card-status>
-      <span className={`inline-block w-1.5 h-1.5 rounded-full shrink-0 ${TONE_DOT[tone]}`} aria-hidden="true" />
+    <p className="flex items-center gap-1.5 text-xs font-medium text-text-secondary" data-card-status>
+      <span className={`inline-block size-2 rounded-full shrink-0 ${TONE_DOT[tone]}`} aria-hidden="true" />
       <span>{children}</span>
     </p>
   );
@@ -65,15 +66,15 @@ export function StatusLine({ tone, children }: { tone: Tone; children: React.Rea
 export function Fact({ label, children }: { label: string; children: React.ReactNode }) {
   if (children === null || children === undefined || children === '') return null;
   return (
-    <div className="flex items-baseline justify-between gap-3 text-[12.5px]">
-      <dt className="text-text-muted shrink-0">{label}</dt>
+    <div className="flex items-baseline justify-between gap-3 text-sm leading-relaxed">
+      <dt style={{ maxWidth: '48%' }} className="text-text-secondary shrink-0">{label}</dt>
       <dd dir="auto" className="text-text-primary text-end min-w-0 break-words">{children}</dd>
     </div>
   );
 }
 
 export function CardActions({ children }: { children: React.ReactNode }) {
-  return <div className="mt-2 flex flex-wrap gap-2">{children}</div>;
+  return <div className="flex flex-wrap gap-2 border-t border-border-subtle pt-3">{children}</div>;
 }
 
 export function CardButton({
@@ -106,7 +107,7 @@ export function CardButton({
       disabled={busy || disabled}
       aria-busy={busy}
       data-card-action={action}
-      className={`${cls} lv-button-sm ${variant === 'primary' ? 'flex-1' : ''}`}
+      className={`${cls} lv-button-sm min-h-11 whitespace-normal ${variant === 'primary' ? 'flex-1' : ''}`}
     >
       {busy && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
       {children}

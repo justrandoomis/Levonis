@@ -14,6 +14,7 @@ import { approveMerchants, freshDb, asD1, stubApp, post, patch, get, json, count
 import { marketplaceRoutes } from '../worker/routes/marketplace';
 import { printRequestRoutes } from '../worker/routes/printRequests';
 import { runCommunitySweeps } from '../worker/lib/communityRequests';
+import { availablePaymentPlans, communityPayment, communityRefund, parsePaymentOptions, readPaymentOptions } from '../packages/contracts/src/communityPayment';
 import { serialD1 } from './fixtures/serialD1';
 
 const mount: Mount = (a) => {
@@ -66,6 +67,169 @@ async function acceptAsSeen(raw: DatabaseSync, offerId: string, who = 'buyer') {
     offer_revision: o.revision,
   });
 }
+
+test('Refunds never exceed the wallet payment and retain exactly one commission', () => {
+  for (const [plan, paid, fee, net] of [['half', 50_000, 850, 49_150], ['full', 100_000, 1_700, 98_300], ['direct', 0, 0, 0]] as const) {
+    const p = communityPayment(100_000, plan);
+    assert.deepEqual(p, { paidIqd: paid, feeIqd: fee, netIqd: net, remainingIqd: 100_000 - paid });
+    assert.deepEqual(communityRefund(p.paidIqd, p.feeIqd), { customerIqd: net, refundFee: fee, sellerGross: 0, sellerFee: 0 });
+    assert.throws(() => communityRefund(p.paidIqd, p.feeIqd, paid + 1), RangeError);
+    const split = communityRefund(p.paidIqd, p.feeIqd, Math.floor(paid / 3));
+    assert.equal(split.customerIqd + split.sellerGross - split.sellerFee, net);
+    assert.equal(split.refundFee + split.sellerFee, fee);
+  }
+});
+
+test('Full payment cannot be switched off and unavailable advances cannot be selected', () => {
+  assert.deepEqual(parsePaymentOptions({ plans: [] }), { plans: ['full'] });
+  assert.deepEqual(readPaymentOptions(null, 'half'), { plans: ['full', 'half'] });
+  assert.deepEqual(readPaymentOptions('{broken', 'direct'), { plans: ['full'] });
+  assert.deepEqual(parsePaymentOptions({ plans: ['quarter', 'direct'] }).plans, ['full', 'quarter', 'direct']);
+  for (const invalid of [0, -1, '123', 1.5, 100_000, 100_001]) {
+    assert.throws(() => parsePaymentOptions({ plans: ['fixed'], fixed_iqd: invalid }, undefined, 100_000), RangeError);
+  }
+  assert.throws(() => parsePaymentOptions({ plans: ['other'] }), RangeError);
+  assert.deepEqual(availablePaymentPlans({ plans: ['delivery', 'fixed'], fixed_iqd: 50 }, 50, 0), ['full']);
+  assert.equal(communityPayment(100_001, 'quarter').paidIqd, 25_001);
+  assert.throws(() => communityPayment(10_000, 'fixed'), RangeError);
+});
+
+test('The customer selects any offered method and each distinct amount stays fixed through refund and replay', async () => {
+  const raw = seed();
+  fund(raw, 'buyer', 900_000);
+  const buyer = as(raw, 'buyer');
+  const seller = as(raw, 'owner');
+  const options = { plans: ['quarter', 'half', 'fixed', 'direct', 'delivery'], fixed_iqd: 12_000 };
+  const edit = (payment_options: unknown) => patch(seller, '/api/marketplace/offers/o1', {
+    price_iqd: 95_000, delivery_method: 'merchant_delivery', delivery_fee_iqd: 5_000, payment_options,
+  });
+  assert.equal((await edit({ plans: ['fixed'], fixed_iqd: 100_000 })).status, 400);
+  const revision = await edit(options);
+  assert.equal(revision.status, 200, JSON.stringify(await json(revision.clone())));
+  const view = async () => (await json(await get(buyer, '/api/marketplace/requests/r1/offers'))).offers.find((o: { id: string }) => o.id === 'o1');
+  const offer = await view();
+  assert.deepEqual(offer.payment_options, parsePaymentOptions(options));
+  assert.equal(offer.payment_plan, 'full');
+  for (const [plan, amount, fee] of [
+    ['quarter', 25_000, 425], ['full', 100_000, 1_700], ['half', 50_000, 850],
+    ['fixed', 12_000, 204], ['delivery', 5_000, 85], ['direct', 0, 0],
+  ] as const) {
+    const id = plan === 'quarter' ? 'o1' : 'opt_' + plan;
+    if (id !== 'o1') {
+      raw.prepare(`INSERT INTO community_requests (id,customer_id,title,description,state,status,visibility,offer_count,expires_at)
+        SELECT ?, customer_id,title,description,'receiving_offers','open','public',1,expires_at FROM community_requests WHERE id='r1'`).run(id);
+      raw.prepare(`INSERT INTO community_offers (id,request_id,merchant_id,store_id,price_iqd,delivery_method,delivery_fee_iqd,state,revision,payment_options)
+        SELECT ?, ?,merchant_id,store_id,price_iqd,delivery_method,delivery_fee_iqd,'pending',revision,payment_options FROM community_offers WHERE id='o1'`).run(id,id);
+    }
+    const accept = (choice: string, expected: number = amount) => post(buyer, '/api/marketplace/offers/' + id + '/accept', {
+      expected_total_iqd: 100_000, offer_revision: offer.revision, payment_plan: choice, expected_paid_iqd: expected,
+      expected_refund_iqd: amount - fee, fixed_iqd: 1, delivery_fee_iqd: 1,
+    });
+    if (id === 'o1') {
+      assert.equal((await accept('quarter', 1)).status, 409);
+      assert.equal((await accept('unavailable')).status, 409);
+    }
+    const res = await accept(plan);
+    assert.equal(res.status, 201, plan + JSON.stringify(await json(res.clone())));
+    const { order } = await json(res);
+    const data = (await json(await get(buyer, '/api/marketplace/orders/' + order.id))).order;
+    assert.deepEqual([data.payment_plan, data.paid_iqd, data.refund_fee_iqd, data.remaining_iqd], [plan, amount, fee, 100_000 - amount]);
+    if (id === 'o1') assert.equal((await view()).payment_plan, plan);
+    assert.equal((await json(await accept(plan))).replayed, true);
+    assert.equal((await accept(plan === 'full' ? 'quarter' : 'full')).status, 409);
+    const refund = await json(await post(buyer, '/api/marketplace/orders/' + order.id + '/cancel'));
+    assert.equal(refund.refunded_iqd, amount - fee, plan);
+  }
+  assert.equal(count(raw, 'SELECT COUNT(*) n FROM community_escrows'), 5);
+  assert.equal(count(raw, "SELECT COUNT(*) n FROM wallet_holds WHERE state='active'"), 0);
+  assert.equal(count(raw, "SELECT COUNT(*) n FROM merchant_ledger_entries WHERE escrow_id IS NOT NULL"), 0);
+});
+
+test('A half payment protects only the wallet share, publishes safe prices and freezes new bids', async () => {
+  const raw = seed();
+  raw.exec("UPDATE community_offers SET payment_plan = 'half', message = 'private offer note' WHERE id='o1'");
+  fund(raw, 'buyer', 30_000);
+  const buyer = as(raw, 'buyer');
+  const pay = (plan: string, expected_refund_iqd = 24_575) => post(buyer, '/api/marketplace/offers/o1/accept', {
+    expected_total_iqd: 50_000, offer_revision: 1, payment_plan: plan, expected_refund_iqd,
+  });
+  const other = as(raw, 'stranger');
+  const page = () => get(other, '/api/marketplace/requests/r1');
+  assert.equal((await json(await page())).public_offers, undefined);
+  assert.equal((await pay('direct')).status, 409);
+  assert.equal((await json(await pay('half', 25_000))).code, 'REFUND_TERMS_CHANGED');
+  assert.equal(count(raw, 'SELECT COUNT(*) n FROM wallet_holds'), 0);
+  const accepted = await pay('half');
+  assert.equal(accepted.status, 201, JSON.stringify(await json(accepted.clone())));
+  const { order } = await json(accepted);
+  assert.equal(order.price_iqd, 50_000);
+  assert.equal((await json(await pay('half'))).order.id, order.id);
+  assert.deepEqual(row(raw,'SELECT gross_iqd,platform_fee_iqd,merchant_receivable_iqd FROM community_escrows'), {
+    gross_iqd: 25_000, platform_fee_iqd: 425, merchant_receivable_iqd: 24_575,
+  });
+  assert.equal(count(raw, "SELECT COUNT(*) n FROM wallet_holds WHERE state='active'"), 1);
+  const body = await json(await page());
+  assert.equal(body.request.state, 'awarded');
+  assert.equal(body.request.budget_iqd, null);
+  assert.equal(body.request.customer_name, undefined);
+  assert.deepEqual(body.files, []);
+  assert.deepEqual(body.public_offers.map((o: {store_name:string; total_iqd:number; chosen:number}) => [o.store_name, o.total_iqd, o.chosen]),
+    [['Ali 3D',50_000,1],['Omar 3D',60_000,0]]);
+  assert.doesNotMatch(JSON.stringify(body), /private offer note|contact_snapshot|order_id|file_key|customer_id/);
+  assert.equal((await get(other, '/api/marketplace/orders/' + order.id)).status, 404);
+  assert.equal((await post(as(raw, 'owner2'), '/api/marketplace/requests/r1/offers', {price_iqd: 5000})).status, 409);
+  assert.equal((await json(await get(other, '/api/marketplace/requests?q=bracket'))).requests[0].id, 'r1');
+  const filtered = await json(await get(buyer, '/api/marketplace/orders?role=customer&state=active&q=Ali'));
+  assert.equal(filtered.orders[0].paid_iqd, 25_000);
+  assert.equal(filtered.orders[0].remaining_iqd, 25_000);
+  assert.equal((await json(await get(other, '/api/marketplace/orders?role=customer&q=Ali'))).orders.length, 0);
+  assert.equal((await post(buyer, '/api/marketplace/orders/' + order.id + '/cancel')).status, 200);
+  assert.equal(row<{refunded_iqd:number}>(raw,'SELECT refunded_iqd FROM community_escrows')?.refunded_iqd, 24_575);
+  assert.equal(filtered.orders[0].refundable_iqd, 24_575);
+  assert.equal(row<{amount_iqd:number}>(raw, "SELECT amount_iqd FROM wallet_transactions WHERE id LIKE 'wtx_escrow_refund_%'")?.amount_iqd, 24_575);
+  assert.equal(count(raw, 'SELECT COUNT(*) n FROM merchant_ledger_entries WHERE escrow_id IS NOT NULL'), 0);
+  assert.equal(count(raw, "SELECT COUNT(*) n FROM wallet_holds WHERE state='active'"), 0);
+});
+
+test('A direct agreement survives reconciliation, completes without escrow and never pays from Levo', async () => {
+  const raw = seed();
+  const edit = await patch(as(raw, 'owner'), '/api/marketplace/offers/o1', { payment_plan: 'direct' });
+  assert.equal(edit.status, 200, JSON.stringify(await json(edit.clone())));
+  const buyer = as(raw, 'buyer');
+  const accept = await post(buyer, '/api/marketplace/offers/o1/accept', {
+    expected_total_iqd: 50_000, offer_revision: 2, payment_plan: 'direct',
+  });
+  assert.equal(accept.status, 201, JSON.stringify(await json(accept.clone())));
+  const { order, escrow_id } = await json(accept);
+  assert.equal(order.state, 'accepted');
+  assert.equal(escrow_id, null);
+  assert.equal(order.platform_fee_iqd, 0);
+  await runCommunitySweeps({ DB: asD1(raw) } as never, new Date(Date.now()+3600000).toISOString());
+  const path = '/api/marketplace/orders/' + order.id;
+  assert.equal((await post(as(raw,'owner2'), path+'/start')).status, 404);
+  assert.equal((await post(as(raw,'owner'), path+'/start')).status, 200);
+  assert.equal((await post(as(raw,'owner'), path+'/delivered')).status, 200);
+  assert.equal((await post(buyer, path+'/confirm')).status, 200);
+  assert.equal(count(raw,"SELECT COUNT(*) n FROM community_orders WHERE state='completed'"), 1);
+  assert.equal(count(raw,'SELECT COUNT(*) n FROM community_escrows'), 0);
+  assert.equal(count(raw,'SELECT COUNT(*) n FROM wallet_holds'), 0);
+  assert.equal(count(raw,'SELECT COUNT(*) n FROM merchant_ledger_entries'), 0);
+});
+
+test('Half-paid jobs release the wallet portion once, net of 1.7%', async () => {
+  const raw = seed();
+  raw.exec("UPDATE community_offers SET payment_plan='half' WHERE id='o1'");
+  fund(raw,'buyer', 26_000);
+  const buyer = as(raw,'buyer');
+  const { order } = await json(await post(buyer, '/api/marketplace/offers/o1/accept', {
+    expected_total_iqd: 50_000, offer_revision: 1, payment_plan: 'half',
+  }));
+  const path = '/api/marketplace/orders/' + order.id;
+  assert.equal((await post(as(raw,'owner'),path+'/start')).status, 200);
+  assert.equal((await post(as(raw,'owner'),path+'/delivered')).status, 200);
+  assert.equal((await post(buyer,path+'/confirm')).status, 200);
+  assert.equal(row<{n:number}>(raw, "SELECT SUM(amount_iqd) n FROM merchant_ledger_entries WHERE merchant_id='m1'")?.n, 24_575);
+});
 
 // ------------------------------------------------------------ A · B12
 
@@ -320,5 +484,10 @@ test('15: the merchant can open the request the notification points at', async (
   assert.equal((await acceptAsSeen(raw, 'o1')).status, 201);
   const page = await get(as(raw, 'owner'), '/api/marketplace/requests/r1');
   assert.equal(page.status, 200, 'the engaged merchant reads the request after it left the board');
-  assert.equal((await get(as(raw, 'owner2'), '/api/marketplace/requests/r1')).status, 404, 'the loser does not');
+  const rival = await json(await get(as(raw, 'owner2'), '/api/marketplace/requests/r1'));
+  assert.equal(rival.request.state, 'awarded', 'the other shop sees the public decision');
+  assert.equal(rival.request.customer_name, undefined);
+  assert.equal(rival.request.budget_iqd, null);
+  assert.deepEqual(rival.files, []);
+  assert.equal(rival.public_offers[0].chosen, 1);
 });

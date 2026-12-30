@@ -30,6 +30,7 @@
 
 import { unzipSync } from 'fflate';
 import { zipBombFilter } from './attachments';
+import { gltfPlacements } from './gltfPlacements';
 
 // --------------------------------------------------------------- vocabulary
 
@@ -169,7 +170,11 @@ export interface ModelAnalysis {
 
 /** Above this the topology pass is skipped and says so. Chosen so the hash it
  *  builds stays well inside a Worker's memory: three keys per triangle. */
-const TOPOLOGY_TRIANGLE_CAP = 400_000;
+const TOPOLOGY_TRIANGLE_CAP = 80_000;
+// Compressed model archives remain downloadable above the in-memory parsing
+// budget. Leave space for decoded XML, numeric arrays and the GPU preview.
+const XML_INFLATE_BUDGET = 16 * 1024 * 1024;
+const COMPONENT_BUDGET = 1_500_000;
 /** Above this even a streaming pass is refused rather than timing out mid-request. */
 export const TRIANGLE_HARD_CAP = 5_000_000;
 /** Faces steeper than 45° from vertical count as overhang — the slicer default. */
@@ -245,6 +250,7 @@ export function analyseModel(input: ArrayBuffer | Uint8Array, name = ''): ModelA
   if (!mesh || mesh.triangles === 0) return emptyAnalysis(format, 'NO_GEOMETRY');
   if (mesh.triangles > TRIANGLE_HARD_CAP) return emptyAnalysis(format, 'TOO_MANY_TRIANGLES');
 
+  if (!mesh.positions.every(Number.isFinite)) return emptyAnalysis(format, 'INVALID_VERTEX');
   return measure(mesh, format, capability);
 }
 
@@ -574,7 +580,7 @@ function parseAsciiStl(bytes: Uint8Array): Mesh {
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
     nums.push(Number(m[1]), Number(m[2]), Number(m[3]));
-    if (nums.length > TRIANGLE_HARD_CAP * 9) break;
+    if (nums.length > COMPONENT_BUDGET) throw new Error('Mesh exceeds the preview budget');
   }
   const triangles = Math.floor(nums.length / 9);
   const positions = new Float32Array(triangles * 9);
@@ -591,7 +597,8 @@ function parseObj(bytes: Uint8Array): Mesh {
   const text = new TextDecoder().decode(bytes);
   const vx: number[] = [];
   const faces: number[] = [];
-  for (const rawLine of text.split('\n')) {
+  for (const [rawLine] of text.matchAll(/[^\n]+/g)) {
+    if (rawLine.length > 65536 || vx.length + faces.length > COMPONENT_BUDGET) throw new Error('Mesh exceeds the preview budget');
     const line = rawLine.trim();
     if (line.length === 0 || line.charCodeAt(0) === 35 /* # */) continue;
     if (line.startsWith('v ')) {
@@ -644,7 +651,7 @@ const UNIT_MM: Record<string, number> = {
 function parse3mf(bytes: Uint8Array): Mesh {
   // Bounded before a byte is inflated (worker/lib/attachments.ts): a 3MF is a
   // ZIP, and a ZIP can declare gigabytes behind a few kilobytes.
-  const files = unzipSync(bytes, { filter: zipBombFilter() });
+  const files = unzipSync(bytes, { filter: zipBombFilter(XML_INFLATE_BUDGET) });
   const names = Object.keys(files);
   const modelName =
     names.find((f) => f.toLowerCase() === '3d/3dmodel.model') ??
@@ -698,6 +705,9 @@ function parse3mf(bytes: Uint8Array): Mesh {
   for (const place of placements) {
     const obj = objects.get(place.id);
     if (!obj) continue;
+    if (vxAll.length + facesAll.length + obj.vx.length + obj.faces.length > COMPONENT_BUDGET) {
+      throw new Error('Mesh exceeds the preview budget');
+    }
     const base = vxAll.length / 3;
     for (let i = 0; i < obj.vx.length; i += 3) {
       const [x, y, z] = apply3mfTransform(obj.vx[i], obj.vx[i + 1], obj.vx[i + 2], place.m);
@@ -743,7 +753,7 @@ function parseAmf(bytes: Uint8Array): Mesh {
   // An AMF may be a bare XML file or a ZIP containing one.
   let xml: string;
   if (bytes[0] === 0x50 && bytes[1] === 0x4b) {
-    const files = unzipSync(bytes, { filter: zipBombFilter() });
+    const files = unzipSync(bytes, { filter: zipBombFilter(XML_INFLATE_BUDGET) });
     const key = Object.keys(files).find((f) => f.toLowerCase().endsWith('.amf') || f.toLowerCase().endsWith('.xml'));
     if (!key) throw new Error('AMF archive has no XML part');
     xml = new TextDecoder().decode(files[key]);
@@ -784,6 +794,7 @@ function parseGltf(bytes: Uint8Array, format: ModelFormat): Mesh {
       const len = dv.getUint32(at, true);
       const type = dv.getUint32(at + 4, true);
       const start = at + 8;
+      if (start + len > bytes.length || (type === 0x4e4f534a && len > 4 * 1024 * 1024)) throw new Error('Invalid GLB chunk');
       if (type === 0x4e4f534a) json = JSON.parse(new TextDecoder().decode(bytes.subarray(start, start + len)));
       else if (type === 0x004e4942) bin = bytes.subarray(start, start + len);
       at = start + len + ((4 - (len % 4)) % 4);
@@ -806,17 +817,32 @@ function parseGltf(bytes: Uint8Array, format: ModelFormat): Mesh {
 
   const vx: number[] = [];
   const faces: number[] = [];
-  for (const mesh of meshes) {
+  for (const { mesh: index, matrix: m } of gltfPlacements(json, meshes.length)) {
+    const mesh = meshes[index];
     for (const prim of mesh.primitives ?? []) {
       // Only triangle primitives carry printable geometry (mode 4, the default).
       if (prim.mode !== undefined && prim.mode !== 4) continue;
       const posIdx = prim.attributes?.POSITION;
       if (posIdx === undefined) continue;
+      const count = accessors[posIdx]?.count;
+      const idxIdx = prim.indices;
+      const indices = idxIdx === undefined ? count : accessors[idxIdx]?.count;
+      if (!Number.isSafeInteger(count) || !Number.isSafeInteger(indices) ||
+          count < 0 || indices < 0 || vx.length + count * 3 + faces.length + indices > COMPONENT_BUDGET) {
+        throw new Error('Mesh exceeds the preview budget');
+      }
       const pos = readAccessorVec3(accessors[posIdx], views, bin);
       if (!pos) continue;
       const base = vx.length / 3;
-      for (const v of pos) vx.push(v);
-      const idxIdx = prim.indices;
+      for (let i = 0; i < pos.length; i += 3) {
+        const x = pos[i], y = pos[i + 1], z = pos[i + 2];
+        // glTF Y-up to the Z-up print coordinates, preserving handedness.
+        vx.push(
+          m[0] * x + m[4] * y + m[8] * z + m[12],
+          -(m[2] * x + m[6] * y + m[10] * z + m[14]),
+          m[1] * x + m[5] * y + m[9] * z + m[13],
+        );
+      }
       if (idxIdx === undefined) {
         for (let i = 0; i < pos.length / 3; i++) faces.push(base + i);
       } else {
@@ -827,11 +853,8 @@ function parseGltf(bytes: Uint8Array, format: ModelFormat): Mesh {
     }
   }
 
-  // glTF is defined in METRES, and printable exports are almost always authored
-  // in millimetres and exported without a unit change. So the bounding box
-  // decides: a model a few units across is millimetres, a model a fraction of a
-  // unit across is metres. This is a heuristic and is reported as `assumed`.
-  const mesh = fromIndexed(vx, faces, 1, false);
+  // After the world transform glTF positions are metres, including small parts.
+  const mesh = fromIndexed(vx, faces, 1000, true);
   const title = (json.asset as { generator?: string } | undefined)?.generator;
   if (title) mesh.title = title;
   return mesh;
@@ -986,13 +1009,13 @@ export function viewerMesh(input: ArrayBuffer | Uint8Array, name = '', maxTriang
   } catch {
     return null;
   }
-  if (!mesh || mesh.triangles === 0) return null;
+  if (!mesh || !mesh.triangles || mesh.triangles > TRIANGLE_HARD_CAP || !mesh.positions.every(Number.isFinite)) return null;
 
   // Decimate by dropping whole triangles at a fixed stride. Crude on purpose:
   // it is a preview, it must be cheap, and a stride keeps the shape recognisable
   // where a random sample would shred it.
   const stride = Math.max(1, Math.ceil(mesh.triangles / maxTriangles));
-  const kept = Math.floor(mesh.triangles / stride);
+  const kept = Math.ceil(mesh.triangles / stride);
   const s = mesh.unitScale;
 
   let minX = Infinity, minY = Infinity, minZ = Infinity;

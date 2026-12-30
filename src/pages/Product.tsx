@@ -50,7 +50,6 @@ import {
   ChevronDown, FileText, Settings2, ShieldCheck, Truck,
   AlertTriangle, Store, ZoomIn, Image as ImageIcon, Box, ExternalLink, PlayCircle, Wrench, TrendingUp, PackageOpen,
 } from 'lucide-react';
-import ProAddressNotice from '../components/membership/ProAddressNotice';
 import { api, ApiError, CartItem, pickText } from '../lib/api';
 import { rememberViewed } from '../lib/recentlyViewed';
 import { useGoBack } from '../lib/useGoBack';
@@ -92,6 +91,8 @@ import { tierLabel } from '../components/subscription/tierMeta';
 import { OfferSaving, SALE_PRICE, occasionOnPage } from '../components/ui/OfferBadge';
 import Countdown from '../components/ui/Countdown';
 import ConditionPanel from '../components/product/ConditionPanel';
+// Only a Pro member outside the benefit address needs this notice.
+const ProAddressNotice = React.lazy(() => import('../components/membership/ProAddressNotice'));
 const StockAlertPanel = React.lazy(() => import('../components/product/StockAlertPanel'));
 // «حد الفلامنت الشهري» (0245): the account's limit and what is left, on a filament page only.
 const FilamentLimitNote = React.lazy(() => import('../components/product/FilamentLimitNote'));
@@ -3677,7 +3678,11 @@ export default function Product() {
               ) : null}
             </div>
           ) : null}
-          {isPro && viewerTier?.pro_benefits_context === false ? <ProAddressNotice className="mt-2.5" /> : null}
+          {isPro && viewerTier?.pro_benefits_context === false ? (
+            <React.Suspense fallback={<div className="mt-2.5 h-11" aria-busy="true" />}>
+              <ProAddressNotice className="mt-2.5" />
+            </React.Suspense>
+          ) : null}
           {qty > 1 && colourMode !== 'many' ? (
             <div className="text-text-secondary text-[13px] mt-2">
               {s.lineTotal}: <span className="text-text-primary font-bold tabular-nums">{payable !== null ? money(payable) : money(lineTotal!, lineTotalUsd)}</span>

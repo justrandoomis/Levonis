@@ -215,37 +215,42 @@ test('JOURNEY B — ready goods: product card + private product → one cart →
 
 // ================================================================ C
 
-test('JOURNEY C — a dispute: delivered → disputed (money frozen, nobody paid) → Levonis refunds → the customer has it back', async () => {
-  const raw = seed();
-  const start = await wallet(raw);
-  const chatId = (await json(await post(as(raw, BUYER), '/api/chats/open', { merchantId: 'm_ali' }))).chatId as string;
-  const draft = await json(await post(as(raw, BUYER), `/api/chats/${chatId}/print-requests`, {
-    title: 'Phone stand', description: 'A stand for my phone, matte black please', quantity: 1,
-  }));
-  await post(as(raw, BUYER), `/api/chats/${chatId}/print-requests/${draft.request.id}/send`, {});
-  const q = await json(await post(as(raw, ALI), `/api/chats/${chatId}/quotes`, { request_id: draft.request.id, price_iqd: 40000, completion_days: 2 }));
-  const orderId = (await json(await post(as(raw, BUYER), `/api/marketplace/offers/${q.offer.id}/accept`, { expected_price_iqd: 40000, offer_revision: 1 }))).order.id as string;
-  await post(as(raw, ALI), `/api/marketplace/orders/${orderId}/start`);
-  await post(as(raw, ALI), `/api/marketplace/orders/${orderId}/delivered`);
+for (const [plan, paid, fee] of [['full', 40000, 680], ['half', 20000, 340]] as const) {
+  test(`JOURNEY C — ${plan} payment: a dispute refunds only the wallet amount less its fee`, async () => {
+    const raw = seed();
+    const start = await wallet(raw);
+    const chatId = (await json(await post(as(raw, BUYER), '/api/chats/open', { merchantId: 'm_ali' }))).chatId as string;
+    const draft = await json(await post(as(raw, BUYER), `/api/chats/${chatId}/print-requests`, {
+      title: 'Phone stand', description: 'A stand for my phone, matte black please', quantity: 1,
+    }));
+    await post(as(raw, BUYER), `/api/chats/${chatId}/print-requests/${draft.request.id}/send`, {});
+    const q = await json(await post(as(raw, ALI), `/api/chats/${chatId}/quotes`, { request_id: draft.request.id, price_iqd: 40000, completion_days: 2, payment_plan: plan }));
+    const orderId = (await json(await post(as(raw, BUYER), `/api/marketplace/offers/${q.offer.id}/accept`, { expected_price_iqd: 40000, offer_revision: 1, payment_plan: plan }))).order.id as string;
+    await post(as(raw, ALI), `/api/marketplace/orders/${orderId}/start`);
+    await post(as(raw, ALI), `/api/marketplace/orders/${orderId}/delivered`);
 
-  // The stand arrived broken: the customer disputes instead of confirming.
-  const d = await post(as(raw, BUYER), `/api/marketplace/orders/${orderId}/dispute`, { description: 'The stand arrived broken in two pieces' });
-  assert.ok([200, 201].includes(d.status), JSON.stringify(await json(d.clone())));
-  assert.equal(row<{ state: string }>(raw, 'SELECT state FROM community_escrows WHERE community_order_id = ?', orderId)!.state, 'disputed');
-  near((await wallet(raw)).held, cents(40000), 'the money stays held while Levonis decides');
-  assert.equal((await merchantBuckets(asD1(raw), 'm_ali')).available, 0, 'the store is not paid during a dispute');
-  // The customer can no longer «confirm» a disputed order from the thread.
-  assert.deepEqual((await newest(raw, BUYER, chatId, 'custom_order')).card!.current.actions, ['view']);
+    // The stand arrived broken: the customer disputes instead of confirming.
+    const d = await post(as(raw, BUYER), `/api/marketplace/orders/${orderId}/dispute`, { description: 'The stand arrived broken in two pieces' });
+    assert.ok([200, 201].includes(d.status), JSON.stringify(await json(d.clone())));
+    assert.equal(row<{ state: string }>(raw, 'SELECT state FROM community_escrows WHERE community_order_id = ?', orderId)!.state, 'disputed');
+    near((await wallet(raw)).held, cents(paid), 'the money stays held while Levonis decides');
+    assert.equal((await merchantBuckets(asD1(raw), 'm_ali')).available, 0, 'the store is not paid during a dispute');
+    // The customer can no longer «confirm» a disputed order from the thread.
+    assert.deepEqual((await newest(raw, BUYER, chatId, 'custom_order')).card!.current.actions, ['view']);
 
-  // Levonis decides: refund.
-  const escrowId = row<{ id: string }>(raw, 'SELECT id FROM community_escrows WHERE community_order_id = ?', orderId)!.id;
-  const r = await post(as(raw, BOSS), `/api/admin/community/escrows/${escrowId}/resolve`, { decision: 'refund', reason: 'broken on arrival' });
-  assert.equal(r.status, 200, JSON.stringify(await json(r.clone())));
-  const end = await wallet(raw);
-  near(end.held, 0, 'nothing held');
-  near(end.spendable, start.spendable, 'the customer has every dinar back');
-  assert.equal((await merchantBuckets(asD1(raw), 'm_ali')).available, 0);
-  assert.deepEqual(await events(raw, chatId), [
-    'custom_order:funded', 'custom_order:started', 'custom_order:delivered', 'custom_order:disputed', 'custom_order:refunded',
-  ]);
-});
+    // Levonis decides: refund.
+    const escrowId = row<{ id: string }>(raw, 'SELECT id FROM community_escrows WHERE community_order_id = ?', orderId)!.id;
+    const r = await post(as(raw, BOSS), `/api/admin/community/escrows/${escrowId}/resolve`, { decision: 'refund', reason: 'broken on arrival' });
+    assert.equal(r.status, 200, JSON.stringify(await json(r.clone())));
+    const end = await wallet(raw);
+    near(end.held, 0, 'nothing held');
+    near(end.spendable, start.spendable - cents(fee), 'the customer only pays the 1.7% fee on the wallet amount');
+    const escrow = row<{ refunded_iqd: number; platform_fee_iqd: number }>(raw, 'SELECT refunded_iqd, platform_fee_iqd FROM community_escrows WHERE id = ?', escrowId)!;
+    assert.equal(escrow.refunded_iqd, paid - fee);
+    assert.equal(escrow.platform_fee_iqd, fee);
+    assert.equal((await merchantBuckets(asD1(raw), 'm_ali')).available, 0);
+    assert.deepEqual(await events(raw, chatId), [
+      'custom_order:funded', 'custom_order:started', 'custom_order:delivered', 'custom_order:disputed', 'custom_order:refunded',
+    ]);
+  });
+}

@@ -7,6 +7,7 @@
  * an older Worker has no `coverage` and reads as the whole request with
  * nothing substituted, so every v1 screen and body is exactly as before.
  */
+import { communityPayment } from '@levonis/contracts/communityPayment';
 import type { OfferV2 } from './api';
 import { fill, type RequestLang, type RequestStrings } from './strings';
 import { entryColour, localMaterial, type MaterialLike } from './mirrors';
@@ -141,12 +142,20 @@ export const readerDir = (lang: RequestLang): 'ltr' | 'rtl' => (lang === 'en' ? 
  * covers everything and substitutes nothing sends exactly the v1 body.
  */
 export function acceptBody(
-  o: Pick<OfferV2, 'total_iqd' | 'revision' | 'delivery_method' | 'coverage' | 'substitutions'>,
+  o: Pick<OfferV2, 'total_iqd' | 'revision' | 'delivery_method' | 'payment_plan' | 'coverage' | 'substitutions'> & Partial<Pick<OfferV2, 'payment_options' | 'delivery_fee_iqd'>>,
   addressId: string
-): { expected_total_iqd: number; offer_revision: number; address_id?: string; accept_substitutions?: true; accept_partial?: true } {
+): { expected_total_iqd: number; offer_revision: number; expected_paid_iqd?: number; expected_refund_iqd?: number; payment_plan?: OfferV2['payment_plan']; address_id?: string; accept_substitutions?: true; accept_partial?: true } {
+  const split = o.payment_plan ? communityPayment(o.total_iqd ?? 0, o.payment_plan, undefined, {
+    deliveryIqd: o.delivery_fee_iqd, fixedIqd: o.payment_options?.fixed_iqd,
+  }) : undefined;
   return {
     expected_total_iqd: o.total_iqd ?? 0,
     offer_revision: o.revision,
+    ...(split ? {
+      payment_plan: o.payment_plan,
+      expected_paid_iqd: split.paidIqd,
+      expected_refund_iqd: split.netIqd,
+    } : {}),
     ...(addressId && o.delivery_method !== 'pickup' ? { address_id: addressId } : {}),
     ...(substitutesSomething(o) ? { accept_substitutions: true as const } : {}),
     ...(isPartialOffer(o) ? { accept_partial: true as const } : {}),

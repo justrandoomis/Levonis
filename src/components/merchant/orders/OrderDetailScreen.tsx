@@ -120,8 +120,8 @@ export default function OrderDetailScreen({ id, backHref }: { id: string; /** Th
         ? {
             title: loc('إلغاء الطلب؟', 'Cancel this order?', 'هەڵوەشاندنەوە؟'),
             consequence: loc(
-              'يُعاد إلى الزبون كامل ما دفعه في محفظته، وتعود الكمية إلى مخزونك، ويُحرَّر استخدام الكوبون. لا يمكن التراجع عن الإلغاء.',
-              'The customer gets back everything they paid, to their wallet; the units return to your stock and the coupon use is released. A cancellation cannot be undone.'
+              'يعود للزبون ما دفعه عبر ليفو بعد خصم العمولة المتفق عليها عند الشراء. تعود المنتجات إلى مخزونك ويُتاح الكوبون مجددًا. لا يمكن التراجع عن الإلغاء.',
+              'The customer receives their wallet payment less the fee agreed at checkout. Stock and coupon use are restored. Cancellation is final.'
             ),
             confirmLabel: loc('إلغاء الطلب', 'Cancel order', 'هەڵوەشاندنەوەی داواکاری'),
             cancelLabel: loc('الإبقاء على الطلب', 'Keep order', 'هێشتنەوەی داواکاری'),
@@ -143,7 +143,7 @@ export default function OrderDetailScreen({ id, backHref }: { id: string; /** Th
     setMoving(to);
     try {
       await orderDetailApi.setStatus(id, to);
-      toast.success(cancel ? loc('أُلغي الطلب وأُعيد المبلغ للزبون', 'Order cancelled and the customer refunded') : loc(`صار الطلب: ${orderStatusLabel(to, loc)}`, `Order is now: ${orderStatusLabel(to, loc)}`));
+      toast.success(cancel ? loc('أُلغي الطلب', 'Order cancelled') : loc(`صار الطلب: ${orderStatusLabel(to, loc)}`, `Order is now: ${orderStatusLabel(to, loc)}`));
     } catch (e) {
       toast.error(merchantRefusal(e, L, loc('تعذّر تحديث الطلب', 'Could not update the order')));
     } finally {
@@ -352,7 +352,11 @@ export default function OrderDetailScreen({ id, backHref }: { id: string; /** Th
                 <Row label={<>{loc('كوبون', 'Coupon', 'کۆبۆن')} <bdi dir="ltr">{order.coupon_code}</bdi></>} value={<Money iqd={-order.coupon_discount_iqd} />} />
               )}
               <Row label={loc('التوصيل', 'Delivery', 'گەیاندن')} value={<Money iqd={order.shipping_iqd} />} />
-              <Row label={loc('دفع الزبون', 'The customer paid')} value={<Money iqd={order.total_iqd} />} strong />
+              <Row label={loc('الإجمالي', 'Order total')} value={<Money iqd={order.total_iqd} />} strong />
+              <Row label={loc('دفع الزبون عبر ليفو', 'Paid through Levo')} value={<Money iqd={order.total_iqd - order.due_on_delivery_iqd} />} />
+              {order.due_on_delivery_iqd > 0 && (
+                <Row label={loc('المتبقي عند الاستلام', 'Balance on receipt')} value={<Money iqd={order.due_on_delivery_iqd} />} strong />
+              )}
               <Row label={loc('طريقة الدفع', 'Payment', 'شێوازی پارەدان')} value={<PaymentChip order={order} loc={loc} fallback="—" always />} />
             </dl>
             <div className="my-3 h-px bg-border-subtle" />

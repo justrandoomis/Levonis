@@ -40,7 +40,8 @@ import { join } from 'node:path';
 import { transform } from 'esbuild';
 import { ROOT } from './fixtures/d1';
 
-const read = (p: string) => readFileSync(join(ROOT, p), 'utf8');
+// The function extractors below use a newline-delimited closing brace on every checkout.
+const read = (p: string) => readFileSync(join(ROOT, p), 'utf8').replace(/\r\n/g, '\n');
 const code = (p: string) =>
   read(p)
     .replace(/\{\/\*[\s\S]*?\*\/\}/g, '')

@@ -52,6 +52,9 @@ test('what an event cannot say is asked of the server', () => {
   assert.equal(applyListEvent(rows, event('message', 'new', line(6))).ask, true, 'a conversation not in the list');
   assert.equal(applyListEvent(rows, event('message', 'a', null)).ask, true, 'a card, sent without its content');
   assert.equal(applyListEvent(rows, event('change', 'a', line(2, { deleted: true, body: null }))).ask, true, 'an unsent line the count may hold');
+  const withdrawn = applyListEvent(rows, event('change', 'a', line(5, { deleted: true, body: null })));
+  assert.equal(withdrawn.ask, true);
+  assert.equal(withdrawn.rows[0].last_message, '', 'the preview is hidden even before the unread recount returns');
   assert.equal(applyListEvent(rows, { type: 'typing', chat_id: 'a', typing: true, ttl_ms: 6000, at: at(1) }).rows, rows);
 });
 

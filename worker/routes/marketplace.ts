@@ -41,7 +41,7 @@ import {
   safeFileName,
   storedRequestFileName,
 } from '../lib/attachments';
-import { HEIF_REFUSAL, isHeifBytes } from './uploads';
+import { HEIF_REFUSAL, isHeifBytes, parseByteRange } from './uploads';
 import {
   REQUEST_FILE_LIMITS,
   requestFileExtension,
@@ -53,7 +53,7 @@ import { requestImageRendition } from '../lib/imageVariants';
 import { parseVariantWidth } from '../lib/imageConvert';
 import { getTierStatus, benefits, membershipBadges } from '../lib/entitlements';
 import { requireOfferPrivileges, requireWithdrawPrivileges, storeForUser } from '../lib/merchantAuth';
-import { approvedAtSql, isMissingSchema, merchantApproved, storeIsPublic, withApprovalSchema } from '../lib/merchantApproval';
+import { approvedAtSql, isMissingSchema, merchantApproved, merchantPublicSql, storePublicSql, storeIsPublic, withApprovalSchema } from '../lib/merchantApproval';
 import { feeFor, autoCompleteDays } from '../lib/merchantOps';
 import {
   escrowForOrder,
@@ -117,10 +117,10 @@ import {
 } from '../lib/requestRevisions';
 import { getSetting } from '../lib/settings';
 import { feedCursor, nextFeedCursor } from '../lib/feedCursor';
-import { requestBoardFilterSql, requestBoardVisible } from '../lib/requestBoard';
+import { publishedDecision, requestBoardFilterSql, requestBoardVisible } from '../lib/requestBoard';
 import { governorateParam, optionalOneOf } from '../lib/listParams';
 import { REQUEST_OFFER_STATES, REQUEST_PROCESSES } from '@levonis/contracts/communityFilters';
-import { likePattern } from '../lib/sqlLike';
+import { likePattern, sqlLikeClause } from '../lib/sqlLike';
 import { notifyStatement } from '../lib/notifications';
 // Eligibility as data (W5-B): the offer gate, the file matrix and the re-match.
 import { assertMayOffer, eligibleVerdictSql, liveVerdict, loadCandidates, loadCatalogue, loadRequestFacts, type LiveVerdict } from '../lib/printMatchingStore';
@@ -173,6 +173,9 @@ import { openStoreThread } from './chats';
 // Q2 (row 268): the budget is the customer's, shown to a merchant only when they say so.
 import { budgetFor, budgetReaderOf, budgetSwitchOf, budgetVisibleOf, snapshotHasBudget, stripSnapshotBudget, type BudgetReader } from '../lib/requestBudget';
 
+import { availablePaymentPlans, communityPayment, isCommunityPaymentPlan, parsePaymentOptions, readPaymentOptions,
+  type CommunityPaymentOptions, type CommunityPaymentPlan } from '@levonis/contracts/communityPayment';
+
 export const marketplaceRoutes = new Hono<AppContext>();
 marketplaceRoutes.use('/complaints/*', sameAccount);
 // A chat card's steps (src/lib/chatCommerceApi.ts) name the account their screen was drawn for, as the chat's own doors do.
@@ -224,7 +227,7 @@ export function publicRequest(r: Record<string, unknown>) {
     deadline: r.deadline,
     governorate: r.governorate,
     delivery_pref: r.delivery_pref,
-    state: r.state,
+    state: publishedDecision(r) ? 'awarded' : r.state,
     offer_count: r.offer_count,
     created_at: r.created_at,
     expires_at: r.expires_at,
@@ -248,7 +251,7 @@ export function publicRequest(r: Record<string, unknown>) {
  * a reader of the board.
  */
 export function partyRequest(r: Record<string, unknown>, reader: Exclude<BudgetReader, 'public'>) {
-  return { ...requestForReader(r, reader), customer_name: (r.customer_name as string | null | undefined) ?? null };
+  return { ...requestForReader(r, reader), state: r.state, customer_name: (r.customer_name as string | null | undefined) ?? null };
 }
 
 /**
@@ -276,6 +279,8 @@ export function offerShape(o: Record<string, unknown>, badges: { pro: Set<string
     merchant_id: o.merchant_id,
     store_id: o.store_id,
     price_iqd: o.price_iqd,
+    payment_plan: isCommunityPaymentPlan(o.chosen_plan) ? o.chosen_plan : o.payment_plan ?? 'full',
+    payment_options: readPaymentOptions(o.payment_options, o.payment_plan),
     completion_days: o.completion_days,
     delivery_method: o.delivery_method,
     message: o.message,
@@ -384,7 +389,7 @@ marketplaceRoutes.get('/requests', requireCommunityOpen, async (c) => {
   const boardSql = (schema: boolean) =>
     `SELECT r.id, r.title, r.description, r.category, r.quantity, r.material, r.color,
             r.dimensions, r.budget_iqd, r.deadline, r.governorate, r.delivery_pref,
-            r.state, r.offer_count, r.created_at, r.expires_at,
+            r.state, r.visibility, r.accepted_offer_id, r.offer_count, r.created_at, r.expires_at,
             (SELECT COUNT(*) FROM community_request_files f WHERE f.request_id = r.id) AS file_count,
             ${boardSummarySql('p', schema)}
        FROM community_requests r JOIN users u ON u.id = r.customer_id
@@ -431,7 +436,35 @@ marketplaceRoutes.get('/requests/:id', requireCommunityOpen, async (c) => {
   const party =
     isOwner ||
     (!!user && ((await isEngagedMerchant(c.env.DB, id, user.id)) || (await isDirectMerchant(c.env.DB, id, user.id))));
-  if (!party && !onPublicBoard(r as unknown as RequestForAccess)) throw notFound('Request not found');
+  const published = publishedDecision(r);
+  if (!party && !published && !onPublicBoard(r as unknown as RequestForAccess)) throw notFound('Request not found');
+
+  // A read-only price comparison. No messages, account identifiers, revisions,
+  // attachments, contact details, or order ids from the private offer response.
+  const publicOffers = published ? await withApprovalSchema((schema) => c.env.DB.prepare(
+    `SELECT o.merchant_id, s.name AS store_name, s.slug AS store_slug,
+            o.price_iqd + coalesce(o.delivery_fee_iqd,0) AS total_iqd,
+            o.completion_days, o.delivery_method, o.payment_plan, o.payment_options,
+            o.id = r.accepted_offer_id AS chosen
+       FROM community_requests r
+       JOIN community_offers w ON w.id = r.accepted_offer_id AND w.request_id = r.id AND w.state = 'accepted'
+       JOIN community_offers o ON o.request_id = r.id AND o.request_revision = w.request_revision
+       JOIN community_merchants m ON m.id = o.merchant_id
+       JOIN merchant_stores s ON s.id = o.store_id AND s.merchant_id = m.id
+      WHERE r.id = ?1 AND r.visibility = 'public' AND r.accepted_offer_id = ?2
+        AND (o.id = w.id OR (o.state = 'rejected' AND o.updated_at = w.updated_at))
+        AND ${merchantPublicSql('m',schema)} AND ${storePublicSql('s')}
+        AND (?3 = '' OR NOT EXISTS (SELECT 1 FROM user_blocks b WHERE
+          (b.user_id = ?3 AND b.blocked_id = m.user_id) OR (b.user_id = m.user_id AND b.blocked_id = ?3)))
+      ORDER BY chosen DESC, total_iqd, o.id`
+  ).bind(id, r.accepted_offer_id, user?.id ?? '').all()) : null;
+  const comparison = publicOffers?.results.map((row) => ({
+    ...row, payment_options: readPaymentOptions(row.payment_options, row.payment_plan),
+  }));
+  if (published && !party && !isPlatformAdmin(c)) {
+    return c.json({ success: true, request: publicRequest(r), is_owner: false,
+      files: [], public_offers: comparison ?? [] });
+  }
 
   const files = await c.env.DB.prepare(
     'SELECT id, file_name, content_type, size_bytes, kind, preview_key FROM community_request_files WHERE request_id = ?'
@@ -475,6 +508,7 @@ marketplaceRoutes.get('/requests/:id', requireCommunityOpen, async (c) => {
       };
     }),
     is_owner: isOwner,
+    ...(comparison ? { public_offers: comparison } : {}),
   });
 });
 
@@ -726,7 +760,25 @@ marketplaceRoutes.get('/requests/:id/files/:fileId', requireAuth, async (c) => {
   if (asked === 'invalid') throw badRequest('Unknown image width', 'IMAGE_VARIANT_WIDTH');
   const inline = row.content_type.startsWith('image/');
 
-  const obj = await getMediaObject(c.env, 'private', row.file_key);
+  // A large model may resume a download, subject to the same live file check.
+  const requestedRange = cls === 'model' && c.req.header('Range');
+  let range: { offset: number; length: number } | null = null;
+  let fullSize = 0;
+  if (requestedRange) {
+    const head = await headMediaObject(c.env, 'private', row.file_key);
+    if (!head) throw notFound('File not found');
+    const match = c.req.header('If-Range');
+    if (!match || match === head.httpEtag) {
+      fullSize = head.size;
+      const parsed = parseByteRange(requestedRange, fullSize);
+      if (parsed === 'unsatisfiable') return new Response(null, {
+        status: 416,
+        headers: { 'Content-Range': `bytes */${fullSize}`, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' },
+      });
+      range = parsed;
+    }
+  }
+  const obj = await getMediaObject(c.env, 'private', row.file_key, range ? { range } : undefined);
   if (!obj) throw notFound('File not found');
   // Every read is counted (0132 `request_file_reads`). Never blocks the file.
   await fileReadStatement(c.env.DB, {
@@ -745,6 +797,16 @@ marketplaceRoutes.get('/requests/:id/files/:fileId', requireAuth, async (c) => {
     'X-Content-Type-Options': 'nosniff',
     'Content-Security-Policy': "default-src 'none'; sandbox",
   });
+  if (cls === 'model') {
+    headers.set('Cache-Control', 'private, no-store');
+    headers.set('Accept-Ranges', 'bytes');
+    headers.set('Content-Length', String(range?.length ?? obj.size));
+    if (range) {
+      headers.set('etag', obj.httpEtag);
+      headers.set('Content-Range', `bytes ${range.offset}-${range.offset + range.length - 1}/${fullSize}`);
+      return new Response(obj.body, { headers, status: 206 });
+    }
+  }
   if (asked && inline) {
     // The copy is cut only AFTER the reader was re-derived above: the edge
     // keeps it under a key no URL names, and nothing is ever stored in a
@@ -962,7 +1024,17 @@ marketplaceRoutes.post('/requests/:id/cancel', requireAuth, async (c) => {
  * inclusions, warranty terms, a validity and a message. The same reader for a
  * new offer and an edit, so the two can never accept different things.
  */
+function checkOfferPayments(options: CommunityPaymentOptions | undefined, price: number, delivery: number) {
+  if (!options) return;
+  const allowed = availablePaymentPlans(options, price + delivery, delivery);
+  if (options.plans.some((plan) => !allowed.includes(plan))) {
+    throw badRequest('The advance must be below the total and delivery only requires a delivery fee', 'INVALID_PAYMENT_PLAN');
+  }
+}
+
 export interface OfferTerms {
+  payment_plan?: CommunityPaymentPlan;
+  payment_options?: CommunityPaymentOptions;
   price_iqd?: number;
   completion_days?: number;
   delivery_method?: string;
@@ -991,6 +1063,15 @@ export async function readOfferTerms(
   opts: { partial: boolean }
 ): Promise<OfferTerms> {
   const t: OfferTerms = {};
+  if (!opts.partial || body.payment_plan !== undefined || body.payment_options !== undefined) {
+    try {
+      t.payment_options = parsePaymentOptions(body.payment_options, body.payment_plan);
+    } catch {
+      throw badRequest('Choose valid payment options and a positive advance', 'INVALID_PAYMENT_PLAN');
+    }
+    t.payment_plan = body.payment_options == null && (body.payment_plan === 'half' || body.payment_plan === 'direct')
+      ? body.payment_plan : 'full';
+  }
   const has = (k: string) => !opts.partial || body[k] !== undefined;
   if (!opts.partial || body.price_iqd !== undefined) t.price_iqd = int(body.price_iqd, 'price_iqd', { min: 1, max: 1_000_000_000 });
   if (has('completion_days')) {
@@ -1390,6 +1471,8 @@ function draftShape(d: DraftRow, request: { revision?: unknown } = {}) {
     price_iqd: price,
     completion_days: Number(p.completion_days ?? 0) || 0,
     delivery_method: String(p.delivery_method ?? ''),
+    payment_plan: p.payment_plan ?? 'full',
+    payment_options: readPaymentOptions(p.payment_options, p.payment_plan),
     message: String(p.message ?? ''),
     materials: String(p.materials ?? ''),
     included: String(p.included ?? ''),
@@ -1454,6 +1537,7 @@ function insertOfferStatements(
   }
 ): D1PreparedStatement[] {
   const { terms: t, extras: x } = p;
+  checkOfferPayments(t.payment_options, Number(t.price_iqd), Number(x.delivery_fee_iqd ?? 0));
   const cov = p.coverage && !isDefaultCoverage(p.coverage.terms) ? p.coverage : null;
   const cols = cov ? coverageColumns(cov.terms) : null;
   return [
@@ -1464,8 +1548,8 @@ function insertOfferStatements(
         `INSERT INTO community_offers
            (id, request_id, merchant_id, store_id, price_iqd, completion_days, delivery_method,
             message, materials, included, warranty_terms, state, expires_at, revision, request_revision,
-            created_at, updated_at, material_ids, delivery_fee_iqd, quantity, color, terms)
-         SELECT ?1, r.id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11, 1, r.revision, ?12, ?12, ?15, ?16, ?17, ?18, ?19
+            created_at, updated_at, material_ids, delivery_fee_iqd, quantity, color, terms, payment_plan, payment_options)
+         SELECT ?1, r.id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11, 1, r.revision, ?12, ?12, ?15, ?16, ?17, ?18, ?19, ?20, ?21
            FROM community_requests r
           WHERE r.id = ?13 AND r.state IN ('open','receiving_offers') AND r.visibility = 'public'
             AND r.customer_id <> ?14
@@ -1477,7 +1561,7 @@ function insertOfferStatements(
         t.completion_days ?? 0, t.delivery_method ?? '', t.message ?? '', t.materials ?? '',
         t.included ?? '', t.warranty_terms ?? '',
         t.expires_at ?? null, p.ts, p.requestId, p.customerId, JSON.stringify(t.material_ids ?? []),
-        x.delivery_fee_iqd ?? 0, x.quantity ?? null, x.color ?? '', x.terms ?? ''
+        x.delivery_fee_iqd ?? 0, x.quantity ?? null, x.color ?? '', x.terms ?? '', t.payment_plan ?? 'full', JSON.stringify(t.payment_options ?? { plans: ['full'] })
       ),
     db
       .prepare(
@@ -1652,11 +1736,13 @@ marketplaceRoutes.get('/requests/:id/offers', requireAuth, async (c) => {
             m.rating_count AS m_rating_count, m.completed_orders AS m_completed,
             s.slug AS s_slug, s.logo_key AS s_logo, s.governorate AS s_governorate, s.status AS s_status,
             r.revision AS r_revision, r.community_order_id AS r_order_id,
-            r.accepted_offer_id AS r_accepted_offer_id, vm.eligible AS vm_eligible
+            r.accepted_offer_id AS r_accepted_offer_id, vm.eligible AS vm_eligible,
+            CASE WHEN json_valid(placed.offer_snapshot) THEN json_extract(placed.offer_snapshot, '$.payment_plan') END AS chosen_plan
        FROM community_offers o
        JOIN community_requests r ON r.id = o.request_id
        JOIN community_merchants m ON m.id = o.merchant_id
        LEFT JOIN merchant_stores s ON s.id = o.store_id
+       LEFT JOIN community_orders placed ON placed.id = r.community_order_id AND placed.offer_id = o.id
        LEFT JOIN community_request_matches vm
               ON vm.request_id = r.id AND vm.merchant_id = o.merchant_id AND vm.revision = r.revision
       WHERE o.request_id = ?
@@ -1824,6 +1910,9 @@ marketplaceRoutes.post('/requests/:id/offers', requireCommunityOpen, requireAuth
 
   const fence = await assertSeenRevision(c.env, requestId, body, head ?? judged);
   const id = newId('off');
+  const chat = body.chat_id ? await (await import('./chatCommerce')).boardQuoteMessage(c, {
+    chatId: body.chat_id, clientId: body.client_id, requestId, merchantId: ctx.merchant.id, offerId: id, at: ts,
+  }) : null;
   let inserted = 0;
   try {
     const res = await c.env.DB.batch([
@@ -1836,6 +1925,7 @@ marketplaceRoutes.post('/requests/:id/offers', requireCommunityOpen, requireAuth
         coverage: fence ? { terms: coverage.terms, hash: fence.hash } : undefined,
       }),
       ...offerFileStatements(c.env.DB, id, files, ts, null),
+      ...(chat ? [chat.statement] : []),
     ]);
     inserted = Number(res[fence ? 1 : 0]?.meta.changes ?? 0);
   } catch (e) {
@@ -1858,6 +1948,7 @@ marketplaceRoutes.post('/requests/:id/offers', requireCommunityOpen, requireAuth
     if (still) throw conflict('The request changed while you were offering — check it and try again', 'REQUEST_CHANGED');
     throw conflict('This request is no longer accepting offers', 'REQUEST_NOT_OPEN');
   }
+  await chat?.publish().catch((error) => console.error('Quote card delivery deferred', id, error instanceof Error ? error.name : 'unavailable'));
   if (quoteId) {
     // The quote is now an offer. Only this merchant's own draft quote OF THIS
     // request moves; its price stayed private until this offer was sent.
@@ -1986,6 +2077,8 @@ marketplaceRoutes.patch('/offers/:id', requireCommunityOpen, requireAuth, async 
   const vals: unknown[] = [];
   const put = (col: string, v: unknown) => { sets.push(`${col} = ?`); vals.push(v); };
   if (t.price_iqd !== undefined) put('price_iqd', t.price_iqd);
+  if (t.payment_plan !== undefined) put('payment_plan', t.payment_plan);
+  if (t.payment_options !== undefined) put('payment_options', JSON.stringify(t.payment_options));
   if (t.completion_days !== undefined) put('completion_days', t.completion_days);
   if (t.delivery_method !== undefined) put('delivery_method', t.delivery_method);
   if (t.message !== undefined) put('message', t.message);
@@ -2053,6 +2146,9 @@ marketplaceRoutes.patch('/offers/:id', requireCommunityOpen, requireAuth, async 
   // offer never stretches over a part added since).
   const requestId = String(before.request_id);
   const offerRow = (await c.env.DB.prepare('SELECT * FROM community_offers WHERE id = ?').bind(offerId).first<Record<string, unknown>>()) ?? {};
+  checkOfferPayments(t.payment_options ?? readPaymentOptions(offerRow.payment_options, offerRow.payment_plan),
+    Number(t.price_iqd ?? before.price_iqd),
+    (t.delivery_method ?? before.delivery_method) === 'pickup' ? 0 : Number(x.delivery_fee_iqd ?? before.delivery_fee_iqd ?? 0));
   const stored = storedCoverage(offerRow);
   const stale = before.state === 'superseded' || Number(offerRow.request_revision ?? 1) < Number(before.r_revision ?? 1);
   if (before.r_visibility === 'direct' && namesCoverage(covBody) && (covBody.coverage || covBody.substitutions?.length)) {
@@ -2700,7 +2796,13 @@ marketplaceRoutes.post('/offers/:id/accept', requireAuth, async (c) => {
   // What was agreed is the TOTAL. A price alone is accepted only from an
   // older client and only when the offer carries no fee — with a fee, a price
   // is not what was shown, and is answered OFFER_CHANGED like any mismatch.
+  const options = readPaymentOptions(offer.payment_options, offer.payment_plan);
   const fee = offerFee(offer);
+  const plan = body.payment_plan === undefined ? 'full' : body.payment_plan;
+  if (!isCommunityPaymentPlan(plan) || !availablePaymentPlans(options, offerTotal(offer), fee).includes(plan)
+      || (body.payment_plan === undefined && (offer.payment_plan === 'half' || offer.payment_plan === 'direct'))) {
+    throw new HttpError(409, 'Confirm the payment plan shown on the latest offer', 'OFFER_CHANGED', { offer: offerShape(offer) });
+  }
   const asInt = (v: unknown) => (Number.isSafeInteger(Number(v)) ? Number(v) : NaN);
   const expected = {
     total: body.expected_total_iqd !== undefined ? asInt(body.expected_total_iqd) : fee === 0 ? asInt(body.expected_price_iqd) : NaN,
@@ -2726,10 +2828,14 @@ marketplaceRoutes.post('/offers/:id/accept', requireAuth, async (c) => {
       .bind(String(offer.r_order_id), user.id, offerId)
       .first<Record<string, unknown>>();
     if (placed) {
+      const recorded = orderPayment(placed.offer_snapshot, placed.price_iqd);
+      if (recorded.payment_plan !== plan || (body.expected_paid_iqd !== undefined && body.expected_paid_iqd !== recorded.paid_iqd)) {
+        throw conflict('This offer was accepted with other payment terms', 'OFFER_NOT_AVAILABLE');
+      }
       const esc = await c.env.DB.prepare('SELECT id FROM community_escrows WHERE community_order_id = ?')
         .bind(String(placed.id))
         .first<{ id: string }>();
-      return c.json({ success: true, order: { ...placed, request_snapshot: JSON.stringify(publicSnapshot(placed.request_snapshot)) }, escrow_id: esc?.id ?? null, replayed: true });
+      return c.json({ success: true, order: { ...placed, contact_snapshot: undefined, request_snapshot: JSON.stringify(publicSnapshot(placed.request_snapshot)) }, escrow_id: esc?.id ?? null, replayed: true });
     }
   }
 
@@ -2804,24 +2910,26 @@ marketplaceRoutes.post('/offers/:id/accept', requireAuth, async (c) => {
     Object.assign(requestSnapshot, { ...(v3Spec ? { schema_version: 3 } : {}), agreement });
   }
   const merchantUserId = String(offer.m_user_id);
-  /**
-   * THE MONEY IS THE TOTAL (0159, §9.5): the price plus the delivery fee is
-   * what the customer agreed to and what the escrow holds; the platform's
-   * split is taken on that gross, and the order's `price_iqd` — the figure
-   * every money identity checks against (`platform_fee + receivable =
-   * price_iqd`) — is the same gross. The item price and the fee are kept
-   * apart in the snapshot.
-   */
+  // The order stores the entire agreement. Only the wallet portion can
+  // enter escrow, be refunded, or be credited to the merchant ledger.
   const price = Number(offer.price_iqd);
   const total = price + fee;
-  const split = await feeFor(c.env.DB, 'request', total);
+  const { paidIqd, remainingIqd } = communityPayment(total, plan, undefined, { deliveryIqd: fee, fixedIqd: options.fixed_iqd });
+  if (body.expected_paid_iqd !== undefined && body.expected_paid_iqd !== paidIqd) {
+    throw new HttpError(409, 'Confirm the current advance', 'OFFER_CHANGED', { offer: offerShape(offer) });
+  }
+  const split = await feeFor(c.env.DB, 'request', paidIqd);
+  if (body.expected_refund_iqd !== undefined && body.expected_refund_iqd !== split.merchant_receivable_iqd) {
+    throw conflict('The refundable amount changed. Review the payment terms again.', 'REFUND_TERMS_CHANGED');
+  }
+  const initialState = paidIqd ? 'funded' : 'accepted';
   const autoDays = await autoCompleteDays(c.env.DB);
   const orderId = newId('cord');
   const escrowInput: HoldEscrowInput = {
     communityOrderId: orderId,
     customerId: user.id,
     merchantId: String(offer.merchant_id),
-    grossIqd: total,
+    grossIqd: paidIqd,
     platformFeeIqd: split.platform_fee_iqd,
     merchantReceivableIqd: split.merchant_receivable_iqd,
     idempotencyKey: `accept:${orderId}`,
@@ -2853,27 +2961,28 @@ marketplaceRoutes.post('/offers/:id/accept', requireAuth, async (c) => {
   }
 
   // 1. The money, before anything else. A refusal here has nothing to undo.
-  const reserved = await reserveEscrowFunds(c.env.DB, escrowInput);
-  if (!reserved.ok) {
+  const reserved = paidIqd ? await reserveEscrowFunds(c.env.DB, escrowInput) : null;
+  if (reserved && !reserved.ok) {
     if (reserved.reason === 'INSUFFICIENT_FUNDS') {
       throw badRequest(
         'Your wallet balance does not cover this offer. Top up and try again.',
         'INSUFFICIENT_FUNDS',
-        { required_iqd: total }
+        { required_iqd: paidIqd }
       );
     }
     throw badRequest('Could not reserve the funds for this offer', 'ESCROW_FAILED', { reason: reserved.reason });
   }
-  const holdId = reserved.reservation.holdId;
+  const reservation = reserved?.ok ? reserved.reservation : null;
+  const holdId = reservation?.holdId;
 
   // 2. Everything else, together.
   const ts = nowIso();
-  const escrowId = newId('esc');
+  const escrowId = reservation ? newId('esc') : null;
   const db = c.env.DB;
   try {
     await db.batch([
       // The reservation is still ours and still active.
-      assertHoldStateStatement(db, holdId, 'active'),
+      ...(holdId ? [assertHoldStateStatement(db, holdId, 'active')] : []),
       // THE RACE GUARD. Only one acceptance can move the request off the
       // board, and only at the revision the offer priced.
       db.prepare(
@@ -2894,9 +3003,10 @@ marketplaceRoutes.post('/offers/:id/accept', requireAuth, async (c) => {
       db.prepare(
         `UPDATE community_offers SET state = 'accepted', updated_at = ?1
           WHERE id = ?2 AND request_id = ?3 AND state = 'pending'
-            AND revision = ?4 AND price_iqd = ?5 AND request_revision = ?6
+            AND revision = ?4 AND price_iqd = ?5 AND request_revision = ?6${offer.payment_plan === undefined ? '' : ' AND payment_plan = ?7'}${offer.payment_options === undefined ? '' : ' AND payment_options IS ?8'}
             AND (expires_at IS NULL OR expires_at = '' OR expires_at > ?1)`
-      ).bind(ts, offerId, requestId, expected.revision, price, Number(offer.r_revision ?? 1)),
+      ).bind(ts, offerId, requestId, expected.revision, price, Number(offer.r_revision ?? 1), ...(offer.payment_plan === undefined ? [] : [offer.payment_plan]),
+          ...(offer.payment_options === undefined ? [] : [offer.payment_options])),
       db.prepare(
         `UPDATE community_offers
             SET updated_at = CASE WHEN state = 'accepted' AND updated_at = ?2 THEN updated_at ELSE NULL END
@@ -2907,17 +3017,18 @@ marketplaceRoutes.post('/offers/:id/accept', requireAuth, async (c) => {
         `UPDATE community_offers SET state = 'rejected', updated_at = ?
           WHERE request_id = ? AND id != ? AND state IN ('pending','superseded')`
       ).bind(ts, requestId, offerId),
-      // The order is born FUNDED: its escrow commits in this same batch.
+      // No wallet charge means accepted with no escrow. Total receivable
+      // here includes the off-site balance, unlike the escrow receivable.
       db.prepare(
         `INSERT INTO community_orders
            (id, request_id, offer_id, customer_id, merchant_id, store_id, state,
             price_iqd, commission_percent_x100, platform_fee_iqd, merchant_receivable_iqd,
             completion_days, delivery_method, offer_snapshot, created_at, updated_at,
             request_revision, request_snapshot, contact_snapshot, chat_id)
-         VALUES (?,?,?,?,?,?, 'funded', ?,?,?,?,?,?,?,?,?,?,?,?,?)`
+         VALUES (?,?,?,?,?,?, ?, ?,?,?,?,?,?,?,?,?,?,?,?,?)`
       ).bind(
-        orderId, requestId, offerId, user.id, offer.merchant_id, offer.store_id,
-        total, split.commission_percent_x100, split.platform_fee_iqd, split.merchant_receivable_iqd,
+        orderId, requestId, offerId, user.id, offer.merchant_id, offer.store_id, initialState,
+        total, split.commission_percent_x100, split.platform_fee_iqd, total - split.platform_fee_iqd,
         offer.completion_days, offer.delivery_method,
         // The snapshot. Everything the merchant promised, frozen at this
         // instant, so editing the offer later cannot change the deal. The
@@ -2926,6 +3037,11 @@ marketplaceRoutes.post('/offers/:id/accept', requireAuth, async (c) => {
           price_iqd: price,
           delivery_fee_iqd: fee,
           total_iqd: total,
+          payment_plan: plan,
+          payment_options: options,
+          refund_fee_iqd: split.platform_fee_iqd,
+          paid_iqd: paidIqd,
+          remaining_iqd: remainingIqd,
           quantity: offer.quantity ?? null,
           color: offer.color ?? '',
           terms: offer.terms ?? '',
@@ -2949,7 +3065,7 @@ marketplaceRoutes.post('/offers/:id/accept', requireAuth, async (c) => {
         JSON.stringify(contact),
         chatId
       ),
-      ...escrowRecordStatements(db, escrowInput, reserved.reservation, escrowId, ts),
+      ...(reservation && escrowId ? escrowRecordStatements(db, escrowInput, reservation, escrowId, ts) : []),
       offerCountStatement(db, requestId),
       // A merchant who lost the job loses its preview links with it.
       revokeViewerTokensStatement(db, requestId, ts, [user.id, merchantUserId]),
@@ -2967,15 +3083,15 @@ marketplaceRoutes.post('/offers/:id/accept', requireAuth, async (c) => {
      * The release below re-asks the same question inside its own UPDATE, so
      * even a commit that becomes visible between the two cannot be undone.
      */
-    const landed = await db
-      .prepare('SELECT id FROM community_escrows WHERE hold_id = ? AND community_order_id = ?')
-      .bind(holdId, orderId)
+    const landed = await (holdId
+      ? db.prepare('SELECT id FROM community_escrows WHERE hold_id = ? AND community_order_id = ?').bind(holdId, orderId)
+      : db.prepare('SELECT id FROM community_orders WHERE id = ? AND customer_id = ? AND offer_id = ?').bind(orderId, user.id, offerId))
       .first<{ id: string }>()
       .catch(() => null);
     if (!landed) {
       // Nothing of the batch landed. Give the reservation back; if even that
       // fails, the reconciliation sweep finds the orphaned hold and releases it.
-      await releaseEscrowReservation(db, holdId, 'Offer acceptance did not complete').catch((err) =>
+      if (holdId) await releaseEscrowReservation(db, holdId, 'Offer acceptance did not complete').catch((err) =>
         console.error('accept: reservation not released', holdId, err instanceof Error ? err.message : String(err))
       );
       if (!isConstraintAbort(e)) throw e;
@@ -2991,6 +3107,7 @@ marketplaceRoutes.post('/offers/:id/accept', requireAuth, async (c) => {
   await audit(db, user.id, 'community.offer_accepted', offerId, {
     order: orderId,
     price: total,
+    payment_plan: plan, paid_iqd: paidIqd, remaining_iqd: remainingIqd,
     item_price: price,
     delivery_fee: fee,
     offer_revision: expected.revision,
@@ -3014,15 +3131,26 @@ marketplaceRoutes.post('/offers/:id/accept', requireAuth, async (c) => {
     await postSystemCard(c.env, {
       chatId,
       actorId: user.id,
-      card: customOrderCard(order, direct?.title ?? String(offer.r_title ?? ''), 'funded'),
-      eventKey: `custom_order:${orderId}:funded`,
+      card: customOrderCard(order, direct?.title ?? String(offer.r_title ?? ''), initialState),
+      eventKey: `custom_order:${orderId}:${initialState}`,
       expect: { storeId: String(offer.store_id ?? ''), customerId: user.id },
     });
   }
-  return c.json({ success: true, order: order ? { ...order, request_snapshot: JSON.stringify(publicSnapshot(order.request_snapshot)) } : null, escrow_id: escrowId }, 201);
+  return c.json({ success: true, order: order ? { ...order, contact_snapshot: undefined, request_snapshot: JSON.stringify(publicSnapshot(order.request_snapshot)) } : null, escrow_id: escrowId }, 201);
 });
 
 // -------------------------------------------------------- order lifecycle
+
+function orderPayment(snapshot: unknown, total: unknown) {
+  const data = safeParse<Record<string, unknown>>(snapshot, {});
+  const plan = isCommunityPaymentPlan(data.payment_plan) ? data.payment_plan : 'full';
+  const paidIqd = typeof data.paid_iqd === 'number' && Number.isSafeInteger(data.paid_iqd) && data.paid_iqd >= 0 && data.paid_iqd <= Number(total)
+    ? data.paid_iqd : communityPayment(Number(total), plan === 'fixed' || plan === 'delivery' ? 'full' : plan).paidIqd;
+  const remainingIqd = Number(total) - paidIqd;
+  const refundFee = Number(data.refund_fee_iqd ?? 0);
+  return { payment_plan: plan, paid_iqd: paidIqd, remaining_iqd: remainingIqd,
+    refund_fee_iqd: refundFee, refundable_iqd: Math.max(0, paidIqd - refundFee) };
+}
 
 /** Both sides of a community order see the same row, from their own angle. */
 async function loadOrderForParty(c: Context<AppContext>, orderId: string) {
@@ -3044,12 +3172,12 @@ async function loadOrderForParty(c: Context<AppContext>, orderId: string) {
   const isMerchant = row.merchant_user_id === user.id;
   // Neither party, no order. An id from another transaction reveals nothing.
   if (!isCustomer && !isMerchant) throw notFound('Order not found');
-  return { row, isCustomer, isMerchant };
+  return { row, isCustomer, isMerchant, offsite: orderPayment(row.offer_snapshot, row.price_iqd).payment_plan === 'direct' };
 }
 
 marketplaceRoutes.get('/orders/:id', requireAuth, async (c) => {
   const orderId = str(c.req.param('id'), 'id', { min: 1, max: 60 });
-  const { row, isCustomer, isMerchant } = await loadOrderForParty(c, orderId);
+  const { row, isCustomer, isMerchant, offsite } = await loadOrderForParty(c, orderId);
   const [escrow, autoDays] = await Promise.all([escrowForOrder(c.env.DB, orderId), autoCompleteDays(c.env.DB)]);
   // The job as accepted, its budget only for the customer — or for the
   // merchant when the customer shows it (Q2, row 268). The stored snapshot is
@@ -3066,10 +3194,11 @@ marketplaceRoutes.get('/orders/:id', requireAuth, async (c) => {
      * default is 7 days and whose 0 turns auto-release off — never a number
      * written into the client's copy.
      */
-    auto_complete_days: autoDays,
+    auto_complete_days: offsite ? 0 : autoDays,
     order: {
       ...row,
       merchant_user_id: undefined,
+      ...orderPayment(row.offer_snapshot, row.price_iqd),
       offer_snapshot: safeParse(row.offer_snapshot, {}),
       // The job revision this order was accepted on (0130) — both sides see
       // the same job; neither can rewrite it.
@@ -3112,9 +3241,9 @@ marketplaceRoutes.get('/orders/:id', requireAuth, async (c) => {
       : null,
     can: {
       mark_delivered: isMerchant && row.state === 'in_progress',
-      start_work: isMerchant && row.state === 'funded',
+      start_work: isMerchant && (row.state === 'funded' || (offsite && row.state === 'accepted')),
       confirm: isCustomer && row.state === 'merchant_marked_delivered',
-      dispute: orderIsActive(String(row.state) as CommunityOrderState),
+      dispute: !offsite && orderIsActive(String(row.state) as CommunityOrderState),
       cancel: cancellationPolicy(String(row.state) as CommunityOrderState).by.includes(
         isCustomer ? 'customer' : 'merchant'
       ),
@@ -3125,9 +3254,9 @@ marketplaceRoutes.get('/orders/:id', requireAuth, async (c) => {
 /** The merchant starts work. */
 marketplaceRoutes.post('/orders/:id/start', requireAuth, async (c) => {
   const orderId = str(c.req.param('id'), 'id', { min: 1, max: 60 });
-  const { row, isMerchant } = await loadOrderForParty(c, orderId);
+  const { row, isMerchant, offsite } = await loadOrderForParty(c, orderId);
   if (!isMerchant) throw forbidden('Only the merchant can start this work');
-  if (!canMoveCommunityOrder(String(row.state) as CommunityOrderState, 'in_progress')) {
+  if (!(offsite && row.state === 'accepted') && !canMoveCommunityOrder(String(row.state) as CommunityOrderState, 'in_progress')) {
     throw new HttpError(409, `An order that is ${row.state} cannot be started`, 'CUSTOM_ORDER_CANNOT_START', { state: row.state });
   }
   /**
@@ -3144,9 +3273,10 @@ marketplaceRoutes.post('/orders/:id/start', requireAuth, async (c) => {
   const startedAt = nowIso();
   const res = await c.env.DB.prepare(
     `UPDATE community_orders SET state = 'in_progress', started_at = COALESCE(started_at, ?1), updated_at = ?1
-      WHERE id = ?2 AND state = 'funded'
-        AND EXISTS (SELECT 1 FROM community_escrows e
-                     WHERE e.community_order_id = community_orders.id AND e.state = 'held')`
+      WHERE id = ?2 AND ((state = 'funded' AND EXISTS (SELECT 1 FROM community_escrows e
+                     WHERE e.community_order_id = community_orders.id AND e.state = 'held'))
+        OR (state = 'accepted' AND json_extract(offer_snapshot, '$.payment_plan') = 'direct'
+            AND NOT EXISTS (SELECT 1 FROM community_escrows e WHERE e.community_order_id = community_orders.id)))`
   ).bind(startedAt, orderId).run();
   if (!res.meta.changes) {
     const now = await c.env.DB.prepare(
@@ -3180,7 +3310,7 @@ marketplaceRoutes.post('/orders/:id/start', requireAuth, async (c) => {
  */
 marketplaceRoutes.post('/orders/:id/delivered', requireAuth, async (c) => {
   const orderId = str(c.req.param('id'), 'id', { min: 1, max: 60 });
-  const { row, isMerchant } = await loadOrderForParty(c, orderId);
+  const { row, isMerchant, offsite } = await loadOrderForParty(c, orderId);
   if (!isMerchant) throw forbidden('Only the merchant can mark this delivered');
   if (!canMoveCommunityOrder(String(row.state) as CommunityOrderState, 'merchant_marked_delivered')) {
     throw new HttpError(409, `An order that is ${row.state} cannot be marked delivered`, 'CUSTOM_ORDER_CANNOT_DELIVER', { state: row.state });
@@ -3190,7 +3320,7 @@ marketplaceRoutes.post('/orders/:id/delivered', requireAuth, async (c) => {
   const ts = nowIso();
   // 0 disables auto-release entirely: the money then waits for a human, which
   // is the safe default for a platform that has not decided its policy yet.
-  const autoAt = days > 0 ? new Date(Date.now() + days * 86_400_000).toISOString() : null;
+  const autoAt = !offsite && days > 0 ? new Date(Date.now() + days * 86_400_000).toISOString() : null;
 
   const res = await c.env.DB.prepare(
     `UPDATE community_orders
@@ -3239,6 +3369,16 @@ marketplaceRoutes.post('/orders/:id/confirm', requireAuth, async (c) => {
   }
 
   const escrow = await escrowForOrder(c.env.DB, orderId);
+  if (!escrow && orderPayment(row.offer_snapshot, row.price_iqd).payment_plan === 'direct') {
+    const results = await c.env.DB.batch(completionStatements(c.env.DB, {
+      id: orderId, request_id: String(row.request_id), merchant_id: String(row.merchant_id),
+    }, nowIso(), { confirmedByCustomer: true }));
+    if (!results[0].meta.changes) throw conflict('This order changed', 'ORDER_CHANGED');
+    await audit(c.env.DB, user.id, 'community.order_completed', orderId, { paid_iqd: 0 });
+    await writeRequestSystemUpdate(c.env.DB, String(row.request_id), 'completed', { order_id: orderId });
+    await announceCustomOrder(c.env, orderId, 'completed', user.id);
+    return c.json({ success: true, released: false, review_available: true });
+  }
   if (!escrow) throw conflict('This order has no escrow to release', 'CUSTOM_ORDER_NO_ESCROW');
 
   /**
@@ -3301,7 +3441,7 @@ marketplaceRoutes.post('/orders/:id/confirm', requireAuth, async (c) => {
   await writeRequestSystemUpdate(c.env.DB, String(row.request_id), 'completed', { order_id: orderId });
   await announceCustomOrder(c.env, orderId, 'completed', user.id);
   // «صار مبلغ متاحًا» — the escrow released the merchant's share (W2-E; keyed on the order, once).
-  await notifyPayoutAvailable(c.env, { merchantId: String(row.merchant_id), amountIqd: Number(row.merchant_receivable_iqd) || 0, sourceKey: `community_order:${orderId}`, communityOrderId: orderId });
+  await notifyPayoutAvailable(c.env, { merchantId: String(row.merchant_id), amountIqd: escrow.merchant_receivable_iqd, sourceKey: `community_order:${orderId}`, communityOrderId: orderId });
   return c.json({ success: true, review_available: true });
 });
 
@@ -3321,6 +3461,9 @@ marketplaceRoutes.post('/orders/:id/dispute', requireAuth, async (c) => {
     throw conflict('This order is already settled', 'ORDER_SETTLED');
   }
 
+  if (orderPayment(row.offer_snapshot, row.price_iqd).payment_plan === 'direct') {
+    throw conflict('No money was paid on Levo for this order', 'NO_ONSITE_PAYMENT');
+  }
   const escrow = await escrowForOrder(c.env.DB, orderId);
   const complaintId = newId('cmp');
 
@@ -3516,29 +3659,45 @@ marketplaceRoutes.post('/orders/:id/cancel', requireAuth, async (c) => {
   await announceCustomOrder(c.env, orderId, 'cancelled', user.id);
   // The workshop is told not to start (review F4; keyed on the order, once).
   if (isCustomer) await notifyCustomOrderCancelledByCustomer(c.env, orderId);
-  return c.json({ success: true, refunded: !!escrow });
+  return c.json({ success: true, refunded: !!escrow,
+    refunded_iqd: escrow ? escrow.gross_iqd - (escrow.refund_fee_iqd ?? 0) : 0 });
 });
 
 /** Every community order this user is a party to, either side. */
 marketplaceRoutes.get('/orders', requireAuth, async (c) => {
   const user = c.get('user')!;
+  const cursor = feedCursor(c.req.query('cursor'));
+  const q = likePattern(c.req.query('q'));
+  const limit = int(c.req.query('limit'), 'limit', { min: 1, max: 50, def: 50 });
+  const customerOnly = c.req.query('role') === 'customer';
+  const state = c.req.query('state') ?? '';
+  const groups: Record<string, string[]> = {
+    active: ['accepted','funded','in_progress','customer_confirmed'],
+    delivered: ['merchant_marked_delivered'], disputed: ['disputed'],
+    closed: ['cancelled','completed','refunded'],
+  };
+  if (state && !Object.hasOwn(groups, state)) throw badRequest('Invalid order filter');
   const { results } = await c.env.DB.prepare(
     `SELECT o.id, o.state, o.price_iqd, o.merchant_receivable_iqd, o.created_at,
             o.delivered_at, o.completed_at, o.auto_complete_at, o.request_id, o.merchant_id,
             r.title AS request_title, m.name AS merchant_name, s.slug AS store_slug,
-            CASE WHEN o.customer_id = ? THEN 'customer' ELSE 'merchant' END AS role,
+            CASE WHEN o.customer_id = ?1 THEN 'customer' ELSE 'merchant' END AS role,
             o.offer_snapshot, o.request_snapshot
        FROM community_orders o
        JOIN community_merchants m ON m.id = o.merchant_id
        LEFT JOIN merchant_stores s ON s.id = o.store_id
        JOIN community_requests r ON r.id = o.request_id
-      WHERE o.customer_id = ? OR m.user_id = ?
-      ORDER BY o.created_at DESC LIMIT 50`
-  ).bind(user.id, user.id, user.id).all<Record<string, unknown>>();
+      WHERE (o.customer_id = ?1${customerOnly ? '' : ' OR m.user_id = ?1'})
+        AND (?2 = '' OR o.created_at < ?2 OR (o.created_at = ?2 AND o.id < ?3))
+        AND (?4 = '' OR ${sqlLikeClause(['r.title','s.name','m.name','o.id'], '?4')})
+        AND (?5 = '' OR o.state IN (SELECT value FROM json_each(?5)))
+      ORDER BY o.created_at DESC, o.id DESC LIMIT ?6`
+  ).bind(user.id, cursor.at, cursor.id, q, state ? JSON.stringify(groups[state]) : '', limit + 1).all<Record<string, unknown>>();
   // A partial or substituted order says so on its row (P1-05 review 5); the
   // snapshots themselves stay on the order's own page.
-  const orders = (results ?? []).map(({ offer_snapshot, request_snapshot, ...o }) => ({ ...o, ...orderCoverageFacts({ offer_snapshot, request_snapshot }) }));
-  return c.json({ success: true, orders });
+  const page = (results ?? []).slice(0, limit);
+  const orders = page.map(({ offer_snapshot, request_snapshot, ...o }) => ({ ...o, ...orderPayment(offer_snapshot, o.price_iqd), ...orderCoverageFacts({ offer_snapshot, request_snapshot }) }));
+  return c.json({ success: true, orders, next_cursor: results.length > limit ? nextFeedCursor(page, limit) : null });
 });
 
 // ------------------------------------------------------ complaints (reporter)

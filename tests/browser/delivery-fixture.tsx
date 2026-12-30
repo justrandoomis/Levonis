@@ -7,12 +7,15 @@
  *
  *   /tests/browser/delivery.html?lang=ar|en&view=checkout&state=fee|free_over|pickup|unavailable|governorate|no_address
  *   /tests/browser/delivery.html?lang=ar|en&view=editor
+ *   /tests/browser/delivery.html?lang=ar|en&view=cart&state=shared
  *
  * `window.fetch` answers the few endpoints these screens call with the shapes
  * the Worker returns (tests/storeDeliveryCheckout.test.ts pins those shapes).
  */
 import { createRoot } from 'react-dom/client';
-import { MemoryRouter } from 'react-router-dom';
+import MerchantCartView from '../../src/components/merchant/MerchantCartView';
+import { communityPayment, type CommunityPaymentPlan, type CommunityPaymentOptions } from '@levonis/contracts/communityPayment';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { LanguageProvider } from '../../src/LanguageContext';
 import StoreCheckout from '../../src/pages/StoreCheckout';
 import DeliverySettingsEditor from '../../src/components/merchant/delivery/DeliverySettingsEditor';
@@ -61,6 +64,57 @@ function quote(fulfilment: string, addressId: string) {
   };
 }
 
+const SHOPS = [
+  { id: 's1', slug: 'ali3d', name: 'علي للطباعة', merchant_id: 'm1' },
+  { id: 's2', slug: 'zain', name: 'متجر زين للنماذج والطباعة ثلاثية الأبعاد', merchant_id: 'm2' },
+];
+const TERMS: CommunityPaymentOptions[] = [
+  { plans: ['full','quarter','delivery'] },
+  { plans: ['full','half','fixed','direct'], fixed_iqd: 2250 },
+];
+const SHARED_CART = {
+  scope: { seller_type: 'merchant' }, store: SHOPS[0], stores: SHOPS, subtotal_iqd: 37000,
+  items: LINES.map((l, i) => ({
+    ...l, name_ar: l.name, store_id: SHOPS[i].id, store_name: SHOPS[i].name,
+    payment_plan: 'full' as const, payment_options: TERMS[i], available: true,
+    images: [], stock: null, original_price_iqd: null, prep_days: 2, option_id: '', color_id: '',
+  })),
+};
+
+function sharedQuote(body: Record<string, unknown>, addressId: string, fulfilment: string) {
+  const result = quote(fulfilment, addressId);
+  const selected = body.storeIds;
+  const stores = SHOPS.flatMap((s, i) => {
+    if (Array.isArray(selected) && !selected.includes(s.id)) return [];
+    const line = SHARED_CART.items[i];
+    const total = line.line_total_iqd + result.delivery_iqd;
+    const key = i === 0 ? 'store:s1' : 'product:p2';
+    const plan = (body.paymentSelections as Record<string, CommunityPaymentPlan> | undefined)?.[key] ?? 'full';
+    const options = TERMS[i];
+    const { paidIqd: paid } = communityPayment(total, plan, undefined, {
+      fixedIqd: options.fixed_iqd, deliveryIqd: result.delivery_iqd,
+    });
+    return [{
+      ...result, store_id: s.id, store_name: s.name, store_slug: s.slug, lines: [{ ...line, payment_plan: plan }],
+      payment_groups: [{ key, product_id: i ? 'p2' : null, options, plan, paid_iqd: paid, total_iqd: total, delivery_iqd: result.delivery_iqd }],
+      refund_fee_iqd: Math.floor(paid * 170 / 10000), refundable_iqd: paid - Math.floor(paid * 170 / 10000),
+      subtotal_iqd: line.line_total_iqd, total_iqd: total, paid_iqd: paid, due_on_delivery_iqd: total - paid,
+    }];
+  });
+  const total = stores.reduce((n, s) => n + s.total_iqd, 0);
+  const paid = stores.reduce((n, s) => n + s.paid_iqd, 0);
+  return {
+    ...result, stores, lines: stores.flatMap((s) => s.lines),
+    payment_groups: stores.flatMap((s) => s.payment_groups),
+    quote_fingerprint: result.quote_fingerprint + JSON.stringify(stores.map((s) => s.payment_groups[0].plan)),
+    refund_fee_iqd: stores.reduce((n, s) => n + s.refund_fee_iqd, 0),
+    refundable_iqd: stores.reduce((n, s) => n + s.refundable_iqd, 0),
+    subtotal_iqd: stores.reduce((n, s) => n + s.subtotal_iqd, 0),
+    delivery_iqd: result.delivery_iqd * stores.length,
+    total_iqd: total, paid_iqd: paid, due_on_delivery_iqd: total - paid, expected_total_iqd: total,
+  };
+}
+
 function refuse(code: string, extra: Record<string, unknown>) {
   return { status: 409, body: { success: false, error: code, code, details: { served: SERVED, pickup: PICKUP, fulfilment: 'delivery', preview: PREVIEW, ...extra } } };
 }
@@ -85,10 +139,18 @@ function answer(path: string, method: string, body: Record<string, unknown>): { 
     if (state === 'no_address') return refuse('ADDRESS_REQUIRED', {});
     const fulfilment = String(body.fulfilment ?? 'delivery');
     const addressId = String(body.addressId ?? (state === 'unavailable' ? 'a_bas' : state === 'governorate' ? 'a_old' : 'a_bag'));
+    if (state === 'shared') return { status: 200, body: { success: true, quote: sharedQuote(body, addressId, fulfilment) } };
     if (fulfilment === 'pickup') return { status: 200, body: { success: true, quote: quote('pickup', addressId) } };
     if (addressId === 'a_bas') return refuse('DELIVERY_UNAVAILABLE', { address_id: 'a_bas', governorate: 'basra', reason: 'governorate_disabled' });
     if (addressId === 'a_old') return refuse('ADDRESS_GOVERNORATE_REQUIRED', { address_id: 'a_old', governorate: '', reason: 'governorate_required' });
     return { status: 200, body: { success: true, quote: quote(state === 'pickup' ? 'pickup' : 'delivery', addressId) } };
+  }
+  if (state === 'shared' && path === '/api/store-orders') {
+    const finalQuote = sharedQuote(body, 'a_bag', String(body.fulfilment));
+    if (finalQuote.quote_fingerprint !== body.quoteFingerprint) return refuse('QUOTE_CHANGED', { quote: finalQuote });
+    Object.assign(window, { finalStorePayment: body.paymentSelections, finalStoreDebit: finalQuote.paid_iqd });
+    const orders = finalQuote.stores.map((s) => ({ id: 'ORD-' + s.store_id, store_name: s.store_name }));
+    return { status: 201, body: { success: true, order: orders[0], orders } };
   }
   if (path === '/api/merchant/delivery') {
     if (method === 'PUT') return { status: 200, body: { success: true, ...CONFIG, profile: { ...CONFIG.profile, version: 4 } } };
@@ -124,12 +186,20 @@ function App() {
       </div>
     );
   }
+  if (view === 'cart') {
+    return (
+      <Routes>
+        <Route path="/cart" element={<MerchantCartView initialCart={SHARED_CART} />} />
+        <Route path="/store-checkout" element={<StoreCheckout />} />
+      </Routes>
+    );
+  }
   return <StoreCheckout />;
 }
 
 createRoot(document.getElementById('root')!).render(
   <LanguageProvider>
-    <MemoryRouter initialEntries={['/store-checkout']}>
+    <MemoryRouter initialEntries={[view === 'cart' ? '/cart' : '/store-checkout']}>
       <App />
     </MemoryRouter>
   </LanguageProvider>

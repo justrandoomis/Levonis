@@ -31,13 +31,14 @@
  */
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { Box, Loader2, PackageSearch } from 'lucide-react';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { Box, ChevronDown, Loader2, PackageSearch, SlidersHorizontal } from 'lucide-react';
 import { useLanguage } from '../LanguageContext';
 import { useAuth } from '../AuthContext';
 import { useSignInPrompt } from '../lib/guest';
 import { api, ApiError } from '../lib/api';
 import { iqd, merchantApi, communityOrdersApi, type MerchantMe, type CommunityOrderRow } from '../lib/merchant';
+import PaymentTerms from '../components/community/requests/PaymentTerms';
 import MyRequestsList from '../components/print/MyRequestsList';
 /**
  * A NEW REQUEST HAS ITS OWN ADDRESS (community UI plan B4): /requests/new,
@@ -52,7 +53,7 @@ import RequestListCard, { type PublicRequestCard } from '../components/community
 import BoardFilters, { PageSentinel, readBoardFilters, type BoardFilterValues } from '../components/community/requests/FilterSelect';
 import SectionPageHeader from '../components/community/kit/SectionPageHeader';
 import { kitButtonClass } from '../components/community/kit/buttons';
-import { SegmentedTrack, UnderlineTabs } from '../components/community/kit/controls';
+import { FilterSelect, SegmentedTrack, UnderlineTabs } from '../components/community/kit/controls';
 import { SearchField } from '../components/community/kit/fields';
 import { panelId, tabId } from '../components/ui/Tabs';
 import { Skeleton, SkeletonGroup } from '../components/ui/Skeleton';
@@ -65,6 +66,7 @@ import OrderContactCard from '../components/community/offers/OrderContactCard';
  * request, with its private costing, is on the request's page.
  */
 import RequestBoard from '../components/merchant/workshop/RequestBoard';
+import { Money } from '../components/ui/Money';
 import { StatusChip } from '../components/ui/Badge';
 import { customOrderChips, customOrderReminder } from '../components/chat/cards/cardWords';
 import { merchantHref } from '../lib/merchantRoutes';
@@ -162,7 +164,7 @@ export function newRequestTarget(params: URLSearchParams): string {
 }
 
 export default function Requests() {
-  const { lang } = useLanguage();
+  const { lang, loc } = useLanguage();
   const s = useRequestStrings();
   const { user } = useAuth();
   const { signIn } = useSignInPrompt();
@@ -226,8 +228,12 @@ export default function Requests() {
 
   /** A tab is a place in the address; the status filter means another thing on each tab, so it is dropped. */
   const setView = (next: View) => {
+    if (view === next) return;
     setViewState(next);
+    setOrderState('');
+    setFiltersOpen(false);
     setDraft('');
+    setQ('');
     setParams(
       (prev) => {
         const p = new URLSearchParams(prev);
@@ -240,6 +246,9 @@ export default function Requests() {
     );
   };
   const filters = readBoardFilters(params, view === 'mine');
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [orderState, setOrderState] = useState('');
+  const activeCount = Object.values(filters).filter(Boolean).length;
   const setFilter = (key: keyof BoardFilterValues, value: string | null) =>
     setParams(
       (prev) => {
@@ -265,8 +274,6 @@ export default function Requests() {
   const settle = useCallback((v: string) => setQ(v.trim().slice(0, 60)), []);
 
   const [me, setMe] = useState<MerchantMe | null>(null);
-  /** The customer has a running order: «قيد التنفيذ» is a tab. */
-  const [hasOrders, setHasOrders] = useState(false);
   /**
    * THE BOARD SAID THE COMMUNITY IS SHUT (503 COMMUNITY_CLOSED). The route
    * gate can let the page through on a verdict it has not refreshed, and the
@@ -300,10 +307,6 @@ export default function Requests() {
   useEffect(() => {
     if (!user || deepLinked || view === 'new') return;
     merchantApi.me().then(setMe).catch(() => {});
-    communityOrdersApi
-      .list()
-      .then((d) => setHasOrders(d.orders.some((o) => o.role === 'customer')))
-      .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user, deepLinked]);
 
@@ -316,15 +319,15 @@ export default function Requests() {
   const tabs = [
     { id: 'board', label: s.tabCommunity },
     { id: 'mine', label: s.tabMine },
-    ...(user && (hasOrders || view === 'orders') ? [{ id: 'orders', label: s.tabOrders }] : []),
+    ...(user ? [{ id: 'orders', label: s.tabOrders }] : []),
   ];
 
   return (
     <CommunitySurface>
       <div className="min-h-screen pb-28 text-text-secondary">
-        <div className="mx-auto max-w-2xl px-4 sm:px-6">
+        <div className="request-board mx-auto max-w-2xl px-4 sm:px-6">
           <SectionPageHeader
-            title={s.boardTitle}
+            title={<span className="text-xl sm:text-2xl">{s.boardTitle}</span>}
             trailing={
               <>
                 <button
@@ -354,31 +357,59 @@ export default function Requests() {
             }
           />
 
-          {view !== 'orders' && (
-            <SearchField
-              label={s.searchRequests}
-              placeholder={s.searchRequests}
-              value={draft}
-              onValueChange={setDraft}
-              onSettled={settle}
-              debounceMs={300}
-              maxLength={60}
-              enterKeyHint="search"
-              autoComplete="off"
-              data-requests-search
-              className="mt-2"
-            />
-          )}
+          <UnderlineTabs group="requests-view" label={s.boardTabs} items={tabs} value={view} onChange={(id) => setView(id as View)} panels className="mt-1" />
 
-          <UnderlineTabs group="requests-view" label={s.boardTabs} items={tabs} value={view} onChange={(id) => setView(id as View)} panels className="mt-3" />
-
-          <div role="tabpanel" id={panelId('requests-view', view)} aria-labelledby={tabId('requests-view', view)} className="pt-3" data-requests-panel={view}>
-            {view !== 'orders' && (
-              <BoardFilters values={filters} mine={view === 'mine'} s={s} lang={lang === 'en' || lang === 'ckb' ? lang : 'ar'} onChange={setFilter} />
-            )}
-            <div className="mt-3">
+          <div role="tabpanel" id={panelId('requests-view', view)} aria-labelledby={tabId('requests-view', view)} className="pt-4" data-requests-panel={view}>
+            <div className="flex items-center gap-2">
+              <SearchField
+                label={s.searchRequests}
+                placeholder={view === 'orders' ? loc('بحث', 'Search', 'گەڕان') : s.searchRequests}
+                value={draft}
+                onValueChange={setDraft}
+                onSettled={settle}
+                debounceMs={300}
+                maxLength={60}
+                enterKeyHint="search"
+                autoComplete="off"
+                data-requests-search
+                className="min-w-0 flex-1"
+              />
               {view === 'orders' ? (
-                <MyCommunityOrders />
+                <FilterSelect
+                  multiline
+                  label={s.filterState}
+                  options={[
+                    { id: 'active', label: loc('قيد التنفيذ', 'Active', 'لە جێبەجێکردندا') },
+                    { id: 'delivered', label: loc('بانتظار تأكيدك', 'Confirm receipt', 'چاوەڕوانی پشتڕاستکردنەوە') },
+                    { id: 'disputed', label: loc('النزاعات', 'Disputes', 'ناکۆکی') },
+                    { id: 'closed', label: loc('السابقة', 'Past', 'پێشوو') },
+                  ]}
+                  value={orderState || null}
+                  onChange={(state) => setOrderState(state ?? '')}
+                />
+              ) : (
+                <button
+                  type="button"
+                  className={`cm-raised inline-flex min-h-12 min-w-12 items-center justify-center gap-2 rounded-lg px-3 text-sm font-semibold focus-visible:ring-2 focus-visible:ring-focus ${filtersOpen ? 'text-gold' : 'text-text-secondary'}`}
+                  aria-expanded={filtersOpen}
+                  aria-controls="request-board-filters"
+                  onClick={() => setFiltersOpen(!filtersOpen)}
+                >
+                  <SlidersHorizontal aria-hidden="true" className="size-[18px]" />
+                  <span className="max-[359px]:sr-only">{loc('تصفية', 'Filters', 'پاڵاوتن')}</span>
+                  {activeCount > 0 && <span className="text-gold tabular-nums">{activeCount}</span>}
+                </button>
+              )}
+            </div>
+            {view !== 'orders' && (
+              <div id="request-board-filters" hidden={!filtersOpen} className="mt-3">
+                <BoardFilters values={filters} mine={view === 'mine'} s={s} lang={lang === 'en' || lang === 'ckb' ? lang : 'ar'} onChange={setFilter} />
+                {activeCount > 1 && <button type="button" onClick={clearFilters} className="min-h-11 text-sm font-semibold text-gold">{s.clearFilters}</button>}
+              </div>
+            )}
+            <div className="mt-4">
+              {view === 'orders' ? (
+                <MyCommunityOrders key={user?.id} q={q} filter={orderState} />
               ) : view === 'mine' ? (
                 <MyRequestsList onOpen={openRequestId} filters={filters} q={q} />
               ) : (
@@ -549,7 +580,7 @@ function AllRequests({
     body = (
       <div className="py-14 text-center" data-requests-empty={q ? 'search' : filtered ? 'filters' : 'board'}>
         <PackageSearch aria-hidden="true" className="mx-auto mb-3 h-9 w-9 text-text-muted" />
-        <p className="text-[13px] text-text-secondary">{q ? <bdi>{fill(s.noResultsFor, { q })}</bdi> : filtered ? s.noFilterMatch : s.noOpenRequests}</p>
+        <p className="text-sm text-text-secondary">{q ? <bdi>{fill(s.noResultsFor, { q })}</bdi> : filtered ? s.noFilterMatch : s.noOpenRequests}</p>
         {filtered && (
           <button type="button" onClick={onClearFilters} className={`${kitButtonClass('secondary', 'sm')} mt-3`} data-requests-clear-filters>
             {s.clearFilters}
@@ -563,7 +594,7 @@ function AllRequests({
     <div className="space-y-3" data-requests-board>
       {body}
       {rows?.map((r) => (
-        <RequestListCard key={r.id} variant="list" level={2} request={publicCard(r)} />
+        <RequestListCard key={r.id} variant="list" level={2} request={publicCard(r)} board />
       ))}
       {rows && <PageSentinel more={!!cursor} busy={more} failed={moreError} onMore={loadMore} s={s} />}
     </div>
@@ -583,7 +614,31 @@ type OrderAction = { kind: 'confirm' | 'cancel' | 'dispute'; order: CommunityOrd
 /** The states in which the customer's payment sits in escrow. */
 const HELD_STATES = ['funded', 'in_progress', 'merchant_marked_delivered', 'disputed'];
 
-function MyCommunityOrders({ whileClosed = false }: { whileClosed?: boolean } = {}) {
+/** Contact details require a separate, private order read. Fetch only on expansion. */
+function OrderContactDisclosure({ orderId, children }: { orderId: string; children: ReactNode }) {
+  const { loc } = useLanguage();
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <details
+      className="group flex-auto open:basis-full"
+      data-community-order-contact={orderId}
+      onToggle={(event) => setExpanded(event.currentTarget.open)}
+    >
+      <summary className="flex min-h-11 cursor-pointer items-center justify-center gap-1 rounded-lg text-sm font-semibold text-text-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">
+        {loc('التواصل مع التاجر', 'Contact merchant', 'پەیوەندی بە بازرگانەکەوە')}
+        <ChevronDown className="size-4 shrink-0 group-open:rotate-180" aria-hidden="true" />
+      </summary>
+      {expanded && children}
+    </details>
+  );
+}
+
+function MyCommunityOrders({ whileClosed = false, q = '', filter = '' }: { whileClosed?: boolean; q?: string; filter?: string } = {}) {
+  const s = useRequestStrings();
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [more, setMore] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const generation = useRef(0);
   const { loc, lang } = useLanguage();
   const ts = useTimelineStrings();
   /** The order whose timeline sheet is open (Phase 5d). */
@@ -596,13 +651,25 @@ function MyCommunityOrders({ whileClosed = false }: { whileClosed?: boolean } = 
   const [error, setError] = useState('');
   const [description, setDescription] = useState('');
 
-  const load = useCallback(() => {
-    communityOrdersApi
-      .list()
-      .then((d) => setOrders(d.orders.filter((o) => o.role === 'customer')))
-      .catch(() => setOrders([]));
-  }, []);
-  useEffect(load, [load]);
+  const load = useCallback((after = '') => {
+    const run = ++generation.current;
+    setFailed(false);
+    if (!after) {
+      setCursor(null);
+      setOrders(null);
+    }
+    setMore(!!after);
+    communityOrdersApi.list({ q, role: 'customer', state: filter, cursor: after })
+      .then((d) => {
+        if (run !== generation.current) return;
+        const next = d.orders.filter((o) => o.role === 'customer');
+        setOrders((prior) => after && prior ? [...prior, ...next] : next);
+        setCursor(d.next_cursor ?? null);
+      })
+      .catch(() => { if (run === generation.current) setFailed(true); })
+      .finally(() => { if (run === generation.current) setMore(false); });
+  }, [q, filter]);
+  useEffect(() => { load(); return () => { generation.current++; }; }, [load]);
 
   const begin = (kind: OrderAction['kind'], order: CommunityOrderRow) => {
     setError('');
@@ -633,6 +700,7 @@ function MyCommunityOrders({ whileClosed = false }: { whileClosed?: boolean } = 
   // say when this customer has no running order — only the orders themselves.
   if (whileClosed && (orders === null || !orders.length)) return null;
 
+  if (orders === null && failed) return <button type="button" className="lv-button lv-button-secondary" onClick={() => load()}>{s.loadMoreFailed}</button>;
   if (orders === null) {
     return (
       <div className="py-12 flex justify-center">
@@ -641,6 +709,7 @@ function MyCommunityOrders({ whileClosed = false }: { whileClosed?: boolean } = 
     );
   }
 
+  if (!orders.length && (q || filter)) return <p className="py-10 text-center text-[13px] text-text-secondary">{q ? fill(s.noResultsFor, { q }) : loc('لا توجد طلبات بهذه الحالة', 'No orders with this status', 'داواکاری نییە')}</p>;
   if (!orders.length) {
     return (
       <div className="py-12 text-center">
@@ -651,7 +720,7 @@ function MyCommunityOrders({ whileClosed = false }: { whileClosed?: boolean } = 
         <p className="text-text-secondary text-[13px]">
           {loc('لا توجد طلبات قيد التنفيذ', 'No custom orders in progress', 'هیچ داواکاریەکی تایبەت نییە')}
         </p>
-        <p className="text-text-muted text-[11.5px] mt-1.5">
+        <p className="text-text-secondary text-xs mt-1.5">
           {loc(
             'عندما تقبل عرض تاجر على طلبك، يظهر تنفيذه هنا خطوة بخطوة.',
             'When you accept a merchant’s offer, its progress shows here step by step.',
@@ -663,18 +732,18 @@ function MyCommunityOrders({ whileClosed = false }: { whileClosed?: boolean } = 
   }
 
   const stateLabel = (s: string) =>
-    s === 'funded'
-      ? loc('مموّل — التاجر سيبدأ قريبًا', 'Funded — the merchant will start soon', 'پارە دراوە')
+    s === 'accepted' ? loc('مقبول · دفع مباشر', 'Accepted · pay directly', 'قبوڵکراو') : s === 'funded'
+      ? loc('بانتظار بدء العمل', 'Awaiting start', 'پارە دراوە')
       : s === 'in_progress'
         ? loc('قيد التنفيذ', 'In progress', 'جێبەجێ دەکرێت')
         : s === 'merchant_marked_delivered'
-          ? loc('التاجر سلّم — بانتظار تأكيدك', 'Delivered — awaiting your confirmation', 'چاوەڕوانی پشتڕاستکردنەوەتە')
+          ? loc('بانتظار تأكيدك', 'Awaiting confirmation', 'چاوەڕوانی پشتڕاستکردنەوەتە')
           : s === 'completed'
             ? loc('مكتمل', 'Completed', 'تەواو')
             : s === 'disputed'
               ? loc('نزاع — بيد Levonis', 'Disputed — with Levonis', 'ناکۆکی')
               : s === 'cancelled'
-                ? loc('ملغي ومسترجع', 'Cancelled and refunded', 'هەڵوەشێنراوە')
+                ? loc('ملغي', 'Cancelled', 'هەڵوەشێنراوە')
                 : s === 'refunded'
                   ? loc('مسترجع بقرار Levonis', 'Refunded by Levonis', 'بە بڕیاری Levonis پارەکە گەڕێنرایەوە')
                   : s;
@@ -689,16 +758,16 @@ function MyCommunityOrders({ whileClosed = false }: { whileClosed?: boolean } = 
       {/* Completed work waiting for the customer's rating of the workshop. */}
       <PendingStoreReviews kind="custom" refreshKey={reviewsKey} />
       {orders.map((o) => (
-        <div key={o.id} className="lv-surface p-3.5" data-community-order={o.id}>
-          {/* The state can be a long phrase ("Delivered — awaiting your
-              confirmation"); rather than squeeze the title to an ellipsis it
-              moves under the title when both do not fit. */}
-          <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1 mb-1.5">
-            <p className="text-text-primary text-[13px] font-semibold flex-1 basis-32 min-w-0 line-clamp-2 break-words">
-              <bdi>{o.request_title}</bdi>
-            </p>
-            <StatusChip className="shrink-0">{stateLabel(o.state)}</StatusChip>
+        <article key={o.id} className="cm-card rounded-xl p-4" data-community-order={o.id}>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+            <StatusChip tone={o.state === 'completed' ? 'success' : o.state === 'disputed' ? 'danger' : o.state === 'merchant_marked_delivered' ? 'warning' : HELD_STATES.includes(o.state) ? 'info' : 'neutral'}>
+              {stateLabel(o.state)}
+            </StatusChip>
+            <Money iqd={o.price_iqd} className="text-xl font-bold text-text-primary" />
           </div>
+          <h2 className="mb-1 line-clamp-2 break-words text-base font-bold leading-snug text-text-primary">
+            {o.request_id && !whileClosed ? <Link className="hover:underline" to={requestPath(o.request_id)}><bdi>{o.request_title}</bdi></Link> : <bdi>{o.request_title}</bdi>}
+          </h2>
           {/* An order from a partial or substituted offer is not the whole job (P1-05 review 5). */}
           {customOrderChips(o, loc).length > 0 && (
             <p className="mb-1.5 flex flex-wrap gap-1.5" data-community-order-coverage={o.id}>
@@ -707,36 +776,29 @@ function MyCommunityOrders({ whileClosed = false }: { whileClosed?: boolean } = 
               ))}
             </p>
           )}
-          <p className="text-text-muted text-[11.5px] mb-2">
-            {o.merchant_name} · <span className="text-text-primary font-semibold tabular-nums" dir="ltr">{iqd(o.price_iqd)}</span>
-            {/* Held only while the work runs or is disputed: a completed order's
-                money went to the merchant, a cancelled one's came back — the
-                state chip says which. */}
-            {HELD_STATES.includes(o.state) && (
-              <> {loc('(محجوز لدى Levonis)', '(held by Levonis)', '(لای LEVONIS پارێزراوە)')}</>
+          <p className="mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm text-text-secondary">
+            <bdi className="min-w-0 break-words">{o.merchant_name}</bdi>
+            {HELD_STATES.includes(o.state) && (!o.payment_plan || o.payment_plan === 'full') && (
+              <span className="text-xs">{loc('محجوز لدى ليفو', 'Held by Levonis', 'لای LEVONIS پارێزراوە')}</span>
             )}
           </p>
+          {o.payment_plan && o.payment_plan !== 'full' && <PaymentTerms plan={o.payment_plan} total={o.price_iqd} paid={o.paid_iqd} />}
 
-          {/* After acceptance each side has the other's contact, and the
-              request's conversation (W5-A, §4.7). */}
-          {HELD_STATES.includes(o.state) && (
-            <details className="mb-2 group" data-community-order-contact={o.id}>
-              <summary className="min-h-[44px] flex items-center cursor-pointer text-[12.5px] font-semibold text-gold rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">
-                {loc('التواصل مع التاجر', 'Contact the merchant', 'پەیوەندی بە بازرگانەکەوە')}
-              </summary>
-              <OrderContactCard orderId={o.id} compact />
-            </details>
-          )}
-
-          {/* The order's timeline and «اطلب تعديلًا» (Phase 5d), in a sheet. */}
-          <button
-            type="button"
-            onClick={() => setTimelineFor(o)}
-            data-community-order-timeline={o.id}
-            className="mb-2 inline-flex min-h-[44px] items-center gap-1.5 rounded-lg text-[12.5px] font-semibold text-gold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-          >
-            {ts.open}
-          </button>
+          <div className="mt-3 flex flex-wrap gap-x-3 border-t border-border-subtle pt-1">
+            <button
+              type="button"
+              onClick={() => setTimelineFor(o)}
+              data-community-order-timeline={o.id}
+              className="inline-flex min-h-11 flex-auto items-center justify-center rounded-lg text-sm font-semibold text-gold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            >
+              {ts.open}
+            </button>
+            {(HELD_STATES.includes(o.state) || o.state === 'accepted') && (
+              <OrderContactDisclosure orderId={o.id}>
+                <OrderContactCard orderId={o.id} compact />
+              </OrderContactDisclosure>
+            )}
+          </div>
 
           {o.state === 'merchant_marked_delivered' && (
             <div className="space-y-2">
@@ -744,12 +806,12 @@ function MyCommunityOrders({ whileClosed = false }: { whileClosed?: boolean } = 
                 type="button"
                 onClick={() => begin('confirm', o)}
                 data-community-order-confirm={o.id}
-                className="lv-button lv-button-primary w-full"
+                className={kitButtonClass('gold', 'md', true)}
               >
-                {loc('استلمت العمل — حوّل المبلغ للتاجر', 'I received it — release the funds', 'وەرمگرت — پارەکە بدە')}
+                {o.payment_plan === 'direct' ? loc('تأكيد الاستلام', 'Confirm receipt', 'پشتڕاستکردنەوەی وەرگرتن') : loc('تأكيد الاستلام وتحويل المبلغ', 'Confirm receipt and release funds', 'وەرمگرت — پارەکە بدە')}
               </button>
               {o.auto_complete_at && (
-                <p className="text-text-muted text-[10.5px] text-center">
+                <p className="text-xs text-center text-text-secondary">
                   {loc('يتأكد تلقائيًا في', 'Auto-confirms on', 'خۆکارانە لە')}{' '}
                   <span className="tabular-nums">{formatDate(o.auto_complete_at, lang)}</span>
                 </p>
@@ -757,28 +819,29 @@ function MyCommunityOrders({ whileClosed = false }: { whileClosed?: boolean } = 
             </div>
           )}
 
-          {(o.state === 'funded' || o.state === 'in_progress' || o.state === 'merchant_marked_delivered') && (
-            <div className="flex gap-2 mt-2">
-              {o.state === 'funded' && (
+          {(o.state === 'accepted' || o.state === 'funded' || o.state === 'in_progress' || o.state === 'merchant_marked_delivered') && (
+            <div className="mt-1 flex gap-2 border-t border-border-subtle">
+              {(o.state === 'accepted' || o.state === 'funded') && (
                 <button
                   type="button"
                   onClick={() => begin('cancel', o)}
-                  className="lv-button lv-button-danger lv-button-sm flex-1"
+                  className="min-h-11 flex-1 rounded-lg text-sm font-semibold text-error-ink focus-visible:ring-2 focus-visible:ring-focus"
                 >
-                  {loc('إلغاء واسترجاع', 'Cancel & refund', 'هەڵوەشاندنەوە')}
+                  {o.payment_plan === 'direct' ? loc('إلغاء الطلب', 'Cancel order', 'هەڵوەشاندنەوە') : loc('إلغاء واسترجاع', 'Cancel & refund', 'هەڵوەشاندنەوە')}
                 </button>
               )}
-              <button
+              {o.payment_plan !== 'direct' && <button
                 type="button"
                 onClick={() => begin('dispute', o)}
-                className="lv-button lv-button-secondary lv-button-sm flex-1"
+                className="min-h-11 flex-1 rounded-lg text-sm font-semibold text-text-secondary focus-visible:ring-2 focus-visible:ring-focus"
               >
                 {loc('فتح نزاع', 'Open a dispute', 'ناکۆکی تۆمار بکە')}
-              </button>
+              </button>}
             </div>
           )}
-        </div>
+        </article>
       ))}
+      {cursor && <PageSentinel more busy={more} failed={failed} onMore={() => load(cursor)} s={s} />}
 
       <ConfirmSheet
         open={action?.kind === 'confirm'}
@@ -791,7 +854,7 @@ function MyCommunityOrders({ whileClosed = false }: { whileClosed?: boolean } = 
         onConfirm={run}
         onClose={() => setAction(null)}
       >
-        {[action?.kind === 'confirm' ? customOrderReminder(action.order, loc) : '', loc(
+        {[action?.kind === 'confirm' ? customOrderReminder(action.order, loc) : '', action?.order.payment_plan === 'direct' ? loc('التأكيد لا يحرّك أي مبلغ في المحفظة.', 'Confirmation moves no wallet funds.', 'پارەی جزدان ناگۆڕێت.') : loc(
           'التأكيد يحوّل المبلغ للتاجر ولا يمكن التراجع عنه.',
           'Confirming releases the money to the merchant and cannot be undone.',
           'پشتڕاستکردنەوە پارەکە دەداتە بازرگان.'
@@ -802,18 +865,27 @@ function MyCommunityOrders({ whileClosed = false }: { whileClosed?: boolean } = 
         open={action?.kind === 'cancel'}
         testId="cancel-community-order"
         tone="danger"
-        title={loc('إلغاء الطلب واسترجاع المبلغ كاملًا؟', 'Cancel and get a full refund?', 'هەڵوەشاندنەوە و گەڕاندنەوەی پارە؟')}
-        confirmLabel={loc('إلغاء واسترجاع', 'Cancel & refund', 'هەڵوەشاندنەوە')}
+        title={loc('إلغاء طلب الطباعة؟', 'Cancel print order?', 'هەڵوەشاندنەوە و گەڕاندنەوەی پارە؟')}
+        confirmLabel={loc('إلغاء الطلب', 'Cancel order', 'هەڵوەشاندنەوە')}
         busyLabel={loc('جارٍ الإلغاء…', 'Cancelling…', 'هەڵوەشاندنەوە…')}
         busy={busy}
         error={error}
         onConfirm={run}
         onClose={() => setAction(null)}
       >
-        {loc(
-          'يُلغى التنفيذ قبل أن يبدأ التاجر، ويعود المبلغ المحجوز إلى رصيدك.',
-          'The order is cancelled before the merchant starts, and the held money returns to your balance.',
-          'داواکارییەکە پێش ئەوەی بازرگانەکە دەست پێ بکات هەڵدەوەشێتەوە، و بڕە پارە گیراوەکە دەگەڕێتەوە بۆ باڵانسەکەت.'
+        {action?.order.payment_plan === 'direct' ? loc('لا يوجد مبلغ لاسترداده من ليفو.', 'Nothing was paid through Levo.', 'هیچ بڕێک لە لیڤۆ نەدراوە.') : loc(
+          'يُلغى التنفيذ قبل أن يبدأ التاجر.',
+          'The order is cancelled before work starts.',
+          'داواکارییەکە پێش ئەوەی بازرگانەکە دەست پێ بکات هەڵدەوەشێتەوە.'
+        )}
+        {action?.order && action.order.payment_plan !== 'direct' && (
+          <span className="mt-2 block">
+            {loc('يعود إلى محفظتك', 'Your wallet receives', 'بۆ جزدانەکەت دەگەڕێتەوە')}{' '}
+            <bdi>{iqd(action.order.refundable_iqd ?? action.order.paid_iqd ?? action.order.price_iqd)}</bdi>
+            {!!action.order.refund_fee_iqd && (
+              <> {loc('بعد خصم عمولة', 'after a fee of', 'دوای کەمکردنەوەی کرێی')} <bdi>{iqd(action.order.refund_fee_iqd)}</bdi></>
+            )}
+          </span>
         )}
       </ConfirmSheet>
 

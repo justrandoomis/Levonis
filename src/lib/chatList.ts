@@ -75,8 +75,12 @@ export function applyListEvent(rows: ChatListRow[], e: ChatLiveEvent): { rows: C
   if (!m) return { rows, ask: true };
   if (e.type === 'change') {
     // A line of theirs was taken back: the unread count may have included it.
-    if (m.deleted && !m.mine && row.unread > 0) return { rows, ask: true };
-    return m.created_at === row.last_at ? put({ last_message: m.deleted ? '' : m.body ?? '', last_kind: kindOf(m) }) : same;
+    const ask = !!m.deleted && !m.mine && row.unread > 0;
+    const next = m.created_at === row.last_at
+      ? put({ last_message: m.deleted ? '' : m.body ?? '', last_kind: kindOf(m) })
+      : same;
+    // Hide withdrawn text immediately even if the unread recount is offline.
+    return ask ? { ...next, ask } : next;
   }
   // The list read a moment ago may already hold this line.
   if (m.created_at <= (row.last_at ?? '')) return same;

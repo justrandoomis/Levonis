@@ -2,7 +2,7 @@
  * A STORE SALE'S MONEY, LINE BY LINE, IN THE APPEND-ONLY MERCHANT LEDGER
  * (docs/MERCHANT_PLATFORM.md §4.3, the owner's rules of 2026-09-24):
  *
- *   · a sale is three lines — the goods, the 5% commission as its OWN line,
+ *   · a sale is three lines — the goods, the 1.7% commission as its OWN line,
  *     the merchant's delivery fee as its own line — all pending;
  *   · the customer's «استلمت طلبي» or the three-day sweep moves them to
  *     available with a release pair; a replay moves nothing;
@@ -90,18 +90,18 @@ const linesOf = (raw: DatabaseSync, id: string) =>
 const bucketOf = (raw: DatabaseSync, id: string, bucket: string) =>
   row<{ s: number }>(raw, 'SELECT COALESCE(SUM(amount_iqd), 0) AS s FROM merchant_ledger_entries WHERE order_id = ? AND bucket = ?', id, bucket)!.s;
 
-test('a sale is three lines — goods, the 5% commission of its own, the delivery fee — all pending, summing to the receivable', async () => {
+test('a sale is three lines — goods, the 1.7% commission of its own, the delivery fee — all pending, summing to the receivable', async () => {
   const raw = freshDb();
   seed(raw);
   const id = await placeOrder(raw);
   assert.deepEqual(linesOf(raw, id), [
-    { kind: 'commission', bucket: 'pending', amount_iqd: -700 },
+    { kind: 'commission', bucket: 'pending', amount_iqd: -272 },
     { kind: 'delivery_fee', bucket: 'pending', amount_iqd: 2000 },
     { kind: 'sale_gross', bucket: 'pending', amount_iqd: 14000 },
   ]);
   const o = row<{ merchant_receivable_iqd: number }>(raw, 'SELECT merchant_receivable_iqd FROM orders WHERE id = ?', id)!;
   assert.equal(bucketOf(raw, id, 'pending'), o.merchant_receivable_iqd);
-  assert.deepEqual(await merchantBuckets(asD1(raw), 'm_ali'), { pending: 15300, available: 0, reserved: 0, paid: 0 });
+  assert.deepEqual(await merchantBuckets(asD1(raw), 'm_ali'), { pending: 15728, available: 0, reserved: 0, paid: 0 });
 });
 
 test('the customer’s «استلمت طلبي» moves it to available with one release pair — a replay moves nothing', async () => {
@@ -114,9 +114,9 @@ test('the customer’s «استلمت طلبي» moves it to available with one 
   assert.equal((await json(await post(app, `/api/orders/${id}/confirm-receipt`, {}))).released, true);
   assert.equal((await json(await post(app, `/api/orders/${id}/confirm-receipt`, {}))).replayed, true);
   const rel = all<{ bucket: string; amount_iqd: number }>(raw, "SELECT bucket, amount_iqd FROM merchant_ledger_entries WHERE order_id = ? AND kind = 'release' ORDER BY bucket", id);
-  assert.deepEqual(rel, [{ bucket: 'available', amount_iqd: 15300 }, { bucket: 'pending', amount_iqd: -15300 }]);
+  assert.deepEqual(rel, [{ bucket: 'available', amount_iqd: 15728 }, { bucket: 'pending', amount_iqd: -15728 }]);
   assert.equal(bucketOf(raw, id, 'pending'), 0);
-  assert.equal(bucketOf(raw, id, 'available'), 15300);
+  assert.equal(bucketOf(raw, id, 'available'), 15728);
 });
 
 test('three days after delivery the sweep releases; an open ticket FREEZES it and the summary says how much is frozen', async () => {
@@ -132,10 +132,10 @@ test('three days after delivery the sweep releases; an open ticket FREEZES it an
 
   const r = await releaseDueStoreCredits(env(raw), new Date().toISOString());
   assert.deepEqual(r, { released: 1, frozen: 1, refund_blocked: 0, errors: 0 });
-  assert.equal(bucketOf(raw, free, 'available'), 15300);
-  assert.equal(bucketOf(raw, held, 'pending'), 15300);
+  assert.equal(bucketOf(raw, free, 'available'), 15728);
+  assert.equal(bucketOf(raw, held, 'pending'), 15728);
   const s = await financeSummary(asD1(raw), 'm_ali');
-  assert.equal(s.pending_frozen, 15300, 'the frozen part of pending is named');
+  assert.equal(s.pending_frozen, 15728, 'the frozen part of pending is named');
   assert.equal((await releaseDueStoreCredits(env(raw), new Date().toISOString())).released, 0, 'nothing twice');
 });
 
@@ -147,9 +147,7 @@ test('a cancel undoes the sale with refund lines — in pending before the relea
   assert.deepEqual(
     all(raw, "SELECT kind, bucket, amount_iqd FROM merchant_ledger_entries WHERE order_id = ? AND kind LIKE '%refund' ORDER BY kind", early),
     [
-      { kind: 'commission_refund', bucket: 'pending', amount_iqd: 700 },
-      { kind: 'delivery_refund', bucket: 'pending', amount_iqd: -2000 },
-      { kind: 'refund', bucket: 'pending', amount_iqd: -14000 },
+      { kind: 'refund', bucket: 'pending', amount_iqd: -15728 },
     ]
   );
   assert.equal(bucketOf(raw, early, 'pending'), 0);
@@ -167,8 +165,8 @@ test('a cancel undoes the sale with refund lines — in pending before the relea
   await Promise.allSettled(pending.splice(0));
   assert.equal(bucketOf(raw, late, 'available'), 0, 'clawed back');
   const s = await financeSummary(asD1(raw), 'm_ali');
-  assert.equal(s.refunds, 32000, 'two sales of 14,000 goods + 2,000 delivery returned');
-  assert.equal(s.commission, 0, 'the platform gave its commission back on both');
+  assert.equal(s.refunds, 31456, 'the net amount of each sale was returned');
+  assert.equal(s.commission, 544, 'the platform retained both agreed commissions');
   assert.equal(s.receivable, 0);
 });
 
@@ -187,7 +185,7 @@ test('the summary is the ledger’s own sum; the finance API is the merchant’s
   assert.equal(s.receivable, total, 'receivable is every line summed');
   assert.equal(s.receivable, s.pending + s.available + s.reserved + s.paid_out);
   assert.equal(s.receivable, s.gross - s.commission + s.delivery_fees - s.refunds + s.adjustments);
-  assert.deepEqual([s.gross, s.commission, s.delivery_fees, s.pending, s.available], [28000, 1400, 4000, 15300, 15300]);
+  assert.deepEqual([s.gross, s.commission, s.delivery_fees, s.pending, s.available], [28000, 544, 4000, 15728, 15728]);
 
   // Paged newest first, every line linked to its order.
   const p1 = await json(await get(m, '/api/merchant/finance/ledger?limit=4'));
@@ -199,7 +197,7 @@ test('the summary is the ledger’s own sum; the finance API is the merchant’s
   assert.equal(ids.length, 8, '3 + 3 sale lines and one release pair');
   assert.ok([...p1.entries, ...p2.entries].every((e: { link: { type: string; id: string } }) => e.link.type === 'order' && [a, b].includes(e.link.id)));
   const onlyCommission = await json(await get(m, '/api/merchant/finance/ledger?kind=commission'));
-  assert.deepEqual(onlyCommission.entries.map((e: { amount_iqd: number }) => e.amount_iqd), [-700, -700]);
+  assert.deepEqual(onlyCommission.entries.map((e: { amount_iqd: number }) => e.amount_iqd), [-272, -272]);
   const future = await json(await get(m, '/api/merchant/finance/ledger?from=2099-01-01'));
   assert.equal(future.entries.length, 0);
   const bad = await get(m, '/api/merchant/finance/ledger?kind=everything');

@@ -149,9 +149,9 @@ test('the quote prices the SAVED address’s governorate from the merchant’s r
   assert.equal(snap.profile_version, 1);
   assert.equal(snap.profile_source, 'profile');
   assert.deepEqual(snap.applied_rule, { governorate_id: 'baghdad', mode: 'fee', fee_iqd: 3000, free_over_iqd: null, prep_days: null, eta_note: 'Same day', note: '' });
-  // The fee is the MERCHANT's: in the receivable beside the goods' share, never in the commission's base.
-  assert.equal(Number(o.platform_fee_iqd), 700, '5% of the 14,000 goods only');
-  assert.equal(Number(o.merchant_receivable_iqd), 14_000 - 700 + 3000);
+  // The commission applies to the whole amount collected online.
+  assert.equal(Number(o.platform_fee_iqd), 289, '1.7% of 17,000 including delivery');
+  assert.equal(Number(o.merchant_receivable_iqd), 14_000 - 289 + 3000);
   await Promise.allSettled(pending);
 });
 

@@ -49,7 +49,7 @@ export default function RequestHeaderCard({ request: r, files, isOwner, waitingO
   const gov = r.governorate ? GOVERNORATE_LABELS[r.governorate]?.[lang] ?? '' : '';
   const meta = [pieces, localMaterial(r.material, lang), r.color ? localColour(r.color, lang) : '', gov].filter(Boolean);
   return (
-    <section data-request-section="header" className="cm-card rounded-xl p-3 shadow-sm" aria-labelledby="request-title">
+    <section data-request-section="header" className="rounded-xl border border-border-subtle bg-surface p-3.5 sm:p-4" aria-labelledby="request-title">
       <div className="flex items-center gap-3">
         {cover ? (
           <RequestThumb url={cover} size={96} className="cm-line rounded-md" />
@@ -66,7 +66,7 @@ export default function RequestHeaderCard({ request: r, files, isOwner, waitingO
           <StatePill tone={state.tone} className="mt-1.5">
             {state.word}
           </StatePill>
-          <p className="mt-1.5 break-words text-[13px] leading-snug text-text-secondary" data-request-meta>
+          <p className="mt-2 break-words text-[13px] leading-relaxed text-text-secondary" data-request-meta>
             {meta.map((part, i) => (
               <React.Fragment key={i}>
                 {i > 0 && <span aria-hidden="true">{' · '}</span>}

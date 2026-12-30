@@ -1,8 +1,6 @@
 /**
- * The cart when it belongs to a MERCHANT store (§14: one cart infrastructure,
- * two renderings). The `scope` on `GET /api/cart` decides which view the /cart
- * route shows; this is the merchant one — the shop's name on top, the shop's
- * own delivery terms at checkout, and every price from the server.
+ * Community cart grouped by store. A shopper can leave a shop in the
+ * cart while paying for the others, or confirm the whole basket at once.
  *
  * A LINE THAT CANNOT BE BOUGHT SAYS WHY (audit 02 B25). The server answers
  * each line with the checkout's own verdict — hidden, sold out, the option
@@ -11,9 +9,9 @@
  * works until the last tap.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, Loader2, RotateCw, ShoppingCart, Store } from 'lucide-react';
+import { ArrowLeft, Box, Loader2, RotateCw, ShoppingCart, Store, Trash2 } from 'lucide-react';
 import { useLanguage } from '../../LanguageContext';
 import { storeCheckoutApi, iqd, type MerchantCartData, type MerchantCartLine } from '../../lib/merchant';
 import { apiRefusal } from '../../lib/refusalStrings';
@@ -24,33 +22,123 @@ import { LINE_QTY_MAX } from '../../../packages/pricing/src/quantity';
 import { useFreshOnReturn } from '../../lib/useFreshOnReturn';
 import VariantImg from '../ui/VariantImg';
 
-export default function MerchantCartView() {
+/** Full cart and store sheet share the same prices, stock limits and removal controls. */
+export function MerchantCartItem({ line: l, productUnits, busy, setQty, remove }: {
+  line: MerchantCartLine;
+  productUnits: number;
+  busy: string;
+  setQty: (id: string, qty: number) => void;
+  remove: (id: string) => void;
+}) {
+  const { loc, lang } = useLanguage();
+  const name = lang === 'ar' ? l.name_ar || l.name : l.name || l.name_ar;
+  const max = l.stock === null ? LINE_QTY_MAX
+    : Math.min(LINE_QTY_MAX, Math.max(1, l.stock - (l.variant_id ? 0 : productUnits - l.qty)));
+
+  /** The line's own reason, and what to do about it. */
+  function blockedText(l: MerchantCartLine): string {
+    switch (l.unavailable_reason) {
+      case 'out_of_stock':
+        // OWNER: Sorani to be written by hand.
+        return l.stock && l.stock > 0
+          ? loc(`المتوفر ${l.stock} فقط — قلّل الكمية أو احذفه`, `Only ${l.stock} in stock — lower the quantity or remove it`)
+          : loc('نفد من المخزون — احذفه لإتمام الطلب', 'Sold out — remove it to check out');
+      case 'option_gone':
+        // OWNER: Sorani to be written by hand.
+        return loc('الخيار الذي اخترته لم يعد متاحًا — احذفه ثم أضفه من جديد', 'The option you chose is no longer offered — remove it, then add it again');
+      case 'store_closed':
+        // OWNER: Sorani to be written by hand.
+        return loc('المتجر لا يستقبل طلبات حاليًا', 'The store is not taking orders right now');
+      case 'own_store':
+        // OWNER: Sorani to be written by hand.
+        return loc('هذا من متجرك — لا يمكنك شراؤه', 'This is from your own store — you cannot buy it');
+      case 'other_store':
+        // OWNER: Sorani to be written by hand.
+        return loc('تعذّر التحقق من المتجر. حدّث السلة.', 'Could not verify the store. Refresh your cart.');
+      default:
+        return loc('غير متوفر حاليًا — احذفه لإتمام الطلب', 'Unavailable — remove it to check out', 'بەردەست نییە');
+    }
+  }
+
+  return (
+    <div className="flex gap-3 py-3" data-store-cart-line aria-busy={busy === l.cart_item_id}>
+      <div className="size-16 sm:size-20 rounded-xl bg-surface-raised overflow-hidden shrink-0 grid place-items-center">
+        {l.images[0] ? <VariantImg sizes="80px" src={l.images[0]} alt="" className="w-full h-full object-cover" />
+          : <Box className="size-6 text-text-muted" aria-hidden />}
+      </div>
+      <div className="flex-1 min-w-0">
+        <p className="text-text-primary text-sm font-semibold line-clamp-2 break-words"><bdi>{name}</bdi></p>
+        {l.variant && <p className="text-text-secondary text-xs truncate">{l.variant}</p>}
+        <div className="flex flex-wrap items-baseline gap-x-2 mt-1 text-xs tabular-nums">
+          <strong className="text-text-primary text-sm" dir="ltr">{iqd(l.line_total_iqd)}</strong>
+          {l.qty > 1 && <span dir="ltr">{l.qty} × {iqd(l.unit_price_iqd)}</span>}
+          {l.original_price_iqd && l.original_price_iqd > l.unit_price_iqd && (
+            <s className="text-text-muted" dir="ltr">{iqd(l.original_price_iqd)}</s>
+          )}
+        </div>
+        {!l.available && <p className="text-warning text-xs font-semibold mt-1">{blockedText(l)}</p>}
+        <div className="flex flex-wrap items-center justify-between gap-1 mt-2">
+          <QuantityInput
+            size="sm"
+            hintPlacement="above"
+            value={l.qty}
+            max={max}
+            limitKind={l.stock === null ? 'per_order' : 'stock'}
+            disabled={!!busy}
+            onChange={(next) => setQty(l.cart_item_id, next)}
+          />
+          <button
+            type="button"
+            onClick={() => remove(l.cart_item_id)}
+            disabled={!!busy}
+            aria-label={loc('حذف', 'Remove', 'سڕینەوە') + ' ' + name}
+            className="size-11 grid place-items-center rounded-full text-text-muted hover:bg-surface-raised hover:text-text-primary disabled:opacity-50"
+          >
+            {busy === l.cart_item_id ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Trash2 className="size-4" aria-hidden />}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function MerchantCartView({ initialCart = null }: { initialCart?: MerchantCartData | null }) {
   const { loc, dir, lang } = useLanguage();
   const navigate = useNavigate();
-  const [cart, setCart] = useState<MerchantCartData | null>(null);
+  const [cart, setCart] = useState<MerchantCartData | null>(initialCart);
   /** The first read failed: say so and offer a retry — never «your cart is empty». */
   const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState('');
+  const [excluded, setExcluded] = useState<Set<string>>(() => new Set());
+  const sequence = useRef(0);
   const [error, setError] = useState('');
 
   const load = useCallback(() => {
+    const request = ++sequence.current;
     storeCheckoutApi
       .cart()
       .then((d) => {
+        if (request !== sequence.current) return;
         setCart(d);
         setLoadFailed(false);
       })
       // A background refresh that fails keeps the cart on screen; only a
       // cart that never loaded shows the failure.
-      .catch(() => setLoadFailed(true));
+      .catch(() => { if (request === sequence.current) setLoadFailed(true); });
   }, []);
-  useEffect(load, [load]);
+  useEffect(() => {
+    if (initialCart) {
+      sequence.current += 1;
+      setCart(initialCart);
+    } else load();
+  }, [initialCart, load]);
   // Same rule as the platform cart: the merchant's prices are re-read when the
   // customer comes back to this screen, so a shop that changed a price is not
   // held to the old one by a tab that was never closed.
-  useFreshOnReturn(load, { enabled: !busy, minIntervalMs: 8_000, pollWhileVisibleMs: 60_000 });
+  useFreshOnReturn(load, { enabled: !initialCart && !busy, minIntervalMs: 8_000, pollWhileVisibleMs: 60_000 });
 
   async function setQty(id: string, qty: number) {
+    sequence.current += 1;
     setBusy(id);
     setError('');
     try {
@@ -82,6 +170,7 @@ export default function MerchantCartView() {
   }
 
   async function remove(id: string) {
+    sequence.current += 1;
     setBusy(id);
     setError('');
     try {
@@ -92,31 +181,6 @@ export default function MerchantCartView() {
       load();
     } finally {
       setBusy('');
-    }
-  }
-
-  /** The line's own reason, and what to do about it. */
-  function blockedText(l: MerchantCartLine): string {
-    switch (l.unavailable_reason) {
-      case 'out_of_stock':
-        // OWNER: Sorani to be written by hand.
-        return l.stock && l.stock > 0
-          ? loc(`المتوفر ${l.stock} فقط — قلّل الكمية أو احذفه`, `Only ${l.stock} in stock — lower the quantity or remove it`)
-          : loc('نفد من المخزون — احذفه لإتمام الطلب', 'Sold out — remove it to check out');
-      case 'option_gone':
-        // OWNER: Sorani to be written by hand.
-        return loc('الخيار الذي اخترته لم يعد متاحًا — احذفه ثم أضفه من جديد', 'The option you chose is no longer offered — remove it, then add it again');
-      case 'store_closed':
-        // OWNER: Sorani to be written by hand.
-        return loc('المتجر لا يستقبل طلبات حاليًا', 'The store is not taking orders right now');
-      case 'own_store':
-        // OWNER: Sorani to be written by hand.
-        return loc('هذا من متجرك — لا يمكنك شراؤه', 'This is from your own store — you cannot buy it');
-      case 'other_store':
-        // OWNER: Sorani to be written by hand.
-        return loc('من متجر آخر — احذفه لإتمام الطلب', 'From another store — remove it to check out');
-      default:
-        return loc('غير متوفر حاليًا — احذفه لإتمام الطلب', 'Unavailable — remove it to check out', 'بەردەست نییە');
     }
   }
 
@@ -150,135 +214,120 @@ export default function MerchantCartView() {
     );
   }
 
-  const allAvailable = cart.items.every((i) => i.available);
-  /** Every unit of one product across its option lines — what its stock is judged against. */
-  const unitsOf = (productId: string) =>
-    cart.items.filter((i) => i.product_id === productId).reduce((n, i) => n + i.qty, 0);
+  const groups = new Map<string, { name: string; items: MerchantCartLine[]; subtotal: number }>();
+  const units = new Map<string, number>();
+  for (const line of cart.items) {
+    const id = line.store_id ?? cart.store?.id ?? '';
+    const group = groups.get(id) ?? { name: line.store_name ?? cart.store?.name ?? '', items: [], subtotal: 0 };
+    group.items.push(line);
+    group.subtotal += line.line_total_iqd;
+    groups.set(id, group);
+    units.set(line.product_id, (units.get(line.product_id) ?? 0) + line.qty);
+  }
+  const selected = [...groups].filter(([id]) => !excluded.has(id));
+  const allAvailable = selected.length > 0 && selected.every(([, group]) => group.items.every((i) => i.available));
+  const subtotal = selected.reduce((sum, [, group]) => sum + group.subtotal, 0);
 
   return (
-    <div className="min-h-screen text-text-secondary pb-36">
-      {/* The bar stays opaque (content scrolls under it); the page itself shows the canvas light. */}
-      <div className="sticky top-0 z-30 bg-canvas border-b border-border-subtle px-4 py-3 flex items-center gap-3">
-        <IconButton
-          variant="secondary"
-          onClick={() => navigate(-1)}
-          label={loc('رجوع', 'Back', 'گەڕانەوە')}
-          icon={<ArrowLeft className={`w-4 h-4 ${dir === 'rtl' ? 'rotate-180' : ''}`} aria-hidden="true" />}
-        />
-        <h1 className="text-text-primary font-bold text-[15px]">{loc('السلة', 'Cart', 'سەبەتە')}</h1>
+    <div dir={dir} className="min-h-screen text-text-secondary pb-36 lg:pb-8">
+      <div className="sticky top-0 z-30 bg-canvas border-b border-border-subtle">
+        <div className="max-w-2xl lg:max-w-6xl mx-auto px-4 sm:px-6 py-2 flex items-center gap-3">
+          <IconButton
+            variant="secondary"
+            onClick={() => navigate(-1)}
+            label={loc('رجوع', 'Back', 'گەڕانەوە')}
+            icon={<ArrowLeft className={`w-4 h-4 ${dir === 'rtl' ? 'rotate-180' : ''}`} aria-hidden="true" />}
+          />
+          <h1 className="text-text-primary font-bold text-[18px]">{loc('السلة', 'Cart', 'سەبەتە')}</h1>
+        </div>
       </div>
-
-      <div className="max-w-2xl mx-auto px-4 sm:px-6 pt-4">
-        {error && (
-          <div role="alert" className="lv-alert lv-alert-danger mb-3">
-            <p className="text-red-300 text-[12px]">{error}</p>
-          </div>
-        )}
-
-        {!cart.items.length ? (
-          <div className="py-20 text-center">
-            <ShoppingCart className="w-10 h-10 text-text-muted mx-auto mb-4" />
-            <p className="text-text-muted text-[13px]">{loc('سلتك فارغة', 'Your cart is empty', 'سەبەتەکەت بەتاڵە')}</p>
-          </div>
-        ) : (
-          <>
-            {cart.store && (
-              <div className="flex items-center gap-2 mb-3">
-                <Store className="w-4 h-4 text-gold" />
-                <span className="text-text-primary text-[13px] font-bold">{cart.store.name}</span>
-                <span className="text-text-muted text-[11px]">
-                  {loc('يبيعه ويشحنه هذا المتجر', 'Sold and shipped by this store', 'لەم فرۆشگایەوە')}
-                </span>
-              </div>
-            )}
-
-            <div className="space-y-2.5">
-              {cart.items.map((l) => (
-                <div key={l.cart_item_id} className="lv-surface p-2.5 flex gap-3">
-                  <div className="w-[72px] h-[72px] rounded-lg bg-surface-raised overflow-hidden shrink-0">
-                    {l.images[0] && <VariantImg sizes="72px" src={l.images[0]} alt="" className="w-full h-full object-cover" />}
-                  </div>
-                  <div className="min-w-0 flex-1 flex flex-col">
-                    <p className="text-text-primary text-[12.5px] font-semibold line-clamp-2 leading-snug">{l.name}</p>
-                    {l.variant && <p className="text-text-muted text-[11px] truncate">{l.variant}</p>}
-                    <div className="flex items-baseline gap-1.5 mt-0.5" dir="ltr">
-                      <span className="text-gold font-bold text-[13px]">{iqd(l.unit_price_iqd)}</span>
-                      {l.original_price_iqd && l.original_price_iqd > l.unit_price_iqd && (
-                        <span className="text-text-muted text-[10.5px] line-through">{iqd(l.original_price_iqd)}</span>
-                      )}
-                    </div>
-                    {!l.available && (
-                      <span className="text-amber-400 text-[10.5px] font-bold mt-0.5">{blockedText(l)}</span>
-                    )}
-
-                    <div className="flex items-center justify-between mt-auto pt-1.5">
-                      {/* The line's ceiling: its stock less what the product's
-                          other lines already hold (the server judges the same
-                          sum, B5). − stops at 1; «حذف» beside it removes. */}
-                      <QuantityInput
-                        size="sm"
-                        hintPlacement="above"
-                        value={l.qty}
-                        max={
-                          l.stock === null
-                            ? LINE_QTY_MAX
-                            : Math.min(LINE_QTY_MAX, Math.max(1, l.stock - (unitsOf(l.product_id) - l.qty)))
-                        }
-                        limitKind={l.stock === null ? 'per_order' : 'stock'}
-                        disabled={busy === l.cart_item_id}
-                        onChange={(next) => setQty(l.cart_item_id, next)}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => remove(l.cart_item_id)}
-                        disabled={busy === l.cart_item_id}
-                        className="min-h-10 px-2 text-text-muted hover:text-text-primary text-[11.5px] font-bold disabled:opacity-40"
-                      >
-                        {loc('حذف', 'Remove', 'سڕینەوە')}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              ))}
+      <div style={{ gridTemplateColumns: 'minmax(0, 1fr) 22rem' }} className="max-w-2xl lg:max-w-6xl mx-auto px-4 sm:px-6 pt-4 lg:pt-6 lg:grid lg:gap-6 lg:items-start">
+        <div className="min-w-0">
+          {error && (
+            <div role="alert" className="lv-alert lv-alert-danger mb-3">
+              <p className="text-red-300 text-[12px]">{error}</p>
             </div>
+          )}
 
-            <p className="text-text-muted text-[10.5px] mt-3">
-              {loc(
-                'أجرة التوصيل وكوبونات المتجر تُحسب في صفحة إتمام الطلب.',
-                'Delivery and store coupons are applied at checkout.',
-                'گەیاندن و کۆبۆن لە پەڕەی داواکاری دەژمێردرێن.'
+          {!cart.items.length ? (
+            <div className="py-20 text-center">
+              <ShoppingCart className="w-10 h-10 text-text-muted mx-auto mb-4" />
+              <p className="text-text-muted text-[13px]">{loc('سلتك فارغة', 'Your cart is empty', 'سەبەتەکەت بەتاڵە')}</p>
+            </div>
+          ) : (
+            <>
+              {groups.size > 1 && (
+                <p className="text-sm mb-4">
+                  {loc('اختر المتاجر للدفع معًا. لكل متجر طلبه وأجرة توصيله.',
+                    'Choose stores to pay together. Each has its own order and delivery fee.',
+                    'فرۆشگاکان بۆ پارەدانی پێکەوە هەڵبژێرە. هەر فرۆشگایەک داواکاری و کرێی گەیاندنی خۆی هەیە.')}
+                </p>
               )}
-            </p>
-          </>
-        )}
-      </div>
-
-      {cart.items.length > 0 && (
-        <div className="fixed bottom-0 inset-x-0 z-40 border-t border-border-subtle bg-surface-raised shadow-dock px-4 sm:px-6 py-3">
-          <div className="max-w-2xl mx-auto flex items-center gap-3">
-            <div className="min-w-0">
-              <p className="text-text-muted text-[10.5px]">{loc('المجموع', 'Subtotal', 'کۆ')}</p>
-              <p className="text-text-primary font-bold text-[15px]" dir="ltr">{iqd(cart.subtotal_iqd)}</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => navigate('/store-checkout')}
-              disabled={!allAvailable}
-              aria-describedby={allAvailable ? undefined : 'merchant-cart-blocked'}
-              // The one sticky purchase CTA: the only pill-shaped button (build plan §5).
-              className="lv-button lv-button-primary flex-1 h-12 rounded-full text-[14px]"
-            >
-              {loc('إتمام الطلب', 'Checkout', 'تەواوکردن')}
-            </button>
-          </div>
-          {!allAvailable && (
-            <p id="merchant-cart-blocked" className="max-w-2xl mx-auto text-amber-400/90 text-[11px] text-center mt-1.5">
-              {/* OWNER: Sorani to be written by hand. */}
-              {loc('عالج المنتجات المعلَّمة أعلاه لإتمام الطلب', 'Sort out the flagged items above to check out')}
-            </p>
+              {[...groups].map(([id, group]) => (
+                <section key={id} className="lv-surface px-3 sm:px-5 mb-4" data-cart-store={id}>
+                  <label className={`flex items-center gap-2.5 min-h-14 py-2 border-b border-border-subtle ${groups.size > 1 || excluded.has(id) ? 'cursor-pointer' : ''}`}>
+                    {(groups.size > 1 || excluded.has(id)) && (
+                      <input type="checkbox" checked={!excluded.has(id)} className="size-5 shrink-0 accent-gold"
+                        onChange={() => setExcluded((current) => {
+                          const next = new Set(current);
+                          if (next.has(id)) next.delete(id);
+                          else next.add(id);
+                          return next;
+                        })}
+                      />
+                    )}
+                    {groups.size === 1 && <Store className="size-5 text-gold shrink-0" aria-hidden />}
+                    <span className="text-text-primary text-base font-bold truncate"><bdi>{group.name}</bdi></span>
+                    <span className="ms-auto text-sm text-text-primary font-bold shrink-0 tabular-nums" dir="ltr">{iqd(group.subtotal)}</span>
+                  </label>
+                  <div className="divide-y divide-border-subtle">
+                    {group.items.map((l) => (
+                      <MerchantCartItem key={l.cart_item_id} line={l} productUnits={units.get(l.product_id) ?? l.qty}
+                        busy={busy} setQty={setQty} remove={remove} />
+                    ))}
+                  </div>
+                </section>
+              ))}
+            </>
           )}
         </div>
-      )}
+
+        {cart.items.length > 0 && (
+          <div className="fixed bottom-0 inset-x-0 z-40 border-t border-border-subtle bg-surface-raised shadow-dock px-4 sm:px-6 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:sticky lg:top-20 lg:bottom-auto lg:z-auto lg:border lg:shadow-none lg:rounded-2xl lg:p-5">
+            <div className="max-w-2xl mx-auto flex flex-wrap items-center gap-3 lg:flex-col lg:items-stretch">
+              <div className="lg:flex lg:items-center lg:justify-between" aria-live="polite">
+                <p className="text-text-secondary text-xs lg:text-sm">{loc('مجموع المنتجات', 'Items subtotal', 'کۆی بەرهەمەکان')}</p>
+                <p className="text-text-primary font-bold text-xl tabular-nums" dir="ltr">{iqd(subtotal)}</p>
+              </div>
+              <p className="hidden lg:block text-xs leading-relaxed">
+                {loc('اختر طريقة الدفع وطبّق الكوبون وراجع أجرة التوصيل في الخطوة التالية.',
+                  'Choose payment, apply a coupon and review delivery at checkout.',
+                  'شێوازی پارەدان، کۆبۆن و گەیاندن لە هەنگاوی داهاتوودا دیاری بکە.')}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  const query = new URLSearchParams();
+                  for (const [id] of selected) if (id) query.append('store', id);
+                  navigate(`/store-checkout?${query}`);
+                }}
+                disabled={!allAvailable || !!busy}
+                aria-describedby={allAvailable ? undefined : 'merchant-cart-blocked'}
+                // The one sticky purchase CTA: the only pill-shaped button (build plan §5).
+                className="lv-button lv-button-primary flex-1 lg:flex-none min-h-12 rounded-full text-[14px]"
+              >
+                {loc('إتمام الطلب', 'Checkout', 'تەواوکردن')}
+              </button>
+            </div>
+            {!allAvailable && (
+              <p id="merchant-cart-blocked" className="max-w-2xl mx-auto text-warning text-xs text-center mt-1.5">
+                {/* OWNER: Sorani to be written by hand. */}
+                {selected.length === 0 ? loc('حدّد متجرًا لإتمام الطلب', 'Choose a store to continue') : loc('عالج المنتجات المعلَّمة أعلاه لإتمام الطلب', 'Sort out the flagged items above to check out')}
+              </p>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

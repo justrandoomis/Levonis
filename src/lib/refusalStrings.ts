@@ -834,6 +834,21 @@ export const REFUSAL_STRINGS: Record<string, RefusalStrings> = {
   // ---- custom requests, offers and their escrow (merchant platform wave 1) --
   // Raised by worker/routes/marketplace.ts and printRequests.ts. Each says
   // what the customer or merchant can DO next.
+  PAYMENT_PLAN_UNAVAILABLE: {
+    ar: 'طريقة الدفع المختارة لم تعد متاحة. راجع الخيارات والمبلغ قبل التأكيد.',
+    en: 'This payment method is no longer available. Review the options and amount before confirming.',
+    ckb: 'ئەم شێوازەی پارەدان بەردەست نییە. پێش پشتڕاستکردنەوە هەڵبژاردەکان و بڕەکە بپشکنە.',
+  },
+  INVALID_PAYMENT_PLAN: {
+    ar: 'راجع خيارات الدفع. يجب أن يكون المقدّم أقل من الإجمالي، ويتطلب خيار التوصيل فقط أجرة توصيل.',
+    en: 'Check the payment options. An advance must be below the total. Delivery only requires a delivery fee.',
+    ckb: 'پێشەکی کەمتر لە کۆی گشتی بێت. تەنها گەیاندن پێویستی بە کرێی گەیاندن هەیە.',
+  },
+  REFUND_TERMS_CHANGED: {
+    ar: 'تغيّر المبلغ القابل للاسترداد. راجع شروط الدفع قبل القبول.',
+    en: 'The refundable amount changed. Review the payment terms before accepting.',
+    ckb: 'بڕی گەڕاندنەوە گۆڕا. پێش قبوڵکردن مەرجەکانی پارەدان بپشکنە.',
+  },
   OFFER_CHANGED: {
     ar: 'غيّر التاجر هذا العرض بعد أن فتحته. راجع الشروط الجديدة قبل القبول.',
     en: 'The merchant changed this offer after you opened it. Review the new terms before accepting.',
@@ -1467,9 +1482,9 @@ export const REFUSAL_STRINGS: Record<string, RefusalStrings> = {
     ckb: 'سەبەتەکەت بەتاڵە. بەرهەمێک زیاد بکە و پاشان داواکارییەکە تەواو بکە.',
   },
   CART_SELLER_CONFLICT: {
-    ar: 'سلتك تضم منتجات من أكثر من بائع. أبقِ منتجات بائع واحد ثم أكمل الطلب.',
-    en: 'Your cart holds items from more than one seller. Keep one seller’s items, then check out.',
-    ckb: 'سەبەتەکەت بەرهەمی زیاتر لە فرۆشیارێکی تێدایە. تەنها بەرهەمەکانی یەک فرۆشیار بهێڵەرەوە و پاشان داواکارییەکە تەواو بکە.',
+    ar: 'يمكنك جمع منتجات متاجر المجتمع. أكمل طلب المتجر الرسمي بشكل منفصل.',
+    en: 'Community stores can be combined. Check out official store items separately.',
+    ckb: 'دەتوانیت بەرهەمەکانی فرۆشگاکانی کۆمەڵگە پێکەوە بکڕیت. داواکاری فرۆشگای فەرمی بەجیا تەواو بکە.',
   },
   DEMO_STORE_PURCHASE: {
     ar: 'متجر تجريبي — لا يمكن الشراء منه.',
@@ -1517,9 +1532,9 @@ export const REFUSAL_STRINGS: Record<string, RefusalStrings> = {
     ckb: 'نرخەکە لەو کاتەوەی پیشانت درا گۆڕاوە. کۆی گشتیی نوێ ببینە و پاشان دووبارە پشتڕاستی بکەرەوە.',
   },
   STORE_PREPAID_ONLY: {
-    ar: 'طلبات متاجر المجتمع تُدفع من محفظتك قبل أن يشحنها المتجر.',
-    en: 'Community-store orders are paid from your wallet before the store ships them.',
-    ckb: 'داواکارییەکانی فرۆشگاکانی کۆمەڵگا پێش ئەوەی فرۆشگاکە بیاننێرێت لە جزدانەکەتەوە پارەیان دەدرێت.',
+    ar: 'راجع طريقة الدفع المحددة لكل منتج قبل تأكيد الطلب.',
+    en: 'Review the payment terms for each item before confirming your order.',
+    ckb: 'پێش پشتڕاستکردنەوەی داواکارییەکەت شێوازی پارەدانی هەر بەرهەمێک بپشکنە.',
   },
   RECEIPT_NOT_APPLICABLE: {
     ar: 'تأكيد الاستلام خاص بطلبات متاجر المجتمع.',

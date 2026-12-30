@@ -62,7 +62,7 @@ const buyerApp = (db: D1Database) =>
 
 // ================================================================ the trigger
 
-test('0114: the database refuses a second seller in one user’s cart — Levonis × store, store × store', () => {
+test('0276: multiple stores share a basket while platform products stay separate', () => {
   const raw = freshDb();
   seed(raw);
   levonisLine(raw, 'l1', 'buyer');
@@ -70,9 +70,9 @@ test('0114: the database refuses a second seller in one user’s cart — Levoni
 
   merchantLine(raw, 'm2', 'other', 'm_ali', 's_ali', 'cp_ali');
   merchantLine(raw, 'm3', 'other', 'm_ali', 's_ali', 'cp_ali2'); // the same store again: fine
-  assert.throws(() => merchantLine(raw, 'm4', 'other', 'm_zain', 's_zain', 'cp_zain'), /CART_SELLER_CONFLICT/);
+  merchantLine(raw, 'm4', 'other', 'm_zain', 's_zain', 'cp_zain');
   assert.throws(() => levonisLine(raw, 'l2', 'other'), /CART_SELLER_CONFLICT/);
-  assert.equal(count(raw, 'SELECT COUNT(*) n FROM cart_items'), 3);
+  assert.equal(count(raw, 'SELECT COUNT(*) n FROM cart_items'), 4);
 });
 
 test('0114: re-pointing a line at another seller is refused; quantity and option edits never are', () => {

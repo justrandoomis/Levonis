@@ -8,7 +8,9 @@
  */
 import { api, ApiError } from './api';
 import { liveConnection } from './chatLive';
-import { MAX_THREADS, readThread } from './chatCache';
+import type { ChatLiveEvent } from '../../packages/contracts/src/chatLive';
+import { applyListEvent, type ChatListRow } from './chatList';
+import { MAX_THREADS, dropThread, readList, readThread, writeList, writeThread } from './chatCache';
 import { Outbox } from './chatOutbox';
 import { ThreadStore, type ThreadApi } from './chatThreadStore';
 import { apiAs, askAccount } from './chatAccount';
@@ -104,6 +106,31 @@ export function adoptChatUser(uid: string | null): void {
   previews.clear();
   cardNames.clear();
   outbox.setUser(uid);
+}
+
+// Update a previously opened thread even when the list or another chat is
+// on screen. Do not open sockets, fetch other threads or advance read marks.
+export function refreshChatCopies(uid: string, e: ChatLiveEvent) {
+  if (e.type !== 'change' || !e.message || owner !== uid) return;
+  const line = e.message as ChatLine;
+  if ((!line.deleted && !line.edited) || !writtenFor([line], uid)) return;
+  const list = readList<ChatListRow>(uid);
+  if (list) {
+    const next = applyListEvent(list, e);
+    if (next.rows !== list) writeList(uid, next.rows);
+  }
+  const t = threads.get(e.chat_id);
+  if (t?.watched) return;
+  if (t?.get().fresh) {
+    t.onEvent(e, uid);
+    const updated = t.snapshot();
+    if (updated) {
+      writeThread(uid, e.chat_id, updated);
+      return;
+    }
+  }
+  threads.delete(e.chat_id);
+  dropThread(uid, e.chat_id);
 }
 
 export function threadOf(uid: string, chatId: string): ThreadStore {

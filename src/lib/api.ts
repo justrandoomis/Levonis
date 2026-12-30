@@ -1462,6 +1462,10 @@ export interface OrderDeliveryDate {
 }
 
 export interface ApiOrder {
+  /** Other stores in the same purchase. Only the buyer's detail endpoint returns these. */
+  sibling_deliveries?: Array<{ id: string; store_name: string }>;
+  refund_fee_iqd?: number;
+  refundable_iqd?: number;
   /** What made the order (0174, D15): the cart, a Quick Buy session, or gifts only (every line a gift). */
   order_kind?: 'normal' | 'quick_buy' | 'gift';
   id: string;

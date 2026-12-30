@@ -1,6 +1,6 @@
 /** WHAT CAN BE DONE WITH A LINE: the six reactions, then reply, copy, edit and delete, each only when the server says so. */
-import { useEffect, useRef, type KeyboardEvent, type RefObject } from 'react';
-import { CHAT_REACTIONS } from '../../../../packages/contracts/src/chatLive';
+import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
+import { CHAT_EDIT_WINDOW_MS, CHAT_REACTIONS } from '../../../../packages/contracts/src/chatLive';
 import type { ChatLine } from '../../../lib/chatThread';
 import { Anchored } from '../../ui/Overlay';
 import { CopyIcon, EditIcon, ReplyIcon, TrashIcon } from './icons';
@@ -39,6 +39,15 @@ export default function MessageMenu({
   const last = useRef<ChatLine | null>(null);
   if (line) last.current = line;
   const m = line ?? last.current;
+  // A cached line can outlive its permissions even if no message arrives.
+  const [expired, setExpired] = useState<string | null>(null);
+  useEffect(() => {
+    if (!line || (!line.can?.edit && !line.can?.unsend)) return;
+    const remaining = Date.parse(line.created_at) + CHAT_EDIT_WINDOW_MS - Date.now();
+    if (remaining <= 0) return;
+    const timer = setTimeout(() => setExpired(line.id), Math.min(remaining, CHAT_EDIT_WINDOW_MS));
+    return () => clearTimeout(timer);
+  }, [line]);
 
   useEffect(() => {
     if (!line || !focus) return;
@@ -76,6 +85,7 @@ export default function MessageMenu({
     if (back && inside) anchor.current?.focus({ preventScroll: true });
     fn();
   };
+  const canChange = m.id !== expired && Date.parse(m.created_at) + CHAT_EDIT_WINDOW_MS > Date.now();
   const mine = m.reactions?.find((r) => r.mine)?.emoji;
   return (
     <Anchored open={!!line} onClose={onClose} anchor={anchor} align={m.mine ? 'end' : 'start'} label={w.options} testId="chat-message-menu" className="lvc-menu">
@@ -91,8 +101,8 @@ export default function MessageMenu({
         )}
         {m.can?.reply && <button type="button" role="menuitem" onClick={run(() => actions.onReply(m), false)}><ReplyIcon />{w.reply}</button>}
         {copyable(m) && <button type="button" role="menuitem" onClick={run(() => actions.onCopy(m))}><CopyIcon />{w.copy}</button>}
-        {m.can?.edit && <button type="button" role="menuitem" onClick={run(() => actions.onEdit(m), false)}><EditIcon />{w.edit}</button>}
-        {m.can?.unsend && <button type="button" role="menuitem" data-danger onClick={run(() => actions.onUnsend(m))}><TrashIcon />{w.unsend}</button>}
+        {canChange && m.can?.edit && <button type="button" role="menuitem" onClick={run(() => actions.onEdit(m), false)}><EditIcon />{w.edit}</button>}
+        {canChange && m.can?.unsend && <button type="button" role="menuitem" data-danger onClick={run(() => actions.onUnsend(m))}><TrashIcon />{w.unsend}</button>}
       </div>
     </Anchored>
   );

@@ -214,10 +214,10 @@ export function SourcesArea({
   };
 
   const ways = [
-    { id: 'model', title: t.tileModel, subtitle: t.tileModelSub, icon: <Box className="h-6 w-6" strokeWidth={1.75} />, disabled: full && !carried.includes('model') },
-    { id: 'link', title: t.tileLink, subtitle: t.tileLinkSub, icon: <Link2 className="h-6 w-6" strokeWidth={1.75} />, disabled: links >= LIMITS.maxLinks && !carried.includes('link') },
-    { id: 'text', title: t.tileText, subtitle: t.tileTextSub, icon: <FileText className="h-6 w-6" strokeWidth={1.75} />, disabled: textRefs >= LIMITS.maxTextRefs && !carried.includes('text') },
-    { id: 'pictures', title: t.tilePictures, subtitle: t.tilePicturesSub, icon: <ImageIcon className="h-6 w-6" strokeWidth={1.75} />, disabled: full && !carried.includes('pictures') },
+    { id: 'model', title: t.tileModel, subtitle: t.tileModelSub, icon: <Box className="size-5" strokeWidth={1.75} />, disabled: full && !carried.includes('model') },
+    { id: 'link', title: t.tileLink, subtitle: t.tileLinkSub, icon: <Link2 className="size-5" strokeWidth={1.75} />, disabled: links >= LIMITS.maxLinks && !carried.includes('link') },
+    { id: 'text', title: t.tileText, subtitle: t.tileTextSub, icon: <FileText className="size-5" strokeWidth={1.75} />, disabled: textRefs >= LIMITS.maxTextRefs && !carried.includes('text') },
+    { id: 'pictures', title: t.tilePictures, subtitle: t.tilePicturesSub, icon: <ImageIcon className="size-5" strokeWidth={1.75} />, disabled: full && !carried.includes('pictures') },
   ];
 
   const hasRows = state.sources.length > 0 || pending.length > 0;
@@ -228,23 +228,22 @@ export function SourcesArea({
       <input ref={pictureInput} type="file" multiple hidden accept={ACCEPT_PICTURES} onChange={(e) => pick(e.target.files)} data-editor="picture-input" />
 
       <section aria-labelledby="editor-ways">
-        <h2 id="editor-ways" className="mb-2.5 text-ui-lg font-bold text-text-primary">
+        <h2 id="editor-ways" className="text-base font-bold text-text-primary">
           {t.waysTitle}
         </h2>
-        <KitCard className="p-3">
-          <ChoiceTiles
-            multiple
-            label={t.waysTitle}
-            columns={2}
-            items={ways}
-            value={carried}
-            onChange={(ids) => {
-              const toggled = WAYS.find((w) => ids.includes(w) !== carried.includes(w));
-              if (toggled) openWay(toggled);
-            }}
-          />
-        </KitCard>
-        <p className="mt-2 text-ui-xs text-text-muted">{t.waysHint}</p>
+        <p className="mb-3 mt-1 text-[13px] leading-relaxed text-text-secondary">{t.waysHint}</p>
+        <ChoiceTiles
+          multiple
+          label={t.waysTitle}
+          compact
+          columns={2}
+          items={ways}
+          value={carried}
+          onChange={(ids) => {
+            const toggled = WAYS.find((w) => ids.includes(w) !== carried.includes(w));
+            if (toggled) openWay(toggled);
+          }}
+        />
       </section>
 
       {adding === 'link' && (
@@ -355,7 +354,7 @@ export function SourcesArea({
                             ? t.kindPicture
                             : t.kindDocument;
               const working = f?.kind === 'model' && !f.analysis?.measured ? (measureLater.has(f.id) ? t.stMeasureLater : measuring.has(f.id) ? t.stMeasuring : '') : '';
-              const view = pictureAt >= 0 ? () => onOpenPicture(pictureAt) : f?.kind === 'model' && f.analysis?.measured ? () => onView3d(f.id) : null;
+              const view = pictureAt >= 0 ? () => onOpenPicture(pictureAt) : f?.kind === 'model' && (f.analysis?.measured || (/\.stl$/i.test(f.file_name) && f.size_bytes > 40 * 1024 ** 2)) ? () => onView3d(f.id) : null;
               const short = middleTruncate(name, 30);
               const menu = sourceMenu(x);
               return (
@@ -459,26 +458,29 @@ export function SourcesArea({
       )}
 
       <DropZone
+        compact
         title={t.dropTitle}
         subtitle={t.dropSub}
         accept={ACCEPT}
         disabled={full}
         cameraLabel={touch ? t.takePhoto : undefined}
         onFiles={onPickFiles}
-        formats={
-          <>
-            {t.formatsLabel} <bdi dir="ltr">{FORMATS_LINE}</bdi>
-          </>
-        }
+        formats={<span className="sr-only">{t.formatsLabel} <bdi dir="ltr">{FORMATS_LINE}</bdi></span>}
       />
-      <p className="text-ui-xs text-text-muted" data-editor="limits">
-        <span className="tabular-nums">
+      <div className="space-y-1.5 text-xs leading-relaxed text-text-secondary" data-editor="limits">
+        <p className="text-start font-semibold tabular-nums text-text-primary">
           {full
             ? fill(t.full, { n: REQUEST_FILE_LIMITS.maxFiles })
             : isolateLtr(fill(t.limitsLine, { f: Math.min(filesCount, REQUEST_FILE_LIMITS.maxFiles), fm: REQUEST_FILE_LIMITS.maxFiles, l: links, lm: LIMITS.maxLinks }))}
-        </span>
-        <span className="mt-1 block">{t.stMeasureLaterHint}</span>
-      </p>
+        </p>
+        <p>{t.stMeasureLaterHint}</p>
+        <details className="border-b border-border-subtle">
+          <summary className="min-h-11 cursor-pointer py-3 font-semibold text-gold focus-visible:ring-2 focus-visible:ring-focus">
+            {t.formatsLabel}
+          </summary>
+          <p className="pb-3 text-start"><bdi dir="ltr">{FORMATS_LINE}</bdi></p>
+        </details>
+      </div>
 
       {unfinished.length > 0 && (
         <p className="text-ui-xs text-warning" data-editor="resume-hint">

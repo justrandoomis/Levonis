@@ -23,6 +23,8 @@ import { rateLimit } from '../lib/ratelimit';
 import { canHandleDisputes } from '../lib/staffCapabilities';
 import { recordStaffChatFileRead } from './chats';
 import { chatFileUnsent, isOrderThread } from '../lib/chatMessages';
+import { attachmentDisposition, uploadKindForName } from '../lib/attachments';
+import { chatPreviewKey } from '../lib/printPreview';
 import { inThreadSql } from '../lib/chatThread';
 import { avifDimensions, rasterDimensions, stripCustomerMediaMetadata, validRasterDimensions } from '../lib/imageMetadata';
 import { mp4IsFastStart, sniffVideo } from '../lib/videoSniff';
@@ -1239,6 +1241,7 @@ fileRoutes.get('/*', async (c) => {
   const user = c.get('user');
 
   const publicPrefix = isAnonymousPublicMediaKey(key);
+  let chatModelName: string | null = null;
   if (!publicPrefix) {
     if (!user) throw forbidden('Sign in to access this file');
     if (key.startsWith('receipts/')) {
@@ -1263,7 +1266,9 @@ fileRoutes.get('/*', async (c) => {
           .first(),
         chatFileUnsent(c.env.DB, chatId, key),
       ]);
-      if (!row && !isPlatformAdmin(c)) throw forbidden('Not your file');
+      if (!row && (!isPlatformAdmin(c) || (uploadKindForName(key)?.kind === 'model' && !(await isOrderThread(c.env.DB, chatId))))) {
+        throw forbidden('Not your file');
+      }
       // A FILE ITS SENDER TOOK BACK (0260) is gone for everyone in the
       // conversation, the sender included: an old link, or a copy of the page
       // somebody kept open, opens nothing. The bytes stay for a dispute, and
@@ -1272,6 +1277,28 @@ fileRoutes.get('/*', async (c) => {
       // Staff reading a merchant↔customer thread they are not part of is
       // recorded, file by file as message by message (audit 04 #11).
       if (!row) await recordStaffChatFileRead(c, chatId);
+      if (uploadKindForName(key)?.kind === 'model') {
+        // Even a participant cannot read an unfinished or unsent draft by key.
+        const attached = await c.env.DB.prepare(
+          `SELECT f.original_name, f.byte_size FROM file_objects f
+            WHERE f.object_key = ?1 AND f.entity_id = ?2 AND f.purpose = 'chat'
+              AND f.domain = 'chat' AND f.visibility = 'private' AND f.deleted_at IS NULL
+              AND EXISTS (SELECT 1 FROM chat_messages m WHERE m.chat_id = ?2
+                AND m.file_key = ?1 AND m.sender_id = f.owner_id)`
+        ).bind(key, chatId).first<{ original_name: string; byte_size: number }>();
+        if (!attached) throw notFound();
+        chatModelName = attached.original_name || key.split('/').pop()!;
+        if (c.req.query('preview') === 'mesh') {
+          const mesh = await getMediaObject(c.env, 'private', chatPreviewKey(key));
+          if (!mesh) throw notFound();
+          return new Response(mesh.body, { headers: {
+            'Content-Type': 'application/octet-stream', 'Content-Length': String(mesh.size),
+            'X-Model-Bytes': String(attached.byte_size),
+            'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
+            'Content-Security-Policy': "default-src 'none'; sandbox",
+          } });
+        }
+      }
     } else if (key.startsWith('support/')) {
       /**
        * ONE QUESTION: IS THIS YOUR TICKET.
@@ -1522,6 +1549,10 @@ fileRoutes.get('/*', async (c) => {
     // The size travels with the whole file, so a ranged read of the cached
     // entry — here or at the edge — knows where the end is.
     headers.set('Content-Length', String(obj.size));
+  } else if (chatModelName) {
+    headers.set('Cache-Control', 'private, no-store');
+    headers.set('Content-Length', String(obj.size));
+    headers.set('Content-Disposition', attachmentDisposition(chatModelName));
   } else {
     headers.set('Cache-Control', 'private, max-age=300');
   }

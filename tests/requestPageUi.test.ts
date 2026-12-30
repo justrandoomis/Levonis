@@ -311,7 +311,7 @@ test('the route file: /requests/:id keyed on its id, a real back, the editor at 
   // The old page's rules, kept.
   assert.match(route, /const canOffer = !!me\?\.store && !!me\?\.can\.offers && !isCustomer && open;/);
   assert.match(route, /<OnlookerCard me=\{me\} onNewRequest=\{onNewRequest\} \/>/);
-  assert.match(route, /\{me\?\.store && !isCustomer && !isOwner && current\.state !== 'draft' && \(/, 'the workshop card only for a merchant with a store');
+  assert.match(route, /\{me\?\.store && !isCustomer && !isOwner && open && \(/, 'the workshop card only for a merchant with a store');
   assert.match(route, /\{open && formatDate\(current\.expires_at, lang\) && \(/);
   assert.doesNotMatch(route, /\/publish`/, 'a draft is published by the editor after its review (critique 5)');
   assert.equal(route.match(/\/cancel`\);\s*forgetCommunityFeed\('requests'\);/g)?.length, 2, 'closing a published request and discarding a draft');
@@ -394,6 +394,10 @@ test('the customer\'s offers: every card shows its TOTAL; a revised offer says s
 });
 
 test('accepting sends the TOTAL and the version on screen — never a price', () => {
+  assert.deepEqual(acceptBody(offer({ total_iqd: 20000, revision: 2, payment_plan: 'fixed',
+    payment_options: { plans: ['full', 'fixed'], fixed_iqd: 6000 } }), 'a1'), {
+    expected_total_iqd: 20000, offer_revision: 2, payment_plan: 'fixed', expected_paid_iqd: 6000, expected_refund_iqd: 5898, address_id: 'a1',
+  });
   assert.deepEqual(acceptBody(offer({ total_iqd: 20000, revision: 2 }), 'a1'), { expected_total_iqd: 20000, offer_revision: 2, address_id: 'a1' });
   assert.deepEqual(acceptBody(offer({ total_iqd: 15000, revision: 1, delivery_method: 'pickup' }), 'a1'), { expected_total_iqd: 15000, offer_revision: 1 }, 'a pickup names no address');
   assert.deepEqual(acceptBody(offer({ total_iqd: 20000, revision: 1 }), ''), { expected_total_iqd: 20000, offer_revision: 1 });
@@ -402,7 +406,7 @@ test('accepting sends the TOTAL and the version on screen — never a price', ()
   assert.match(src, /if \(code === 'OFFER_CHANGED' \|\| code === 'OFFER_STALE'\)/);
   assert.match(src, /setNotice\(\{ code, text: apiRefusal\(e, L, s\.couldNotAccept\) \}\);/, 'the refusal\'s own sentence');
   assert.match(src, /data-accept-refresh/, '«حدّث»');
-  assert.match(src, /setShown\(\{ \.\.\.o, \.\.\.fresh, merchant: o\.merchant, files: o\.files, history: o\.history \}\);/, 'OFFER_CHANGED swaps in the fresh terms');
+  assert.match(src, /setShown\(\{ \.\.\.o, \.\.\.fresh, payment_options: readPaymentOptions\(fresh\.payment_options [^\n]+merchant: o\.merchant, files: o\.files, history: o\.history \}\);/, 'OFFER_CHANGED swaps in the fresh terms');
   for (const f of ['OfferCompare', 'OfferComposer', 'Discussion']) {
     assert.doesNotMatch(code(`src/components/community/requests/${f}.tsx`), /expected_price_iqd/, `${f}: the fee-less legacy field is gone from V2`);
   }

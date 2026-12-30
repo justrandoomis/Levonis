@@ -40,7 +40,7 @@ import { HttpError } from './http';
 import { safeParse } from './types';
 import { newId } from './crypto';
 import { audit, auditStatements } from './audit';
-import { cancelledOrderRefundStatements } from './orderCancelOps';
+import { cancelledOrderRefundStatements, storeCancellationTerms } from './orderCancelOps';
 import { productFilesReady, revokeOrderProductFileGrantStatements } from './fileOwnership';
 import { sellingVerdict, type StoreContext } from './merchantAuth';
 import type { TierStatus } from './entitlements';
@@ -255,6 +255,7 @@ export function merchantVariantLabel(
  * `orders` tomorrow is private until somebody decides otherwise here.
  */
 export function storeOrderPublic(o: Record<string, unknown>) {
+  const terms = storeCancellationTerms(o);
   const delivery = safeParse<Record<string, unknown>>(o.delivery_method_snapshot, {});
   return {
     id: String(o.id),
@@ -273,6 +274,7 @@ export function storeOrderPublic(o: Record<string, unknown>) {
     shipping_iqd: Number(o.shipping_iqd) || 0,
     total_iqd: Number(o.total_iqd) || 0,
     wallet_applied_iqd: Number(o.wallet_applied_iqd) || 0,
+    ...(terms && { refund_fee_iqd: terms.refundFeeIqd, refundable_iqd: terms.refundableIqd }),
     wallet_applied_usd_cents: Number(o.wallet_applied_usd_cents) || 0,
     due_on_delivery_iqd: Number(o.due_on_delivery_iqd) || 0,
     address: safeParse<Record<string, unknown>>(o.address_snapshot, {}),
@@ -362,7 +364,7 @@ export type CancelStoreOrderResult =
  *      order, so a second cancellation — a double tap, the merchant and the
  *      customer at the same moment — dies on the PRIMARY KEY and rolls its
  *      whole batch back instead of restocking or reversing a second time;
- *   3. the wallet refund of exactly what the debit took, cents and dinars
+ *   3. the wallet refund of the payment less any agreed fee, cents and dinars
  *      (`cancelledOrderRefundStatements`, the customer door's own statements);
  *   4. the community stock and `sold_count` put back, per product;
  *   5. the coupon use given back;
@@ -389,6 +391,7 @@ export async function cancelStoreOrder(env: Env, p: CancelStoreOrderInput): Prom
   if (!id || String(o.seller_type ?? '') !== 'merchant') {
     throw new Error(`cancelStoreOrder: ${id || '(no id)'} is not a community-store order`);
   }
+  const terms = storeCancellationTerms(o);
   const from = String(o.status ?? '');
   if (from === 'cancelled') return { ok: false, reason: 'ALREADY_CANCELLED' };
 
@@ -490,6 +493,7 @@ export async function cancelStoreOrder(env: Env, p: CancelStoreOrderInput): Prom
       actorId: p.actorUserId,
       note: `store order ${id} cancelled by the ${p.actor}`,
       ts: now,
+      retainCommission: !!terms?.refundFeeIqd,
       guard: { sql: gate(7), binds: [anchor] },
     }).statement,
     db
@@ -500,13 +504,14 @@ export async function cancelStoreOrder(env: Env, p: CancelStoreOrderInput): Prom
       )
       .bind(anchor, id)
   );
-  const refundedUsdCents = Number(o.wallet_applied_usd_cents) || 0;
+  const refundedUsdCents = terms?.refundCents ?? (Number(o.wallet_applied_usd_cents) || 0);
   const creditOutcome: 'reversed' | 'clawed_back' | 'none' =
     credit.state === 'pending' ? 'reversed' : credit.state === 'available' ? 'clawed_back' : 'none';
   const { statements: auditStmts } = await auditStatements(db, p.actorUserId, 'store_order.cancelled', id, {
     actor: p.actor,
     from,
     refund_usd_cents: refundedUsdCents,
+    ...(terms && { refund_iqd: terms.refundableIqd, refund_fee_iqd: terms.refundFeeIqd }),
     restocked_units: restockedUnits,
     coupon: couponCode || null,
     credit: creditOutcome,
@@ -933,6 +938,7 @@ function creditTakeBackStatement(
     note: string;
     adminId: string;
     /** A further condition, given the SQL for the order id (?3); its binds start at ?7. */
+    retainCommission?: boolean;
     extraGuard?: { sql: string; binds: unknown[] };
   }
 ): D1PreparedStatement {
@@ -943,6 +949,7 @@ function creditTakeBackStatement(
     note: p.note,
     ts: new Date().toISOString(),
     idPrefix: p.idPrefix,
+    retainCommission: p.retainCommission,
     guard: p.extraGuard,
   }).statement;
 }
@@ -976,7 +983,8 @@ export async function reconcileRefundUnrefunded(
   const already = await db.prepare('SELECT 1 AS x FROM wallet_transactions WHERE id = ?').bind(refundId).first();
   if (already) return { ok: true, replayed: true, orderId: id };
   if (String(o.status ?? '') !== 'cancelled') return { ok: false, reason: 'NOT_APPLICABLE', detail: 'not_cancelled' };
-  const cents = Number(o.wallet_applied_usd_cents) || 0;
+  const terms = storeCancellationTerms(o);
+  const cents = terms?.refundCents ?? (Number(o.wallet_applied_usd_cents) || 0);
   const debit = await db
     .prepare(
       `SELECT id, amount FROM wallet_transactions
@@ -992,6 +1000,7 @@ export async function reconcileRefundUnrefunded(
     kind: 'refund_unrefunded_cancellation',
     reason: p.reason,
     refund_usd_cents: cents,
+    ...(terms && { refund_iqd: terms.refundableIqd, refund_fee_iqd: terms.refundFeeIqd }),
     debit_id: debit.id,
     debit_usd_cents: Number(debit.amount) || 0,
     credit_before: credit.state,
@@ -1017,6 +1026,7 @@ export async function reconcileRefundUnrefunded(
       orderId: id,
       merchantId: String(o.merchant_id ?? ''),
       idPrefix: newId('mle'),
+      retainCommission: !!terms?.refundFeeIqd,
       note: `store order ${id} cancelled and refunded by reconciliation`,
       adminId: p.adminId,
     }),
@@ -1046,9 +1056,9 @@ export async function reconcileReverseCredit(
 ): Promise<ReconcileResult> {
   const db = env.DB;
   const o = await db
-    .prepare('SELECT id, status, seller_type, merchant_id FROM orders WHERE id = ?')
+    .prepare('SELECT * FROM orders WHERE id = ?')
     .bind(p.orderId)
-    .first<{ id: string; status: string; seller_type: string; merchant_id: string | null }>();
+    .first<{ id: string; status: string; seller_type: string; merchant_id: string | null; store_refund_fee_iqd?: number | null }>();
   if (!o) return { ok: false, reason: 'NOT_FOUND', detail: 'order' };
   if (o.seller_type !== 'merchant') return { ok: false, reason: 'NOT_APPLICABLE', detail: 'not_a_store_order' };
   const refund = await db
@@ -1075,6 +1085,7 @@ export async function reconcileReverseCredit(
       orderId: o.id,
       merchantId: String(o.merchant_id ?? ''),
       idPrefix: prefix,
+      retainCommission: !!o.store_refund_fee_iqd,
       note: 'customer refunded before the order was re-opened — reversed by reconciliation',
       adminId: p.adminId,
       extraGuard: {

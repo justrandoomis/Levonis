@@ -31,6 +31,7 @@
  * and returns the ORIGINAL outcome rather than moving money twice (§65).
  */
 
+import { communityRefund } from '@levonis/contracts/communityPayment';
 import { newId } from './crypto';
 import { escrowCreditStatements, merchantSuspendedSql } from './merchantLedger';
 import { dinarsBeforeRebase, getOfficialUsdRate } from './fx/officialRate';
@@ -61,6 +62,8 @@ export type EscrowState =
   | 'cancelled';
 
 export interface EscrowRow {
+  /** Null for orders accepted under the earlier full-return terms. */
+  refund_fee_iqd?: number | null;
   id: string;
   community_order_id: string;
   customer_id: string;
@@ -180,13 +183,17 @@ async function findEvent(db: D1Database, key: string) {
     .first<{ id: string; escrow_id: string; kind: string; amount_iqd: number }>();
 }
 
+const escrowProjection = `SELECT e.*,
+  CASE WHEN json_valid(o.offer_snapshot) THEN json_extract(o.offer_snapshot, '$.refund_fee_iqd') END AS refund_fee_iqd
+  FROM community_escrows e JOIN community_orders o ON o.id = e.community_order_id`;
+
 export function getEscrow(db: D1Database, id: string): Promise<EscrowRow | null> {
-  return db.prepare('SELECT * FROM community_escrows WHERE id = ?').bind(id).first<EscrowRow>();
+  return db.prepare(escrowProjection + ' WHERE e.id = ?').bind(id).first<EscrowRow>();
 }
 
 export function escrowForOrder(db: D1Database, communityOrderId: string): Promise<EscrowRow | null> {
   return db
-    .prepare('SELECT * FROM community_escrows WHERE community_order_id = ?')
+    .prepare(escrowProjection + ' WHERE e.community_order_id = ?')
     .bind(communityOrderId)
     .first<EscrowRow>();
 }
@@ -671,8 +678,8 @@ export interface RefundInput extends SettleInput {
 /**
  * Give money back to the customer.
  *
- * A full refund simply releases the wallet hold: the money was never spent,
- * so it becomes available again and no ledger entry is needed on either side.
+ * An order with a retained fee commits the hold and credits the net refund.
+ * Older orders without that agreement still release their full hold.
  *
  * A PARTIAL refund cannot work that way — part is kept and part returned — so
  * the hold is committed in full (its debit posts, see `commitHoldStatements`)
@@ -700,13 +707,18 @@ export async function refundEscrow(db: D1Database, p: RefundInput): Promise<Escr
   }
   if (!esc.hold_id) return { ok: false, reason: 'WALLET_ERROR', detail: 'escrow has no wallet hold' };
 
-  const amount = p.amountIqd === undefined ? esc.gross_iqd : Math.floor(p.amountIqd);
-  if (amount <= 0) return { ok: false, reason: 'INVALID_AMOUNT' };
-  if (amount > esc.gross_iqd - esc.released_iqd - esc.refunded_iqd) {
+  const award = p.amountIqd ?? esc.gross_iqd;
+  if (!Number.isSafeInteger(award) || award <= 0) return { ok: false, reason: 'INVALID_AMOUNT' };
+  if (award > esc.gross_iqd - esc.released_iqd - esc.refunded_iqd) {
     return { ok: false, reason: 'AMOUNT_EXCEEDS_HELD' };
   }
 
-  const full = amount === esc.gross_iqd;
+  // The disposition is determined by the gross award, not the wallet
+  // credit. Never treat the fee withheld from a full refund as merchant work.
+  const full = award === esc.gross_iqd;
+  const split = esc.refund_fee_iqd == null ? null : communityRefund(esc.gross_iqd, esc.platform_fee_iqd, award);
+  const amount = split?.customerIqd ?? award;
+  if (amount <= 0) return { ok: false, reason: 'INVALID_AMOUNT' };
   const ts = NOW();
   const nextState: EscrowState = full ? 'refunded' : 'partially_refunded';
   const orderStates = p.orderStates?.length ? p.orderStates : null;
@@ -728,7 +740,7 @@ export async function refundEscrow(db: D1Database, p: RefundInput): Promise<Escr
     escrowMovedFence(db, esc.id, nextState, 'refunded_at', ts),
   ];
 
-  if (full) {
+  if (full && amount === esc.gross_iqd) {
     // Nothing was ever spent: releasing the hold returns it to available.
     // The fence aborts the batch if the release matched no row (the hold was
     // no longer active), so a refunded escrow never sits over kept money.
@@ -745,7 +757,7 @@ export async function refundEscrow(db: D1Database, p: RefundInput): Promise<Escr
     );
   } else {
     const debitTx = holdDebitTxId(esc.hold_id);
-    const keptGross = esc.gross_iqd - amount;
+    const keptGross = esc.gross_iqd - award;
     /**
      * THE COMMISSION ON THE PART THE MERCHANT KEEPS (owner decision F5,
      * DECISIONS row 137): the order's own rate on the kept gross, rounded to
@@ -755,11 +767,11 @@ export async function refundEscrow(db: D1Database, p: RefundInput): Promise<Escr
      * An order with no stored rate (before 0031's column was filled) is
      * charged at its own fee's proportion of the gross, the same rate.
      */
-    const pctRow = await db
+    const pctRow = split ? null : await db
       .prepare('SELECT commission_percent_x100 AS pct FROM community_orders WHERE id = ?')
       .bind(esc.community_order_id)
       .first<{ pct: number | null }>();
-    const keptCommission = partialRefundCommission(keptGross, Number(pctRow?.pct) || 0, esc.platform_fee_iqd, esc.gross_iqd);
+    const keptCommission = split?.sellerFee ?? partialRefundCommission(keptGross, Number(pctRow?.pct) || 0, esc.platform_fee_iqd, esc.gross_iqd);
     const keptReceivable = keptGross - keptCommission;
     const debitDinars = await settlementDinars(db, esc, esc.gross_iqd);
     /**
@@ -803,7 +815,7 @@ export async function refundEscrow(db: D1Database, p: RefundInput): Promise<Escr
           `INSERT INTO wallet_transactions (id, user_id, type, currency, amount, status, note, ref, created_by, decided_at${
             refundDinars ? ', amount_iqd, exchange_rate_snapshot' : ''
           })
-           SELECT ?3, ?4, 'deposit', 'USD', ?5, 'approved', 'Community order partial refund', ?6, 'system', ?7${
+           SELECT ?3, ?4, 'deposit', 'USD', ?5, 'approved', '${full ? 'Community order refund net of commission' : 'Community order partial refund'}', ?6, 'system', ?7${
              refundDinars ? ', ?8, ?9' : ''
            }
             WHERE ${FUNDED_BY_HOLD}`
@@ -824,7 +836,8 @@ export async function refundEscrow(db: D1Database, p: RefundInput): Promise<Escr
         )
         .bind(
           esc.hold_id, debitTx,
-          newId('ese'), esc.id, amount, p.actorId, p.actorRole, p.reason ?? '', p.idempotencyKey, ts
+          newId('ese'), esc.id, amount, p.actorId, p.actorRole,
+          split ? `${p.reason ?? ''} (gross=${award}, fee=${split.refundFee}, net=${amount} IQD)` : p.reason ?? '', p.idempotencyKey, ts
         ),
       // The merchant still earns on the part that was kept — funded by the
       // same debit, in the same batch: the kept gross, and the platform's

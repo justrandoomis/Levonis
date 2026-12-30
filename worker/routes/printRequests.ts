@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import type { AppContext, Env, SessionUser } from '../lib/types';
 import { requireAuth, badRequest, notFound, conflict, str, int, HttpError } from '../lib/http';
+import { likePattern, sqlLikeClause } from '../lib/sqlLike';
 import { feedCursor } from '../lib/feedCursor';
 import { newId, randomToken, sha256Hex } from '../lib/crypto';
 import { audit } from '../lib/audit';
@@ -2817,6 +2818,9 @@ printRequestRoutes.get('/my-requests', requireAuth, async (c) => {
   const user = c.get('user')!;
   const limit = int(c.req.query('limit'), 'limit', { min: 1, max: 50, def: 50 });
   const cursor = feedCursor(c.req.query('cursor'));
+  const q = likePattern(c.req.query('q'));
+  const states = (c.req.query('states') ?? '').slice(0,160).split(',').filter(Boolean);
+  const filters = [q, states.length ? JSON.stringify(states) : '', c.req.query('process') || '', c.req.query('governorate') || ''];
   // THE SUMMARY (P1-05): parts, pieces a set and the review — read through
   // the fingerprint (`requestSummarySql`), the review only for an effective
   // version-3 row — and R10, the model files the estimate did not price.
@@ -2862,16 +2866,20 @@ printRequestRoutes.get('/my-requests', requireAuth, async (c) => {
        LEFT JOIN community_merchants m ON m.id = o.merchant_id
        LEFT JOIN community_orders co ON co.id = r.community_order_id
       WHERE r.customer_id = ?1
+        AND (?5 = '' OR ${sqlLikeClause(['r.title','r.material','r.color','r.id','p.material_id','p.color_name','m.name'], '?5')})
+        AND (?6 = '' OR r.state IN (SELECT value FROM json_each(?6)))
+        AND (?7 = '' OR p.process = ?7)
+        AND (?8 = '' OR r.governorate = ?8)
         AND (?2 = '' OR r.created_at < ?2 OR (r.created_at = ?2 AND r.id < ?3))
       ORDER BY r.created_at DESC, r.id DESC
       LIMIT ?4`;
   };
   let results: Record<string, unknown>[] | undefined;
   try {
-    results = (await c.env.DB.prepare(listSql(true)).bind(user.id, cursor.at, cursor.id, limit + 1).all<Record<string, unknown>>()).results;
+    results = (await c.env.DB.prepare(listSql(true)).bind(user.id, cursor.at, cursor.id, limit + 1, ...filters).all<Record<string, unknown>>()).results;
   } catch (e) {
     if (!isMissingSchema(e)) throw e;
-    results = (await c.env.DB.prepare(listSql(false)).bind(user.id, cursor.at, cursor.id, limit + 1).all<Record<string, unknown>>()).results;
+    results = (await c.env.DB.prepare(listSql(false)).bind(user.id, cursor.at, cursor.id, limit + 1, ...filters).all<Record<string, unknown>>()).results;
   }
   results = results ?? [];
   const more = results.length > limit;

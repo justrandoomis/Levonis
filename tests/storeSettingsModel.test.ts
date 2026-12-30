@@ -116,6 +116,27 @@ test('«+ إضافة رابط» proposes the first network not yet used, whateve
 
 // ------------------------------------------------------------ validation
 
+test('payment choices round-trip with full on, no accidental resets on profile edits, and fixed amounts checked before save', () => {
+  const legacy = store();
+  const fullOnly = formFromStore(legacy);
+  assert.deepEqual(fullOnly.payment_options, { plans: ['full'] });
+  assert.equal('payment_options' in patchFromForm(fullOnly, legacy), false);
+  const configured = store({ payment_options: { plans: ['full', 'half', 'fixed', 'delivery'], fixed_iqd: 15_000 } });
+  const f = formFromStore(configured);
+  assert.deepEqual(f.payment_options, configured.payment_options);
+  f.name = 'Updated';
+  assert.equal('payment_options' in patchFromForm(f, configured), false);
+  f.payment_options.plans.push('quarter');
+  assert.equal(configured.payment_options?.plans.includes('quarter'), false);
+  assert.deepEqual(patchFromForm(f, configured).payment_options, { plans: ['full', 'half', 'quarter', 'fixed', 'delivery'], fixed_iqd: 15_000 });
+  assert.deepEqual(patchFromForm(fullOnly, configured).payment_options, { plans: ['full'] });
+  for (const fixed_iqd of [undefined, 0, 1.1, 1_000_000_001]) {
+    const invalid = form({ payment_options: { plans: ['full', 'fixed'], fixed_iqd } });
+    assert.deepEqual(kinds(invalid), [['payment_options', 'invalid', null]]);
+  }
+  assert.deepEqual(kinds(form({ payment_options: { plans: ['full', 'fixed'], fixed_iqd: 1 } })), []);
+});
+
 test('a clean store has nothing to say', () => {
   assert.deepEqual(validateForm(form()), []);
 });
